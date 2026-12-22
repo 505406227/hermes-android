@@ -98,6 +98,13 @@ sealed interface Part {
         val edit: ApprovalEditPreview? = null,
         val editUnavailable: Boolean = false,
         val expiresAt: Long? = null,
+        val allowPermanent: Boolean = false,
+        val kind: String? = null,
+        val path: String? = null,
+        val access: String? = null,
+        val host: String? = null,
+        val risk: String? = null,
+        val toolName: String? = null,
     ) : Part
 
     data class Clarify(
@@ -250,6 +257,13 @@ data class ApprovalInfo(
     val edit: ApprovalEditPreview? = null,
     val editUnavailable: Boolean = false,
     val expiresAt: Long? = null,
+    val allowPermanent: Boolean = false,
+    val kind: String? = null,
+    val path: String? = null,
+    val access: String? = null,
+    val host: String? = null,
+    val risk: String? = null,
+    val toolName: String? = null,
 ) {
     fun toPart(resolved: String? = null): Part.Approval =
         Part.Approval(
@@ -261,6 +275,13 @@ data class ApprovalInfo(
             edit = edit,
             editUnavailable = editUnavailable,
             expiresAt = expiresAt,
+            allowPermanent = allowPermanent,
+            kind = kind,
+            path = path,
+            access = access,
+            host = host,
+            risk = risk,
+            toolName = toolName,
         )
 }
 

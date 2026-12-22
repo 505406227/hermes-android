@@ -14,7 +14,35 @@ from types import SimpleNamespace
 from wsgiref.simple_server import make_server
 
 from ledger import LEASE, PAGE, Ledger, Rejected, digest
-from server import App, Firebase, Quiet, deliver, wake_body
+from server import App, Firebase, Quiet, deliver, device_wake_body, wake_body
+
+
+def activity_snapshot(
+    source="550e8400-e29b-41d4-a716-446655440000",
+    profile_key="0123456789abcdef",
+    seq=1,
+    ttl_seconds=300,
+    agents=None,
+):
+    return {
+        "v": 1,
+        "source": source,
+        "profile_key": profile_key,
+        "seq": seq,
+        "ttl_seconds": ttl_seconds,
+        "agents": agents
+        if agents is not None
+        else [
+            {
+                "session_key": "sess-1",
+                "profile_key": profile_key,
+                "started_at": 1_800_000_000,
+                "tool_calls": 3,
+                "attention": False,
+                "status": "thinking",
+            }
+        ],
+    }
 
 
 def envelope(kind="reply", ref="reply-one", session="session-A"):
@@ -563,6 +591,202 @@ class RelayTests(unittest.TestCase):
                 with error.exception as response:
                     self.assertEqual(response.code, code)
                     self.assertNotIn(key.encode(), response.read())
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_live_activity_post_get_ttl_ordering_and_cross_install_isolation(self):
+        # Accept snapshot from connector and serve to enrolled devices via GET /v1/activity
+        accepted = self.ledger.record_activity(self.install_key, activity_snapshot(seq=5, ttl_seconds=120))
+        self.assertEqual(accepted["status"], "accepted")
+        self.assertEqual(accepted["seq"], 5)
+        self.assertEqual(accepted["expires"], self.now + 120)
+
+        # Out-of-order stale snapshot from same source returns 200 stale without overwriting newer state
+        stale = self.ledger.record_activity(
+            self.install_key,
+            activity_snapshot(seq=4, ttl_seconds=120, agents=[]),
+        )
+        self.assertEqual(stale["status"], "stale")
+        self.assertEqual(stale["seq"], 5)
+
+        # New source (connector restart) resets sequence cleanly
+        restarted = self.ledger.record_activity(
+            self.install_key,
+            activity_snapshot(source="660e8400-e29b-41d4-a716-446655440001", seq=1, ttl_seconds=120),
+        )
+        self.assertEqual(restarted["status"], "accepted")
+        self.assertEqual(restarted["seq"], 1)
+
+        # Second profile stored independently under same install
+        self.ledger.record_activity(
+            self.install_key,
+            activity_snapshot(profile_key="fedcba9876543210", seq=2, ttl_seconds=60, agents=[]),
+        )
+
+        # Enrolled device reads both profiles; optional profile_key filters cleanly
+        read_all = self.ledger.get_activity_by_device_token(
+            self.a.token,
+            device=self.a.identity["device"],
+            install=self.install,
+            scope=self.scope,
+        )
+        self.assertEqual(read_all["v"], 1)
+        self.assertEqual({item["profile_key"] for item in read_all["activities"]}, {"0123456789abcdef", "fedcba9876543210"})
+
+        filtered = self.ledger.get_activity_by_device_token(self.a.token, profile_key="0123456789abcdef")
+        self.assertEqual(len(filtered["activities"]), 1)
+        self.assertEqual(filtered["activities"][0]["agents"][0]["status"], "thinking")
+
+        # POST /v1/activity envelope also works
+        post_read = self.send(self.a, "activity", profile_key="0123456789abcdef")
+        self.assertEqual(len(post_read["activities"]), 1)
+
+        # Cross-install isolation: another install's device cannot see our activity snapshots
+        other_key = secrets.token_urlsafe(32)
+        other = self.enroll(key=other_key, scope=digest("other-install"))
+        self.assertEqual(self.ledger.get_activity_by_device_token(other.token)["activities"], [])
+
+        # TTL expiry prunes expired profile while keeping active profile
+        self.now += 61
+        remaining = self.ledger.get_activity_by_device_token(self.a.token)["activities"]
+        self.assertEqual([item["profile_key"] for item in remaining], ["0123456789abcdef"])
+        self.now += 60
+        self.assertEqual(self.ledger.get_activity_by_device_token(self.a.token)["activities"], [])
+
+        # Revoked device cannot read /v1/activity
+        self.send(self.a, "retire")
+        with self.assertRaises(Rejected) as revoked:
+            self.ledger.get_activity_by_device_token(self.a.token)
+        self.assertEqual(revoked.exception.status, 403)
+
+    def test_live_activity_validation_rejects_bad_payloads_and_strips_extra_fields(self):
+        with_extra = activity_snapshot()
+        with_extra["agents"][0]["secret_prompt"] = "must-not-be-stored"
+        self.assertEqual(self.ledger.record_activity(self.install_key, with_extra)["status"], "accepted")
+        stored = self.ledger.get_activity_by_device_token(self.a.token)["activities"][0]["agents"][0]
+        self.assertNotIn("secret_prompt", stored)
+        self.assertNotIn(b"must-not-be-stored", self.path.read_bytes())
+
+        for bad in [
+            {"v": 2, "source": "s", "profile_key": "p", "seq": 1, "ttl_seconds": 60, "agents": []},
+            {"v": 1, "source": "s", "profile_key": "p", "seq": -1, "ttl_seconds": 60, "agents": []},
+            {"v": 1, "source": "s", "profile_key": "p", "seq": 1, "ttl_seconds": 0, "agents": []},
+            {"v": 1, "source": "s", "profile_key": "p", "seq": 1, "ttl_seconds": 60, "agents": [{}] * 33},
+            activity_snapshot(agents=[{"session_key": "s", "started_at": 1, "tool_calls": 0, "attention": None, "status": "bogus"}]),
+        ]:
+            with self.assertRaises(Rejected):
+                self.ledger.record_activity(self.install_key, bad)
+
+    def test_device_wake_forwards_silent_fcm_data_with_exact_targeting_isolation_and_retries(self):
+        self.revise(self.a, fid="A" * 22)
+        self.revise(self.b, fid="B" * 22)
+        other_key = secrets.token_urlsafe(32)
+        other = self.enroll(key=other_key, scope=digest("other-wake"))
+        self.revise(other, fid="C" * 22)
+
+        # Exact enrolled device match wakes ONLY that device
+        res = self.ledger.request_device_wake(self.install_key, self.a.identity["device"], {})
+        self.assertEqual(res, {"status": "queued", "device_id": self.a.identity["device"], "woken": 1})
+
+        sent_wakes = []
+
+        def fake_device_wake(fid, device_id):
+            sent_wakes.append((fid, device_id))
+            return "retry" if len(sent_wakes) == 1 else "sent"
+
+        sender = SimpleNamespace(send=lambda fid: self.fail("unexpected sync wake"), send_device_wake=fake_device_wake)
+        self.assertTrue(deliver(self.ledger, sender))
+        self.assertFalse(deliver(self.ledger, sender))
+        self.now += 6
+        self.assertTrue(deliver(self.ledger, sender))
+        self.assertFalse(deliver(self.ledger, sender))
+        self.assertEqual(sent_wakes, [("A" * 22, self.a.identity["device"])] * 2)
+
+        # Connector-assigned device_id wakes active wake-enabled devices in SAME install only (never other install)
+        res_all = self.ledger.request_device_wake(self.install_key, "connector-pixel-9", {})
+        self.assertEqual(res_all["status"], "queued")
+        self.assertEqual(res_all["woken"], 2)
+        delivered = []
+        sender_ok = SimpleNamespace(
+            send=lambda fid: self.fail("unexpected sync wake"),
+            send_device_wake=lambda fid, did: (delivered.append((fid, did)), "sent")[1],
+        )
+        while deliver(self.ledger, sender_ok):
+            pass
+        self.assertEqual(
+            set(delivered),
+            {("A" * 22, "connector-pixel-9"), ("B" * 22, "connector-pixel-9")},
+        )
+        # Other install never woken
+        self.assertIsNone(self.ledger.next_device_wake())
+
+        # Retired exact device never wakes and never spills over to sibling devices
+        self.send(self.a, "retire")
+        skipped = self.ledger.request_device_wake(self.install_key, self.a.identity["device"], {})
+        self.assertEqual(skipped, {"status": "skipped", "device_id": self.a.identity["device"], "woken": 0})
+        self.assertIsNone(self.ledger.next_device_wake())
+
+        # Firebase.send_device_wake sends exact {"hermes_wake":"1","device_id":...} data-only FCM payload
+        fcm = Firebase.__new__(Firebase)
+        fcm.url = "https://test.invalid"
+        fid = "y" * 22
+
+        def post_wake(url, json, allow_redirects, timeout):
+            self.assertFalse(allow_redirects)
+            self.assertEqual(url, fcm.url)
+            self.assertEqual(json, device_wake_body(fid, "dev-42"))
+            self.assertEqual(json["message"]["data"], {"hermes_wake": "1", "device_id": "dev-42"})
+            return SimpleNamespace(status_code=200, json=lambda: {"name": "projects/p/messages/1"})
+
+        fcm.http = SimpleNamespace(post=post_wake)
+        self.assertEqual(fcm.send_device_wake(fid, "dev-42"), "sent")
+
+    def test_loopback_http_activity_and_device_wake_routes(self):
+        self.revise(self.a, fid="A" * 22)
+        server = make_server("127.0.0.1", 0, App(self.ledger, self.firebase), handler_class=Quiet)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def request(method, path, token, data=None):
+                headers = {"Authorization": "Bearer " + token}
+                if data is not None:
+                    headers["Content-Type"] = "application/json"
+                req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+                with opener.open(req, timeout=2) as response:
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    return json.loads(response.read())
+
+            # POST /activity
+            posted = request("POST", "/activity", self.install_key, json.dumps(activity_snapshot(seq=7)).encode())
+            self.assertEqual(posted["status"], "accepted")
+
+            # GET /v1/activity
+            got = request("GET", "/v1/activity?profile_key=0123456789abcdef", self.a.token)
+            self.assertEqual(len(got["activities"]), 1)
+            self.assertEqual(got["activities"][0]["seq"], 7)
+
+            # POST /devices/{device_id}/wake
+            woken = request("POST", f"/devices/{self.a.identity['device']}/wake", self.install_key, b"{}")
+            self.assertEqual(woken, {"status": "queued", "device_id": self.a.identity["device"], "woken": 1})
+
+            # Reject bad auth, bad path traversal, bad query params, wrong HTTP verb
+            for method, path, tok, payload, code in [
+                ("POST", "/activity", self.a.token, json.dumps(activity_snapshot()).encode(), 401),
+                ("GET", "/v1/activity", self.install_key, None, 401),
+                ("GET", "/v1/activity?unknown=1", self.a.token, None, 400),
+                ("GET", "/activity", self.install_key, None, 405),
+                ("POST", "/devices/../evil/wake", self.install_key, b"{}", 404),
+                ("POST", f"/devices/{self.a.identity['device']}/wake", self.a.token, b"{}", 401),
+            ]:
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    request(method, path, tok, payload)
+                with err.exception as resp:
+                    self.assertEqual(resp.code, code)
         finally:
             server.shutdown()
             server.server_close()

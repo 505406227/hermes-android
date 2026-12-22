@@ -41,6 +41,14 @@ internal suspend fun NativeCheckpoint.stageAttachments(
     save: (NativeCheckpoint) -> Boolean,
 ): NativeCheckpoint = stageAttachments(sessionId, rpc, read, retry, save) { true }
 
+internal fun attachmentUploadMethod(item: ComposerAttachment): String =
+    when {
+        item.isImage -> "image.attach_bytes"
+        item.isMediaAttachment -> "media.attach_bytes"
+        item.isPdfAttachment -> "pdf.attach"
+        else -> "file.attach"
+    }
+
 internal suspend fun NativeCheckpoint.stageAttachments(
     sessionId: String,
     rpc: suspend (String, JSONObject) -> JSONObject,
@@ -60,14 +68,30 @@ internal suspend fun NativeCheckpoint.stageAttachments(
         ensureAllowed()
         val uncertain = current.uploads.inFlight.isNotEmpty()
         if (uncertain && retry?.available != true) throw uploadNotConfirmed(item)
-        val (params, digest) = withContext(Dispatchers.IO) { attachmentParams(sessionId, item, read) }
+        val primaryMethod = attachmentUploadMethod(item)
+        val (primaryParams, fallbackFileParams, digest) =
+            withContext(Dispatchers.IO) { attachmentParams(sessionId, item, primaryMethod, read) }
         ensureAllowed()
         val uploading = current.uploads.copy(sessionId = sessionId, inFlight = item.id)
         if (!save(current.copy(uploads = uploading))) throw ApiException("附件上传记录未能保存")
         if (uncertain) checkNotNull(retry).consume()
+        var effectiveMethod = primaryMethod
         val response =
             try {
-                withContext(Dispatchers.IO) { rpc(if (item.isImage) "image.attach_bytes" else "file.attach", params) }
+                try {
+                    withContext(Dispatchers.IO) { rpc(primaryMethod, primaryParams) }
+                } catch (e: NativeGatewayRpcException) {
+                    val canFallbackToFile =
+                        primaryMethod in setOf("media.attach_bytes", "pdf.attach") &&
+                            (e.code == -32601 || e.reason in setOf("method_not_found", "unknown_method")) &&
+                            fallbackFileParams != null
+                    if (canFallbackToFile) {
+                        effectiveMethod = "file.attach"
+                        withContext(Dispatchers.IO) { rpc("file.attach", fallbackFileParams) }
+                    } else {
+                        throw e
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -91,10 +115,48 @@ internal suspend fun NativeCheckpoint.stageAttachments(
             throw NativeAttachmentInvalid("请为当前会话重新选择附件")
         }
         val receipt =
-            if (item.isImage) {
-                NativeUploadReceipt(item.id, response.nativeText("path"), response.nativeText("mime"), digest)
-            } else {
-                NativeUploadReceipt(item.id, response.nativeText("ref_text"))
+            when (effectiveMethod) {
+                "image.attach_bytes" ->
+                    NativeUploadReceipt(item.id, response.nativeText("path"), response.nativeText("mime"), digest)
+                "media.attach_bytes" -> {
+                    val mediaPath = response.nativeText("path")
+                    val mediaMime =
+                        response.nativeText("mime").ifBlank {
+                            sideClipMime(item.sideExtension, item.mime) ?: item.mime
+                        }
+                    if (!matchesSideClip(mediaPath, mediaMime)) {
+                        throw uploadNotConfirmed(item)
+                    }
+                    NativeUploadReceipt(item.id, mediaPath, mediaMime, digest)
+                }
+                "pdf.attach" -> {
+                    val pages = response.optJSONArray("pages")
+                    val pagePaths =
+                        buildList {
+                            if (pages != null) {
+                                for (i in 0 until pages.length()) {
+                                    val p = pages.optJSONObject(i)?.nativeText("path").orEmpty()
+                                    if (p.isNotBlank() && validPromptAttachmentPath(p)) add(p)
+                                }
+                            }
+                        }
+                    if (pagePaths.isNotEmpty()) {
+                        NativeUploadReceipt(
+                            localId = item.id,
+                            reference = pagePaths.first(),
+                            imageMime = "image/png",
+                            imageDigest = digest,
+                            mediaPaths = pagePaths,
+                        )
+                    } else {
+                        val refText = response.nativeText("ref_text")
+                        if (!refText.startsWith("@file:") || refText.length <= "@file:".length) {
+                            throw uploadNotConfirmed(item)
+                        }
+                        NativeUploadReceipt(item.id, refText)
+                    }
+                }
+                else -> NativeUploadReceipt(item.id, response.nativeText("ref_text"))
             }
         if (response.hasReceiptError() || response.opt("attached") != true || !receipt.matches(item)) throw uploadNotConfirmed(item)
         current = current.copy(uploads = uploading.copy(receipts = uploading.receipts + receipt, inFlight = ""))
@@ -113,8 +175,9 @@ private fun Exception.isUploadAuthOrPermissionError(): Boolean =
 private fun attachmentParams(
     sessionId: String,
     item: ComposerAttachment,
+    method: String,
     read: (ComposerAttachment) -> ByteArray,
-): Pair<JSONObject, String?> {
+): Triple<JSONObject, JSONObject?, String?> {
     val bytes =
         try {
             read(item)
@@ -127,11 +190,22 @@ private fun attachmentParams(
         throw NativeAttachmentInvalid("「${item.name}」的大小已改变或超过上限，请重新选择附件")
     }
     val content = Base64.getEncoder().encodeToString(bytes)
-    val params = JSONObject().put("session_id", sessionId)
-    return if (item.isImage) {
-        params.put("filename", item.name).put("content_base64", content) to imageDigest(bytes)
-    } else {
-        params.put("name", item.name).put("data_url", "data:${item.mime};base64,$content") to null
+    val fileFallback =
+        JSONObject()
+            .put("session_id", sessionId)
+            .put("name", item.name)
+            .put("data_url", "data:${item.mime};base64,$content")
+    return when (method) {
+        "image.attach_bytes", "media.attach_bytes", "pdf.attach" -> {
+            val params =
+                JSONObject()
+                    .put("session_id", sessionId)
+                    .put("filename", item.name)
+                    .put("content_base64", content)
+            val fallback = if (method == "image.attach_bytes") null else fileFallback
+            Triple(params, fallback, imageDigest(bytes))
+        }
+        else -> Triple(fileFallback, null, null)
     }
 }
 

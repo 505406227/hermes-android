@@ -173,7 +173,7 @@ internal fun ScheduledTaskDetail(
     onDelete: ((ScheduledTask) -> Unit)? = null,
     canCancelRun: Boolean = false,
     onCancelRun: ((ScheduledTask) -> Unit)? = null,
-    allowItemWrites: Boolean = false,
+    allowItemWrites: Boolean = true,
     ownerBotProfile: String,
     ownerBotLabel: String? = null,
     isSplitSecondary: Boolean = false,
@@ -270,6 +270,12 @@ internal fun ScheduledTaskDetail(
                                 },
                             )
                         }
+                    job.failureDeliver?.takeIf(String::isNotBlank)?.let { add("失败投递 $it") }
+                    job.jitterSeconds?.takeIf { it > 0 }?.let { add("抖动 ${it}s") }
+                    job.reasoningEffort?.takeIf(String::isNotBlank)?.let { add("思考 ${reasoningEffortLabel(it)}") }
+                    if (job.noAgent) add("纯脚本模式")
+                    if (job.skills.isNotEmpty()) add("技能 ${job.skills.joinToString(",")}")
+                    job.originSummary?.takeIf(String::isNotBlank)?.let { add("来源 $it") }
                 }.joinToString(" · ")
             if (metaLine.isNotEmpty()) {
                 Text(
@@ -277,6 +283,29 @@ internal fun ScheduledTaskDetail(
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+            val techDetails =
+                buildList {
+                    job.script?.takeIf(String::isNotBlank)?.let { add("脚本：$it") }
+                    job.monitorScript?.takeIf(String::isNotBlank)?.let { add("监控脚本：$it") }
+                    job.monitorUrl?.takeIf(String::isNotBlank)?.let { add("监控 URL：$it") }
+                    job.workdir?.takeIf(String::isNotBlank)?.let { add("工作目录：$it") }
+                    job.contextFrom.takeIf(List<String>::isNotEmpty)?.let { add("上下文来源：${it.joinToString(", ")}") }
+                    job.enabledToolsets?.let { add("工具集：${if (it.isEmpty()) "无工具" else it.joinToString(", ")}") }
+                    job.attachToSession?.takeIf(String::isNotBlank)?.let { add("关联会话：$it") }
+                }
+            if (techDetails.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    techDetails.forEach { line ->
+                        Text(
+                            text = line,
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
 
@@ -369,6 +398,77 @@ internal fun ScheduledTaskDetail(
                 color = scheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium.tabular(),
             )
+        }
+
+        val notepadText = job.notepad?.trim().orEmpty()
+        if (notepadText.isNotEmpty()) {
+            SettingsSectionHeader("任务便笺（Notepad）")
+            SelectionContainer {
+                Text(
+                    text = notepadText,
+                    modifier = Modifier.fillMaxWidth().hermesSegmentedCard(index = 0, count = 1).padding(16.dp),
+                    color = scheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+
+        if (job.incidents.isNotEmpty()) {
+            SettingsSectionHeader("异常记录（${job.incidents.size}）")
+            Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
+                job.incidents.forEachIndexed { index, incident ->
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .hermesSegmentedCard(index = index, count = job.incidents.size)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val badgeText =
+                                incident.status.ifBlank { if (incident.resolvedAt.isNotBlank()) "已恢复" else "异常" }
+                            HermesTonalBadge(
+                                text = badgeText,
+                                tone = if (incident.resolvedAt.isNotBlank()) HermesBadgeTone.Success else HermesBadgeTone.Danger,
+                                tabular = false,
+                            )
+                            if (incident.count > 1) {
+                                Text(
+                                    text = "×${incident.count}",
+                                    color = scheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                )
+                            }
+                            if (incident.startedAt.isNotBlank()) {
+                                Text(
+                                    text = taskTimestamp(incident.startedAt),
+                                    color = scheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                )
+                            }
+                        }
+                        if (incident.message.isNotBlank()) {
+                            Text(
+                                text = incident.message,
+                                color = scheme.onSurface,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (incident.resolvedAt.isNotBlank()) {
+                            Text(
+                                text = "恢复于 ${taskTimestamp(incident.resolvedAt)}",
+                                color = scheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

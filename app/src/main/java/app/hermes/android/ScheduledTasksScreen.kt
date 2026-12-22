@@ -203,6 +203,7 @@ internal fun cronCancelFeedback(outcome: CronCancelOutcome): CronCancelFeedback 
 private class ScheduledEditorOptions {
     var targets by mutableStateOf<List<CronDeliveryTargetOption>>(emptyList())
     var blueprints by mutableStateOf<List<SafeCronBlueprintPrefill>>(emptyList())
+    var fullBlueprints by mutableStateOf<List<CronBlueprintItem>>(emptyList())
 }
 
 /** Only the mounted editor needs these suggestions. Changing owner cancels both reads. */
@@ -230,7 +231,15 @@ private fun rememberScheduledEditorOptions(
             }
         }
         launch { read { choices.targets = client.deliveryTargets() } }
-        if (creating) launch { read { choices.blueprints = client.safeBlueprintPrefills() } }
+        if (creating) {
+            launch {
+                read {
+                    val catalog = client.blueprints()
+                    choices.fullBlueprints = catalog
+                    choices.blueprints = catalog.mapNotNull { it.prefill }
+                }
+            }
+        }
     }
     return choices
 }
@@ -246,13 +255,13 @@ internal fun ScheduledTasksScreen(
     drafts: ScheduledDraftStore? = null,
     initialPrompt: String? = null,
     executionBot: String? = null,
-    allowItemWrites: Boolean = false,
+    allowItemWrites: Boolean = true,
     onInquiry: (ScheduledInquiry) -> Boolean = { false },
     cacheForProfile: ((String) -> WorkspaceReadCache)? = null,
     onDeleteTask: ((ScheduledTask) -> Unit)? = null,
     deletedTaskIds: Set<String> = emptySet(),
     avatars: Map<String, Bitmap> = emptyMap(),
-    supportsCancelRun: Boolean = false,
+    supportsCancelRun: Boolean = true,
     onCancelRun: (suspend (ScheduledTask) -> CronCancelOutcome)? = null,
     authorizedBots: List<Pair<String, String>> = emptyList(),
     multiBotJobs: List<MultiBotCronJobItem> = emptyList(),
@@ -672,6 +681,7 @@ internal fun ScheduledTasksScreen(
         creationPayload: JSONObject? = null,
         install: String? = pausedTarget?.installId,
         activation: CronActivationReview? = null,
+        bypassDraftReservation: Boolean = false,
         action: suspend () -> ScheduledTask,
     ) {
         if (!ownerAvailable || !verified || !canLeave() || reading || pendingOperation != null || missing) return
@@ -690,7 +700,7 @@ internal fun ScheduledTasksScreen(
         if (run && active != null && waitingForRun.containsKey(active.id)) return
         val effectiveOwner = targetOwnerProfile?.trim()?.takeIf(String::isNotEmpty) ?: selectedOwnerProfile ?: activeClient.profile
         val effectiveCache = if (effectiveOwner == client.profile) cache else cacheForProfile?.invoke(effectiveOwner)
-        val creation = slot.takeIf { targetOwnerProfile != null && selected == null }
+        val creation = slot.takeIf { !bypassDraftReservation && targetOwnerProfile != null && selected == null }
         val operation =
             when {
                 creation != null -> ScheduledOperation.CREATE
@@ -786,11 +796,10 @@ internal fun ScheduledTasksScreen(
         scope.launch {
             try {
                 val outcome =
-                    if (activeClient.profile != client.profile) {
-                        activeClient.cancelRun(job.id)
+                    if (activeClient.profile == client.profile && onCancelRun != null) {
+                        onCancelRun(job)
                     } else {
-                        val handler = onCancelRun ?: return@launch
-                        handler(job)
+                        activeClient.cancelRun(job.id)
                     }
                 val feedback = cronCancelFeedback(outcome)
                 if (feedback.markUnsupported) cancelUnsupported = true
@@ -1001,6 +1010,14 @@ internal fun ScheduledTasksScreen(
                         avatars = avatars,
                         deliveryTargets = options.targets,
                         safeBlueprints = options.blueprints,
+                        blueprints = options.fullBlueprints,
+                        onInstantiateBlueprint = { blueprintKey, values ->
+                            if (enabled && createClient != null) {
+                                change(targetOwnerProfile = createClient.profile, bypassDraftReservation = true) {
+                                    createClient.instantiateBlueprint(blueprintKey, values)
+                                }
+                            }
+                        },
                         hostedGroupTargets = if (createClient?.profile == client.profile) hostedGroupTargets else emptyList(),
                         modelCatalog = createClient?.profile?.let(catalogForProfile),
                         targetBotOptions = if (showTargetBotPicker) authorizedBots else emptyList(),
@@ -1157,7 +1174,7 @@ internal fun ScheduledTasksScreen(
                             job = active,
                             allowItemWrites = itemWritesAllowed,
                             supportsCancelRun = supportsCancelRun && !cancelUnsupported,
-                            hasCancelHandler = onCancelRun != null || activeClient.profile != client.profile,
+                            hasCancelHandler = true,
                         )
                     val ownerProfile = selectedOwnerProfile ?: active.profile ?: activeClient.profile
                     val ownerLabel =

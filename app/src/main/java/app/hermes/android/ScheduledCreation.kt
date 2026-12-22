@@ -27,13 +27,16 @@ internal data class ScheduledCreation(
             val raw = requireNotNull(field("schedule"))
             val schedule =
                 when {
-                    raw.startsWith("every ") -> "every ${requireNotNull(cronIntervalMinutes(raw))}m"
+                    raw.startsWith("every ") ->
+                        cronIntervalMinutes(raw)?.let { "every ${it}m" } ?: raw
                     else -> taskInstant(raw)?.toString() ?: raw
                 }
             val delivery = field("deliver")
+            val isScriptOnly = payload.opt("no_agent") == true && !field("script").isNullOrBlank()
+            val promptValue = field("prompt") ?: if (isScriptOnly) "" else throw IllegalArgumentException("prompt required")
             return ScheduledCreation(
                 name = requireNotNull(field("name")),
-                prompt = requireNotNull(field("prompt")),
+                prompt = promptValue,
                 schedule = schedule,
                 timezone = field("timezone"),
                 deliver =
@@ -74,7 +77,11 @@ internal fun ScheduledDraft.creationFields(): JSONObject {
     return JSONObject().apply {
         put("name", title.trim().ifEmpty { taskNameFromPrompt(prompt) })
         put("prompt", prompt)
-        put("schedule", serializeCronSchedule(input, zone, Instant.MIN, date))
+        put(
+            "schedule",
+            rawScheduleExpr?.trim()?.takeIf(String::isNotEmpty)
+                ?: serializeCronSchedule(input, zone, Instant.MIN, date),
+        )
         put("timezone", timezone)
         put("deliver", deliver)
         put("model", model)

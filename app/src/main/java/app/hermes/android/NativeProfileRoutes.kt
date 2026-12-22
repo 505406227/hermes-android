@@ -492,7 +492,7 @@ internal fun chatCallAllowed(
                     text("text") &&
                     (!params.has("reply_to") || params.optJSONObject("reply_to")?.replyQuote() != null) &&
                     (!params.has("api_text") || params.opt("api_text") is String) &&
-                    (!params.has("attachments") || params.validPromptSubmitAttachments("attachments")) &&
+                    (!params.has("attachments") || params.validPromptSubmitAttachments("attachments", sideClips = true)) &&
                     listOf("queued", "clarify_batch").all { !params.has(it) || params.strictBool(it) }
             } else {
                 session("text") && text("text")
@@ -507,10 +507,13 @@ internal fun chatCallAllowed(
             }
         "approval.respond" ->
             params.opt("choice") in setOf("once", "session", "always", "deny") &&
+                (!params.has("reason") || params.isNull("reason") || params.strictString("reason", 500)) &&
                 if (authority) {
-                    session("prompt_id", "execution_generation", "choice") && text("prompt_id") && number("execution_generation")
+                    session("prompt_id", "execution_generation", "choice", "reason") &&
+                        text("prompt_id") &&
+                        number("execution_generation")
                 } else {
-                    session("request_id", "choice") && text("request_id")
+                    session("request_id", "choice", "reason") && text("request_id")
                 }
         "session.active_list" -> authority && params.length() == 0
         "session.list" ->
@@ -657,6 +660,14 @@ internal fun chatCallAllowed(
                 uploadName(params.opt("filename")) &&
                 (method == "image.attach_bytes" || sideClipMime(params.nativeText("filename").substringAfterLast('.', "")) != null) &&
                 (params.opt("content_base64") as? String)?.let { uploadBytes(it, 0) } == true
+        "pdf.attach" ->
+            authority &&
+                session("filename", "content_base64", "first_page", "last_page") &&
+                uploadName(params.opt("filename")) &&
+                params.nativeText("filename").endsWith(".pdf", ignoreCase = true) &&
+                (params.opt("content_base64") as? String)?.let { uploadBytes(it, 0) } == true &&
+                (!params.has("first_page") || params.strictPosInt("first_page")) &&
+                (!params.has("last_page") || params.strictPosInt("last_page"))
         else -> false
     }
 }
@@ -698,12 +709,14 @@ private fun JSONObject.validPromptSubmitAttachments(
     sideClips: Boolean = false,
 ): Boolean {
     val array = optJSONArray(key) ?: return false
-    if (array.length() !in 1..MAX_COMPOSER_IMAGES) return false
+    if (array.length() !in 1..(MAX_COMPOSER_IMAGES * 3)) return false
     for (index in 0 until array.length()) {
         val item = array.optJSONObject(index) ?: return false
         if (!item.keysAre("path", "mime")) return false
         val path = item.opt("path") as? String ?: return false
-        if (item.opt("mime") !in composerImageMimes && (!sideClips || !matchesSideClip(path, item.opt("mime")))) return false
+        val mime = item.opt("mime") as? String ?: return false
+        val isAllowedMime = mime in composerImageMimes || (sideClips && matchesSideClip(path, mime))
+        if (!isAllowedMime) return false
         if (!validPromptAttachmentPath(path)) return false
     }
     return true

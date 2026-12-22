@@ -1,11 +1,17 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Immutable
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/**
+ * Retained strictly for paused-draft plainness checks (`PausedCronTarget.isPlainCronPlan`).
+ * Full mobile Cron CRUD supports all 26 upstream authored fields.
+ */
 internal val FORBIDDEN_CRON_FIELDS: Set<String> =
     setOf(
         "script",
@@ -21,6 +27,61 @@ internal val FORBIDDEN_CRON_FIELDS: Set<String> =
         "context_from",
         "attach_to_session",
     )
+
+@Immutable
+internal data class CronIncident(
+    val id: String = "",
+    val status: String = "",
+    val message: String = "",
+    val startedAt: String = "",
+    val resolvedAt: String = "",
+    val count: Int = 1,
+)
+
+@Immutable
+internal data class CronExtendedFieldsInput(
+    val rawScheduleExpr: String? = null,
+    val script: String? = null,
+    val noAgent: Boolean? = null,
+    val monitorScript: String? = null,
+    val monitorUrl: String? = null,
+    val skills: List<String>? = null,
+    val skill: String? = null,
+    val contextFrom: List<String>? = null,
+    val failureDeliver: String? = null,
+    val jitterSeconds: Int? = null,
+    val baseUrl: String? = null,
+    val enabledToolsets: List<String>? = null,
+    val workdir: String? = null,
+    val attachToSession: String? = null,
+    val wrapResponse: Boolean? = null,
+)
+
+@Immutable
+internal data class CronBlueprintField(
+    val name: String,
+    val label: String,
+    val type: String = "text",
+    val required: Boolean = false,
+    val defaultValue: String = "",
+    val placeholder: String = "",
+    val options: List<String> = emptyList(),
+)
+
+@Immutable
+internal data class CronBlueprintItem(
+    val key: String,
+    val title: String,
+    val description: String = "",
+    val category: String = "",
+    val tags: List<String> = emptyList(),
+    val source: String = "builtin",
+    val plugin: String? = null,
+    val schedule: String = "",
+    val scheduleHuman: String = "",
+    val fields: List<CronBlueprintField> = emptyList(),
+    val prefill: SafeCronBlueprintPrefill? = null,
+)
 
 internal data class ScheduledTask(
     val id: String,
@@ -45,6 +106,24 @@ internal data class ScheduledTask(
     val catchUp: Boolean? = null,
     val graceMinutes: Int? = null,
     val pausedDraft: PausedDraftReceipt? = null,
+    // Full 26-field upstream v1.0.8 parity + notepad & incidents
+    val skills: List<String> = emptyList(),
+    val skill: String? = null,
+    val baseUrl: String? = null,
+    val script: String? = null,
+    val noAgent: Boolean = false,
+    val monitorScript: String? = null,
+    val monitorUrl: String? = null,
+    val contextFrom: List<String> = emptyList(),
+    val originSummary: String? = null,
+    val enabledToolsets: List<String>? = null,
+    val workdir: String? = null,
+    val attachToSession: String? = null,
+    val failureDeliver: String? = null,
+    val jitterSeconds: Int? = null,
+    val wrapResponse: Boolean? = null,
+    val notepad: String? = null,
+    val incidents: List<CronIncident> = emptyList(),
 ) {
     val paused get() = state == "paused"
     val isRunning get() = state.equals("running", ignoreCase = true) || liveRunning == true
@@ -87,16 +166,100 @@ internal data class ScheduledTask(
             return nested.nativeInteger("times")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
         }
 
+        private fun decodeStringList(
+            json: JSONObject,
+            key: String,
+        ): List<String> {
+            val raw = json.opt(key) ?: return emptyList()
+            return when (raw) {
+                is JSONArray ->
+                    buildList {
+                        for (i in 0 until minOf(raw.length(), 64)) {
+                            val item = (raw.opt(i) as? String)?.trim()
+                            if (!item.isNullOrEmpty()) add(item)
+                        }
+                    }
+                is String -> raw.split(',').map(String::trim).filter(String::isNotEmpty)
+                else -> emptyList()
+            }
+        }
+
+        private fun decodeOptionalStringList(
+            json: JSONObject,
+            key: String,
+        ): List<String>? {
+            if (!json.has(key) || json.isNull(key)) return null
+            return decodeStringList(json, key)
+        }
+
+        private fun decodeOriginSummary(json: JSONObject): String? {
+            if (!json.has("origin") || json.isNull("origin")) return null
+            return when (val raw = json.opt("origin")) {
+                is String -> raw.trim().ifEmpty { null }
+                is JSONObject -> {
+                    val platform = raw.text("platform").trim()
+                    val chatName = raw.text("chat_name").ifBlank { raw.text("chat_id") }.trim()
+                    listOf(platform, chatName).filter(String::isNotEmpty).joinToString(" · ").ifEmpty { null }
+                }
+                else -> null
+            }
+        }
+
+        private fun decodeIncidents(json: JSONObject): List<CronIncident> {
+            val arr = json.optJSONArray("incidents") ?: json.optJSONArray("recent_incidents") ?: return emptyList()
+            return buildList {
+                for (i in 0 until minOf(arr.length(), 32)) {
+                    when (val row = arr.opt(i)) {
+                        is JSONObject -> {
+                            val message =
+                                row
+                                    .text("summary")
+                                    .ifBlank { row.text("message") }
+                                    .ifBlank { row.text("error") }
+                                    .ifBlank { row.text("detail") }
+                                    .trim()
+                            val status = row.text("status").ifBlank { row.text("severity") }.trim()
+                            val started =
+                                row
+                                    .text("started_at")
+                                    .ifBlank { row.text("created_at") }
+                                    .ifBlank { row.text("timestamp") }
+                                    .trim()
+                            val resolved = row.text("resolved_at").trim()
+                            val count = (row.opt("count") as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+                            val id = row.text("id").ifBlank { "inc-$i" }
+                            if (message.isNotEmpty() || status.isNotEmpty() || started.isNotEmpty()) {
+                                add(CronIncident(id, status, message, started, resolved, count))
+                            }
+                        }
+                        is String -> {
+                            val trimmed = row.trim()
+                            if (trimmed.isNotEmpty()) add(CronIncident(id = "inc-$i", message = trimmed))
+                        }
+                    }
+                }
+            }
+        }
+
         fun decode(json: JSONObject): ScheduledTask {
             val id = requireNotNull(json.opt("id") as? String)
             require(jobIdPattern.matches(id))
-            // Project ONLY safe fields; FORBIDDEN_CRON_FIELDS (script, workdir, base_url, skills, etc.) are never read.
             val model = (json.opt("model") as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 }
             val provider = (json.opt("provider") as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 100 }
-            val reasoningEffort = (json.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in allowedReasoningEfforts }
+            val reasoningEffort =
+                (json.opt("reasoning_effort") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
             val repeat = decodeRepeat(json)
             val catchUp = json.opt("catch_up") as? Boolean
             val graceMinutes = json.nativeInteger("grace_minutes")?.takeIf { it in 1L..1440L }?.toInt()
+            val jitterSeconds = json.nativeInteger("jitter_seconds")?.takeIf { it in 0L..86_400L }?.toInt()
+            val skills = decodeStringList(json, "skills")
+            val skill = (json.opt("skill") as? String)?.trim()?.takeIf(String::isNotEmpty)
+            val notepad =
+                when (val rawPad = json.opt("notepad")) {
+                    is String -> rawPad.trim().ifEmpty { null }
+                    is JSONObject -> rawPad.text("content").ifBlank { rawPad.text("text") }.trim().ifEmpty { null }
+                    else -> null
+                }
             return ScheduledTask(
                 id = id,
                 name = json.getString("name"),
@@ -120,6 +283,23 @@ internal data class ScheduledTask(
                 catchUp = catchUp,
                 graceMinutes = graceMinutes,
                 pausedDraft = PausedDraftReceipt.decode(json),
+                skills = skills,
+                skill = skill,
+                baseUrl = (json.opt("base_url") as? String)?.trim()?.takeIf(String::isNotEmpty),
+                script = (json.opt("script") as? String)?.takeIf(String::isNotBlank),
+                noAgent = json.opt("no_agent") == true,
+                monitorScript = (json.opt("monitor_script") as? String)?.takeIf(String::isNotBlank),
+                monitorUrl = (json.opt("monitor_url") as? String)?.trim()?.takeIf(String::isNotEmpty),
+                contextFrom = decodeStringList(json, "context_from"),
+                originSummary = decodeOriginSummary(json),
+                enabledToolsets = decodeOptionalStringList(json, "enabled_toolsets"),
+                workdir = (json.opt("workdir") as? String)?.trim()?.takeIf(String::isNotEmpty),
+                attachToSession = (json.opt("attach_to_session") as? String)?.trim()?.takeIf(String::isNotEmpty),
+                failureDeliver = (json.opt("failure_deliver") as? String)?.trim()?.takeIf(String::isNotEmpty),
+                jitterSeconds = jitterSeconds,
+                wrapResponse = json.opt("wrap_response") as? Boolean,
+                notepad = notepad,
+                incidents = decodeIncidents(json),
             )
         }
     }

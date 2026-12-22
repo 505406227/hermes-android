@@ -114,6 +114,7 @@ class PausedCronActivationTest {
                 "https://test.invalid/".toHttpUrl(),
                 http,
                 bot,
+                allowItemWrites = false,
                 writeGuard = NativeWriteGuard { check(authorized) },
                 activation = PausedCronActivation(prefs, this),
             )

@@ -26,7 +26,7 @@ private const val MAX_CRON_AUX_BYTES = 1024L * 1024L
 
 private const val CRON_ITEM_WRITE_RESTRICTED_NOTICE = "你只能查看这项任务"
 
-private val allowedCronCreateKeys =
+private val cronPostNativeKeys =
     setOf(
         "name",
         "prompt",
@@ -35,11 +35,33 @@ private val allowedCronCreateKeys =
         "deliver",
         "model",
         "provider",
+        "base_url",
         "repeat",
         "catch_up",
         "grace_minutes",
+        "skills",
+        "script",
+        "context_from",
+        "enabled_toolsets",
+        "workdir",
+        "no_agent",
+        "wrap_response",
+        "paused_reason",
     )
-private val allowedCronUpdateKeys = allowedCronCreateKeys + "reasoning_effort"
+private val cronPutOnlyFollowUpKeys =
+    setOf(
+        "reasoning_effort",
+        "failure_deliver",
+        "monitor_script",
+        "monitor_url",
+        "jitter_seconds",
+        "attach_to_session",
+        "skill",
+        "interpreter",
+        "pinned",
+    )
+private val allowedCronCreateKeys = cronPostNativeKeys + cronPutOnlyFollowUpKeys
+private val allowedCronUpdateKeys = allowedCronCreateKeys + "enabled"
 private val allowedBlueprintOuterKeys =
     setOf(
         "key",
@@ -97,7 +119,7 @@ internal class ScheduledTaskClient(
     origin: HttpUrl,
     client: OkHttpClient,
     val profile: String,
-    val allowItemWrites: Boolean = false,
+    val allowItemWrites: Boolean = true,
     private val writeGuard: NativeWriteGuard? = null,
     private val activation: PausedCronActivation? = null,
     private val authorizedRoomDeliveries: () -> Set<String> = { emptySet() },
@@ -105,6 +127,7 @@ internal class ScheduledTaskClient(
     private val jobs = requireNotNull(origin.resolve("/api/cron/jobs"))
     private val deliveryTargetsEndpoint = requireNotNull(origin.resolve("/api/cron/delivery-targets"))
     private val blueprintsEndpoint = requireNotNull(origin.resolve("/api/cron/blueprints"))
+    private val blueprintInstantiateEndpoint = requireNotNull(origin.resolve("/api/cron/blueprints/instantiate"))
     private val sessions = requireNotNull(origin.resolve("/api/sessions"))
     private val http =
         client
@@ -182,16 +205,21 @@ internal class ScheduledTaskClient(
     ): JSONObject {
         val allowedKeys = if (creating) allowedCronCreateKeys else allowedCronUpdateKeys
         for (key in fields.keys()) {
-            require(key !in FORBIDDEN_CRON_FIELDS && key in allowedKeys) { "不允许通过手机提交定时任务字段：$key" }
+            require(key in allowedKeys) { "不支持的定时任务字段：$key" }
         }
         val normalized = JSONObject(fields.toString())
+        val isNoAgent = normalized.opt("no_agent") == true
+        val scriptText = (normalized.opt("script") as? String)?.trim().orEmpty()
         if (creating) {
-            require(!fields.has("reasoning_effort")) { "新建定时任务不支持直接提交 reasoning_effort" }
             val name = (fields.opt("name") as? String)?.trim().orEmpty()
             require(name.isNotEmpty() && name.codePointCount(0, name.length) <= 200) { "请填写 1 至 200 字的任务名称" }
             normalized.put("name", name)
-            val prompt = fields.opt("prompt") as? String ?: throw IllegalArgumentException("请填写任务内容")
-            require(prompt.isNotBlank() && prompt.codePointCount(0, prompt.length) <= 5000) { "任务内容须为 1 至 5000 字" }
+            val prompt = (fields.opt("prompt") as? String).orEmpty()
+            val scriptOnly = isNoAgent && scriptText.isNotEmpty()
+            require((prompt.isNotBlank() || scriptOnly) && prompt.codePointCount(0, prompt.length) <= 5000) {
+                "任务内容须为 1 至 5000 字（纯脚本模式可留空）"
+            }
+            normalized.put("prompt", prompt)
             val schedule = (fields.opt("schedule") as? String)?.trim().orEmpty()
             require(schedule.isNotEmpty()) { "请选择执行时间" }
             normalized.put("schedule", schedule)
@@ -212,12 +240,12 @@ internal class ScheduledTaskClient(
                 normalized.put("schedule", schedule)
             }
         }
-        if (fields.has("timezone")) {
+        if (fields.has("timezone") && !fields.isNull("timezone")) {
             val tz = (fields.opt("timezone") as? String)?.trim().orEmpty()
             require(isValidIanaTimezone(tz)) { "时区格式无效" }
             normalized.put("timezone", tz)
         }
-        if (fields.has("deliver")) {
+        if (fields.has("deliver") && !fields.isNull("deliver")) {
             val deliver = (fields.opt("deliver") as? String)?.trim().orEmpty()
             if (deliver.startsWith("room:", ignoreCase = true)) {
                 require(CRON_ROOM_DELIVERY_PATTERN.matches(deliver)) { "托管群投递目标格式无效" }
@@ -225,6 +253,13 @@ internal class ScheduledTaskClient(
                 require(deliver.isNotEmpty() && deliver.none { it == '/' || it == '\\' || it.isISOControl() }) { "投递目标格式无效" }
             }
             normalized.put("deliver", deliver)
+        }
+        if (fields.has("failure_deliver") && !fields.isNull("failure_deliver")) {
+            val failureDeliver = (fields.opt("failure_deliver") as? String)?.trim().orEmpty()
+            require(failureDeliver.isNotEmpty() && failureDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) {
+                "失败投递目标格式无效"
+            }
+            normalized.put("failure_deliver", failureDeliver)
         }
         val hasModel = fields.has("model")
         val hasProvider = fields.has("provider")
@@ -253,7 +288,7 @@ internal class ScheduledTaskClient(
         }
         if (fields.has("reasoning_effort") && !fields.isNull("reasoning_effort")) {
             val effort = (fields.opt("reasoning_effort") as? String)?.trim().orEmpty()
-            require(effort in allowedReasoningEfforts) { "无效的推理档位" }
+            require(effort in sessionReasoningEfforts) { "无效的推理档位" }
             normalized.put("reasoning_effort", effort)
         }
         if (fields.has("repeat") && !fields.isNull("repeat")) {
@@ -266,6 +301,67 @@ internal class ScheduledTaskClient(
         if (fields.has("grace_minutes") && !fields.isNull("grace_minutes")) {
             val grace = fields.nativeInteger("grace_minutes") ?: throw IllegalArgumentException("补跑宽限分钟数必须为整数")
             require(grace in 1L..1440L) { "补跑宽限分钟数须在 1 至 1440 之间" }
+        }
+        if (fields.has("jitter_seconds") && !fields.isNull("jitter_seconds")) {
+            val jitter = fields.nativeInteger("jitter_seconds") ?: throw IllegalArgumentException("随机抖动秒数必须为整数")
+            require(jitter in 0L..86_400L) { "随机抖动秒数须在 0 至 86400 之间" }
+        }
+        if (fields.has("no_agent") && !fields.isNull("no_agent")) {
+            require(fields.opt("no_agent") is Boolean) { "no_agent 必须为布尔值" }
+        }
+        if (fields.has("wrap_response") && !fields.isNull("wrap_response")) {
+            require(fields.opt("wrap_response") is Boolean) { "wrap_response 必须为布尔值" }
+        }
+        if (fields.has("enabled") && !fields.isNull("enabled")) {
+            require(fields.opt("enabled") is Boolean) { "enabled 必须为布尔值" }
+        }
+        if (fields.has("pinned") && !fields.isNull("pinned")) {
+            require(fields.opt("pinned") is Boolean) { "pinned 必须为布尔值" }
+        }
+        if (fields.has("script") && !fields.isNull("script")) {
+            val script = fields.opt("script") as? String ?: throw IllegalArgumentException("script 必须为字符串")
+            require(script.length <= 16_000) { "脚本内容过长" }
+        }
+        if (fields.has("monitor_script") && !fields.isNull("monitor_script")) {
+            val ms = fields.opt("monitor_script") as? String ?: throw IllegalArgumentException("monitor_script 必须为字符串")
+            require(ms.length <= 8_000) { "监控脚本过长" }
+        }
+        if (fields.has("monitor_url") && !fields.isNull("monitor_url")) {
+            val url = (fields.opt("monitor_url") as? String)?.trim().orEmpty()
+            require(
+                url.isNotEmpty() &&
+                    url.length <= 2048 &&
+                    (url.startsWith("https://", true) || url.startsWith("http://", true)) &&
+                    url.none(Char::isWhitespace),
+            ) { "monitor_url 格式无效" }
+            normalized.put("monitor_url", url)
+        }
+        if (fields.has("base_url") && !fields.isNull("base_url")) {
+            val url = (fields.opt("base_url") as? String)?.trim().orEmpty()
+            require(
+                url.isNotEmpty() &&
+                    url.length <= 2048 &&
+                    (url.startsWith("https://", true) || url.startsWith("http://", true)) &&
+                    url.none(Char::isWhitespace),
+            ) { "base_url 格式无效" }
+            normalized.put("base_url", url)
+        }
+        for (listKey in listOf("skills", "context_from", "enabled_toolsets")) {
+            if (fields.has(listKey) && !fields.isNull(listKey)) {
+                val arr = fields.optJSONArray(listKey) ?: throw IllegalArgumentException("$listKey 必须为字符串数组")
+                require(arr.length() <= 64) { "$listKey 项数过多" }
+                for (i in 0 until arr.length()) {
+                    val item = arr.opt(i) as? String ?: throw IllegalArgumentException("$listKey 仅支持字符串元素")
+                    require(item.isNotBlank() && item.length <= 256 && item.none(Char::isISOControl)) { "$listKey 包含无效值" }
+                }
+            }
+        }
+        for (textKey in listOf("skill", "workdir", "attach_to_session", "interpreter", "paused_reason")) {
+            if (fields.has(textKey) && !fields.isNull(textKey)) {
+                val text = (fields.opt(textKey) as? String)?.trim().orEmpty()
+                require(text.isNotEmpty() && text.length <= 1024 && text.none(Char::isISOControl)) { "$textKey 格式无效" }
+                normalized.put(textKey, text)
+            }
         }
         return normalized
     }
@@ -378,9 +474,26 @@ internal class ScheduledTaskClient(
         if (requestedDeliver != null && !requestedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
             ensureDeliverTargetAllowed(requestedDeliver)
         }
+        val postFields = JSONObject()
+        val followUpFields = JSONObject()
+        for (key in validated.keys()) {
+            if (key in cronPutOnlyFollowUpKeys) {
+                followUpFields.put(key, validated.get(key))
+            } else {
+                postFields.put(key, validated.get(key))
+            }
+        }
+        if (followUpFields.length() > 0) {
+            if (paused != null) {
+                throw ApiException("暂存草稿暂不支持高级监控或思考等级字段", 400)
+            }
+            if (!allowItemWrites) {
+                rejectSingleItemWrite()
+            }
+        }
         val created =
             if (paused == null) {
-                request(jobs, "POST", validated) { checkedJob(JSONObject(it)) }
+                request(jobs, "POST", postFields) { checkedJob(JSONObject(it)) }
             } else {
                 // The legacy create route can silently discard unknown fields and schedule immediately.
                 val url =
@@ -390,10 +503,10 @@ internal class ScheduledTaskClient(
                         .addQueryParameter("expected_install", paused.installId)
                         .build()
                 val result =
-                    request(url, "POST", validated.put("paused", true), creating = true) { raw ->
+                    request(url, "POST", postFields.put("paused", true), creating = true) { raw ->
                         val row = StrictJsonReader(raw, maxDepth = 16, maxKeys = 256).read() as JSONObject
                         val task = checkedJob(row)
-                        paused.verifyReceipt(task, validated)
+                        paused.verifyReceipt(task, postFields)
                         task
                     }
                 try {
@@ -404,7 +517,20 @@ internal class ScheduledTaskClient(
                 result
             }
         verifyReturnedDeliver(requestedDeliver, created)
+        listedIds = listedIds + created.id
+        if (paused == null && followUpFields.length() > 0 && allowItemWrites) {
+            return editDirect(created.id, followUpFields)
+        }
         return created
+    }
+
+    private suspend fun editDirect(
+        id: String,
+        fields: JSONObject,
+    ): ScheduledTask {
+        val validated = validateWriteFields(fields, creating = false)
+        val url = job(id)
+        return request(url, "PUT", JSONObject().put("updates", validated)) { checkedJob(JSONObject(it), id) }
     }
 
     suspend fun create(
@@ -439,8 +565,17 @@ internal class ScheduledTaskClient(
         zone: ZoneId = ZoneId.systemDefault(),
         now: Instant = Instant.now(),
     ): CronCreateWithReasoningResult {
-        val created = create(input, allowedDeliverTargets, zone, now, advanced)
         val desiredEffort = advanced?.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
+        if (desiredEffort != null) {
+            require(desiredEffort in sessionReasoningEfforts) { "请重新选择思考等级" }
+        }
+        val createAdvanced =
+            if (desiredEffort != null) {
+                advanced.copy(reasoningEffort = null)
+            } else {
+                advanced
+            }
+        val created = create(input, allowedDeliverTargets, zone, now, createAdvanced)
         if (desiredEffort == null) {
             return CronCreateWithReasoningResult(created, reasoningApplied = false)
         }
@@ -639,10 +774,6 @@ internal class ScheduledTaskClient(
             }
         }
 
-    /**
-     * Read-only `GET /api/cron/blueprints` (NEVER calls `/api/cron/blueprints/instantiate`):
-     * enforces closed allowlists on BOTH outer catalog entries and inner `prefill` objects.
-     */
     suspend fun safeBlueprintPrefills(zone: ZoneId = ZoneId.systemDefault()): List<SafeCronBlueprintPrefill> =
         try {
             requestStrict(blueprintsEndpoint, method = "GET") { raw ->
@@ -653,6 +784,47 @@ internal class ScheduledTaskClient(
         } catch (error: ApiException) {
             if (error.httpCode in setOf(404, 405)) emptyList() else throw error
         }
+
+    /**
+     * Full `GET /api/cron/blueprints` catalog including both built-in and profile plugin blueprints
+     * with their parameter `fields[]` for `POST /api/cron/blueprints/instantiate`.
+     */
+    suspend fun blueprints(zone: ZoneId = ZoneId.systemDefault()): List<CronBlueprintItem> =
+        try {
+            requestStrict(blueprintsEndpoint, method = "GET") { raw ->
+                parseCronBlueprints(raw, profile, zone)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: ApiException) {
+            if (error.httpCode in setOf(404, 405)) emptyList() else throw error
+        }
+
+    /**
+     * Instantiates a blueprint via `POST /api/cron/blueprints/instantiate?profile=<profile>`
+     * with exact upstream `AutomationBlueprintInstantiate` payload `{blueprint, values}`.
+     */
+    suspend fun instantiateBlueprint(
+        blueprintKey: String,
+        values: Map<String, Any?> = emptyMap(),
+    ): ScheduledTask {
+        checkProfile()
+        val cleanKey = blueprintKey.trim()
+        require(cleanKey.isNotEmpty() && cleanKey.length <= 128 && cleanKey.none { it == '/' || it == '\\' || it.isISOControl() }) {
+            "无效的蓝图标识"
+        }
+        val valuesJson = JSONObject()
+        for ((k, v) in values) {
+            val cleanField = k.trim()
+            if (cleanField.isNotEmpty() && cleanField.length <= 128) {
+                valuesJson.put(cleanField, v ?: JSONObject.NULL)
+            }
+        }
+        val body = JSONObject().put("blueprint", cleanKey).put("values", valuesJson)
+        val created = request(blueprintInstantiateEndpoint, "POST", body, creating = true) { checkedJob(JSONObject(it)) }
+        listedIds = listedIds + created.id
+        return created
+    }
 
     suspend fun deleteJob(id: String) {
         val url = writableJob(id)
@@ -1114,6 +1286,101 @@ internal fun parseSafeBlueprintPrefills(
                     timezone = timezone,
                 ),
             )
+        }
+    }
+}
+
+internal fun parseCronBlueprints(
+    raw: String,
+    expectedProfile: String,
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<CronBlueprintItem> {
+    val parsed = parseStrictJson(raw)
+    val rows =
+        when (parsed) {
+            is JSONArray -> parsed
+            is JSONObject -> {
+                if (parsed.has("profile") && !parsed.isNull("profile") && parsed.opt("profile") != expectedProfile) {
+                    throw ApiException("蓝图目录与所选 Bot 不一致", 403)
+                }
+                parsed.optJSONArray("blueprints") ?: parsed.optJSONArray("items") ?: throw ApiException("蓝图目录格式无效", 502)
+            }
+            else -> throw ApiException("蓝图目录格式无效", 502)
+        }
+    return buildList {
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val key =
+                (row.opt("key") as? String)?.trim()?.takeIf(String::isNotEmpty)
+                    ?: (row.opt("id") as? String)?.trim()?.takeIf(String::isNotEmpty)
+                    ?: continue
+            val title = (row.opt("title") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: key
+            val description = (row.opt("description") as? String)?.trim().orEmpty()
+            val category = (row.opt("category") as? String)?.trim().orEmpty()
+            val tags =
+                buildList {
+                    val arr = row.optJSONArray("tags")
+                    if (arr != null) {
+                        for (i in 0 until minOf(arr.length(), 16)) {
+                            (arr.opt(i) as? String)?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+                        }
+                    }
+                }
+            val source = (row.opt("source") as? String)?.trim()?.ifBlank { "builtin" } ?: "builtin"
+            val plugin = (row.opt("plugin") as? String)?.trim()?.takeIf(String::isNotEmpty)
+            val schedule = (row.opt("schedule") as? String)?.trim().orEmpty()
+            val scheduleHuman =
+                (row.opt("scheduleHuman") as? String)?.trim()?.takeIf(String::isNotEmpty)
+                    ?: (row.opt("schedule_human") as? String)?.trim().orEmpty()
+            val fields =
+                buildList {
+                    val arr = row.optJSONArray("fields")
+                    if (arr != null) {
+                        for (i in 0 until minOf(arr.length(), 32)) {
+                            val f = arr.optJSONObject(i) ?: continue
+                            val name = (f.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
+                            val label = (f.opt("label") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: name
+                            val type = (f.opt("type") as? String)?.trim()?.ifBlank { "text" } ?: "text"
+                            val required = f.opt("required") == true
+                            val defaultValue = f.opt("default")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty()
+                            val placeholder = (f.opt("placeholder") as? String)?.trim().orEmpty()
+                            val options =
+                                buildList {
+                                    val opts = f.optJSONArray("options")
+                                    if (opts != null) {
+                                        for (j in 0 until minOf(opts.length(), 32)) {
+                                            when (val opt = opts.opt(j)) {
+                                                is String -> opt.trim().takeIf(String::isNotEmpty)?.let(::add)
+                                                is JSONObject ->
+                                                    ((opt.opt("value") as? String) ?: (opt.opt("id") as? String))
+                                                        ?.trim()
+                                                        ?.takeIf(String::isNotEmpty)
+                                                        ?.let(::add)
+                                            }
+                                        }
+                                    }
+                                }
+                            add(CronBlueprintField(name, label, type, required, defaultValue, placeholder, options))
+                        }
+                    }
+                }
+            val prefillObj = row.optJSONObject("prefill")
+            val prefill =
+                if (prefillObj != null) {
+                    val pName = (prefillObj.opt("name") as? String)?.trim().orEmpty()
+                    val pPrompt = (prefillObj.opt("prompt") as? String)?.trim().orEmpty()
+                    val pSchedule = (prefillObj.opt("schedule") as? String)?.trim().orEmpty()
+                    val scheduleInput = parseCronScheduleExpression("", pSchedule, zone)
+                    if (pName.isNotEmpty() && pPrompt.isNotEmpty() && scheduleInput != null) {
+                        val tz = (prefillObj.opt("timezone") as? String)?.trim()?.takeIf(::isValidIanaTimezone)
+                        SafeCronBlueprintPrefill(key, title, description, pName, pPrompt, scheduleInput, tz)
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            add(CronBlueprintItem(key, title, description, category, tags, source, plugin, schedule, scheduleHuman, fields, prefill))
         }
     }
 }

@@ -3,21 +3,41 @@ package app.hermes.android
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The server's image path or exact @file: token belongs to this submission and session. */
+internal val ComposerAttachment.isMediaAttachment: Boolean
+    get() = !isImage && sideClipMime(sideExtension, mime) != null
+
+internal val ComposerAttachment.isPdfAttachment: Boolean
+    get() = mime.equals("application/pdf", ignoreCase = true) || sideExtension == "pdf"
+
+/** The server's image/media/PDF path(s) or exact @file: token belongs to this submission and session. */
 internal data class NativeUploadReceipt(
     val localId: String,
     val reference: String,
     val imageMime: String? = null,
     val imageDigest: String? = null,
+    val mediaPaths: List<String> = emptyList(),
 ) {
-    fun matches(item: ComposerAttachment): Boolean =
-        localId == item.id &&
-            reference.isNotBlank() &&
-            if (item.isImage) {
-                imageMime in composerImageMimes
-            } else {
-                imageMime == null && reference.startsWith("@file:") && reference.length > "@file:".length
-            }
+    fun matches(item: ComposerAttachment): Boolean {
+        if (localId != item.id || reference.isBlank()) return false
+        return when {
+            item.isImage -> imageMime in composerImageMimes
+            item.isMediaAttachment ->
+                (imageMime != null && matchesSideClip(reference, imageMime)) ||
+                    (imageMime == null && reference.startsWith("@file:") && reference.length > "@file:".length)
+            item.isPdfAttachment ->
+                (
+                    imageMime == "image/png" &&
+                        (
+                            mediaPaths.isNotEmpty() &&
+                                mediaPaths.all(::validPromptAttachmentPath) ||
+                                mediaPaths.isEmpty() &&
+                                validPromptAttachmentPath(reference)
+                        )
+                ) ||
+                    (imageMime == null && reference.startsWith("@file:") && reference.length > "@file:".length)
+            else -> imageMime == null && reference.startsWith("@file:") && reference.length > "@file:".length
+        }
+    }
 }
 
 internal data class NativeUploadOwner(
@@ -44,7 +64,10 @@ internal data class NativeUploadState(
                     .put("id", r.localId)
                     .put("ref", r.reference)
                     .put("imageMime", r.imageMime)
-                    .put("sha256", r.imageDigest),
+                    .put("sha256", r.imageDigest)
+                    .apply {
+                        if (r.mediaPaths.isNotEmpty()) put("mediaPaths", JSONArray(r.mediaPaths))
+                    },
             )
         }
         return JSONObject().put("session", sessionId).put("receipts", rows).put("inFlight", inFlight).apply {
@@ -62,11 +85,19 @@ internal data class NativeUploadState(
                 val receipts =
                     List(rows.length()) { i ->
                         val row = rows.getJSONObject(i)
+                        val pathsArray = row.optJSONArray("mediaPaths")
+                        val paths =
+                            if (pathsArray != null) {
+                                List(pathsArray.length()) { idx -> pathsArray.getString(idx) }
+                            } else {
+                                emptyList()
+                            }
                         NativeUploadReceipt(
                             row.get("id") as String,
                             row.get("ref") as String,
                             if (row.has("imageMime")) row.get("imageMime") as String else null,
                             row.opt("sha256") as? String,
+                            paths,
                         )
                     }
                 val owner =
@@ -104,8 +135,14 @@ internal fun NativeCheckpoint.submitParams(
 ): JSONObject {
     val refs = uploads.receipts.filter { it.imageMime == null }.joinToString("\n") { it.reference }
     val images = JSONArray()
-    uploads.receipts.filter { it.imageMime != null }.forEach {
-        images.put(JSONObject().put("path", it.reference).put("mime", it.imageMime))
+    uploads.receipts.filter { it.imageMime != null }.forEach { receipt ->
+        if (receipt.mediaPaths.isNotEmpty()) {
+            receipt.mediaPaths.forEach { pagePath ->
+                images.put(JSONObject().put("path", pagePath).put("mime", receipt.imageMime))
+            }
+        } else {
+            images.put(JSONObject().put("path", receipt.reference).put("mime", receipt.imageMime))
+        }
     }
     val prompt = references?.message(text, legacyInputFormat) ?: text
     val body =

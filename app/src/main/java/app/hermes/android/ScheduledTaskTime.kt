@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.Instant
@@ -385,6 +386,154 @@ internal fun formatCronRoomDeliveryTarget(
     return candidate.takeIf(CRON_ROOM_DELIVERY_PATTERN::matches)
 }
 
+internal fun isValidRawCronScheduleExpression(expr: String): Boolean {
+    val trimmed = expr.trim()
+    if (trimmed.isEmpty() || trimmed.length > 200 || trimmed.any(Char::isISOControl)) return false
+    if (trimmed.startsWith("@")) {
+        return trimmed.lowercase() in setOf("@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly")
+    }
+    if (Regex("""^(?:every|in)\s+[1-9][0-9]*\s*[smhdw]$""", RegexOption.IGNORE_CASE).matches(trimmed)) {
+        return true
+    }
+    if (taskInstant(trimmed) != null) return true
+    val parts = trimmed.split(Regex("\\s+"))
+    return parts.size == 5 && parts.all { part -> part.isNotEmpty() && part.all { it in "0123456789*/,-A-Za-z?" } }
+}
+
+internal fun applyCronExtendedFieldsToPayload(
+    payload: JSONObject,
+    original: ScheduledTask?,
+    extended: CronExtendedFieldsInput?,
+    creating: Boolean,
+) {
+    if (extended == null) return
+    val rawSchedule = extended.rawScheduleExpr?.trim()?.takeIf(String::isNotEmpty)
+    if (rawSchedule != null) {
+        require(isValidRawCronScheduleExpression(rawSchedule)) { "Cron 表达式格式无效（支持 5 段 cron、every 30m、in 10m 或 ISO 时间）" }
+        if (original == null || rawSchedule != original.schedule.value.trim()) {
+            payload.put("schedule", rawSchedule)
+        }
+    }
+    val script = extended.script?.trim()
+    if (script != null) {
+        if (script.isEmpty()) {
+            if (!creating && !original?.script.isNullOrBlank()) payload.put("script", JSONObject.NULL)
+        } else {
+            require(script.length <= 16_000) { "脚本内容过长" }
+            if (script != original?.script) payload.put("script", script)
+        }
+    }
+    val noAgent = extended.noAgent
+    if (noAgent != null && (creating && noAgent || !creating && noAgent != original?.noAgent)) {
+        payload.put("no_agent", noAgent)
+    }
+    val monitorScript = extended.monitorScript?.trim()
+    if (monitorScript != null) {
+        if (monitorScript.isEmpty()) {
+            if (!creating && !original?.monitorScript.isNullOrBlank()) payload.put("monitor_script", JSONObject.NULL)
+        } else {
+            require(monitorScript.length <= 8_000) { "监控脚本过长" }
+            if (monitorScript != original?.monitorScript) payload.put("monitor_script", monitorScript)
+        }
+    }
+    val monitorUrl = extended.monitorUrl?.trim()
+    if (monitorUrl != null) {
+        if (monitorUrl.isEmpty()) {
+            if (!creating && !original?.monitorUrl.isNullOrBlank()) payload.put("monitor_url", JSONObject.NULL)
+        } else {
+            require(
+                monitorUrl.length <= 2048 &&
+                    (monitorUrl.startsWith("https://", true) || monitorUrl.startsWith("http://", true)) &&
+                    monitorUrl.none(Char::isWhitespace),
+            ) { "监控 URL 须为合法的 http:// 或 https:// 地址" }
+            if (monitorUrl != original?.monitorUrl) payload.put("monitor_url", monitorUrl)
+        }
+    }
+    val skills = extended.skills?.map(String::trim)?.filter(String::isNotEmpty)?.distinct()
+    if (skills != null) {
+        if (skills.isEmpty()) {
+            if (!creating && original?.skills?.isNotEmpty() == true) payload.put("skills", JSONArray())
+        } else if (skills != original?.skills) {
+            payload.put("skills", JSONArray(skills))
+        }
+    }
+    val skill = extended.skill?.trim()
+    if (skill != null) {
+        if (skill.isEmpty()) {
+            if (!creating && !original?.skill.isNullOrBlank()) payload.put("skill", JSONObject.NULL)
+        } else if (skill != original?.skill) {
+            payload.put("skill", skill)
+        }
+    }
+    val contextFrom = extended.contextFrom?.map(String::trim)?.filter(String::isNotEmpty)?.distinct()
+    if (contextFrom != null) {
+        if (contextFrom.isEmpty()) {
+            if (!creating && original?.contextFrom?.isNotEmpty() == true) payload.put("context_from", JSONObject.NULL)
+        } else if (contextFrom != original?.contextFrom) {
+            payload.put("context_from", JSONArray(contextFrom))
+        }
+    }
+    val failureDeliver = extended.failureDeliver?.trim()
+    if (failureDeliver != null) {
+        if (failureDeliver.isEmpty()) {
+            if (!creating && !original?.failureDeliver.isNullOrBlank()) payload.put("failure_deliver", JSONObject.NULL)
+        } else {
+            require(failureDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) { "失败投递目标格式无效" }
+            if (failureDeliver != original?.failureDeliver) payload.put("failure_deliver", failureDeliver)
+        }
+    }
+    val jitter = extended.jitterSeconds
+    if (jitter != null) {
+        require(jitter in 0..86_400) { "随机抖动秒数须在 0 至 86400 之间" }
+        if (jitter != original?.jitterSeconds) payload.put("jitter_seconds", jitter)
+    } else if (!creating && original?.jitterSeconds != null) {
+        payload.put("jitter_seconds", JSONObject.NULL)
+    }
+    val baseUrl = extended.baseUrl?.trim()
+    if (baseUrl != null) {
+        if (baseUrl.isEmpty()) {
+            if (!creating && !original?.baseUrl.isNullOrBlank()) payload.put("base_url", JSONObject.NULL)
+        } else {
+            require(
+                baseUrl.length <= 2048 &&
+                    (baseUrl.startsWith("https://", true) || baseUrl.startsWith("http://", true)) &&
+                    baseUrl.none(Char::isWhitespace),
+            ) { "自定义 Base URL 格式无效" }
+            if (baseUrl != original?.baseUrl) payload.put("base_url", baseUrl)
+        }
+    }
+    val toolsets = extended.enabledToolsets?.map(String::trim)?.filter(String::isNotEmpty)?.distinct()
+    if (toolsets != null) {
+        if (toolsets.isEmpty()) {
+            if (!creating && original?.enabledToolsets != null) payload.put("enabled_toolsets", JSONObject.NULL)
+        } else if (toolsets != original?.enabledToolsets) {
+            payload.put("enabled_toolsets", JSONArray(toolsets))
+        }
+    }
+    val workdir = extended.workdir?.trim()
+    if (workdir != null) {
+        if (workdir.isEmpty()) {
+            if (!creating && !original?.workdir.isNullOrBlank()) payload.put("workdir", JSONObject.NULL)
+        } else {
+            require(workdir.length <= 1024 && workdir.none(Char::isISOControl)) { "工作目录路径无效" }
+            if (workdir != original?.workdir) payload.put("workdir", workdir)
+        }
+    }
+    val attachToSession = extended.attachToSession?.trim()
+    if (attachToSession != null) {
+        if (attachToSession.isEmpty()) {
+            if (!creating && !original?.attachToSession.isNullOrBlank()) payload.put("attach_to_session", JSONObject.NULL)
+        } else {
+            require(attachToSession.length <= 256 && attachToSession.none(Char::isISOControl)) { "关联会话 ID 格式无效" }
+            if (attachToSession != original?.attachToSession) payload.put("attach_to_session", attachToSession)
+        }
+    }
+    val wrapResponse = extended.wrapResponse
+    if (wrapResponse != null && wrapResponse != original?.wrapResponse) {
+        payload.put("wrap_response", wrapResponse)
+    }
+}
+
 internal fun buildCronWritePayload(
     original: ScheduledTask?,
     input: CronTaskWriteInput,
@@ -394,15 +543,17 @@ internal fun buildCronWritePayload(
     advanced: CronAdvancedOptionsInput? = null,
     authorizedRoomDeliveries: Set<String>? = null,
     creating: Boolean = original == null,
+    extended: CronExtendedFieldsInput? = null,
 ): JSONObject {
     val cleanName = if (original?.name == input.name) input.name else input.name.trim()
     if (original?.name != cleanName) {
         require(cleanName.isNotEmpty() && cleanName.codePointCount(0, cleanName.length) <= 200) { "请填写 1 至 200 字的任务名称" }
     }
+    val scriptOnly = extended?.noAgent == true && !extended.script.isNullOrBlank()
     if (original?.prompt != input.prompt) {
         require(input.prompt.codePointCount(0, input.prompt.length) <= 5000) { "任务内容最多 5000 字" }
     }
-    require(original != null || input.prompt.isNotBlank()) { "请填写任务内容" }
+    require(original != null || input.prompt.isNotBlank() || scriptOnly) { "请填写任务内容或脚本命令" }
     val cleanTz = input.timezone?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanTz != null) {
         require(isValidIanaTimezone(cleanTz)) { "请重新选择时区" }
@@ -456,13 +607,14 @@ internal fun buildCronWritePayload(
     }
     val cleanReasoning = advanced?.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
     if (cleanReasoning != null) {
-        require(cleanReasoning in allowedReasoningEfforts) { "请重新选择思考等级" }
+        require(cleanReasoning in sessionReasoningEfforts) { "请重新选择思考等级" }
     }
     return JSONObject().apply {
         if (original?.name != cleanName) put("name", cleanName)
         if (original?.prompt != input.prompt) put("prompt", input.prompt)
+        val hasRawSchedule = !extended?.rawScheduleExpr.isNullOrBlank()
         val allowScheduleWrite = original == null || !original.schedule.preserveOriginal
-        if (allowScheduleWrite && input.schedule != null) {
+        if (!hasRawSchedule && allowScheduleWrite && input.schedule != null) {
             val expr = input.schedule.toWireExpression(zone, now)
             if (original == null || expr != original.schedule.value) {
                 put("schedule", expr)
@@ -501,16 +653,14 @@ internal fun buildCronWritePayload(
         } else if (canClearOverrides && original.graceMinutes != null) {
             put("grace_minutes", JSONObject.NULL)
         }
-        // Upstream CronJobCreate (POST /api/cron/jobs) does NOT support `reasoning_effort`; only PUT accepts it.
-        if (!creating) {
-            if (cleanReasoning != null) {
-                if (cleanReasoning != original?.reasoningEffort) {
-                    put("reasoning_effort", cleanReasoning)
-                }
-            } else if (canClearOverrides && !original.reasoningEffort.isNullOrBlank()) {
-                put("reasoning_effort", JSONObject.NULL)
+        if (cleanReasoning != null) {
+            if (cleanReasoning != original?.reasoningEffort) {
+                put("reasoning_effort", cleanReasoning)
             }
+        } else if (canClearOverrides && !original.reasoningEffort.isNullOrBlank()) {
+            put("reasoning_effort", JSONObject.NULL)
         }
+        applyCronExtendedFieldsToPayload(this, original, extended, creating)
         require(original != null || has("schedule")) { "请选择执行时间" }
     }
 }
