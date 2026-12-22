@@ -1,0 +1,158 @@
+package app.hermes.android
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class ThirdPartyNoticesTest {
+    @Test
+    fun thirdPartyNoticesAndPackagedComponentsMatchVersionCatalog() {
+        val repoRoot = locateRepoRoot()
+        val versions = parseTomlVersions(File(repoRoot, "gradle/libs.versions.toml"))
+        val notices = File(repoRoot, "THIRD_PARTY_NOTICES.md").readText(Charsets.UTF_8)
+        val components =
+            File(repoRoot, "app/src/main/assets/licenses/components.txt").readText(Charsets.UTF_8)
+        val geckoNotice =
+            File(repoRoot, "app/src/main/assets/licenses/GeckoView.txt").readText(Charsets.UTF_8)
+
+        fun ver(key: String): String =
+            versions[key] ?: error("Missing '$key' in gradle/libs.versions.toml [versions]")
+
+        val expectedInNotices =
+            listOf(
+                "Android Gradle Plugin ${ver("agp")}",
+                "Kotlin ${ver("kotlin")}",
+                "协程 ${ver("coroutines")}",
+                "Compose BOM ${ver("composeBom")}",
+                "Activity Compose ${ver("activityCompose")}",
+                "AndroidX Browser ${ver("browser")}",
+                "Core KTX ${ver("coreKtx")}",
+                "Lifecycle ${ver("lifecycle")}",
+                "AndroidX WorkManager ${ver("work")}",
+                "AndroidX Health Connect ${ver("healthConnect")}",
+                "ProfileInstaller ${ver("profileinstaller")}",
+                "OkHttp ${ver("okhttp")}",
+                "GeckoView ${ver("geckoview")}",
+                "CommonMark Java ${ver("commonmark")}",
+                "AndroidSVG ${ver("androidsvg")}",
+                "Reorderable ${ver("reorderable")}",
+                "ML Kit 中文文字识别 ${ver("mlkitTextChinese")}",
+                "Firebase Cloud Messaging ${ver("firebaseMessaging")}",
+                "Google Play services Tasks ${ver("playServicesTasks")}",
+                "JUnit ${ver("junit")}",
+                "JSON-java（org.json）${ver("json")}",
+            )
+        for (needle in expectedInNotices) {
+            assertTrue("THIRD_PARTY_NOTICES.md missing: $needle", notices.contains(needle))
+        }
+
+        val expectedInComponents =
+            listOf(
+                "Kotlin ${ver("kotlin")}",
+                "协程 ${ver("coroutines")}",
+                "Compose BOM ${ver("composeBom")}",
+                "Activity Compose ${ver("activityCompose")}",
+                "AndroidX Browser ${ver("browser")}",
+                "Core KTX ${ver("coreKtx")}",
+                "Lifecycle ${ver("lifecycle")}",
+                "AndroidX WorkManager ${ver("work")}",
+                "AndroidX Health Connect ${ver("healthConnect")}",
+                "ProfileInstaller ${ver("profileinstaller")}",
+                "OkHttp ${ver("okhttp")}",
+                "GeckoView ${ver("geckoview")}",
+                "CommonMark Java ${ver("commonmark")}",
+                "AndroidSVG ${ver("androidsvg")}",
+                "Reorderable ${ver("reorderable")}",
+                "Firebase Cloud Messaging ${ver("firebaseMessaging")}",
+                "Google Play services Tasks ${ver("playServicesTasks")}",
+            )
+        for (needle in expectedInComponents) {
+            assertTrue("components.txt missing: $needle", components.contains(needle))
+        }
+
+        assertTrue(
+            "GeckoView.txt missing version ${ver("geckoview")}",
+            geckoNotice.contains("GeckoView ${ver("geckoview")}"),
+        )
+        assertTrue(
+            "THIRD_PARTY_NOTICES.md should record connect-client-external-protobuf BSD-3-Clause",
+            notices.contains("connect-client-external-protobuf") &&
+                notices.contains("BSD-3-Clause"),
+        )
+        assertTrue(
+            "components.txt should record connect-client-external-protobuf BSD-3-Clause",
+            components.contains("connect-client-external-protobuf") &&
+                components.contains("BSD-3-Clause"),
+        )
+    }
+
+    @Test
+    fun phoneShellVersionsAndLocalLinksInThirdPartyNoticesAreValid() {
+        val repoRoot = locateRepoRoot()
+        val notices = File(repoRoot, "THIRD_PARTY_NOTICES.md").readText(Charsets.UTF_8)
+        val preparePy = File(repoRoot, "gateway/phone-shell/prepare.py").readText(Charsets.UTF_8)
+        val modulesNotice =
+            File(repoRoot, "gateway/notices/PhoneShellModules.txt").readText(Charsets.UTF_8)
+
+        val pkgRegex =
+            Regex("\"(just-bash|diff|sprintf-js|turndown)\"\\s*:\\s*\\(\"([^\"]+)\"")
+        val shellVersions =
+            pkgRegex.findAll(preparePy).associate {
+                it.groupValues[1] to it.groupValues[2]
+            }
+        assertTrue("prepare.py should pin just-bash and turndown", shellVersions.size == 4)
+        for ((pkg, version) in shellVersions) {
+            assertTrue(
+                "THIRD_PARTY_NOTICES.md missing $pkg $version",
+                notices.contains("$pkg $version"),
+            )
+        }
+        assertTrue(
+            "PhoneShellModules.txt missing just-bash ${shellVersions["just-bash"]}",
+            modulesNotice.contains("just-bash ${shellVersions["just-bash"]}"),
+        )
+
+        val linkRegex = Regex("""\[[^\]]+]\(([^)]+)\)""")
+        for (match in linkRegex.findAll(notices)) {
+            val target = match.groupValues[1].trim()
+            if (target.startsWith("http://") || target.startsWith("https://")) continue
+            val relativePath = target.substringBefore('#').removePrefix("./")
+            val resolved = File(repoRoot, relativePath)
+            assertTrue(
+                "Broken local link in THIRD_PARTY_NOTICES.md: $target -> ${resolved.path}",
+                resolved.exists(),
+            )
+        }
+
+        // Obsolete Android 8 WebP reader reference was removed with API 34+ baseline.
+        assertFalse(
+            "THIRD_PARTY_NOTICES.md should not mention removed Android 8 WebP reader",
+            notices.contains("Android 8 的动图读取"),
+        )
+    }
+
+    private fun locateRepoRoot(): File {
+        val candidates = listOf(File("."), File(".."))
+        return candidates.firstOrNull { File(it, "gradle/libs.versions.toml").isFile }
+            ?: error("Could not locate repo root from ${File(".").absolutePath}")
+    }
+
+    private fun parseTomlVersions(file: File): Map<String, String> {
+        var inVersions = false
+        val entryRegex = Regex("""^([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"\s*$""")
+        return buildMap {
+            for (rawLine in file.readLines(Charsets.UTF_8)) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                if (line.startsWith("[")) {
+                    inVersions = line == "[versions]"
+                    continue
+                }
+                if (!inVersions) continue
+                val match = entryRegex.matchEntire(line) ?: continue
+                put(match.groupValues[1], match.groupValues[2])
+            }
+        }
+    }
+}

@@ -21,10 +21,15 @@ https://github.com/tabler/tabler-icons/blob/e38c1c2c9bce814509e68e0da4c02e1438d9
 
 以下组件适用 Apache License 2.0，许可全文见 apache-2.0。
 AndroidX 与 Jetpack Compose · Android Open Source Project
+Core KTX 1.20.0、Activity Compose 1.13.1、Lifecycle 2.11.1、Compose BOM 2026.12.00（UI/Foundation 1.13.1、Material 3 1.5.0）、ProfileInstaller 1.4.1
 https://developer.android.com/jetpack/androidx
 AndroidX Browser 1.10.0 · Android Open Source Project
 https://developer.android.com/jetpack/androidx/releases/browser#1.10.0
-Kotlin 及其协程、序列化、atomicfu 和注解组件 · JetBrains 与各项目贡献者
+AndroidX WorkManager 2.12.0 · Android Open Source Project
+https://developer.android.com/jetpack/androidx/releases/work#2.12.0
+AndroidX Health Connect 1.1.0 · Android Open Source Project
+https://developer.android.com/jetpack/androidx/releases/health
+Kotlin 2.4.21 及其协程 1.11.0、序列化、atomicfu 和注解组件 · JetBrains 与各项目贡献者
 https://github.com/JetBrains/kotlin
 OkHttp 5.5.1 / Okio 3.18.1 · Square 与各项目贡献者
 https://github.com/lysine-dev/okhttp/tree/parent-5.5.1
@@ -33,18 +38,21 @@ AndroidSVG 1.4 · Paul LeBeau
 https://github.com/BigBadaboom/androidsvg/tree/Release_1.4
 Reorderable 3.1.0 · Calvin-LL 与项目贡献者
 https://github.com/Calvin-LL/Reorderable/tree/v3.1.0
-Guava ListenableFuture 与 JSpecify
+Guava、Guava ListenableFuture 与 JSpecify
 https://github.com/google/guava
 https://github.com/jspecify/jspecify
 
+AndroidX Health Connect 1.1.0 传递包含的 connect-client-external-protobuf 采用 BSD-3-Clause，
+许可全文随包保存在 META-INF/androidx/health/connect/connect-client-external-protobuf/LICENSE.txt。
+
 离开应用后的远程提醒
 
-Firebase Cloud Messaging 26.0.0 与 Firebase Installations 20.0.0 · Google 与项目贡献者
+Firebase Cloud Messaging 26.0.3 与 Firebase Installations 20.0.0 · Google 与项目贡献者
 Android 客户端库采用 Apache License 2.0，许可全文见 apache-2.0。
 https://github.com/firebase/firebase-android-sdk
 https://firebase.google.com/support/release-notes/android
 
-Google Play services Tasks 18.4.0 · Google
+Google Play services Tasks 18.4.1 · Google
 该 Android 库的发布声明指定 Android Software Development Kit License。
 https://developers.google.com/android/guides/tasks
 https://developer.android.com/studio/terms.html
@@ -53,6 +61,12 @@ https://developer.android.com/studio/terms.html
 其中与随包 apache-2.0 相同的许可共用该全文，涉及 Dagger、Error Prone、Firebase、
 Guava JDK5、Guava JDK7、J2ObjC、JSR 250、JSpecify、Jakarta Inject、
 Kotlin coroutines、SafeParcelable library、gsfclient 和 kotlinx_atomicfu。
+
+内置浏览器与 CommonMark
+
+GeckoView 162.0.20261218144139（MPL 2.0）
+源码版本与许可说明见 GeckoView 与 public-suffix-list-mpl-2.0。
+https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261218144139/geckoview-arm64-v8a-162.0.20261218144139.pom
 
 CommonMark Java 0.33.0 及其扩展（BSD-2-Clause）
 保留所用 JAR 与上游源码中的两份声明，见 commonmark 和 commonmark-source。
