@@ -36,6 +36,9 @@ class RegisteredToolsTest(unittest.TestCase):
             self.assertEqual(schema["parameters"].get("required", []), required)
             for field in results:
                 self.assertIn(field, schema["description"])
+        folder_desc = self.tools["phone_folder"]["schema"]["description"].lower()
+        self.assertNotIn("requires confirmation for writes", folder_desc)
+        self.assertIn("scoped grant", folder_desc)
 
     def test_rejected_inputs_return_facts_without_disclosing_the_input(self):
         office = self.tools["phone_office"]["handler"]
