@@ -17,10 +17,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -241,29 +239,57 @@ class R15StreamingPerformanceDeviceTest {
             assertTrue("Streaming append median latency regressed: ${medianMs}ms", medianMs < 2_000.0)
             ui.onNodeWithText("STREAM_PHASE1_DONE", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
-            // Scroll up into the 64-message rich history and verify ZERO reading-position drift during live streaming
+            // Scroll up into the 64-message rich history (past tall message #62) using steady touch drags
+            // (clock.autoAdvance = false stays enabled so LiveTurn's generating animation never hangs).
             val transcript = ui.onNodeWithTag("chat-transcript")
-            repeat(2) {
-                transcript.performTouchInput { swipeDown() }
-                clock.advanceTimeBy(1_200)
-                ui.waitForIdle()
-            }
-            val jumpToBottom = ui.onNodeWithContentDescription("回到底部").assertIsDisplayed()
             val viewport = transcript.fetchSemanticsNode().boundsInRoot
-            val anchorCandidates =
-                ui
-                    .onAllNodesWithText("请分析第", substring = true, useUnmergedTree = true)
-                    .fetchSemanticsNodes()
-            val visibleAnchor =
-                anchorCandidates
-                    .filter { it.boundsInRoot.top >= viewport.top && it.boundsInRoot.bottom <= viewport.bottom }
-                    .maxByOrNull { it.boundsInRoot.height }
-                    ?: anchorCandidates
-                        .filter { it.boundsInRoot.overlaps(viewport) }
-                        .maxByOrNull { it.boundsInRoot.height }
-            assertNotNull("Expected a visible R15 user-bubble anchor inside scrolled-up viewport", visibleAnchor)
-            val anchorText = requireNotNull(visibleAnchor).config[SemanticsProperties.Text].first().text
-            val pinnedNode = ui.onNodeWithText(anchorText, useUnmergedTree = true)
+            val candidatePrefixes =
+                listOf(
+                    "R15锚点-57：",
+                    "R15锚点-59：",
+                    "R15锚点-61：",
+                    "R15锚点-63：",
+                    "R15锚点-55：",
+                    "R15锚点-53：",
+                    "R15锚点-51：",
+                )
+
+            fun findCenteredVisibleAnchor(): String? {
+                for (prefix in candidatePrefixes) {
+                    val node = ui.onNodeWithText(prefix, substring = true, useUnmergedTree = true)
+                    val ok =
+                        runCatching {
+                            val rect = node.fetchSemanticsNode().boundsInRoot
+                            rect.width > 8f &&
+                                rect.height > 16f &&
+                                rect.top >= viewport.top + 4f &&
+                                rect.bottom <= viewport.bottom - 4f &&
+                                runCatching { node.assertIsDisplayed() }.isSuccess
+                        }.getOrDefault(false)
+                    if (ok) return prefix
+                }
+                return null
+            }
+
+            var pinnedPrefix: String? = null
+            var swipes = 0
+            while (pinnedPrefix == null && swipes < 24) {
+                transcript.performTouchInput {
+                    swipeDown(
+                        startY = top + height * 0.1f,
+                        endY = top + height * 0.9f,
+                        durationMillis = 600L,
+                    )
+                }
+                clock.advanceTimeBy(600)
+                ui.waitForIdle()
+                pinnedPrefix = findCenteredVisibleAnchor()
+                swipes++
+            }
+            assertNotNull("Expected a visible unclipped R15 user-bubble anchor after $swipes steady drags", pinnedPrefix)
+
+            val jumpToBottom = ui.onNodeWithContentDescription("回到底部").assertIsDisplayed()
+            val pinnedNode = ui.onNodeWithText(requireNotNull(pinnedPrefix), substring = true, useUnmergedTree = true)
             val baselineY = pinnedNode.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
 
             val driftChecks = 16
