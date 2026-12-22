@@ -1,0 +1,26 @@
+{
+  "manifest_version": 2,
+  "name": "Hermes Web Comment Mode",
+  "version": "1.0.0",
+  "description": "In-page DOM inspection, touch region picking, sensitive field redaction, and pin/scroll sync for Hermes Android Web Preview.",
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "hermes-web-comment@hermes.android"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}
