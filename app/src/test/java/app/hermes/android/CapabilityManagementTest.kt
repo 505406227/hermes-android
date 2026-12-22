@@ -330,23 +330,62 @@ class CapabilityManagementTest {
     fun toolsetsPluginsAndConnectorsMaintainDistinctMechanisms() =
         runTest {
             withDashboardTestApi { server, api ->
-                val connectorMethods = mutableListOf<String>()
+                val connectorCalls = mutableListOf<Pair<String, JSONObject>>()
                 val client =
-                    api.capabilities.management { _, method, _ ->
-                        connectorMethods.add(method)
+                    api.capabilities.management { _, method, params ->
+                        connectorCalls.add(method to JSONObject(params.toString()))
                         when (method) {
-                            "connectors.list" ->
+                            "connectors.list" -> {
+                                // Live v1.0.8 ConnectorsListParams requires owner={"type":"account"}
+                                val owner = params.optJSONObject("owner")
+                                require(owner?.optString("type") == "account") { "missing account owner" }
+                                JSONObject()
+                                    .put("available", true)
+                                    .put(
+                                        "connectors",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("connector", "google-workspace")
+                                                .put("enabled", true)
+                                                .put("connected", true)
+                                                .put("connection_status", "active"),
+                                        ),
+                                    )
+                            }
+                            "connectors.accounts" -> {
+                                require(params.optString("connector") == "google-workspace") { "expected connector slug" }
                                 JSONObject().put(
-                                    "connectors",
+                                    "accounts",
                                     JSONArray().put(
                                         JSONObject()
-                                            .put("id", "google-workspace")
-                                            .put("name", "Google Workspace")
-                                            .put("auth_kind", "oauth")
-                                            .put("accounts", JSONArray().put(JSONObject().put("id", "acc1").put("label", "work@example.com"))),
+                                            .put("connection_id", "conn_01")
+                                            .put("connector", "google-workspace")
+                                            .put("label", "work@example.com")
+                                            .put("status", "active"),
                                     ),
                                 )
-                            "connectors.tools" -> JSONObject().put("tools", JSONArray().put("gmail_search"))
+                            }
+                            "connectors.connect" -> {
+                                require(params.optJSONObject("owner")?.optString("type") == "account") { "missing owner" }
+                                val slugs = params.optJSONArray("connectors")
+                                require(slugs != null && slugs.length() == 1 && slugs.getString(0) == "google-workspace")
+                                JSONObject().put("status", "initiated").put("op_id", "op_123")
+                            }
+                            "connectors.accounts.remove" -> {
+                                require(params.optString("connection_id") == "conn_01") { "expected connection_id" }
+                                JSONObject()
+                                    .put("connection_id", "conn_01")
+                                    .put("connector", "google-workspace")
+                                    .put("status", "removed")
+                            }
+                            "connectors.tools" -> {
+                                require(params.optString("slug") == "google-workspace") { "expected slug" }
+                                require(params.has("refresh")) { "expected refresh" }
+                                JSONObject().put(
+                                    "tools",
+                                    JSONArray().put(JSONObject().put("slug", "gmail_search").put("name", "gmail_search")),
+                                )
+                            }
                             else -> JSONObject().put("ok", true)
                         }
                     }
@@ -522,12 +561,31 @@ class CapabilityManagementTest {
                 assertEquals("/api/mcp/servers/docs/tools?profile=alpha", incReq.path)
                 assertEquals(1, JSONObject(incReq.body.readUtf8()).getJSONArray("include").length())
 
-                // Distinct Connectors RPC surface
+                // Distinct Connectors RPC surface aligned with live Hermes v1.0.8 contracts
                 val connectors = client.listConnectors("alpha")
                 assertEquals(1, connectors.size)
                 assertEquals("google-workspace", connectors[0].id)
+                assertEquals("active", connectors[0].status)
+                val accounts = client.listConnectorAccounts("alpha", "google-workspace")
+                assertEquals(1, accounts.size)
+                assertEquals("conn_01", accounts[0].id)
+                assertEquals("work@example.com", accounts[0].label)
+                val connectReply = client.connectConnector("alpha", "google-workspace")
+                assertEquals("op_123", connectReply.getString("op_id"))
+                assertTrue(client.removeConnectorAccount("alpha", "google-workspace", "conn_01"))
                 assertEquals(listOf("gmail_search"), client.listConnectorTools("alpha", "google-workspace"))
-                assertEquals(listOf("connectors.list", "connectors.tools"), connectorMethods)
+                assertEquals(
+                    listOf(
+                        "connectors.list",
+                        "connectors.accounts",
+                        "connectors.connect",
+                        "connectors.accounts.remove",
+                        "connectors.tools",
+                    ),
+                    connectorCalls.map { it.first },
+                )
+                assertEquals("account", connectorCalls[0].second.getJSONObject("owner").getString("type"))
+                assertEquals("alpha", connectorCalls[0].second.getString("profile"))
             }
         }
 
