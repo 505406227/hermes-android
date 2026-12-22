@@ -155,6 +155,79 @@ class AppUpdatesTest {
     }
 
     @Test
+    fun updateEligibilitySupportsPrimaryArm64AndX8664AndRejectsUnsupportedAbis() {
+        assertEquals(
+            ReleaseAbi.ARM64,
+            AndroidUpdates.resolveReleaseAbi(arrayOf("arm64-v8a", "armeabi-v7a")),
+        )
+        assertEquals(
+            ReleaseAbi.X86_64,
+            AndroidUpdates.resolveReleaseAbi(arrayOf("x86_64", "x86")),
+        )
+        // Primary ABI wins on x86_64 devices with ARM translation (e.g., Chromebooks/emulators).
+        assertEquals(
+            ReleaseAbi.X86_64,
+            AndroidUpdates.resolveReleaseAbi(arrayOf("x86_64", "arm64-v8a", "x86")),
+        )
+        assertEquals(
+            ReleaseAbi.ARM64,
+            AndroidUpdates.resolveReleaseAbi(arrayOf("arm64-v8a", "x86_64")),
+        )
+        assertNull(AndroidUpdates.resolveReleaseAbi(arrayOf("armeabi-v7a", "armeabi")))
+        assertNull(AndroidUpdates.resolveReleaseAbi(arrayOf("x86")))
+        assertNull(AndroidUpdates.resolveReleaseAbi(emptyArray()))
+
+        assertTrue(
+            AndroidUpdates.isUpdateEligible(
+                buildType = "release",
+                packageName = "app.hermes.android",
+                supportedAbis = arrayOf("arm64-v8a"),
+                repository = ClientProject,
+            ),
+        )
+        assertTrue(
+            AndroidUpdates.isUpdateEligible(
+                buildType = "release",
+                packageName = "app.hermes.android",
+                supportedAbis = arrayOf("x86_64", "x86"),
+                repository = ClientProject,
+            ),
+        )
+        assertFalse(
+            AndroidUpdates.isUpdateEligible(
+                buildType = "debug",
+                packageName = "app.hermes.android",
+                supportedAbis = arrayOf("x86_64"),
+                repository = ClientProject,
+            ),
+        )
+        assertFalse(
+            AndroidUpdates.isUpdateEligible(
+                buildType = "release",
+                packageName = "app.hermes.android.debug",
+                supportedAbis = arrayOf("arm64-v8a"),
+                repository = ClientProject,
+            ),
+        )
+        assertFalse(
+            AndroidUpdates.isUpdateEligible(
+                buildType = "release",
+                packageName = "app.hermes.android",
+                supportedAbis = arrayOf("armeabi-v7a"),
+                repository = ClientProject,
+            ),
+        )
+        assertFalse(
+            AndroidUpdates.isUpdateEligible(
+                buildType = "release",
+                packageName = "app.hermes.android",
+                supportedAbis = arrayOf("x86_64"),
+                repository = "https://github.com/other/repo",
+            ),
+        )
+    }
+
+    @Test
     fun turningOffDuringDiscoveryKeepsTheResultAndHourlyJobWithoutDownloading() = runBlocking {
         free = true
         val start = CountDownLatch(1)
