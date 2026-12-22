@@ -691,7 +691,9 @@ internal class AgentProgressNotificationPublisher(
         builder.setStyle(style)
         builder.setShortCriticalText(spec.shortCriticalText)
         if (spec.requestPromotedLiveUpdate) {
-            builder.setRequestPromotedOngoing(true)
+            if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+                builder.setRequestPromotedOngoing(true)
+            }
         }
     }
 
