@@ -1,11 +1,16 @@
 package app.hermes.android
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -13,26 +18,52 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Both settings routes show only the selected Bot's metadata. */
+/**
+ * Full Section M & N Bot Capability Center:
+ * - Eliminates the remote read-only wall when a [CapabilityManagementClient] / [MemoryEditorClient]
+ *   is provided (explicitly, via CompositionLocal, or from on-device `LocalPhoneApi`), while preserving
+ *   100% backwards compatibility with existing callers that supply only [ProfileCapabilitySnapshot].
+ */
 @Composable
 internal fun BotProfileCapabilities(
     profile: String,
@@ -42,16 +73,45 @@ internal fun BotProfileCapabilities(
     store: BotProfileStore? = null,
     onSkillsChanged: (() -> Unit)? = null,
     onBack: () -> Unit,
+    capabilityClient: CapabilityManagementClient? = null,
+    memoryClient: MemoryEditorClient? = null,
+    onSendSlashCommand: ((String) -> Unit)? = null,
+    onOpenSession: ((String) -> Unit)? = null,
+    onOpenOAuthUrl: ((String) -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
     val api = LocalPhoneApi.current?.takeIf { profile == "default" && it.phone?.identity != null }
     val context = LocalContext.current
     val grant = store?.avatarGrant(profile)
-    val phone = remember(store, api, grant) {
-        if (api == null || grant == null) null else store?.phoneCapabilities(context, api)
+    val phone =
+        remember(store, api, grant) {
+            if (api == null || grant == null) null else store?.phoneCapabilities(context, api)
+        }
+    val localCapClient = LocalCapabilityManagementClient.current
+    val localMemClient = LocalMemoryEditorClient.current
+    val effectiveCapClient =
+        remember(capabilityClient, localCapClient, api) {
+            capabilityClient ?: localCapClient ?: api?.capabilities?.management()
+        }
+    val effectiveMemClient =
+        remember(memoryClient, localMemClient, api) {
+            memoryClient ?: localMemClient ?: api?.capabilities?.memoryEditor()
+        }
+
+    var starMapOpen by remember(profile) { mutableStateOf(false) }
+    if (starMapOpen && effectiveMemClient != null) {
+        StarMapScreen(
+            profile = profile,
+            label = label,
+            client = effectiveMemClient,
+            onOpenSession = onOpenSession,
+            onBack = { starMapOpen = false },
+        )
+        return
     }
-    key(profile, phone != null, grant) {
-        val tabs = listOf("技能", "MCP", "记忆")
+
+    key(profile, phone != null, grant, effectiveCapClient != null, effectiveMemClient != null) {
+        val tabs = listOf("技能", "MCP", "工具与插件", "记忆与星图")
         val pager = rememberPagerState { tabs.size }
         val scope = rememberCoroutineScope()
         val reduced = rememberReducedMotion()
@@ -66,21 +126,66 @@ internal fun BotProfileCapabilities(
                 }
             }
         }
-        var adding by remember(phone) { mutableStateOf(false) }
+
+        var addingPhoneMcp by remember(phone) { mutableStateOf(false) }
+        var addingRemoteMcp by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var createSkillOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var curatorOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var skillsHubOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var writeApprovalOpen by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var remoteSkills by remember(effectiveCapClient, profile) { mutableStateOf<List<ManagedSkillItem>?>(null) }
+        var remoteSkillsLoading by remember(effectiveCapClient, profile) { mutableStateOf(false) }
+        var remoteSkillsError by remember(effectiveCapClient, profile) { mutableStateOf<String?>(null) }
+        var mcpRevision by remember(effectiveCapClient, profile) { mutableStateOf(0) }
+
+        fun reloadRemoteSkills() {
+            val client = effectiveCapClient ?: return
+            scope.launch {
+                remoteSkillsLoading = true
+                remoteSkillsError = null
+                try {
+                    remoteSkills = client.listSkills(profile)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    remoteSkillsError = err.message ?: "无法读取技能列表"
+                } finally {
+                    remoteSkillsLoading = false
+                }
+            }
+        }
+
+        LaunchedEffect(effectiveCapClient, profile) {
+            if (effectiveCapClient != null) reloadRemoteSkills()
+        }
+
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).imePadding()) {
             HermesPageTopBar("Bot 能力", onBack) {
                 Text(
                     label,
-                    modifier = Modifier.widthIn(max = 136.dp).padding(end = 12.dp),
+                    modifier = Modifier.widthIn(max = 120.dp).padding(end = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (pager.currentPage == 0 && local != null) {
-                    HermesIconButton(AppIconName.Add, "导入技能", onClick = local.pick)
-                } else if (pager.currentPage == 1 && phone != null) {
-                    HermesIconButton(AppIconName.Add, "添加 MCP 服务", onClick = { adding = true })
+                when {
+                    pager.currentPage == 0 && effectiveCapClient != null -> {
+                        HermesIconButton(AppIconName.Sparkle, "技能养护器", onClick = { curatorOpen = true })
+                        HermesIconButton(AppIconName.Add, "新建技能", onClick = { createSkillOpen = true })
+                    }
+                    pager.currentPage == 0 && local != null -> {
+                        HermesIconButton(AppIconName.Add, "导入技能", onClick = local.pick)
+                    }
+                    pager.currentPage == 1 && phone != null -> {
+                        HermesIconButton(AppIconName.Add, "添加 MCP 服务", onClick = { addingPhoneMcp = true })
+                    }
+                    pager.currentPage == 1 && effectiveCapClient != null -> {
+                        HermesIconButton(AppIconName.Add, "添加远程 MCP 服务", onClick = { addingRemoteMcp = true })
+                    }
+                    pager.currentPage == 3 && effectiveMemClient != null -> {
+                        HermesIconButton(AppIconName.Sparkle, "打开记忆星图", onClick = { starMapOpen = true })
+                    }
                 }
             }
             SlidingChoices(
@@ -95,16 +200,21 @@ internal fun BotProfileCapabilities(
                 position = { pager.currentPage + pager.currentPageOffsetFraction },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             )
-            val refreshing = when (pager.currentPage) {
-                0 -> snapshot.skillsLoading || local?.loading == true
-                1 -> directory?.loading ?: snapshot.mcpLoading
-                else -> snapshot.memoryLoading
-            }
-            val refresh: (() -> Unit)? = when {
-                pager.currentPage == 1 && directory != null -> ({ scope.launch { directory.refresh(force = true) } })
-                pager.currentPage == 0 && local != null -> ({ local.refresh(); onRefresh?.invoke() })
-                else -> onRefresh
-            }
+            val refreshing =
+                when (pager.currentPage) {
+                    0 -> remoteSkillsLoading || snapshot.skillsLoading || local?.loading == true
+                    1 -> directory?.loading ?: snapshot.mcpLoading
+                    3 -> snapshot.memoryLoading
+                    else -> false
+                }
+            val refresh: (() -> Unit)? =
+                when {
+                    pager.currentPage == 0 && effectiveCapClient != null -> ({ reloadRemoteSkills(); local?.refresh(); onRefresh?.invoke() })
+                    pager.currentPage == 0 && local != null -> ({ local.refresh(); onRefresh?.invoke() })
+                    pager.currentPage == 1 && directory != null -> ({ scope.launch { directory.refresh(force = true) } })
+                    pager.currentPage == 1 && effectiveCapClient != null -> ({ mcpRevision++; onRefresh?.invoke() })
+                    else -> onRefresh
+                }
             RefreshableContent(
                 refreshing = refreshing,
                 onRefresh = refresh,
@@ -116,72 +226,1016 @@ internal fun BotProfileCapabilities(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         when (page) {
-                            0 -> SkillsSection(profile, snapshot, local, onRefresh != null)
-                            1 -> if (manager != null && directory != null) {
-                                PhoneMcpPage(manager, directory, adding) { adding = false }
-                            } else {
-                                McpServersSection(snapshot, onRefresh != null)
-                            }
-                            2 -> MemorySummarySection(snapshot, onRefresh != null)
+                            0 ->
+                                if (effectiveCapClient != null) {
+                                    RemoteSkillsManagementSection(
+                                        profile = profile,
+                                        skills = remoteSkills,
+                                        loading = remoteSkillsLoading,
+                                        error = remoteSkillsError,
+                                        client = effectiveCapClient,
+                                        local = local,
+                                        onReload = {
+                                            reloadRemoteSkills()
+                                            onSkillsChanged?.invoke()
+                                        },
+                                        onOpenCurator = { curatorOpen = true },
+                                        onOpenHub = { skillsHubOpen = true },
+                                        onOpenWriteApproval = { writeApprovalOpen = true },
+                                    )
+                                } else {
+                                    SkillsSection(profile, snapshot, local, onRefresh != null)
+                                }
+
+                            1 ->
+                                if (manager != null && directory != null) {
+                                    PhoneMcpPage(manager, directory, addingPhoneMcp) { addingPhoneMcp = false }
+                                } else if (effectiveCapClient != null) {
+                                    RemoteMcpManagementSection(
+                                        profile = profile,
+                                        client = effectiveCapClient,
+                                        revision = mcpRevision,
+                                        adding = addingRemoteMcp,
+                                        onCloseAdd = { addingRemoteMcp = false },
+                                        onOpenOAuthUrl = onOpenOAuthUrl,
+                                    )
+                                } else {
+                                    McpServersSection(snapshot, onRefresh != null)
+                                }
+
+                            2 ->
+                                if (effectiveCapClient != null) {
+                                    PluginCenterScreen(
+                                        profile = profile,
+                                        client = effectiveCapClient,
+                                        embedded = true,
+                                    )
+                                } else {
+                                    CapabilityStatus(false, empty = "连接完整服务端后可管理工具集、插件与连接器")
+                                }
+
+                            else ->
+                                if (effectiveMemClient != null) {
+                                    MemoryEditorScreen(
+                                        profile = profile,
+                                        client = effectiveMemClient,
+                                        embedded = true,
+                                        onOpenStarMap = { starMapOpen = true },
+                                        onSendSlashCommand = onSendSlashCommand,
+                                    )
+                                } else {
+                                    MemorySummarySection(snapshot, onRefresh != null)
+                                }
                         }
                     }
                 }
             }
         }
+
+        if (createSkillOpen && effectiveCapClient != null) {
+            SkillEditorSheet(
+                profile = profile,
+                existing = null,
+                client = effectiveCapClient,
+                onSaved = {
+                    reloadRemoteSkills()
+                    onSkillsChanged?.invoke()
+                },
+                onDismiss = { createSkillOpen = false },
+            )
+        }
+
+        if (curatorOpen && effectiveCapClient != null) {
+            SkillCuratorSheet(
+                profile = profile,
+                skills = remoteSkills.orEmpty(),
+                client = effectiveCapClient,
+                memoryClient = effectiveMemClient,
+                onSkillsChanged = {
+                    reloadRemoteSkills()
+                    onSkillsChanged?.invoke()
+                },
+                onSendSlashCommand = onSendSlashCommand,
+                onDismiss = { curatorOpen = false },
+            )
+        }
+
+        if (skillsHubOpen && effectiveCapClient != null) {
+            SkillHubBrowseSheet(
+                profile = profile,
+                client = effectiveCapClient,
+                onInstalled = {
+                    reloadRemoteSkills()
+                    onSkillsChanged?.invoke()
+                },
+                onDismiss = { skillsHubOpen = false },
+            )
+        }
+
+        if (writeApprovalOpen && effectiveCapClient != null) {
+            SkillWriteApprovalDialog(
+                profile = profile,
+                client = effectiveCapClient,
+                onSendSlashCommand = onSendSlashCommand,
+                onDismiss = { writeApprovalOpen = false },
+            )
+        }
     }
 }
 
 @Composable
-private fun SkillsSection(profile: String, snapshot: ProfileCapabilitySnapshot, local: PhoneSkillActions?, canRead: Boolean) {
-    val skills = remember(local?.entries, local?.loading, local?.failed, snapshot.skills) {
-        if (local == null || local.entries.isEmpty() && (local.loading || local.failed)) snapshot.skills
-        else {
-            val imported = local.entries.map { it.directoryItem }
-            (imported + snapshot.skills.orEmpty().filter { it.category != "mobile-imports" }).distinctBy { it.name to it.category }
+private fun RemoteSkillsManagementSection(
+    profile: String,
+    skills: List<ManagedSkillItem>?,
+    loading: Boolean,
+    error: String?,
+    client: CapabilityManagementClient,
+    local: PhoneSkillActions?,
+    onReload: () -> Unit,
+    onOpenCurator: () -> Unit,
+    onOpenHub: () -> Unit,
+    onOpenWriteApproval: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var query by remember(profile) { mutableStateOf("") }
+    var busySkill by remember(profile) { mutableStateOf<String?>(null) }
+    var actionError by remember(profile) { mutableStateOf<String?>(null) }
+    var actionNotice by remember(profile) { mutableStateOf<String?>(null) }
+    var editing by remember(profile) { mutableStateOf<ManagedSkillItem?>(null) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        HermesButton("技能市场", style = HermesButtonStyle.Tonal, onClick = onOpenHub)
+        HermesButton("养护器", style = HermesButtonStyle.Tonal, onClick = onOpenCurator)
+        HermesButton("写入审批", style = HermesButtonStyle.Text, onClick = onOpenWriteApproval)
+        if (local != null) {
+            HermesButton("导入", style = HermesButtonStyle.Text, onClick = local.pick)
         }
     }
+
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text("搜索技能名称、分类或说明") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    actionNotice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+    (actionError ?: error)?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+
+    val items =
+        remember(skills, query) {
+            val all = skills.orEmpty()
+            val needle = query.trim()
+            if (needle.isEmpty()) {
+                all
+            } else {
+                all.filter {
+                    it.name.contains(needle, ignoreCase = true) ||
+                        it.category.contains(needle, ignoreCase = true) ||
+                        it.description.contains(needle, ignoreCase = true)
+                }
+            }
+        }
+
+    when {
+        loading && skills == null -> CapabilityStatus(true)
+        skills == null -> CapabilityStatus(false, failure = error)
+        items.isEmpty() -> CapabilityStatus(false, empty = if (query.isBlank()) "暂无技能" else "没有匹配的技能")
+        else ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+            ) {
+                itemsIndexed(items, key = { _, s -> "${s.category}:${s.name}" }) { index, skill ->
+                    HermesListRow(
+                        title = skill.name,
+                        subtitle =
+                            buildString {
+                                if (skill.description.isNotBlank()) append(skill.description)
+                                val meta =
+                                    listOfNotNull(
+                                        skill.category.takeIf { it.isNotBlank() },
+                                        provenanceLabel(skill.provenance),
+                                        if (skill.locked) "已锁定" else null,
+                                    ).joinToString(" · ")
+                                if (meta.isNotBlank()) {
+                                    if (isNotEmpty()) append("\n")
+                                    append(meta)
+                                }
+                            },
+                        modifier = Modifier.hermesSegmentedCard(index, items.size),
+                        icon = if (skill.locked) AppIconName.Pin else AppIconName.Sparkle,
+                        onClick = { editing = skill },
+                        trailingContent = {
+                            Switch(
+                                checked = skill.enabled,
+                                enabled = busySkill == null,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        busySkill = skill.name
+                                        actionError = null
+                                        actionNotice = null
+                                        try {
+                                            client.toggleSkill(profile, skill.name, enabled)
+                                            actionNotice = "${if (enabled) "已启用" else "已停用"} ${skill.name}"
+                                            onReload()
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (err: Exception) {
+                                            actionError = err.message ?: "切换技能状态失败"
+                                        } finally {
+                                            busySkill = null
+                                        }
+                                    }
+                                },
+                                colors = hermesSwitchColors(LocalPalette.current),
+                            )
+                        },
+                    )
+                }
+            }
+    }
+
+    editing?.let { skill ->
+        SkillEditorSheet(
+            profile = profile,
+            existing = skill,
+            client = client,
+            onSaved = onReload,
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+@Composable
+private fun RemoteMcpManagementSection(
+    profile: String,
+    client: CapabilityManagementClient,
+    revision: Int,
+    adding: Boolean,
+    onCloseAdd: () -> Unit,
+    onOpenOAuthUrl: ((String) -> Unit)?,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var servers by remember(profile) { mutableStateOf<List<McpServerEntry>?>(null) }
+    var loading by remember(profile) { mutableStateOf(true) }
+    var busy by remember(profile) { mutableStateOf(false) }
+    var error by remember(profile) { mutableStateOf<String?>(null) }
+    var notice by remember(profile) { mutableStateOf<String?>(null) }
+    var selected by remember(profile) { mutableStateOf<McpServerEntry?>(null) }
+    var showCatalog by remember(profile) { mutableStateOf(false) }
+
+    fun load() {
+        scope.launch {
+            loading = true
+            error = null
+            try {
+                servers = client.listMcpServers(profile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                error = err.message ?: "无法读取 MCP 服务列表"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(profile, client, revision) { load() }
+
+    fun launchOAuthUrl(url: String) {
+        if (onOpenOAuthUrl != null) {
+            onOpenOAuthUrl(url)
+            return
+        }
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val allowed =
+            uri.scheme.equals("https", true) ||
+                (uri.scheme.equals("http", true) && uri.host in setOf("127.0.0.1", "localhost"))
+        if (!allowed) return
+        runCatching {
+            CustomTabsIntent
+                .Builder()
+                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                .build()
+                .launchUrl(context, uri)
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HermesButton("浏览 MCP 目录", style = HermesButtonStyle.Tonal, onClick = { showCatalog = true })
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "共 ${servers?.size ?: 0} 个服务",
+            style = MaterialTheme.typography.labelMedium.tabular(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+    error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+
+    val list = servers
+    when {
+        loading && list == null -> CapabilityStatus(true)
+        list == null -> CapabilityStatus(false, failure = error)
+        list.isEmpty() -> CapabilityStatus(false, empty = "暂无远程 MCP 服务，点击右上角 + 添加")
+        else ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+            ) {
+                itemsIndexed(list, key = { _, s -> s.name }) { index, server ->
+                    HermesListRow(
+                        title = server.name,
+                        subtitle =
+                            listOfNotNull(
+                                server.transport.label,
+                                server.auth.label,
+                                if (server.isPluginOwned) "插件提供(${server.plugin.orEmpty()})" else "用户配置",
+                                server.url ?: server.command,
+                            ).joinToString(" · "),
+                        modifier = Modifier.hermesSegmentedCard(index, list.size),
+                        icon = AppIconName.Cloud,
+                        onClick = { selected = server },
+                        trailingContent = {
+                            Switch(
+                                checked = server.enabled,
+                                enabled = !busy,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        try {
+                                            client.setMcpServerEnabled(profile, server.name, enabled)
+                                            servers = list.map { if (it.name == server.name) it.copy(enabled = enabled) else it }
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (err: Exception) {
+                                            error = err.message ?: "切换 MCP 服务状态失败"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                colors = hermesSwitchColors(LocalPalette.current),
+                            )
+                        },
+                    )
+                }
+            }
+    }
+
+    if (adding) {
+        AddRemoteMcpDialog(
+            profile = profile,
+            client = client,
+            onAdded = { created ->
+                notice = "已添加 MCP 服务：${created.name}"
+                onCloseAdd()
+                load()
+            },
+            onDismiss = onCloseAdd,
+        )
+    }
+
+    selected?.let { server ->
+        RemoteMcpDetailDialog(
+            profile = profile,
+            server = server,
+            client = client,
+            onLaunchOAuth = ::launchOAuthUrl,
+            onChanged = { msg ->
+                notice = msg
+                selected = null
+                load()
+            },
+            onDismiss = { selected = null },
+        )
+    }
+
+    if (showCatalog) {
+        McpCatalogDialog(
+            profile = profile,
+            client = client,
+            onInstalled = {
+                showCatalog = false
+                load()
+            },
+            onDismiss = { showCatalog = false },
+        )
+    }
+}
+
+@Composable
+private fun AddRemoteMcpDialog(
+    profile: String,
+    client: CapabilityManagementClient,
+    onAdded: (McpServerEntry) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var transportTab by remember { mutableStateOf(0) } // 0=HTTP, 1=stdio
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var authMode by remember { mutableStateOf(McpAuthMode.NONE) }
+    var bearerToken by remember { mutableStateOf("") }
+    var command by remember { mutableStateOf("") }
+    var argsText by remember { mutableStateOf("") }
+    var envText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("添加远程 MCP 服务") },
+        text = {
+            SecureDialogWindowEffect()
+            Column(
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesSegmentedControl(
+                    options = listOf("HTTP / SSE", "Stdio 命令"),
+                    selectedIndex = transportTab,
+                    onSelect = { transportTab = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("服务名称") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (transportTab == 0) {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("服务地址 (URL)") },
+                        placeholder = { Text("https://example.com/mcp") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        McpAuthMode.entries.forEach { mode ->
+                            HermesFilterChip(
+                                label = mode.label,
+                                selected = authMode == mode,
+                                enabled = !busy,
+                                onClick = { authMode = mode },
+                            )
+                        }
+                    }
+                    if (authMode == McpAuthMode.HEADER) {
+                        OutlinedTextField(
+                            value = bearerToken,
+                            onValueChange = { bearerToken = it },
+                            label = { Text("Bearer Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = command,
+                        onValueChange = { command = it },
+                        label = { Text("命令 (command)") },
+                        placeholder = { Text("npx / uvx / python") },
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = argsText,
+                        onValueChange = { argsText = it },
+                        label = { Text("参数（空格分隔，可选）") },
+                        singleLine = true,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = envText,
+                        onValueChange = { envText = it },
+                        label = { Text("环境变量（每行 KEY=VALUE，可选）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        minLines = 2,
+                        maxLines = 4,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && name.isNotBlank() && (if (transportTab == 0) url.isNotBlank() else command.isNotBlank()),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        error = null
+                        try {
+                            val input =
+                                if (transportTab == 0) {
+                                    McpServerCreateInput(
+                                        name = name.trim(),
+                                        url = url.trim(),
+                                        auth = authMode,
+                                        bearerToken = if (authMode == McpAuthMode.HEADER) bearerToken.trim() else null,
+                                    )
+                                } else {
+                                    val args = argsText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                                    val envMap =
+                                        envText
+                                            .lineSequence()
+                                            .mapNotNull { line ->
+                                                val idx = line.indexOf('=')
+                                                if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+                                            }.toMap()
+                                    McpServerCreateInput(
+                                        name = name.trim(),
+                                        command = command.trim(),
+                                        args = args,
+                                        env = envMap,
+                                    )
+                                }
+                            onAdded(client.addMcpServer(profile, input))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (err: Exception) {
+                            error = err.message ?: "添加 MCP 服务失败"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text(if (busy) "添加中…" else "添加") }
+        },
+    )
+}
+
+@Composable
+private fun RemoteMcpDetailDialog(
+    profile: String,
+    server: McpServerEntry,
+    client: CapabilityManagementClient,
+    onLaunchOAuth: (String) -> Unit,
+    onChanged: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var testResult by remember(server.name) { mutableStateOf<McpServerTestResult?>(null) }
+    var oauthFlow by remember(server.name) { mutableStateOf<McpOAuthFlowState?>(null) }
+    val useIncludeAllowlist = server.toolFilter.include != null
+    val includedTools =
+        remember(server.name) {
+            mutableStateListOf<String>().apply { addAll(server.toolFilter.include.orEmpty()) }
+        }
+    val excludedTools =
+        remember(server.name) {
+            mutableStateListOf<String>().apply { addAll(server.toolFilter.exclude.orEmpty()) }
+        }
+    var busy by remember(server.name) { mutableStateOf(false) }
+    var confirmDelete by remember(server.name) { mutableStateOf(false) }
+    var error by remember(server.name) { mutableStateOf<String?>(null) }
+
+    val activeOAuthFlowId = oauthFlow?.flowId?.takeIf { it.isNotBlank() }
+    val latestOAuthStatus by rememberUpdatedState(oauthFlow?.status)
+
+    // Cancel any unfinished OAuth flow when the dialog is dismissed so the server-side slot is freed.
+    DisposableEffect(activeOAuthFlowId) {
+        onDispose {
+            val flowId = activeOAuthFlowId ?: return@onDispose
+            if (latestOAuthStatus in setOf("starting", "authorization_required")) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    runCatching { client.cancelMcpOAuthFlow(profile, flowId) }
+                }
+            }
+        }
+    }
+
+    // Poll active OAuth flow every 2s until settled or dialog closes.
+    LaunchedEffect(activeOAuthFlowId) {
+        val activeFlowId = activeOAuthFlowId ?: return@LaunchedEffect
+        while (isActive) {
+            val currentStatus = oauthFlow?.status
+            if (currentStatus in setOf("approved", "error", "cancelled", "expired")) break
+            delay(2000L)
+            try {
+                val updated = client.pollMcpOAuthFlow(profile, activeFlowId)
+                oauthFlow = updated
+                if (updated.status in setOf("approved", "error", "cancelled", "expired")) break
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep polling transiently until user cancels or closes dialog.
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(if (confirmDelete) "删除 MCP 服务 ${server.name}？" else server.name) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                if (confirmDelete) {
+                    Text("确认后将从当前 Bot 配置中移除 ${server.name}。")
+                } else {
+                    Text(
+                        text = "${server.transport.label} · ${server.auth.label}${server.url?.let { "\n$it" } ?: server.command?.let { "\n$it" }.orEmpty()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HermesButton(
+                            text = "测试连接",
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !busy,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    error = null
+                                    try {
+                                        testResult = client.testMcpServer(profile, server.name, refresh = true)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Exception) {
+                                        error = err.message ?: "连接测试失败"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        )
+                        if (server.transport == McpTransport.HTTP && server.auth != McpAuthMode.HEADER) {
+                            HermesButton(
+                                text = "OAuth 授权",
+                                style = HermesButtonStyle.Primary,
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        try {
+                                            val flow = client.startMcpOAuth(profile, server.name)
+                                            oauthFlow = flow
+                                            flow.authorizationUrl?.let(onLaunchOAuth)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (err: Exception) {
+                                            error = err.message ?: "发起 OAuth 授权失败"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    oauthFlow?.let { flow ->
+                        SettingsNoticeCard(
+                            text = "OAuth 状态：${flow.status}${flow.error?.let { "（$it）" }.orEmpty()}",
+                            tone =
+                                when (flow.status) {
+                                    "approved" -> HermesBadgeTone.Success
+                                    "error" -> HermesBadgeTone.Danger
+                                    else -> HermesBadgeTone.Primary
+                                },
+                        )
+                        if (flow.status in setOf("starting", "authorization_required")) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                flow.authorizationUrl?.let { authUrl ->
+                                    HermesButton(
+                                        text = "打开授权页",
+                                        style = HermesButtonStyle.Tonal,
+                                        onClick = { onLaunchOAuth(authUrl) },
+                                    )
+                                }
+                                HermesButton(
+                                    text = "取消授权",
+                                    style = HermesButtonStyle.Text,
+                                    destructive = true,
+                                    onClick = {
+                                        scope.launch {
+                                            try {
+                                                client.cancelMcpOAuthFlow(profile, flow.flowId)
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                // Flow may already have expired server-side.
+                                            }
+                                            oauthFlow = flow.copy(status = "cancelled")
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    testResult?.let { result ->
+                        SettingsNoticeCard(
+                            text =
+                                if (result.ok) {
+                                    "连接正常，共发现 ${result.tools.size} 个工具"
+                                } else {
+                                    "连接失败：${result.error.orEmpty()}"
+                                },
+                            tone = if (result.ok) HermesBadgeTone.Success else HermesBadgeTone.Danger,
+                        )
+                        if (result.tools.isNotEmpty()) {
+                            Text(
+                                text =
+                                    if (useIncludeAllowlist) {
+                                        "工具白名单过滤（include 模式：仅勾选工具生效）"
+                                    } else {
+                                        "按工具勾选过滤（exclude 模式：取消勾选即排除）"
+                                    },
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            result.tools.forEach { tool ->
+                                val included =
+                                    if (useIncludeAllowlist) {
+                                        tool.name in includedTools
+                                    } else {
+                                        tool.name !in excludedTools
+                                    }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = included,
+                                        onCheckedChange = { allow ->
+                                            if (useIncludeAllowlist) {
+                                                if (allow) {
+                                                    if (tool.name !in includedTools) includedTools.add(tool.name)
+                                                } else {
+                                                    includedTools.remove(tool.name)
+                                                }
+                                            } else {
+                                                if (allow) {
+                                                    excludedTools.remove(tool.name)
+                                                } else if (tool.name !in excludedTools) {
+                                                    excludedTools.add(tool.name)
+                                                }
+                                            }
+                                        },
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(tool.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        if (tool.description.isNotBlank()) {
+                                            Text(
+                                                tool.description,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HermesButton(
+                                text = "保存工具过滤",
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        try {
+                                            if (useIncludeAllowlist) {
+                                                client.setMcpServerTools(
+                                                    profile = profile,
+                                                    name = server.name,
+                                                    include = includedTools.toList(),
+                                                )
+                                            } else {
+                                                client.setMcpServerTools(
+                                                    profile = profile,
+                                                    name = server.name,
+                                                    exclude = excludedTools.toList(),
+                                                )
+                                            }
+                                            onChanged("已更新 ${server.name} 工具过滤规则")
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (err: Exception) {
+                                            error = err.message ?: "保存工具过滤失败"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            if (!server.isPluginOwned) {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (!confirmDelete) {
+                            confirmDelete = true
+                        } else {
+                            scope.launch {
+                                busy = true
+                                error = null
+                                try {
+                                    client.deleteMcpServer(profile, server.name)
+                                    onChanged("已删除 MCP 服务 ${server.name}")
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (err: Exception) {
+                                    error = err.message ?: "删除失败"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }
+                    },
+                ) { Text(if (confirmDelete) "确认删除" else "移除服务", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = { if (confirmDelete) confirmDelete = false else onDismiss() }) {
+                Text(if (confirmDelete) "取消" else "完成")
+            }
+        },
+    )
+}
+
+@Composable
+private fun McpCatalogDialog(
+    profile: String,
+    client: CapabilityManagementClient,
+    onInstalled: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var result by remember(profile) { mutableStateOf<McpCatalogResult?>(null) }
+    var loading by remember(profile) { mutableStateOf(true) }
+    var busy by remember(profile) { mutableStateOf(false) }
+    var error by remember(profile) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(profile, client) {
+        loading = true
+        try {
+            result = client.getMcpCatalog(profile)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            error = err.message ?: "无法读取 MCP 目录"
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("MCP 目录") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                if (loading) {
+                    SettingsProgress()
+                } else {
+                    val entries = result?.entries.orEmpty()
+                    if (entries.isEmpty()) {
+                        SettingsNoticeCard(
+                            text = "当前服务端未提供内置 MCP 目录条目（Hermes v1.0.8 推荐使用“添加远程 MCP 服务”直接填写 URL/OAuth 或 stdio 命令）。",
+                        )
+                    } else {
+                        entries.forEach { entry ->
+                            HermesListRow(
+                                title = entry.name,
+                                subtitle = entry.description,
+                                trailingContent = {
+                                    HermesButton(
+                                        text = if (entry.installed) "已安装" else "安装",
+                                        style = HermesButtonStyle.Tonal,
+                                        enabled = !busy && !entry.installed,
+                                        onClick = {
+                                            scope.launch {
+                                                busy = true
+                                                error = null
+                                                try {
+                                                    client.installMcpCatalogEntry(profile, entry.name)
+                                                    onInstalled()
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (err: Exception) {
+                                                    error = err.message ?: "安装失败"
+                                                } finally {
+                                                    busy = false
+                                                }
+                                            }
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+@Composable
+private fun SkillsSection(
+    profile: String,
+    snapshot: ProfileCapabilitySnapshot,
+    local: PhoneSkillActions?,
+    canRead: Boolean,
+) {
+    val skills =
+        remember(local?.entries, local?.loading, local?.failed, snapshot.skills) {
+            if (local == null || local.entries.isEmpty() && (local.loading || local.failed)) {
+                snapshot.skills
+            } else {
+                val imported = local.entries.map { it.directoryItem }
+                (imported + snapshot.skills.orEmpty().filter { it.category != "mobile-imports" }).distinctBy { it.name to it.category }
+            }
+        }
     when {
         !skills.isNullOrEmpty() -> SkillDirectory(profile, skills, local)
         local?.loading == true -> CapabilityStatus(true)
         local?.failed == true -> CapabilityStatus(false, failure = "无法读取技能")
-        snapshot.skills == null -> CapabilityStatus(
-            snapshot.skillsLoading || canRead && snapshot.skillsError == null,
-            failure = snapshot.skillsError,
-        )
+        snapshot.skills == null ->
+            CapabilityStatus(
+                snapshot.skillsLoading || canRead && snapshot.skillsError == null,
+                failure = snapshot.skillsError,
+            )
         else -> CapabilityStatus(false, "暂无技能")
     }
 }
 
 @Composable
-private fun McpServersSection(snapshot: ProfileCapabilitySnapshot, canRead: Boolean) {
+private fun McpServersSection(
+    snapshot: ProfileCapabilitySnapshot,
+    canRead: Boolean,
+) {
     val servers = snapshot.mcpServers
     when {
         servers == null -> CapabilityStatus(snapshot.mcpLoading || canRead && snapshot.mcpError == null, failure = snapshot.mcpError)
         servers.isEmpty() -> CapabilityStatus(false, "暂无 MCP 服务")
-        else -> LazyColumn(
-            Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
-        ) {
-            itemsIndexed(servers) { index, server ->
-                HermesListRow(
-                    title = server.name,
-                    modifier = Modifier.hermesSegmentedCard(index, servers.size),
-                    icon = AppIconName.Cloud,
-                    trailingContent = {
-                        HermesTonalBadge(
-                            text = if (server.enabled) "已启用" else "已停用",
-                            tone = if (server.enabled) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
-                            tabular = false,
-                        )
-                    },
-                )
+        else ->
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+            ) {
+                itemsIndexed(servers) { index, server ->
+                    HermesListRow(
+                        title = server.name,
+                        modifier = Modifier.hermesSegmentedCard(index, servers.size),
+                        icon = AppIconName.Cloud,
+                        trailingContent = {
+                            HermesTonalBadge(
+                                text = if (server.enabled) "已启用" else "已停用",
+                                tone = if (server.enabled) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
+                                tabular = false,
+                            )
+                        },
+                    )
+                }
             }
-        }
     }
 }
 
 @Composable
-private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot, canRead: Boolean) {
+private fun MemorySummarySection(
+    snapshot: ProfileCapabilitySnapshot,
+    canRead: Boolean,
+) {
     val summary = snapshot.memorySummary
     if (summary == null) {
         CapabilityStatus(snapshot.memoryLoading || canRead && snapshot.memoryError == null, failure = snapshot.memoryError)
@@ -213,13 +1267,14 @@ private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot, canRead: B
             item {
                 SettingsSegmentedGroup {
                     sizes.entries.forEachIndexed { index, (name, bytes) ->
+                        val limit = if (name == "USER.md") DEFAULT_USER_CHAR_LIMIT else DEFAULT_MEMORY_CHAR_LIMIT
                         ProfileSettingsRow(
                             title = name,
                             index = index,
                             count = sizes.size,
                             trailing = {
                                 Text(
-                                    "$bytes B",
+                                    "$bytes / $limit B",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium.tabular(),
                                 )
@@ -233,7 +1288,11 @@ private fun MemorySummarySection(snapshot: ProfileCapabilitySnapshot, canRead: B
 }
 
 @Composable
-private fun CapabilityStatus(loading: Boolean, empty: String? = null, failure: String? = null) {
+private fun CapabilityStatus(
+    loading: Boolean,
+    empty: String? = null,
+    failure: String? = null,
+) {
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
         item {
             if (loading) {
@@ -245,12 +1304,13 @@ private fun CapabilityStatus(loading: Boolean, empty: String? = null, failure: S
                     empty != null -> empty
                     failure == LOGIN_EXPIRED_MESSAGE -> LOGIN_EXPIRED_MESSAGE
                     failure == "当前账号无权查看此能力" -> "无权查看"
+                    !failure.isNullOrBlank() -> failure
                     else -> "暂不可用"
                 },
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
             )
         }
     }

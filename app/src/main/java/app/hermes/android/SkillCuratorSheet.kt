@@ -1,0 +1,1158 @@
+package app.hermes.android
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * Skill Curator bottom sheet:
+ * - Full status (`GET /api/curator`: enabled, paused, interval_hours, last_run_at, min_idle_hours,
+ *   stale_after_days, archive_after_days)
+ * - Pause / Resume (`PUT /api/curator/paused`) & Run Now (`POST /api/curator/run`)
+ * - Pinned / Locked skills (`PUT /api/skills/lock`) and Archived skills view + Restore command
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SkillCuratorSheet(
+    profile: String,
+    skills: List<ManagedSkillItem>,
+    client: CapabilityManagementClient,
+    memoryClient: MemoryEditorClient? = null,
+    onSkillsChanged: () -> Unit,
+    onSendSlashCommand: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var status by remember(profile) { mutableStateOf<CuratorStatus?>(null) }
+    var archivedNodes by remember(profile) { mutableStateOf<List<StarMapNode>>(emptyList()) }
+    var loading by remember(profile) { mutableStateOf(true) }
+    var busy by remember(profile) { mutableStateOf(false) }
+    var error by remember(profile) { mutableStateOf<String?>(null) }
+    var notice by remember(profile) { mutableStateOf<String?>(null) }
+    var section by remember(profile) { mutableStateOf(0) } // 0=概览, 1=已锁定/固定, 2=已归档
+
+    fun loadAll() {
+        scope.launch {
+            loading = true
+            error = null
+            try {
+                status = client.getCuratorStatus(profile)
+                if (memoryClient != null) {
+                    archivedNodes =
+                        try {
+                            memoryClient
+                                .getLearningGraph(profile)
+                                .nodes
+                                .filter { it.kind == StarMapNodeKind.SKILL && it.state == StarMapNodeState.ARCHIVED }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                error = err.message ?: "无法读取技能养护器状态"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(profile, client) { loadAll() }
+
+    fun dispatchSlash(command: String) {
+        if (onSendSlashCommand != null) {
+            onSendSlashCommand(command)
+            notice = "已发送命令：$command"
+        } else {
+            copyTextWithToast(context, "Hermes 命令", command, "已复制命令：$command")
+            notice = "已复制命令到剪贴板，可在对话中发送：$command"
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .heightIn(max = 580.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "技能养护器 (Skill Curator)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "后台自动整理、巡检和归档长期未用的学习技能",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                HermesIconButton(
+                    icon = AppIconName.Refresh,
+                    contentDescription = "刷新养护器状态",
+                    compact = true,
+                    enabled = !loading && !busy,
+                    onClick = ::loadAll,
+                )
+            }
+
+            HermesSegmentedControl(
+                options = listOf("状态与运行", "已锁定", "已归档"),
+                selectedIndex = section,
+                onSelect = { section = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+            error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+
+            when {
+                loading && status == null -> SettingsProgress()
+                section == 0 -> {
+                    val cur = status
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (cur != null) {
+                            SettingsSegmentedGroup {
+                                ProfileSettingsRow(
+                                    title = "养护器状态",
+                                    value =
+                                        when {
+                                            !cur.enabled -> "配置未启用"
+                                            cur.paused -> "已暂停"
+                                            else -> "运行中"
+                                        },
+                                    index = 0,
+                                    count = 6,
+                                    showChevron = false,
+                                    trailing = {
+                                        HermesTonalBadge(
+                                            text =
+                                                when {
+                                                    !cur.enabled -> "未启用"
+                                                    cur.paused -> "已暂停"
+                                                    else -> "正常"
+                                                },
+                                            tone =
+                                                when {
+                                                    !cur.enabled -> HermesBadgeTone.Neutral
+                                                    cur.paused -> HermesBadgeTone.Warning
+                                                    else -> HermesBadgeTone.Success
+                                                },
+                                            tabular = false,
+                                        )
+                                    },
+                                )
+                                ProfileSettingsRow(
+                                    title = "暂停后台养护",
+                                    index = 1,
+                                    count = 6,
+                                    showChevron = false,
+                                    trailing = {
+                                        Switch(
+                                            checked = cur.paused,
+                                            enabled = !busy,
+                                            onCheckedChange = { paused ->
+                                                scope.launch {
+                                                    busy = true
+                                                    error = null
+                                                    notice = null
+                                                    try {
+                                                        val updated = client.setCuratorPaused(profile, paused)
+                                                        status = cur.copy(paused = updated)
+                                                        notice = if (updated) "已暂停后台养护" else "已恢复后台养护"
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (err: Exception) {
+                                                        error = err.message ?: "无法更新暂停状态"
+                                                    } finally {
+                                                        busy = false
+                                                    }
+                                                }
+                                            },
+                                            colors = hermesSwitchColors(LocalPalette.current),
+                                        )
+                                    },
+                                )
+                                ProfileSettingsRow(
+                                    title = "巡检周期",
+                                    value = formatCuratorHours(cur.intervalHours),
+                                    index = 2,
+                                    count = 6,
+                                    showChevron = false,
+                                )
+                                ProfileSettingsRow(
+                                    title = "上次运行",
+                                    value = cur.lastRunAt ?: "尚未运行",
+                                    index = 3,
+                                    count = 6,
+                                    showChevron = false,
+                                )
+                                ProfileSettingsRow(
+                                    title = "最小空闲间隔",
+                                    value = formatCuratorHours(cur.minIdleHours),
+                                    index = 4,
+                                    count = 6,
+                                    showChevron = false,
+                                )
+                                ProfileSettingsRow(
+                                    title = "过期 / 归档阈值",
+                                    value = "${formatCuratorDays(cur.staleAfterDays)} / ${formatCuratorDays(cur.archiveAfterDays)}",
+                                    index = 5,
+                                    count = 6,
+                                    showChevron = false,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HermesButton(
+                                    text = "立即运行一次",
+                                    leadingIcon = AppIconName.Play,
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            error = null
+                                            notice = null
+                                            try {
+                                                val receipt = client.runCuratorNow(profile)
+                                                val pidNote = receipt.pid?.let { " (PID $it)" }.orEmpty()
+                                                notice = "已触发技能养护任务$pidNote"
+                                                loadAll()
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (err: Exception) {
+                                                error = err.message ?: "启动养护任务失败"
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                )
+                                HermesButton(
+                                    text = "查看已归档",
+                                    style = HermesButtonStyle.Tonal,
+                                    enabled = !busy,
+                                    onClick = { section = 2 },
+                                )
+                            }
+                        }
+                    }
+                }
+                section == 1 -> {
+                    val lockedSkills = remember(skills) { skills.filter { it.locked } }
+                    val unlockedSkills = remember(skills) { skills.filterNot { it.locked } }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+                    ) {
+                        item {
+                            Text(
+                                text = "已锁定/固定技能（${lockedSkills.size}）：Agent 与养护器不会自动修改或归档。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                        }
+                        if (lockedSkills.isEmpty()) {
+                            item {
+                                SettingsNoticeCard("当前没有已锁定的技能，可在下方快速锁定任意技能。")
+                            }
+                        } else {
+                            itemsIndexed(lockedSkills, key = { _, s -> "locked:${s.name}" }) { index, skill ->
+                                HermesListRow(
+                                    title = skill.name,
+                                    subtitle = skill.description.ifBlank { skill.category.ifBlank { skill.provenance } },
+                                    modifier = Modifier.hermesSegmentedCard(index, lockedSkills.size),
+                                    icon = AppIconName.Pin,
+                                    trailingContent = {
+                                        HermesButton(
+                                            text = "解锁",
+                                            style = HermesButtonStyle.Tonal,
+                                            enabled = !busy,
+                                            onClick = {
+                                                scope.launch {
+                                                    busy = true
+                                                    error = null
+                                                    try {
+                                                        client.lockSkill(profile, skill.name, false)
+                                                        notice = "已解锁技能 ${skill.name}"
+                                                        onSkillsChanged()
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (err: Exception) {
+                                                        error = err.message ?: "解锁失败"
+                                                    } finally {
+                                                        busy = false
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        if (unlockedSkills.isNotEmpty()) {
+                            item {
+                                SettingsSectionHeader("可锁定技能")
+                            }
+                            itemsIndexed(unlockedSkills, key = { _, s -> "unlock:${s.name}" }) { index, skill ->
+                                HermesListRow(
+                                    title = skill.name,
+                                    subtitle = skill.category.ifBlank { skill.provenance },
+                                    modifier = Modifier.hermesSegmentedCard(index, unlockedSkills.size),
+                                    trailingContent = {
+                                        HermesButton(
+                                            text = "锁定",
+                                            style = HermesButtonStyle.Text,
+                                            enabled = !busy,
+                                            onClick = {
+                                                scope.launch {
+                                                    busy = true
+                                                    error = null
+                                                    try {
+                                                        client.lockSkill(profile, skill.name, true)
+                                                        notice = "已锁定技能 ${skill.name}"
+                                                        onSkillsChanged()
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (err: Exception) {
+                                                        error = err.message ?: "锁定失败"
+                                                    } finally {
+                                                        busy = false
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "已归档技能（${archivedNodes.size}）",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HermesButton(
+                                text = "列出全部归档",
+                                style = HermesButtonStyle.Text,
+                                onClick = { dispatchSlash(client.curatorListArchivedCommand()) },
+                            )
+                        }
+                        if (archivedNodes.isEmpty()) {
+                            SettingsNoticeCard("学习图谱中暂无已归档技能。你也可以发送 /curator list-archived 核对历史归档。")
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                                verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+                            ) {
+                                itemsIndexed(archivedNodes, key = { _, node -> node.id }) { index, node ->
+                                    HermesListRow(
+                                        title = node.label,
+                                        subtitle = "分类：${node.category.ifBlank { "未分类" }} · 使用 ${node.useCount} 次",
+                                        modifier = Modifier.hermesSegmentedCard(index, archivedNodes.size),
+                                        icon = AppIconName.Archive,
+                                        trailingContent = {
+                                            HermesButton(
+                                                text = "恢复",
+                                                style = HermesButtonStyle.Tonal,
+                                                onClick = { dispatchSlash(client.curatorRestoreCommand(node.id)) },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Inspect, edit, lock, toggle, or create a skill's `SKILL.md` (`GET/PUT /api/skills/content`, `POST /api/skills`,
+ * `PUT /api/skills/{toggle,lock}`).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SkillEditorSheet(
+    profile: String,
+    existing: ManagedSkillItem?,
+    client: CapabilityManagementClient,
+    onSaved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isCreate = existing == null
+    var name by remember(existing?.name) { mutableStateOf(existing?.name.orEmpty()) }
+    var category by remember(existing?.name) { mutableStateOf(existing?.category.orEmpty()) }
+    var content by remember(existing?.name) {
+        mutableStateOf(
+            if (isCreate) {
+                "---\nname: \ndescription: \n---\n\n# 技能说明\n"
+            } else {
+                ""
+            },
+        )
+    }
+    var enabled by remember(existing?.name, existing?.enabled) { mutableStateOf(existing?.enabled ?: true) }
+    var locked by remember(existing?.name, existing?.locked) { mutableStateOf(existing?.locked ?: false) }
+    var loading by remember(existing?.name) { mutableStateOf(!isCreate) }
+    var saving by remember(existing?.name) { mutableStateOf(false) }
+    var error by remember(existing?.name) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(existing?.name, profile) {
+        if (existing == null) return@LaunchedEffect
+        loading = true
+        error = null
+        try {
+            val doc = client.getSkillContent(profile, existing.name)
+            content = doc.content
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            error = err.message ?: "无法加载 SKILL.md 内容"
+        } finally {
+            loading = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!saving) onDismiss() },
+        sheetState = sheetState,
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (existing == null) "新建技能" else existing.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (existing != null) {
+                    HermesTonalBadge(
+                        text = provenanceLabel(existing.provenance),
+                        tone = HermesBadgeTone.Secondary,
+                        tabular = false,
+                    )
+                }
+            }
+
+            error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+
+            if (existing == null) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("技能名称") },
+                    placeholder = { Text("例如：release-checklist") },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("分类（可选）") },
+                    placeholder = { Text("例如：devops / productivity") },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HermesFilterChip(
+                        label = if (enabled) "已启用" else "已停用",
+                        selected = enabled,
+                        enabled = !saving,
+                        onClick = {
+                            scope.launch {
+                                saving = true
+                                error = null
+                                try {
+                                    val next = !enabled
+                                    client.toggleSkill(profile, existing.name, next)
+                                    enabled = next
+                                    onSaved()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (err: Exception) {
+                                    error = err.message ?: "切换启用状态失败"
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        },
+                    )
+                    HermesFilterChip(
+                        label = if (locked) "已锁定防 Agent 改写" else "未锁定",
+                        selected = locked,
+                        enabled = !saving,
+                        onClick = {
+                            scope.launch {
+                                saving = true
+                                error = null
+                                try {
+                                    val next = !locked
+                                    client.lockSkill(profile, existing.name, next)
+                                    locked = next
+                                    onSaved()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (err: Exception) {
+                                    error = err.message ?: "更新锁定状态失败"
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "使用 ${existing.usage} 次",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (loading) {
+                SettingsProgress()
+            } else {
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("SKILL.md 内容") },
+                    textStyle = HermesCodeTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                    enabled = !saving,
+                    minLines = 8,
+                    maxLines = 16,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HermesButton(
+                    text = "取消",
+                    style = HermesButtonStyle.Text,
+                    enabled = !saving,
+                    onClick = onDismiss,
+                )
+                Spacer(Modifier.width(8.dp))
+                HermesButton(
+                    text = if (saving) "保存中…" else if (existing == null) "创建技能" else "保存 SKILL.md",
+                    enabled = !saving && !loading && name.isNotBlank() && content.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            saving = true
+                            error = null
+                            try {
+                                if (existing == null) {
+                                    client.createSkill(profile, name.trim(), content, category.trim().ifEmpty { null })
+                                } else {
+                                    client.updateSkillContent(profile, existing.name, content)
+                                }
+                                onSaved()
+                                onDismiss()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                error = err.message ?: "保存技能失败"
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Pending write approval dialog for `skills.write_approval` (`/skills pending|approve|reject|diff`).
+ */
+@Composable
+internal fun SkillWriteApprovalDialog(
+    profile: String,
+    client: CapabilityManagementClient,
+    onSendSlashCommand: ((String) -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var enabled by remember(profile) { mutableStateOf(false) }
+    var loading by remember(profile) { mutableStateOf(true) }
+    var busy by remember(profile) { mutableStateOf(false) }
+    var error by remember(profile) { mutableStateOf<String?>(null) }
+    var targetId by remember(profile) { mutableStateOf("") }
+
+    LaunchedEffect(profile, client) {
+        loading = true
+        error = null
+        try {
+            enabled = client.getSkillsWriteApproval(profile)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            error = err.message ?: "无法读取写入审批配置"
+        } finally {
+            loading = false
+        }
+    }
+
+    fun trigger(cmd: String) {
+        if (onSendSlashCommand != null) {
+            onSendSlashCommand(cmd)
+            onDismiss()
+        } else {
+            copyTextWithToast(context, "Hermes 技能审批命令", cmd, "已复制命令：$cmd")
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("技能写入审批") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "开启后，Agent 在后台自动创建或修改技能时会暂存为待审写入，需用户明确批准才会生效。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                if (loading) {
+                    SettingsProgress()
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "启用 skills.write_approval",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = enabled,
+                            enabled = !busy,
+                            onCheckedChange = { next ->
+                                scope.launch {
+                                    busy = true
+                                    error = null
+                                    try {
+                                        enabled = client.setSkillsWriteApproval(profile, next)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Exception) {
+                                        error = err.message ?: "保存审批开关失败"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            colors = hermesSwitchColors(LocalPalette.current),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = targetId,
+                    onValueChange = { targetId = it },
+                    label = { Text("待审写入编号（留空则操作默认项）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HermesButton(
+                        text = "查看待审",
+                        style = HermesButtonStyle.Tonal,
+                        onClick = { trigger(client.skillsPendingCommand()) },
+                    )
+                    HermesButton(
+                        text = "批准",
+                        style = HermesButtonStyle.Primary,
+                        onClick = { trigger(client.skillsApproveCommand(targetId)) },
+                    )
+                    HermesButton(
+                        text = "拒绝",
+                        style = HermesButtonStyle.Danger,
+                        onClick = { trigger(client.skillsRejectCommand(targetId)) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+/**
+ * Skills Hub Browser sheet: search hub, browse official catalog, inspect preview, run security scan, install/uninstall.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SkillHubBrowseSheet(
+    profile: String,
+    client: CapabilityManagementClient,
+    onInstalled: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember(profile) { mutableStateOf("") }
+    var entries by remember(profile) { mutableStateOf<List<SkillHubEntry>>(emptyList()) }
+    var loading by remember(profile) { mutableStateOf(true) }
+    var error by remember(profile) { mutableStateOf<String?>(null) }
+    var notice by remember(profile) { mutableStateOf<String?>(null) }
+    var preview by remember(profile) { mutableStateOf<SkillHubPreview?>(null) }
+    var scan by remember(profile) { mutableStateOf<SkillHubScanResult?>(null) }
+    var busyId by remember(profile) { mutableStateOf<String?>(null) }
+
+    fun loadOfficialOrFeatured() {
+        scope.launch {
+            loading = true
+            error = null
+            try {
+                val sources = client.listSkillHubSources(profile)
+                entries =
+                    if (sources.featured.isNotEmpty()) {
+                        sources.featured
+                    } else {
+                        client.listOfficialSkills(profile)
+                    }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                error = err.message ?: "无法加载技能市场"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(profile, client) { loadOfficialOrFeatured() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .heightIn(max = 580.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "技能市场 (Skills Hub)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索技能目录、标签或仓库") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = "搜索",
+                    enabled = !loading,
+                    onClick = {
+                        scope.launch {
+                            if (query.isBlank()) {
+                                loadOfficialOrFeatured()
+                                return@launch
+                            }
+                            loading = true
+                            error = null
+                            try {
+                                entries = client.searchSkillHub(profile, query).results
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                error = err.message ?: "搜索失败"
+                            } finally {
+                                loading = false
+                            }
+                        }
+                    },
+                )
+            }
+
+            notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+            error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+
+            if (loading) {
+                SettingsProgress()
+            } else if (entries.isEmpty()) {
+                SettingsNoticeCard("未找到匹配的技能条目")
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+                ) {
+                    itemsIndexed(entries, key = { _, e -> e.identifier.ifBlank { e.name } }) { index, entry ->
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .hermesSegmentedCard(index, entries.size)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HermesTonalBadge(
+                                    text = entry.trustLevel.ifBlank { entry.source },
+                                    tone =
+                                        when (entry.trustLevel) {
+                                            "builtin", "trusted" -> HermesBadgeTone.Success
+                                            else -> HermesBadgeTone.Neutral
+                                        },
+                                    tabular = false,
+                                )
+                            }
+                            if (entry.description.isNotBlank()) {
+                                Text(
+                                    text = entry.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                HermesButton(
+                                    text = "预览",
+                                    style = HermesButtonStyle.Text,
+                                    enabled = busyId == null,
+                                    onClick = {
+                                        scope.launch {
+                                            busyId = entry.identifier
+                                            error = null
+                                            try {
+                                                preview = client.previewSkillHub(profile, entry.identifier)
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (err: Exception) {
+                                                error = err.message ?: "预览失败"
+                                            } finally {
+                                                busyId = null
+                                            }
+                                        }
+                                    },
+                                )
+                                HermesButton(
+                                    text = "安全扫描",
+                                    style = HermesButtonStyle.Text,
+                                    enabled = busyId == null,
+                                    onClick = {
+                                        scope.launch {
+                                            busyId = entry.identifier
+                                            error = null
+                                            try {
+                                                scan = client.scanSkillHub(profile, entry.identifier)
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (err: Exception) {
+                                                error = err.message ?: "安全扫描失败"
+                                            } finally {
+                                                busyId = null
+                                            }
+                                        }
+                                    },
+                                )
+                                Spacer(Modifier.weight(1f))
+                                if (entry.installed) {
+                                    HermesButton(
+                                        text = "卸载",
+                                        style = HermesButtonStyle.Danger,
+                                        enabled = busyId == null,
+                                        onClick = {
+                                            scope.launch {
+                                                busyId = entry.identifier
+                                                error = null
+                                                try {
+                                                    client.uninstallSkillHub(profile, entry.name)
+                                                    notice = "已提交卸载任务：${entry.name}"
+                                                    onInstalled()
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (err: Exception) {
+                                                    error = err.message ?: "卸载失败"
+                                                } finally {
+                                                    busyId = null
+                                                }
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    HermesButton(
+                                        text = if (busyId == entry.identifier) "处理中…" else "安装",
+                                        enabled = busyId == null,
+                                        onClick = {
+                                            scope.launch {
+                                                busyId = entry.identifier
+                                                error = null
+                                                try {
+                                                    client.installSkillHub(profile, entry.identifier)
+                                                    notice = "已提交安装任务：${entry.name}"
+                                                    onInstalled()
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (err: Exception) {
+                                                    error = err.message ?: "安装失败"
+                                                } finally {
+                                                    busyId = null
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    preview?.let { item ->
+        AlertDialog(
+            onDismissRequest = { preview = null },
+            title = { Text(item.name) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (item.files.isNotEmpty()) {
+                        Text(
+                            text = "包含文件：${item.files.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                .padding(10.dp),
+                    ) {
+                        Text(
+                            text = item.skillMd.ifBlank { "（无 SKILL.md 内容）" },
+                            style = HermesCodeTextStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { preview = null }) { Text("关闭") } },
+        )
+    }
+
+    scan?.let { result ->
+        AlertDialog(
+            onDismissRequest = { scan = null },
+            title = { Text("安全扫描：${result.name}") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesTonalBadge(
+                        text = "结论：${result.verdict} · 策略：${result.policy}",
+                        tone =
+                            when (result.policy) {
+                                "allow" -> HermesBadgeTone.Success
+                                "block" -> HermesBadgeTone.Danger
+                                else -> HermesBadgeTone.Warning
+                            },
+                        tabular = false,
+                    )
+                    if (result.summary.isNotBlank()) {
+                        Text(result.summary, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (result.policyReason.isNotBlank()) {
+                        Text(
+                            result.policyReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    result.findings.forEach { finding ->
+                        Text(
+                            text = "[${finding.severity}] ${finding.file}${finding.line?.let { ":$it" }.orEmpty()} — ${finding.description}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { scan = null }) { Text("确定") } },
+        )
+    }
+}
+
+internal fun provenanceLabel(provenance: String): String =
+    when (provenance) {
+        "hub" -> "市场安装"
+        "bundled" -> "内置"
+        "external" -> "外部挂载"
+        else -> "本地/学习"
+    }
+
+private fun formatCuratorHours(hours: Double?): String =
+    when {
+        hours == null -> "默认"
+        hours == hours.toLong().toDouble() -> "${hours.toLong()} 小时"
+        else -> "${String.format(Locale.US, "%.1f", hours)} 小时"
+    }
+
+private fun formatCuratorDays(days: Double?): String =
+    when {
+        days == null -> "默认"
+        days == days.toLong().toDouble() -> "${days.toLong()} 天"
+        else -> "${String.format(Locale.US, "%.1f", days)} 天"
+    }
+
+internal fun copyTextWithToast(
+    context: Context,
+    label: String,
+    text: String,
+    toastMessage: String,
+) {
+    try {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+    } catch (_: RuntimeException) {
+        Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
+    }
+}
