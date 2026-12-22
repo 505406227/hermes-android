@@ -6,7 +6,6 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
@@ -671,7 +670,7 @@ internal object ListeningQueue {
     ): Boolean =
         try {
             val command = Intent(context, ListeningService::class.java).putExtra("item", id).putExtra(LISTENING_GENERATION, generation)
-            ContextCompat.startForegroundService(context, command)
+            context.startForegroundService(command)
             true
         } catch (_: RuntimeException) {
             fail("暂时无法开始收听，请在 ${context.getString(R.string.app_name)} 内重试")

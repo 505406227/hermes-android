@@ -1,13 +1,11 @@
 package app.hermes.android
 
 import android.content.Context
-import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.util.UUID
 import java.util.zip.ZipInputStream
@@ -72,7 +70,6 @@ class PhoneDocumentsTest {
 
     @Test
     fun localConversionNeedsNoAccountOrProvider() {
-        assumeTrue(Build.VERSION.SDK_INT >= 29)
         val text = "# 纪要\n\n下周安排\n\n|分组|数量|\n|---|---|\n|文件|18|\n|001|=2+2|"
         val tables = assistantRichBlocks(text).mapNotNull { it.table }
         assertEquals(1, tables.size)

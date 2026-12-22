@@ -51,7 +51,6 @@ internal class DashboardSessions(
 ) {
     private val store = DashboardServerStore(context)
     private val phonePrefs = context.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
-    internal val canUsePhone get() = android.os.Build.VERSION.SDK_INT >= 29
     internal var phoneSheet by mutableStateOf(false)
         private set
     internal var resumeHome: String? = null
@@ -77,7 +76,7 @@ internal class DashboardSessions(
 
     init {
         selected?.let(::select)
-        if (selected == null && canUsePhone) {
+        if (selected == null) {
             resumeHome = phonePrefs.getString("active", null)
             phoneSheet = resumeHome != null || servers.isEmpty()
         }
@@ -85,7 +84,7 @@ internal class DashboardSessions(
     }
 
     fun showPhone() {
-        if (!canUsePhone || switching != null) return
+        if (switching != null) return
         resumeHome = null
         phoneSheet = true
     }
@@ -108,7 +107,7 @@ internal class DashboardSessions(
         access: PhoneAccess,
         source: DashboardAccount?,
     ) {
-        check(canUsePhone && phoneSheet && source === account && switching == null)
+        check(phoneSheet && source === account && switching == null)
         val target = Api(context, access)
         try {
             val identity = checkNotNull(target.identity)

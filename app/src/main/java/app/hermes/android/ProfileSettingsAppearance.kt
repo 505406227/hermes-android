@@ -76,9 +76,7 @@ internal fun ProfileSettingsAppearance(
 ) {
     val ambientAppearance = LocalHermesAppearance.current
     var fallbackConfig by remember(ambientAppearance) { mutableStateOf(ambientAppearance) }
-    val supportsDynamic = preferences?.supportsDynamicColor ?: HermesAppearanceConfig.supportsDynamicColor()
     val activeConfig = preferences?.config ?: fallbackConfig
-    val effectiveSource = preferences?.effectiveColorSource ?: activeConfig.effectiveColorSource()
     val reading = activeConfig.reading
     var undo by retain { mutableStateOf<HermesAppearanceConfig?>(null) }
     var feedback by remember { mutableStateOf("") }
@@ -133,8 +131,11 @@ internal fun ProfileSettingsAppearance(
             }
         }
         SettingsControlSection("主题色") {
-            val sources = HermesColorSource.entries.filter { it != HermesColorSource.DYNAMIC || supportsDynamic }
-            SettingsChoiceLine(sources, effectiveSource, { if (it == HermesColorSource.WARM_PAPER) "暖纸" else it.label }) {
+            SettingsChoiceLine(
+                HermesColorSource.entries,
+                activeConfig.colorSource,
+                { if (it == HermesColorSource.WARM_PAPER) "暖纸" else it.label },
+            ) {
                 applyTheme(activeConfig.copy(colorSource = it))
             }
         }

@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
 import android.text.Html
-import androidx.core.content.IntentCompat
 
 internal sealed interface SharedContentInput {
     data class Payload(
@@ -52,9 +51,9 @@ internal fun parseSharedContentIntent(intent: Intent?): SharedContentInput? {
         if (pdf && action != Intent.ACTION_SEND) return SharedContentInput.Invalid("请每次分享一份 PDF")
         val uris = linkedSetOf<Uri>()
         if (action == Intent.ACTION_SEND) {
-            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::add)
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::add)
         } else {
-            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::addAll)
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::addAll)
         }
         if (clip != null) {
             for (index in 0 until clip.itemCount) {
@@ -105,6 +104,6 @@ internal fun canReceiveSharedFile(
     if (context.checkUriPermission(uri, Process.myPid(), uid, Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
         return false
     }
-    val provider = context.packageManager.resolveContentProvider(authority, 0) ?: return false
+    val provider = context.packageManager.resolveContentProvider(authority, PackageManager.ComponentInfoFlags.of(0)) ?: return false
     return provider.applicationInfo.uid != uid
 }

@@ -6,7 +6,6 @@ import android.media.AudioRouting
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
-import androidx.annotation.RequiresApi
 
 internal data class PlaybackPort(
     val id: Int,
@@ -41,14 +40,13 @@ internal class HeadphoneRoute {
     }
 
     fun available(audio: AudioManager): Boolean =
-        Build.VERSION.SDK_INT >= 28 &&
-            runCatching {
-                audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
-                    it.isSink &&
-                        it.port.headphones &&
-                        (pinned == null || pinned == it.port)
-                }
-            }.getOrDefault(false)
+        runCatching {
+            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.isSink &&
+                    it.port.headphones &&
+                    (pinned == null || pinned == it.port)
+            }
+        }.getOrDefault(false)
 
     fun verified(player: AudioRouting) =
         runCatching {
@@ -57,7 +55,6 @@ internal class HeadphoneRoute {
         }.getOrDefault(false)
 
     /** MediaPlayer only reports an actual route during playback. Start muted, then recheck before unmuting. */
-    @RequiresApi(28)
     fun monitor(
         player: MediaPlayer,
         handler: Handler,

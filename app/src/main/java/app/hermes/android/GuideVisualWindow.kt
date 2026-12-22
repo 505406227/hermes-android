@@ -7,7 +7,6 @@ import android.view.Display
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import android.view.accessibility.AccessibilityWindowInfo as Window
-import androidx.annotation.RequiresApi
 
 internal data class GuideVisualOwner(
     val page: GuideWindow,
@@ -29,7 +28,6 @@ internal fun Rect.visualBox() = GuideVisualBox(left, top, right, bottom)
 
 internal fun GuideVisualBox.rect() = Rect(left, top, right, bottom)
 
-@RequiresApi(34)
 internal fun PhoneAssistService.visualEvidence(
     client: ScreenGuideSession,
     selection: GuideVisualBox?,
@@ -43,7 +41,6 @@ internal fun PhoneAssistService.visualEvidence(
         null
     }
 
-@RequiresApi(34)
 private fun PhoneAssistService.inspectVisualWindow(
     client: ScreenGuideSession,
     selection: GuideVisualBox?,
@@ -96,7 +93,6 @@ private fun PhoneAssistService.inspectVisualWindow(
     }
 }
 
-@RequiresApi(34)
 private fun Window.obstructs(
     app: Window,
     selection: GuideVisualBox?,
@@ -109,7 +105,6 @@ private fun Window.obstructs(
     return region.op(selection.rect(), Region.Op.INTERSECT)
 }
 
-@RequiresApi(34)
 private fun PhoneAssistService.visualGeometry(
     window: Window,
     root: Node,
@@ -136,7 +131,6 @@ private fun PhoneAssistService.visualGeometry(
 }
 
 /** A missing subtree makes the proof incomplete. We never collect text from editable fields. */
-@RequiresApi(34)
 private class VisualTree(
     private val page: GuideWindow,
     private val area: GuideVisualBox?,

@@ -2,7 +2,6 @@ package app.hermes.android
 
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo as Node
 
@@ -74,7 +73,7 @@ internal class ScreenGuideReader(
 
     private fun <T : Any> visit(block: (Node, PhoneFrame, List<Node>) -> T): T? {
         if (!client.followsWindows) return null
-        if (Build.VERSION.SDK_INT >= 33) service.clearCache()
+        service.clearCache()
         return service.withTargetRoot(client) { root ->
             val pkg = root.packageName?.toString() ?: return@withTargetRoot null
             val grant = client.grant

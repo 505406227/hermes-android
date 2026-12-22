@@ -1,7 +1,6 @@
 package app.hermes.android
 
 import android.content.Context
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -567,13 +566,8 @@ fun resolveColorScheme(
     context: Context?,
     colorSource: HermesColorSource,
     isDark: Boolean,
-    sdkInt: Int = Build.VERSION.SDK_INT,
 ): ColorScheme {
-    val useDynamic =
-        colorSource == HermesColorSource.DYNAMIC &&
-            sdkInt >= Build.VERSION_CODES.S &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            context != null
+    val useDynamic = colorSource == HermesColorSource.DYNAMIC && context != null
     return when {
         useDynamic && isDark -> dynamicDarkColorScheme(context)
         useDynamic -> dynamicLightColorScheme(context)
@@ -601,10 +595,9 @@ fun resolveWindowAppearance(
     context: Context?,
     config: HermesAppearanceConfig,
     systemDark: Boolean,
-    sdkInt: Int = Build.VERSION.SDK_INT,
 ): HermesWindowAppearance {
     val isDark = config.resolveDarkTheme(systemDark)
-    val scheme = resolveColorScheme(context, config.effectiveColorSource(sdkInt), isDark, sdkInt)
+    val scheme = resolveColorScheme(context, config.colorSource, isDark)
     return resolveWindowAppearance(scheme, isDark)
 }
 
@@ -645,21 +638,20 @@ fun HermesTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val effectiveSource = HermesAppearanceConfig(colorSource).effectiveColorSource()
-    val scheme = resolveColorScheme(context, effectiveSource, darkTheme)
+    val scheme = resolveColorScheme(context, colorSource, darkTheme)
     val semantic =
         harmonizeSemanticColors(
             colorScheme = scheme,
             isDark = darkTheme,
-            harmonizeWithPrimary = effectiveSource == HermesColorSource.DYNAMIC,
+            harmonizeWithPrimary = colorSource == HermesColorSource.DYNAMIC,
         )
     val palette =
-        if (effectiveSource == HermesColorSource.WARM_PAPER) {
+        if (colorSource == HermesColorSource.WARM_PAPER) {
             if (darkTheme) DarkPalette else LightPalette
         } else {
             paletteFromScheme(scheme, semantic, darkTheme)
         }
-    val appearance = HermesAppearanceConfig(effectiveSource, themeMode, LocalReduceMotion.current, reading)
+    val appearance = HermesAppearanceConfig(colorSource, themeMode, LocalReduceMotion.current, reading)
 
     CompositionLocalProvider(
         LocalPalette provides palette,

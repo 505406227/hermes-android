@@ -45,7 +45,6 @@ internal class ImportReview(
     val before: PersonalSettings,
     val after: PersonalSettings,
     val skipped: Int,
-    val wallpaperFallback: Boolean,
     val imageMissing: Boolean,
     private val source: PersonalSettingsStore,
 ) {
@@ -126,13 +125,12 @@ internal class PersonalSettingsStore(
         val rate = readPortable("speechRateTenths", before.speech?.rate) { it as Int }
         val skip = readPortable("skipCodeBlocks", before.speech?.skipCode) { it as Boolean }
         val reading = if (file.has("reading")) file.get("reading") as JSONObject else null
-        val fallback = color == HermesColorSource.DYNAMIC && !theme.supportsDynamicColor
         val after =
             PersonalSettings(
                 templates = mergePromptLibrary(before.templates, additions),
                 appearance =
                     HermesAppearanceConfig(
-                        colorSource = if (fallback) HermesColorSource.INDIGO else color,
+                        colorSource = color,
                         themeMode = setting("brightness", HermesThemeMode.entries, before.appearance.themeMode),
                         reduceMotion =
                             if (file.has(
@@ -149,7 +147,7 @@ internal class PersonalSettingsStore(
                 speech = if (rate != null && skip != null) PortableSpeech(rate, skip) else null,
                 transcript = setting("transcript", TranscriptDisplayMode.entries, before.transcript),
             )
-        return ImportReview(before, after, skipped, fallback, reading?.get("wall") == WallKind.Photo.name, this)
+        return ImportReview(before, after, skipped, reading?.get("wall") == WallKind.Photo.name, this)
     }
 
     /** A plan is valid only in the page that inspected it, against the same settings. */

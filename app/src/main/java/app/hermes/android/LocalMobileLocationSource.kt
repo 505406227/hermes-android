@@ -5,7 +5,6 @@ import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.content.Context
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.location.LocationManager
-import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,7 +17,7 @@ internal class LocalMobileLocationSource(
     override fun permission(): PhoneLocationPrecision? {
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         return when {
-            !runCatching { LocationManagerCompat.isLocationEnabled(manager) }.getOrDefault(false) -> null
+            !runCatching { manager.isLocationEnabled }.getOrDefault(false) -> null
             context.checkSelfPermission(ACCESS_FINE_LOCATION) == PERMISSION_GRANTED -> PhoneLocationPrecision.PRECISE
             context.checkSelfPermission(ACCESS_COARSE_LOCATION) == PERMISSION_GRANTED -> PhoneLocationPrecision.APPROXIMATE
             else -> null

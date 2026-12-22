@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,7 +17,7 @@ internal fun privatePhoneAssistInput(inputType: Int): Boolean {
 }
 
 internal fun AccessibilityNodeInfo.sensitive(): Boolean =
-    isPassword || privatePhoneAssistInput(inputType) || (Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive)
+    isPassword || privatePhoneAssistInput(inputType) || isAccessibilityDataSensitive
 
 internal fun capturePhoneAssistPage(
     root: AccessibilityNodeInfo,

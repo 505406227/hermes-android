@@ -115,7 +115,7 @@ private fun rememberWallPhoto(
     }
 }
 
-/** Blur only the reduced preview on a worker. Crop changes reuse the pixels even on API 26. */
+/** Blur only the reduced preview on a worker. Crop changes reuse the blurred pixels. */
 private fun Bitmap.soften(strength: Int): Bitmap {
     if (strength == 0) return this
     val ratio = minOf(1f, 360f / maxOf(width, height))

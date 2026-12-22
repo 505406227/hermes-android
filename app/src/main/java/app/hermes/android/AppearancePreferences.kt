@@ -2,7 +2,6 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -46,17 +45,10 @@ data class HermesAppearanceConfig(
     val reduceMotion: Boolean = false,
     val reading: ReadingStyle = ReadingStyle(),
 ) {
-    fun effectiveColorSource(sdkInt: Int = Build.VERSION.SDK_INT): HermesColorSource =
-        if (colorSource == HermesColorSource.DYNAMIC && !supportsDynamicColor(sdkInt)) HermesColorSource.INDIGO else colorSource
-
     fun resolveDarkTheme(systemDark: Boolean): Boolean = themeMode.resolveDark(systemDark)
 
-    fun summary(sdkInt: Int = Build.VERSION.SDK_INT): String =
-        "${effectiveColorSource(sdkInt).label} · ${themeMode.label}" + if (reduceMotion) " · 减少动态效果" else ""
-
-    companion object {
-        fun supportsDynamicColor(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
-    }
+    fun summary(): String =
+        "${colorSource.label} · ${themeMode.label}" + if (reduceMotion) " · 减少动态效果" else ""
 }
 
 /**
@@ -65,7 +57,6 @@ data class HermesAppearanceConfig(
  */
 class HermesThemePreferences(
     private val prefs: SharedPreferences,
-    private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) {
     var config by mutableStateOf(loadConfig())
         private set
@@ -76,8 +67,7 @@ class HermesThemePreferences(
     private fun loadFavorite(): HermesAppearanceConfig? =
         runCatching {
             val raw = prefs.getString(KEY_FAVORITE, null) ?: return@runCatching null
-            val value = decodeAppearance(raw, local = true).config
-            value.copy(colorSource = value.effectiveColorSource(sdkInt))
+            decodeAppearance(raw, local = true).config
         }.getOrNull()
 
     internal fun saveFavorite(): Boolean {
@@ -88,28 +78,21 @@ class HermesThemePreferences(
     }
 
     internal fun useAppearance(value: HermesAppearanceConfig): Boolean {
-        val next = value.copy(colorSource = value.effectiveColorSource(sdkInt))
-        if (config == next) return true
+        if (config == value) return true
         val changes = PreferenceChanges()
-        stageTransfer(changes, next)
+        stageTransfer(changes, value)
         return changes.save()
     }
 
     val colorSource: HermesColorSource
         get() = config.colorSource
 
-    val effectiveColorSource: HermesColorSource
-        get() = config.effectiveColorSource(sdkInt)
-
     val themeMode: HermesThemeMode
         get() = config.themeMode
 
-    val supportsDynamicColor: Boolean
-        get() = HermesAppearanceConfig.supportsDynamicColor(sdkInt)
-
     fun resolveDarkTheme(systemDark: Boolean): Boolean = config.resolveDarkTheme(systemDark)
 
-    fun summary(): String = config.summary(sdkInt)
+    fun summary(): String = config.summary()
 
     fun setColorSource(source: HermesColorSource) {
         update(colorSource = source)
@@ -145,7 +128,6 @@ class HermesThemePreferences(
     private fun loadConfig(): HermesAppearanceConfig {
         val rawSource = prefs.getString(KEY_COLOR_SOURCE, null)
         val source = HermesColorSource.entries.firstOrNull { it.name == rawSource } ?: HermesColorSource.INDIGO
-        val effectiveSource = HermesAppearanceConfig(source).effectiveColorSource(sdkInt)
         val rawMode = prefs.getString(KEY_THEME_MODE, null)
         val parsedMode = HermesThemeMode.entries.firstOrNull { it.name == rawMode } ?: HermesThemeMode.SYSTEM
         val reading =
@@ -153,7 +135,7 @@ class HermesThemePreferences(
                 val raw = prefs.getString(KEY_READING, null) ?: return@runCatching ReadingStyle()
                 ReadingStyle.decode(StrictJsonReader(raw, maxDepth = 2, maxKeys = 16).read() as org.json.JSONObject, local = true)
             }.getOrDefault(ReadingStyle())
-        return HermesAppearanceConfig(effectiveSource, parsedMode, prefs.all[KEY_REDUCE_MOTION] == true, reading)
+        return HermesAppearanceConfig(source, parsedMode, prefs.all[KEY_REDUCE_MOTION] == true, reading)
     }
 
     companion object {

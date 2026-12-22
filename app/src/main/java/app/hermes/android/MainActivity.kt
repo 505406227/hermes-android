@@ -8,7 +8,6 @@ import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.Network
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -1900,7 +1899,7 @@ class MainActivity : ComponentActivity() {
             sharedCount = unassigned.unassignedCount,
             initialError = dashboard.error,
             activeServer = dashboard.selected,
-            onDevice = if (dashboard.canUsePhone) dashboard::showPhone else null,
+            onDevice = dashboard::showPhone,
             servers = dashboard.servers,
             onSelectServer = dashboard::select,
             onRemoveServer = dashboard::remove,
@@ -2036,13 +2035,11 @@ class MainActivity : ComponentActivity() {
         controller.isAppearanceLightNavigationBars = appearance.lightNavigationBars
         window.statusBarColor = appearance.statusBarArgb
         window.navigationBarColor = appearance.navigationBarArgb
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes =
-                window.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-        }
+        window.attributes =
+            window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
     }
 
     private val updateChecks by lazy {
@@ -2687,7 +2684,7 @@ internal fun Root(
 
     fun selectSavedServer(key: String) {
         pendingSwitch = null
-        if (key == phoneOrigin.toString() && activity.dashboard.canUsePhone) {
+        if (key == phoneOrigin.toString()) {
             activity.dashboard.showPhone()
             return
         }

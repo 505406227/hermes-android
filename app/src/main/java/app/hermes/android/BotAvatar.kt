@@ -123,7 +123,7 @@ private fun GalleryAvatar(
         try {
             val clip = choice.clip
             if (clip != null) {
-                playAvatarClip(File(book.directory, clip), resources) { frame = it }
+                playAvatarClip(File(book.directory, clip)) { frame = it }
             } else {
                 while (isActive) {
                     for (slide in choice.motion) {

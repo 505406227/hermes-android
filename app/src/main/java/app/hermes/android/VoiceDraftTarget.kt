@@ -17,7 +17,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 
 /** Permission, capture, upload, retry and final text all belong to one visible, writable draft. */
 internal class VoiceDraftTarget(
@@ -271,7 +270,7 @@ internal fun rememberVoiceInput(
     return VoiceCaptureAction(options.sendFinal) {
         if (confirming == null && waiting == null && selected()) {
             val target = VoiceDraftTarget(state, session, profile, options, sendConfirmed, grant) { selected() }
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 controller.startVoiceRecording(target, onUnauthorized)
             } else {
                 confirming = target

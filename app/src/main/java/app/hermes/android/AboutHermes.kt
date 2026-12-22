@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -92,9 +92,9 @@ internal class ClientBuild(
 }
 
 internal fun Context.versionInfo(): ClientBuild {
-    val info = packageManager.getPackageInfo(packageName, 0)
+    val info = packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
     val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-    return ClientBuild(info.versionName.orEmpty(), PackageInfoCompat.getLongVersionCode(info), debug)
+    return ClientBuild(info.versionName.orEmpty(), info.longVersionCode, debug)
 }
 
 private fun Context.copyForUser(

@@ -20,7 +20,6 @@ import android.media.session.PlaybackState
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -29,7 +28,6 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -226,11 +224,10 @@ class ListeningService : Service() {
         cleanupServerTtsCache(cacheDir)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "收听队列", NotificationManager.IMPORTANCE_LOW))
         bind(ListeningQueue.generation)
-        ContextCompat.registerReceiver(
-            this,
+        registerReceiver(
             headphones,
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            Context.RECEIVER_NOT_EXPORTED,
         )
     }
 
@@ -698,7 +695,7 @@ class ListeningService : Service() {
                 }
                 try {
                     if (route != null) {
-                        if (Build.VERSION.SDK_INT < 28 || !route.available(audio)) {
+                        if (!route.available(audio)) {
                             ListeningQueue.pause()
                             return@setOnPreparedListener
                         }
@@ -706,7 +703,7 @@ class ListeningService : Service() {
                     }
                     // Nonzero playback speed starts the player, so the mute must already be applied.
                     if (speed == 1f) prepared.start() else prepared.playbackParams = prepared.playbackParams.setSpeed(speed)
-                    if (route != null && Build.VERSION.SDK_INT >= 28) {
+                    if (route != null) {
                         removeRouteMonitor =
                             route.monitor(
                                 prepared,

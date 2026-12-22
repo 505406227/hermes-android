@@ -1,17 +1,13 @@
 package app.hermes.android
 
 import android.content.Context
-import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Build
 import android.util.LruCache
-import androidx.annotation.RequiresApi
-import androidx.core.graphics.drawable.toDrawable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
@@ -104,13 +100,8 @@ private suspend fun AvatarImport.copyAnimation(
             }
             file
         }
-    val preview =
-        if (Build.VERSION.SDK_INT >= 28) {
-            if (openClip(clip) == null) throw BotProfileProblem(CHOOSE_MOTION)
-            pickedBotAvatar(context, Uri.fromFile(clip))
-        } else {
-            legacyClipCover(clip)
-        }
+    if (openClip(clip) == null) throw BotProfileProblem(CHOOSE_MOTION)
+    val preview = pickedBotAvatar(context, Uri.fromFile(clip))
     create("png", id).writeBytes(preview)
     return clip.name
 }
@@ -129,7 +120,6 @@ private fun clipExtension(input: InputStream): String {
     }
 }
 
-@RequiresApi(28)
 private fun openClip(file: File): AnimatedImageDrawable? {
     val drawable =
         ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
@@ -147,14 +137,9 @@ private fun openClip(file: File): AnimatedImageDrawable? {
 
 internal suspend fun playAvatarClip(
     file: File,
-    resources: Resources,
     display: (Drawable) -> Unit,
 ) {
-    if (Build.VERSION.SDK_INT >= 28) {
-        val image = withContext(Dispatchers.IO) { openClip(file) } ?: return
-        display(image)
-        awaitCancellation()
-    } else {
-        playLegacyClip(file) { display(it.toDrawable(resources)) }
-    }
+    val image = withContext(Dispatchers.IO) { openClip(file) } ?: return
+    display(image)
+    awaitCancellation()
 }

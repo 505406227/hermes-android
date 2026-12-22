@@ -3,7 +3,6 @@ package app.hermes.android
 import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.graphics.Bitmap
-import androidx.annotation.RequiresApi
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlin.coroutines.resume
@@ -17,7 +16,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okio.ByteString.Companion.toByteString
 
 /** The hardware buffer stays inside the callback. Only an immutable, 1:1 software crop can leave it. */
-@RequiresApi(34)
 private fun ScreenshotResult.selectedImage(
     geometry: GuideVisualGeometry,
     selection: GuideVisualBox,
@@ -41,7 +39,6 @@ private fun ScreenshotResult.selectedImage(
     }
 }
 
-@RequiresApi(34)
 private suspend fun PhoneAssistService.awaitSelectedImage(
     evidence: GuideVisualEvidence,
     selection: GuideVisualBox,
@@ -71,7 +68,6 @@ private suspend fun PhoneAssistService.awaitSelectedImage(
         }
     }
 
-@RequiresApi(34)
 internal suspend fun PhoneAssistService.selectedImage(
     evidence: GuideVisualEvidence,
     selection: GuideVisualBox,

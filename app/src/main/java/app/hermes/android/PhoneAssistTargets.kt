@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.provider.Settings
 import java.text.Collator
@@ -21,9 +22,11 @@ internal data class PhoneAssistTarget(
 internal fun phoneAssistLaunchers(context: Context): List<ResolveInfo> {
     val exclusions = phoneAssistExcludedPackages(context)
     val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    return context.packageManager.queryIntentActivities(launcher, 0).filter {
-        it.activityInfo.exported && it.activityInfo.packageName !in exclusions
-    }
+    return context.packageManager
+        .queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
+        .filter {
+            it.activityInfo.exported && it.activityInfo.packageName !in exclusions
+        }
 }
 
 internal fun phoneAssistTargets(context: Context): List<PhoneAssistTarget> {
@@ -53,18 +56,19 @@ internal fun phoneAssistExcludedPackages(context: Context): Set<String> {
         add("com.google.android.packageinstaller")
         add("com.android.permissioncontroller")
         add("com.google.android.permissioncontroller")
+        val flags = PackageManager.ResolveInfoFlags.of(0)
         manager
-            .resolveActivity(Intent(Settings.ACTION_SETTINGS), 0)
+            .resolveActivity(Intent(Settings.ACTION_SETTINGS), flags)
             ?.activityInfo
             ?.packageName
             ?.let(::add)
         manager
-            .resolveActivity(home, 0)
+            .resolveActivity(home, flags)
             ?.activityInfo
             ?.packageName
             ?.let(::add)
         // A launcher can be installed without being the current default home.
-        manager.queryIntentActivities(home, 0).forEach { add(it.activityInfo.packageName) }
+        manager.queryIntentActivities(home, flags).forEach { add(it.activityInfo.packageName) }
         Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.let {
             ComponentName.unflattenFromString(it)?.packageName?.let(::add)
         }

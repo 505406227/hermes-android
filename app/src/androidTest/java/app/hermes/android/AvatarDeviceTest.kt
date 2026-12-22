@@ -7,7 +7,6 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -116,7 +115,6 @@ class AvatarDeviceTest {
 
     private fun gif() = fixture("two.gif", avatarTestGif())
 
-    @Suppress("DEPRECATION")
     private fun webp(): Uri {
         fun n(value: Int) = byteArrayOf(value.toByte(), (value shr 8).toByte(), 0)
 
@@ -128,7 +126,7 @@ class AvatarDeviceTest {
         fun frame(color: Int): ByteArray {
             val tile = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
             val stream = ByteArrayOutputStream()
-            check(tile.compress(Bitmap.CompressFormat.WEBP, 100, stream))
+            check(tile.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, stream))
             val info = n(0) + n(0) + n(31) + n(31) + n(280) + 2.toByte()
             // A platform encoder can include VP8X and color profiles. ANMF only accepts the pixel chunk for this opaque tile.
             val still = stream.toByteArray()
@@ -217,10 +215,8 @@ class AvatarDeviceTest {
         awaitColor(blue = true)
         awaitColor(red = true)
         val started = ui.runOnIdle { view.player()?.drawable }
-        if (Build.VERSION.SDK_INT >= 28) {
-            assertTrue(started is AnimatedImageDrawable && started.isRunning)
-            assertEquals(AnimatedImageDrawable.REPEAT_INFINITE, (started as AnimatedImageDrawable).repeatCount)
-        }
+        assertTrue(started is AnimatedImageDrawable && started.isRunning)
+        assertEquals(AnimatedImageDrawable.REPEAT_INFINITE, (started as AnimatedImageDrawable).repeatCount)
         ui.runOnIdle { working.value = false }
         awaitColor()
         assertFalse((started as? Animatable)?.isRunning == true)
