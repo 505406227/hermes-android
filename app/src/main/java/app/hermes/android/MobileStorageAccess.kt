@@ -1,0 +1,541 @@
+package app.hermes.android
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.Settings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
+
+internal enum class StorageGrantMode {
+    APP_PRIVATE,
+    MEDIA_STORE,
+    SAF_TREE_PERSISTED,
+    ALL_FILES_ACCESS,
+}
+
+internal enum class StorageDistributionChannel {
+    DIRECT_SIDELOAD_OR_ENTERPRISE,
+    GOOGLE_PLAY_STORE,
+}
+
+internal data class StorageChannelGuidance(
+    val channel: StorageDistributionChannel,
+    val allFilesAccessAllowed: Boolean,
+    val recommendedPrimaryMode: StorageGrantMode,
+    val explanation: String,
+)
+
+internal fun storageChannelGuidance(channel: StorageDistributionChannel): StorageChannelGuidance =
+    when (channel) {
+        StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE ->
+            StorageChannelGuidance(
+                channel = channel,
+                allFilesAccessAllowed = true,
+                recommendedPrimaryMode = StorageGrantMode.SAF_TREE_PERSISTED,
+                explanation =
+                    "支持多目录持久化 SAF 授权，也支持按需跳转系统“所有文件访问权限”" +
+                        "(MANAGE_EXTERNAL_STORAGE) 以获得广泛存储访问。",
+            )
+        StorageDistributionChannel.GOOGLE_PLAY_STORE ->
+            StorageChannelGuidance(
+                channel = channel,
+                allFilesAccessAllowed = false,
+                recommendedPrimaryMode = StorageGrantMode.SAF_TREE_PERSISTED,
+                explanation =
+                    "Google Play 渠道受所有文件权限审核约束，默认优先使用多目录 SAF 持久化授权与 MediaStore。",
+            )
+    }
+
+internal data class PersistedFolderGrant(
+    val id: String,
+    val owner: String,
+    val profile: String,
+    val treeUri: String,
+    val label: String,
+    val writable: Boolean,
+    val maxFileBytes: Long? = null,
+    val allowBatchWrites: Boolean = true,
+    val revision: String = UUID.randomUUID().toString(),
+    val grantedAt: Instant = Instant.now(),
+    val siteKey: String,
+) {
+    init {
+        require(id.isNotBlank() && owner.isNotBlank() && profile.isNotBlank()) {
+            "Folder grant identity is required"
+        }
+        require(treeUri.startsWith("content://")) { "SAF treeUri must use content:// scheme" }
+        require(maxFileBytes == null || maxFileBytes > 0L) { "maxFileBytes must be positive when set" }
+    }
+
+    fun toJson(): JSONObject =
+        JSONObject().apply {
+            put("id", id)
+            put("owner", owner)
+            put("profile", profile)
+            put("tree_uri", treeUri)
+            put("label", label.take(120))
+            put("writable", writable)
+            if (maxFileBytes != null) put("max_file_bytes", maxFileBytes)
+            put("allow_batch_writes", allowBatchWrites)
+            put("revision", revision)
+            put("granted_at", grantedAt.toString())
+            put("site_key", siteKey)
+        }
+
+    companion object {
+        fun fromJson(json: JSONObject): PersistedFolderGrant =
+            PersistedFolderGrant(
+                id = json.getString("id"),
+                owner = json.getString("owner"),
+                profile = json.getString("profile"),
+                treeUri = json.getString("tree_uri"),
+                label = json.getString("label"),
+                writable = json.optBoolean("writable", false),
+                maxFileBytes = if (json.has("max_file_bytes") && !json.isNull("max_file_bytes")) {
+                    json.getLong("max_file_bytes")
+                } else {
+                    null
+                },
+                allowBatchWrites = json.optBoolean("allow_batch_writes", true),
+                revision = json.optString("revision", UUID.randomUUID().toString()),
+                grantedAt = Instant.parse(json.getString("granted_at")),
+                siteKey = json.getString("site_key"),
+            )
+    }
+}
+
+internal data class PersistedUriPermissionState(
+    val uri: String,
+    val read: Boolean,
+    val write: Boolean,
+)
+
+internal interface StorageGrantBackend {
+    fun loadRawJson(): String?
+
+    fun saveRawJson(serialized: String): Boolean
+
+    fun persistedUriPermissions(): List<PersistedUriPermissionState>
+
+    fun takePersistablePermission(
+        treeUri: String,
+        writable: Boolean,
+    )
+
+    fun releasePersistablePermission(
+        treeUri: String,
+        releaseRead: Boolean,
+        releaseWrite: Boolean,
+    )
+
+    fun isAllFilesAccessGranted(): Boolean
+}
+
+internal data class StorageReconciliationReport(
+    val activeFolders: List<PersistedFolderGrant>,
+    val revokedBySystem: List<PersistedFolderGrant>,
+    val downgradedToReadOnly: List<PersistedFolderGrant>,
+    val allFilesAccessGranted: Boolean,
+)
+
+internal data class StorageBatchWriteItem(
+    val relativePath: String,
+    val byteSize: Long,
+    val delete: Boolean = false,
+)
+
+internal sealed class StorageBatchWriteDecision {
+    data class Allowed(
+        val folder: PersistedFolderGrant,
+        val items: List<StorageBatchWriteItem>,
+        val totalBytes: Long,
+    ) : StorageBatchWriteDecision()
+
+    data class Denied(
+        val reason: String,
+    ) : StorageBatchWriteDecision()
+}
+
+/**
+ * Multi-folder SAF persistent URI manager + `MANAGE_EXTERNAL_STORAGE` manager (Section V.3).
+ *
+ * Lifts the artificial single-folder, 6 MiB, and 1-file-per-write walls when explicitly authorized
+ * by the user, while maintaining strict per-(server/account, profile) isolation, path-traversal
+ * rejection, reference-counted URI permission release, and system-revocation reconciliation.
+ */
+internal class MultiFolderStorageManager(
+    private val backend: StorageGrantBackend,
+    private val clock: () -> Instant = Instant::now,
+) {
+    private val lock = Any()
+
+    fun listFolders(
+        owner: String,
+        profile: String,
+    ): List<PersistedFolderGrant> =
+        synchronized(lock) {
+            loadAll().filter { it.owner == owner && it.profile == profile }
+        }
+
+    /**
+     * Adds or updates a persisted SAF folder grant for `(owner, profile)`.
+     * Multiple distinct folders can remain authorized simultaneously for the same Bot.
+     */
+    fun grantFolder(
+        owner: String,
+        profile: String,
+        treeUri: String,
+        label: String,
+        writable: Boolean,
+        siteKey: String,
+        maxFileBytes: Long? = null,
+        allowBatchWrites: Boolean = true,
+    ): PersistedFolderGrant {
+        require(owner.isNotBlank() && profile.isNotBlank() && siteKey.isNotBlank()) {
+            "owner, profile, and siteKey are required"
+        }
+        require(treeUri.startsWith("content://")) { "SAF treeUri must be a content:// URI" }
+        return synchronized(lock) {
+            backend.takePersistablePermission(treeUri, writable)
+            val all = loadAll().toMutableList()
+            val existingIdx = all.indexOfFirst { it.owner == owner && it.profile == profile && it.treeUri == treeUri }
+            val wasWritable = existingIdx >= 0 && all[existingIdx].writable
+            val next =
+                PersistedFolderGrant(
+                    id = if (existingIdx >= 0) all[existingIdx].id else UUID.randomUUID().toString(),
+                    owner = owner,
+                    profile = profile,
+                    treeUri = treeUri,
+                    label = label.trim().ifBlank { "我的文件" }.take(120),
+                    writable = writable,
+                    maxFileBytes = maxFileBytes,
+                    allowBatchWrites = allowBatchWrites,
+                    revision = UUID.randomUUID().toString(),
+                    grantedAt = clock(),
+                    siteKey = siteKey,
+                )
+            if (existingIdx >= 0) {
+                all[existingIdx] = next
+            } else {
+                all.add(next)
+            }
+            check(saveAll(all)) { "Failed to persist folder grant" }
+            if (wasWritable && !writable) {
+                releaseUnusedPermission(all, treeUri)
+            }
+            next
+        }
+    }
+
+    fun downgradeFolderToReadOnly(folderId: String): PersistedFolderGrant? =
+        synchronized(lock) {
+            val all = loadAll().toMutableList()
+            val idx = all.indexOfFirst { it.id == folderId }
+            if (idx < 0) return@synchronized null
+            val target = all[idx]
+            val updated = target.copy(writable = false, revision = UUID.randomUUID().toString())
+            all[idx] = updated
+            check(saveAll(all)) { "Failed to persist downgraded grant" }
+            releaseUnusedPermission(all, target.treeUri)
+            updated
+        }
+
+    fun revokeFolder(folderId: String): Boolean =
+        synchronized(lock) {
+            val all = loadAll().toMutableList()
+            val removed = all.firstOrNull { it.id == folderId } ?: return@synchronized false
+            all.removeAll { it.id == folderId }
+            check(saveAll(all)) { "Failed to persist folder revocation" }
+            releaseUnusedPermission(all, removed.treeUri)
+            true
+        }
+
+    fun revokeAllForProfile(
+        owner: String,
+        profile: String,
+    ): Int =
+        synchronized(lock) {
+            val all = loadAll().toMutableList()
+            val removed = all.filter { it.owner == owner && it.profile == profile }
+            if (removed.isEmpty()) return@synchronized 0
+            all.removeAll { it.owner == owner && it.profile == profile }
+            check(saveAll(all)) { "Failed to persist profile folder revocation" }
+            removed.map { it.treeUri }.distinct().forEach { uri -> releaseUnusedPermission(all, uri) }
+            removed.size
+        }
+
+    fun revokeAllForSite(siteKey: String): Int =
+        synchronized(lock) {
+            val all = loadAll().toMutableList()
+            val removed = all.filter { it.siteKey == siteKey }
+            if (removed.isEmpty()) return@synchronized 0
+            all.removeAll { it.siteKey == siteKey }
+            check(saveAll(all)) { "Failed to persist site folder revocation" }
+            removed.map { it.treeUri }.distinct().forEach { uri -> releaseUnusedPermission(all, uri) }
+            removed.size
+        }
+
+    /** Reconciles stored grants against live OS persisted URI permissions and All-Files state. */
+    fun reconcile(
+        owner: String,
+        profile: String,
+    ): StorageReconciliationReport =
+        synchronized(lock) {
+            val liveByUri = backend.persistedUriPermissions().associateBy { it.uri }
+            val all = loadAll().toMutableList()
+            val active = mutableListOf<PersistedFolderGrant>()
+            val revoked = mutableListOf<PersistedFolderGrant>()
+            val downgraded = mutableListOf<PersistedFolderGrant>()
+            var changed = false
+
+            val iter = all.listIterator()
+            while (iter.hasNext()) {
+                val grant = iter.next()
+                if (grant.owner != owner || grant.profile != profile) continue
+                val osPerm = liveByUri[grant.treeUri]
+                when {
+                    osPerm == null || !osPerm.read -> {
+                        revoked.add(grant)
+                        iter.remove()
+                        changed = true
+                    }
+                    grant.writable && !osPerm.write -> {
+                        val updated = grant.copy(writable = false, revision = UUID.randomUUID().toString())
+                        downgraded.add(updated)
+                        active.add(updated)
+                        iter.set(updated)
+                        changed = true
+                    }
+                    else -> active.add(grant)
+                }
+            }
+            if (changed) {
+                saveAll(all)
+            }
+            StorageReconciliationReport(
+                activeFolders = active,
+                revokedBySystem = revoked,
+                downgradedToReadOnly = downgraded,
+                allFilesAccessGranted = backend.isAllFilesAccessGranted(),
+            )
+        }
+
+    /**
+     * Validates a multi-file batch write against a granted folder.
+     * Supports arbitrary batch sizes and large files (> 6 MiB) unless the user configured an explicit
+     * `maxFileBytes` ceiling or disabled `allowBatchWrites` on that folder grant.
+     */
+    fun authorizeBatchWrite(
+        owner: String,
+        profile: String,
+        folderId: String,
+        items: List<StorageBatchWriteItem>,
+    ): StorageBatchWriteDecision {
+        if (items.isEmpty()) return StorageBatchWriteDecision.Denied("没有待写入的文件")
+        val folder =
+            listFolders(owner, profile).firstOrNull { it.id == folderId }
+                ?: return StorageBatchWriteDecision.Denied("目标文件夹未授权或已撤销")
+        if (!folder.writable) {
+            return StorageBatchWriteDecision.Denied("该文件夹当前仅授权只读")
+        }
+        if (items.size > 1 && !folder.allowBatchWrites) {
+            return StorageBatchWriteDecision.Denied("该文件夹未开启批量写入")
+        }
+        val livePerm = backend.persistedUriPermissions().firstOrNull { it.uri == folder.treeUri }
+        if (livePerm == null || !livePerm.read || !livePerm.write) {
+            return StorageBatchWriteDecision.Denied("系统已收回该文件夹的持久化读写权限")
+        }
+        var totalBytes = 0L
+        for (item in items) {
+            if (!phonePath(item.relativePath)) {
+                return StorageBatchWriteDecision.Denied("包含非法路径：${item.relativePath}")
+            }
+            if (item.byteSize < 0L) {
+                return StorageBatchWriteDecision.Denied("文件大小无效：${item.relativePath}")
+            }
+            val limit = folder.maxFileBytes
+            if (limit != null && item.byteSize > limit) {
+                return StorageBatchWriteDecision.Denied(
+                    "文件 ${item.relativePath} 超过用户设定的单文件上限 ($limit bytes)",
+                )
+            }
+            totalBytes += item.byteSize
+        }
+        return StorageBatchWriteDecision.Allowed(folder = folder, items = items, totalBytes = totalBytes)
+    }
+
+    fun isAllFilesAccessGranted(): Boolean = backend.isAllFilesAccessGranted()
+
+    private fun releaseUnusedPermission(
+        remaining: List<PersistedFolderGrant>,
+        treeUri: String,
+    ) {
+        val stillUsing = remaining.filter { it.treeUri == treeUri }
+        val held = backend.persistedUriPermissions().firstOrNull { it.uri == treeUri } ?: return
+        val releaseRead = held.read && stillUsing.isEmpty()
+        val releaseWrite = held.write && stillUsing.none { it.writable }
+        if (releaseRead || releaseWrite) {
+            runCatching { backend.releasePersistablePermission(treeUri, releaseRead, releaseWrite) }
+        }
+    }
+
+    private fun loadAll(): List<PersistedFolderGrant> {
+        val raw = backend.loadRawJson()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { idx -> PersistedFolderGrant.fromJson(array.getJSONObject(idx)) }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveAll(items: List<PersistedFolderGrant>): Boolean {
+        val array = JSONArray(items.map { it.toJson() })
+        return backend.saveRawJson(array.toString())
+    }
+}
+
+internal enum class PendingStorageSettingsAction {
+    ALL_FILES_ACCESS,
+    SAF_FOLDER_PICKER,
+}
+
+internal sealed class StorageSettingsReturnOutcome {
+    data object Granted : StorageSettingsReturnOutcome()
+
+    data object CancelledOrDenied : StorageSettingsReturnOutcome()
+
+    data object Revoked : StorageSettingsReturnOutcome()
+
+    data object Unchanged : StorageSettingsReturnOutcome()
+}
+
+/**
+ * Tracks a direct jump to Android's system All-Files Access settings screen (or SAF picker) and
+ * automatically re-evaluates actual OS state when the app returns to foreground (`ON_RESUME`).
+ */
+internal class StoragePermissionReturnTracker(
+    private val checkAllFilesAccess: () -> Boolean,
+) {
+    private var pendingAction: PendingStorageSettingsAction? = null
+    private var stateBeforeLaunch: Boolean = false
+
+    val hasPendingCheck: Boolean get() = pendingAction != null
+
+    fun markLaunched(action: PendingStorageSettingsAction) {
+        pendingAction = action
+        stateBeforeLaunch =
+            if (action == PendingStorageSettingsAction.ALL_FILES_ACCESS) {
+                checkAllFilesAccess()
+            } else {
+                false
+            }
+    }
+
+    /** Call automatically on Activity/Composable `ON_RESUME` to detect system-settings outcome. */
+    fun onReturnToForeground(): StorageSettingsReturnOutcome {
+        val action = pendingAction ?: return StorageSettingsReturnOutcome.Unchanged
+        pendingAction = null
+        return when (action) {
+            PendingStorageSettingsAction.ALL_FILES_ACCESS -> {
+                val nowGranted = checkAllFilesAccess()
+                when {
+                    !stateBeforeLaunch && nowGranted -> StorageSettingsReturnOutcome.Granted
+                    stateBeforeLaunch && !nowGranted -> StorageSettingsReturnOutcome.Revoked
+                    !nowGranted -> StorageSettingsReturnOutcome.CancelledOrDenied
+                    else -> StorageSettingsReturnOutcome.Unchanged
+                }
+            }
+            PendingStorageSettingsAction.SAF_FOLDER_PICKER -> StorageSettingsReturnOutcome.Unchanged
+        }
+    }
+
+    fun cancelPending() {
+        pendingAction = null
+    }
+}
+
+/** Direct Android 14+ intent builders for All-Files Access and SAF multi-folder picking. */
+internal object AndroidStorageIntents {
+    fun allFilesAccessSettingsIntent(context: Context): Intent {
+        val packageSpecific =
+            Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+        return if (packageSpecific.resolveActivity(context.packageManager) != null) {
+            packageSpecific
+        } else {
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        }
+    }
+
+    fun safFolderPickerIntent(initialUri: Uri? = null): Intent =
+        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+            )
+            if (initialUri != null) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+            }
+        }
+}
+
+internal class AndroidStorageGrantBackend(
+    context: Context,
+) : StorageGrantBackend {
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("mobile_multi_folder_grants", Context.MODE_PRIVATE)
+    private val resolver = app.contentResolver
+
+    override fun loadRawJson(): String? = prefs.getString(KEY_GRANTS, null)
+
+    override fun saveRawJson(serialized: String): Boolean =
+        prefs.edit().putString(KEY_GRANTS, serialized).commit()
+
+    override fun persistedUriPermissions(): List<PersistedUriPermissionState> =
+        resolver.persistedUriPermissions.map { perm ->
+            PersistedUriPermissionState(
+                uri = perm.uri.toString(),
+                read = perm.isReadPermission,
+                write = perm.isWritePermission,
+            )
+        }
+
+    override fun takePersistablePermission(
+        treeUri: String,
+        writable: Boolean,
+    ) {
+        val uri = Uri.parse(treeUri)
+        val flags =
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+        resolver.takePersistableUriPermission(uri, flags)
+    }
+
+    override fun releasePersistablePermission(
+        treeUri: String,
+        releaseRead: Boolean,
+        releaseWrite: Boolean,
+    ) {
+        val uri = Uri.parse(treeUri)
+        var flags = 0
+        if (releaseRead) flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        if (releaseWrite) flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        if (flags != 0) {
+            resolver.releasePersistableUriPermission(uri, flags)
+        }
+    }
+
+    override fun isAllFilesAccessGranted(): Boolean = Environment.isExternalStorageManager()
+
+    companion object {
+        private const val KEY_GRANTS = "folders_v1"
+    }
+}
