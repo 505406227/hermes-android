@@ -136,6 +136,55 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             boot.service_profiles(dict(profiles=[entry]))
 
+    def test_fresh_local_config_keeps_tool_search_and_title_upgrade_native(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            settings = dict(port=42680, grant="a"*64, model="remote:1214")
+            boot.configure(settings)
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertNotIn("tools", saved)
+            self.assertNotIn("auxiliary", saved)
+
+    def test_existing_tool_search_and_title_generation_settings_are_preserved(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            existing = {
+                "tools": {"tool_search": {"enabled": "on"}},
+                "auxiliary": {"title_generation": {"model_upgrade_enabled": True, "model": "fast-title"}},
+            }
+            cfg.write_text(json.dumps(existing), encoding="utf8")
+            boot.configure(dict(port=42680, grant="a"*64, model="remote:1214"))
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["tools"]["tool_search"]["enabled"], "on")
+            self.assertTrue(saved["auxiliary"]["title_generation"]["model_upgrade_enabled"])
+            self.assertEqual(saved["auxiliary"]["title_generation"]["model"], "fast-title")
+
+    def test_api_mode_supports_all_three_transports_and_rejects_invalid_values(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(boot, "HOME", Path(folder)), \
+                patch.object(boot.time, "tzset", create=True), patch.dict(os.environ):
+            cfg = Path(folder) / "config.yaml"
+            base = dict(port=42680, grant="c"*64, model="claude-sonnet-4-6", id="3"*32, label="Provider")
+            for mode in ("chat_completions", "anthropic_messages", "codex_responses"):
+                with self.subTest(api_mode=mode):
+                    entry = {**base, "api_mode": mode}
+                    boot.configure({**entry, "profiles": [entry]})
+                    saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+                    self.assertEqual(saved["model"]["api_mode"], mode)
+                    self.assertEqual(saved["custom_providers"][0]["api_mode"], mode)
+            # Omitted or blank api_mode defaults safely to chat_completions.
+            boot.configure({**base, "api_mode": "", "profiles": [base]})
+            saved = boot.profile_yaml().load(cfg.read_text(encoding="utf8"))
+            self.assertEqual(saved["model"]["api_mode"], "chat_completions")
+            self.assertEqual(saved["custom_providers"][0]["api_mode"], "chat_completions")
+            for bad in ("bedrock_converse", "invalid", 123):
+                with self.subTest(bad_api_mode=bad):
+                    with self.assertRaises(ValueError):
+                        boot.configure({**base, "api_mode": bad})
+                    with self.assertRaises(ValueError):
+                        boot.service_profiles(dict(profiles=[{**base, "api_mode": bad}]))
+
 
 if __name__ == "__main__":
     unittest.main()
