@@ -24,6 +24,8 @@ import org.junit.Test
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class LiveVoiceHandshakeTest {
     private suspend fun withHandshake(block: suspend (MockWebServer, LiveVoiceClient, LiveVoiceHandshake, LiveVoiceOwnerScope) -> Unit) {
@@ -1270,4 +1272,321 @@ class LiveVoiceHandshakeTest {
         assertNotNull(checkLiveVoicePreSendNetwork(remoteBlocked, "default", LiveVoiceChatMode.CHAINED))
         assertNotNull(checkLiveVoicePreSendNetwork(remoteBlocked, "default", LiveVoiceChatMode.GPT_LIVE))
     }
+
+    @Test
+    fun openAndStartGptLiveReleasesHandleWhenApplyAnswerFails() =
+        runBlocking {
+            val offerSdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            val answerSdp = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            var closedReason: String? = null
+            var endedCount = 0
+            val capturedReleaseRef = AtomicReference<LiveVoiceReleaseHandle?>(null)
+            val fakeRtc =
+                object : GptLiveWebRtcSession {
+                    override var state: GptLiveTransportState = GptLiveTransportState.IDLE
+                    override var connectionState: GptLiveConnectionState = GptLiveConnectionState.NEW
+                    override var dataChannelState: GptLiveDataChannelState = GptLiveDataChannelState.CONNECTING
+                    override val dataChannelLabel: String = GPT_LIVE_DATA_CHANNEL_LABEL
+                    override var isAudioCaptureActive: Boolean = false
+                    override var isAudioPlaybackActive: Boolean = false
+                    override val isMicrophoneMuted: Boolean = false
+                    override var isPlaybackMuted: Boolean = false
+                    override val audioDiagnostics: GptLiveAudioDiagnostics = GptLiveAudioDiagnostics()
+
+                    override suspend fun createOffer(): String {
+                        state = GptLiveTransportState.HAVE_LOCAL_OFFER
+                        return offerSdp
+                    }
+
+                    override suspend fun applyAnswer(answerSdp: String) = throw IllegalStateException("bad remote sdp")
+
+                    override suspend fun activateAudio(activation: GptLiveAudioActivation) = Unit
+
+                    override suspend fun setMicrophoneMuted(muted: Boolean) = Unit
+
+                    override suspend fun setPlaybackMuted(muted: Boolean) = Unit
+
+                    override suspend fun stopAudio() = Unit
+
+                    override fun stopAudioImmediately() = Unit
+
+                    override fun sendText(text: String): Boolean = false
+
+                    override fun sendBinary(bytes: ByteArray): Boolean = false
+
+                    override fun close(reason: String) {
+                        closedReason = reason
+                        state = GptLiveTransportState.CLOSED
+                    }
+
+                    override suspend fun awaitClosed() = Unit
+                }
+            MockWebServer().use { server ->
+                server.start()
+                val origin = server.url("/")
+                val http = OkHttpClient.Builder().build()
+                val client = LiveVoiceClient(origin, http)
+                val handshake = LiveVoiceHandshake(client)
+                val owner = LiveVoiceOwnerScope(origin.toString(), "acct-webrtc", 1L, "rose")
+                val statusJson =
+                    JSONObject()
+                        .put("ok", true)
+                        .put("selected", "gpt-live")
+                        .put("mode", "gpt-live")
+                        .put("available", true)
+                        .put(
+                            "engines",
+                            JSONObject().put(
+                                "gpt-live",
+                                JSONObject()
+                                    .put("available", true)
+                                    .put("auth", "nous")
+                                    .put("source", "nous_credits"),
+                            ),
+                        ).toString()
+                val sessionJson =
+                    JSONObject()
+                        .put("ok", true)
+                        .put("engine", "gpt-live")
+                        .put("transport", JSONObject().put("type", "webrtc").put("sdp", answerSdp))
+                        .put("protocol", "frameless_bidi")
+                        .put("release_id", "rel-webrtc-err-9")
+                        .toString()
+                server.enqueue(MockResponse().setBody(statusJson))
+                server.enqueue(MockResponse().setBody(sessionJson))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"outcome":"confirmed"}"""))
+
+                val mediaSession =
+                    LiveVoiceMediaSession(
+                        context = null,
+                        origin = origin,
+                        authenticatedClient = http,
+                        webRtcSessionFactory = { fakeRtc },
+                    )
+                val callScope =
+                    kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+                    )
+                var releaseReceipt: LiveVoiceReleaseReceipt? = null
+                try {
+                    val snap = handshake.inspectCapabilities(owner, { owner })
+                    val plan =
+                        handshake.resolveStartPlan(
+                            LiveVoiceChatMode.GPT_LIVE,
+                            snap,
+                            webRtcSupported = true,
+                        ) as LiveVoiceStartPlan.Ready
+                    val failure =
+                        runCatching {
+                            mediaSession.openAndStartGptLive(
+                                owner = owner,
+                                currentOwner = { owner },
+                                handshake = handshake,
+                                plan = plan,
+                                userConfirmedStart = true,
+                                scope = callScope,
+                                onReleaseHandleReady = { handle -> capturedReleaseRef.set(handle) },
+                                onEnded = {
+                                    endedCount++
+                                    capturedReleaseRef.getAndSet(null)?.let { handle ->
+                                        runBlocking { releaseReceipt = handle.releaseOnce(currentOwner = { owner }) }
+                                    }
+                                },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue(failure is IllegalStateException)
+                    assertEquals("bad remote sdp", failure?.message)
+                    assertEquals(1, endedCount)
+                    assertEquals("open_failed", closedReason)
+                    assertEquals(LiveVoiceCallPhase.ERROR, mediaSession.state.value.phase)
+                    assertEquals(LiveVoiceReleaseOutcome.CONFIRMED, releaseReceipt?.outcome)
+                    assertEquals(3, server.requestCount)
+                    server.takeRequest()
+                    server.takeRequest()
+                    val releaseReq = server.takeRequest()
+                    assertEquals("POST", releaseReq.method)
+                    assertTrue(releaseReq.path.orEmpty().startsWith("/api/audio/voice-live/release"))
+                    assertTrue(releaseReq.body.readUtf8().contains("rel-webrtc-err-9"))
+                } finally {
+                    mediaSession.close()
+                    callScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test
+    fun shouldTearDownLiveVoiceOnStopCoversActiveAndCreatingPhasesOnly() {
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = true, phase = LiveVoiceCallPhase.IDLE))
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = true, phase = LiveVoiceCallPhase.ENDED))
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.CONNECTING))
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.LISTENING))
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.SPEAKING))
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.MUTED))
+        assertTrue(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.INTERRUPTED_BARGE_IN))
+        assertFalse(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.IDLE))
+        assertFalse(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.ENDED))
+        assertFalse(shouldTearDownLiveVoiceOnStop(creatingSession = false, phase = LiveVoiceCallPhase.ERROR))
+    }
+
+    @Test
+    fun setMutedRapidToggleConvergesToLatestMuteFlag() =
+        runBlocking {
+            val offerSdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            val answerSdp = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+            val firstMuteEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseFirstMute = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var micMutedState = false
+            val callCount = AtomicInteger(0)
+            lateinit var capturedListener: GptLiveWebRtcListener
+            val fakeRtc =
+                object : GptLiveWebRtcSession {
+                    override var state: GptLiveTransportState = GptLiveTransportState.IDLE
+                    override var connectionState: GptLiveConnectionState = GptLiveConnectionState.NEW
+                    override var dataChannelState: GptLiveDataChannelState = GptLiveDataChannelState.CONNECTING
+                    override val dataChannelLabel: String = GPT_LIVE_DATA_CHANNEL_LABEL
+                    override var isAudioCaptureActive: Boolean = false
+                    override var isAudioPlaybackActive: Boolean = false
+                    override val isMicrophoneMuted: Boolean get() = micMutedState
+                    override var isPlaybackMuted: Boolean = false
+                    override val audioDiagnostics: GptLiveAudioDiagnostics = GptLiveAudioDiagnostics()
+
+                    override suspend fun createOffer(): String {
+                        state = GptLiveTransportState.HAVE_LOCAL_OFFER
+                        return offerSdp
+                    }
+
+                    override suspend fun applyAnswer(answerSdp: String) {
+                        state = GptLiveTransportState.ANSWER_APPLIED
+                        dataChannelState = GptLiveDataChannelState.OPEN
+                        capturedListener.onDataChannelStateChanged(GptLiveDataChannelState.OPEN)
+                    }
+
+                    override suspend fun activateAudio(activation: GptLiveAudioActivation) = Unit
+
+                    override suspend fun setMicrophoneMuted(muted: Boolean) {
+                        val n = callCount.incrementAndGet()
+                        if (n == 1) {
+                            firstMuteEntered.complete(Unit)
+                            releaseFirstMute.await()
+                        }
+                        micMutedState = muted
+                    }
+
+                    override suspend fun setPlaybackMuted(muted: Boolean) = Unit
+
+                    override suspend fun stopAudio() = Unit
+
+                    override fun stopAudioImmediately() = Unit
+
+                    override fun sendText(text: String): Boolean = true
+
+                    override fun sendBinary(bytes: ByteArray): Boolean = false
+
+                    override fun close(reason: String) {
+                        state = GptLiveTransportState.CLOSED
+                    }
+
+                    override suspend fun awaitClosed() = Unit
+                }
+            val fakeRouter =
+                object : LiveVoiceAudioRouter {
+                    override fun acquire(speakerphone: Boolean) = Unit
+
+                    override fun setSpeakerphone(enabled: Boolean) = Unit
+
+                    override fun close() = Unit
+                }
+            MockWebServer().use { server ->
+                server.start()
+                val origin = server.url("/")
+                val http = OkHttpClient.Builder().build()
+                val client = LiveVoiceClient(origin, http)
+                val handshake = LiveVoiceHandshake(client)
+                val owner = LiveVoiceOwnerScope(origin.toString(), "acct-webrtc", 1L, "rose")
+                val statusJson =
+                    JSONObject()
+                        .put("ok", true)
+                        .put("selected", "gpt-live")
+                        .put("mode", "gpt-live")
+                        .put("available", true)
+                        .put(
+                            "engines",
+                            JSONObject().put(
+                                "gpt-live",
+                                JSONObject()
+                                    .put("available", true)
+                                    .put("auth", "nous")
+                                    .put("source", "nous_credits"),
+                            ),
+                        ).toString()
+                val sessionJson =
+                    JSONObject()
+                        .put("ok", true)
+                        .put("engine", "gpt-live")
+                        .put("transport", JSONObject().put("type", "webrtc").put("sdp", answerSdp))
+                        .put("protocol", "frameless_bidi")
+                        .put("release_id", "rel-webrtc-mute-1")
+                        .toString()
+                server.enqueue(MockResponse().setBody(statusJson))
+                server.enqueue(MockResponse().setBody(sessionJson))
+                val mediaSession =
+                    LiveVoiceMediaSession(
+                        context = null,
+                        origin = origin,
+                        authenticatedClient = http,
+                        audioRouterFactory = { fakeRouter },
+                        webRtcSessionFactory = { listener ->
+                            capturedListener = listener
+                            fakeRtc
+                        },
+                    )
+                val callScope =
+                    kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+                    )
+                try {
+                    val snap = handshake.inspectCapabilities(owner, { owner })
+                    val plan =
+                        handshake.resolveStartPlan(
+                            LiveVoiceChatMode.GPT_LIVE,
+                            snap,
+                            webRtcSupported = true,
+                        ) as LiveVoiceStartPlan.Ready
+                    mediaSession.openAndStartGptLive(
+                        owner = owner,
+                        currentOwner = { owner },
+                        handshake = handshake,
+                        plan = plan,
+                        userConfirmedStart = true,
+                        scope = callScope,
+                    )
+                    val deadline = System.currentTimeMillis() + 3_000L
+                    while (!mediaSession.state.value.transportConnected && System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(20L)
+                    }
+                    assertTrue(mediaSession.state.value.transportConnected)
+
+                    mediaSession.setMuted(true)
+                    firstMuteEntered.await()
+                    mediaSession.setMuted(false)
+                    releaseFirstMute.complete(Unit)
+
+                    val waitEnd = System.currentTimeMillis() + 3_000L
+                    while (callCount.get() < 2 && System.currentTimeMillis() < waitEnd) {
+                        kotlinx.coroutines.delay(20L)
+                    }
+                    kotlinx.coroutines.delay(50L)
+                    assertFalse(mediaSession.state.value.muted)
+                    assertFalse(fakeRtc.isMicrophoneMuted)
+                } finally {
+                    releaseFirstMute.complete(Unit)
+                    mediaSession.close()
+                    callScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
 }

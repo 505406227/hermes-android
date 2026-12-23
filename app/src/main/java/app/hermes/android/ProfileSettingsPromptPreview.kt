@@ -23,13 +23,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlinx.coroutines.CancellationException
 
 internal enum class PhonePreview(
@@ -220,12 +219,8 @@ private fun PromptPreviewRows(preview: PhonePromptPreview) {
             var open by remember(row, index) { mutableStateOf(false) }
             val conflict = row.winner != null
             val scheme = MaterialTheme.colorScheme
-            val labelColor =
-                when {
-                    !conflict -> scheme.onSurfaceVariant
-                    scheme.surface.luminance() < 0.4f -> Color(0xFFFFB66E)
-                    else -> Color(0xFFA54400)
-                }
+            val semantic = LocalHermesSemanticColors.current
+            val labelColor = if (conflict) semantic.warning else scheme.onSurfaceVariant
             val expandable = conflict || row.source.isNotBlank()
             val details =
                 if (expandable) {

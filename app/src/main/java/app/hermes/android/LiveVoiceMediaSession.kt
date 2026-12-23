@@ -15,6 +15,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -402,7 +403,8 @@ internal class LiveVoiceMediaSession(
         }
 
         val job =
-            scope.launch(Dispatchers.IO) {
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                if (closed.get()) return@launch
                 try {
                     if (grant.resolvedEngine != LiveVoiceChatMode.CHAINED && grant.transportUrl.isNullOrBlank()) {
                         val msg =
@@ -458,6 +460,11 @@ internal class LiveVoiceMediaSession(
                 }
             }
         activeJob.set(job)
+        if (closed.get()) {
+            job.cancel()
+            return
+        }
+        job.start()
     }
 
     /**
@@ -548,6 +555,7 @@ internal class LiveVoiceMediaSession(
         rtc = webRtcSessionFactory(rtcListener)
         activeWebRtcRef.set(rtc)
 
+        var releaseHandleDelivered = false
         val outcome: LiveVoiceHandshakeOutcome =
             try {
                 val offerSdp = rtc.createOffer()
@@ -565,6 +573,7 @@ internal class LiveVoiceMediaSession(
                         isCancelledBeforeReturn = { closed.get() || isCancelledBeforeReturn() },
                         beforeSend = beforeSend,
                     )
+                releaseHandleDelivered = true
                 onReleaseHandleReady(handshakeResult.releaseHandle)
                 if (handshakeResult.releasedOnLateCancel != null ||
                     closed.get() ||
@@ -592,6 +601,7 @@ internal class LiveVoiceMediaSession(
                     controller.endSession("通话已取消")
                     publishLocked()
                 }
+                if (releaseHandleDelivered) onEnded()
                 throw cancelled
             } catch (err: Exception) {
                 activeWebRtcRef.compareAndSet(rtc, null)
@@ -599,11 +609,13 @@ internal class LiveVoiceMediaSession(
                 runCatching { rtc.close("open_failed") }
                 val msg = err.message?.let(::sanitizeLiveVoiceErrorMessage)?.ifBlank { null } ?: "GPT-Live WebRTC 建连失败"
                 failSession(msg)
+                if (releaseHandleDelivered) onEnded()
                 throw err
             }
 
         val job =
-            scope.launch(Dispatchers.IO) {
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                if (closed.get() || activeWebRtcRef.get() !== rtc) return@launch
                 try {
                     val router = audioRouterFactory()
                     audioRouterRef.set(router)
@@ -672,6 +684,16 @@ internal class LiveVoiceMediaSession(
                 }
             }
         activeJob.set(job)
+        if (closed.get() || activeWebRtcRef.get() !== rtc) {
+            job.cancel()
+            if (activeWebRtcRef.compareAndSet(rtc, null)) {
+                runCatching { rtc.stopAudioImmediately() }
+                runCatching { rtc.close("stopped") }
+            }
+            onEnded()
+            return outcome
+        }
+        job.start()
         return outcome
     }
 
@@ -739,7 +761,7 @@ internal class LiveVoiceMediaSession(
                 runCatching { rtc.sendText(frame.toString()) }
             }
             webRtcScopeRef.get()?.launch(Dispatchers.IO) {
-                runCatching { rtc.setMicrophoneMuted(muted) }
+                runCatching { rtc.setMicrophoneMuted(mutedFlag.get()) }
             }
         }
         synchronized(controllerLock) {

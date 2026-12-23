@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -41,6 +42,8 @@ internal fun rememberTabPosition(index: Int): State<Float> =
         label = "tab position",
     )
 
+internal val LocalMinimalMode = compositionLocalOf { false }
+
 /** Animate shared corners, not the whole header. Read frame values only when drawing. */
 @Composable
 internal fun Modifier.foldedHeader(
@@ -49,7 +52,13 @@ internal fun Modifier.foldedHeader(
     behindStatusBar: Boolean = false,
     centeredTitle: Boolean = false,
 ): Modifier {
-    if (!visible || rememberReducedMotion() || LocalHermesAppearance.current.themePack != HermesThemePack.Window) return this
+    if (!visible ||
+        LocalMinimalMode.current ||
+        rememberReducedMotion() ||
+        LocalHermesAppearance.current.themePack != HermesThemePack.Window
+    ) {
+        return this
+    }
     val top = if (behindStatusBar) WindowInsets.statusBars.getTop(LocalDensity.current).toFloat() else 0f
     val palette = MaterialTheme.colorScheme
     val entrance = remember { Animatable(0f) }

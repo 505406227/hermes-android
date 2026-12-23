@@ -859,6 +859,17 @@ internal data class MobileCapabilityGrant(
     /** True ONLY if this entry actively permits execution (explicitly excludes DENY). */
     fun isPermittingAt(nowWallMs: Long): Boolean = duration != MobileGrantDuration.DENY && isActiveAt(nowWallMs)
 
+    internal fun coversRequestAt(
+        request: MobileActionAccessRequest,
+        nowWallMs: Long,
+    ): Boolean =
+        isPermittingAt(nowWallMs) &&
+            request.operation in allowedOperations &&
+            dataScope.matches(request) is ScopeMatchResult.InScope &&
+            matchesTask(request.taskId, request.sessionId) &&
+            (request.inForeground || allowBackground) &&
+            (request.screenUnlocked || allowScreenLocked)
+
     fun effectiveConfirmationMode(operation: MobileOperationType): MobileConfirmationMode =
         operationConfirmationOverrides[operation] ?: confirmationMode
 
@@ -1547,7 +1558,7 @@ internal class MobileExecutionCoordinator(
                         is MobileGrantDecision.Deny -> true
                         is MobileGrantDecision.AllowAutonomous -> false
                         is MobileGrantDecision.RequireConfirmation ->
-                            handle.autonomous || (handle.grantId == saved.grantId && !saved.isPermittingAt(nowWallMs))
+                            handle.autonomous || (handle.grantId == saved.grantId && !saved.coversRequestAt(recheckReq, nowWallMs))
                     }
                 }
             }
