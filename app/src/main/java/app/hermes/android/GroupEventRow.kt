@@ -71,7 +71,7 @@ internal fun GroupEventRow(
     val author = event.author.ifBlank { member?.label.orEmpty() }
     val retain = onKeep?.takeIf { !event.excerptOnly && !event.scheduled && !event.notice && (event.mine || event.memberReply) }
     val share =
-        onShare?.takeIf { !event.excerptOnly && !event.scheduled && !event.notice }?.let { open ->
+        onShare?.takeIf { event.canShareMessage() }?.let { open ->
             { open(ShareAnchor.Group(event.id)) }
         }
     if (event.silent) return
@@ -109,7 +109,7 @@ internal fun GroupEventRow(
                             )
                         }
                     }
-                    GroupEventFiles(p, event, download)
+                    GroupEventFiles(p, event, download, retain, share)
                 }
                 val rewrite = LocalGroupRewrite.current.edit?.takeUnless { event.excerptOnly }
                 OwnMessageActions(event.text, rewrite?.let { edit -> { edit(event) } })
@@ -167,27 +167,32 @@ private fun GroupEventFiles(
     val typography = MaterialTheme.typography
     for (file in event.files) {
         val fits = file.size in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()
-        val keep: (() -> Unit)? = if (onKeep != null && fits) ({ onKeep(event, file) }) else null
+        val original = !event.excerptOnly && event.id.isNotBlank() && file.id.isNotBlank() &&
+            event.files.singleOrNull { it.id == file.id } == file
+        val keep: (() -> Unit)? = if (onKeep != null && fits && original) ({ onKeep(event, file) }) else null
         val hasActions = keep != null || onShare != null
-        val canDownload = download != null && fits
-        var open by remember(event.id, file.id) { mutableStateOf(false) }
+        val canDownload = download != null && fits && original
+        var open by remember(event, file) { mutableStateOf(false) }
         val title =
             when {
                 canDownload -> "保存 ${file.name}"
+                event.excerptOnly -> "${file.name} · 打开原消息后保存"
+                !original || file.size <= 0L -> "${file.name} · 请刷新核对附件"
                 !fits -> "${file.name} · 超出手机下载上限"
-                else -> file.name
+                else -> "${file.name} · 当前无法下载"
             }
         DisableSelection {
-            Box {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
                     modifier =
                         Modifier
+                            .weight(1f, fill = false)
                             .clip(RoundedCornerShape(14.dp))
                             .combinedClickable(
                                 enabled = canDownload || hasActions,
                                 role = Role.Button,
-                                onClick = { if (canDownload) download(event, file) else open = true },
+                                onClick = { if (canDownload) download?.invoke(event, file) else open = true },
                                 onLongClickLabel = if (hasActions) "附件操作" else null,
                                 onLongClick = if (hasActions) ({ open = true }) else null,
                             ).heightIn(min = 48.dp)
@@ -195,7 +200,12 @@ private fun GroupEventFiles(
                     color = if (canDownload) p.accent else p.ink2,
                     style = typography.labelLarge,
                 )
-                if (hasActions) TranscriptItemMenu(open, keep, onShare) { open = false }
+                if (hasActions) {
+                    Box {
+                        HermesIconButton(AppIconName.More, "${file.name} 的附件操作", onClick = { open = true })
+                        TranscriptItemMenu(open, keep, onShare) { open = false }
+                    }
+                }
             }
         }
     }

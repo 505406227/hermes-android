@@ -83,8 +83,10 @@ internal class NativeGatewaySocket(
     private val deviceEndpoint: PhoneEndpoint? = null,
     private val stoppedPhoneWork: StoppedPhoneWork = StoppedPhoneWork(),
     private val serverRequestRouter: ServerRequestRouter? = null,
+    private val services: ServiceAvailability? = null,
 ) : WebSocketListener() {
     private val lock = Any()
+    private var connectionCheck: ServiceObservation? = null
     internal val hello = NativeHello(accountIdentity, profile)
     private var supportsActivity = false
     private var currentReader: MobileReader? = null
@@ -410,6 +412,18 @@ internal class NativeGatewaySocket(
         old?.close()
     }
 
+    fun connecting() {
+        synchronized(lock) {
+            if (!isClosed) connectionCheck = services?.begin(services.socket(profile))
+        }
+    }
+
+    fun openTimedOut() {
+        synchronized(lock) {
+            if (!isClosed && readyEvent == null) connectionCheck?.failure(ServiceIssue.TIMEOUT)
+        }
+    }
+
     suspend fun awaitReady() = ready.await()
 
     /** The pooled dial owns the first frame. An optional negotiation failure must not
@@ -571,6 +585,9 @@ internal class NativeGatewaySocket(
                         profile == "default" && handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     NativeWorkspaceAccess.Groups ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
+                    is NativeWorkspaceAccess.StoredReceipt ->
+                        workspace.profile == profile && handle.contract == NativeChatContract.SessionAuthority &&
+                            workspace.allows(method, params)
                     is NativeWorkspaceAccess.InboxRead ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     is NativeWorkspaceAccess.ApprovalLookup ->
@@ -640,6 +657,7 @@ internal class NativeGatewaySocket(
             } else {
                 json
             }
+        val operation: ServiceObservation?
         val sent =
             synchronized(lock) {
                 caller.ensureActive()
@@ -650,19 +668,37 @@ internal class NativeGatewaySocket(
                 beforeSend()
                 val active = activeSocket(handle)
                 if (handle != null) authorizeCall(handle, method, params, binding != null)
-                pending[id] = PendingRpc(handle, method, params.string("session_id"), reply, binding)
+                val session = params.string("session_id")
+                val attachment =
+                    if (method.isAttachmentUpload()) params.string("filename") ?: params.string("name") else null
+                operation = services?.let { owner ->
+                    val target =
+                        if (method.startsWith("groups.")) owner.groupTarget(method, profile, params)
+                        else owner.rpc(method, profile, session, attachment)
+                    owner.begin(target)
+                }
+                pending[id] = PendingRpc(handle, method, session, reply, binding)
                 if (binding != null) attaching = binding
                 active.send(frame)
             }
         if (!sent) {
+            operation?.failure(ServiceIssue.INTERRUPTED)
             val error = ApiException("连接已中断", retryable = true)
             finish(error)?.cancel()
             throw error
         }
         return try {
             onWritten?.invoke()
-            withTimeoutOrNull(rpcTimeoutMillis) { reply.await() }
-                ?: throw ApiException("连接已中断", retryable = true, maybeAccepted = true)
+            val result = withTimeoutOrNull(rpcTimeoutMillis) { reply.await() }
+            if (result == null) {
+                operation?.failure(ServiceIssue.TIMEOUT)
+                throw ApiException("连接已中断", retryable = true, maybeAccepted = true)
+            }
+            operation?.success()
+            result
+        } catch (rejected: NativeGatewayRpcException) {
+            transportIssue(rejected)?.let { operation?.failure(it) }
+            throw rejected
         } finally {
             synchronized(lock) {
                 pending.remove(id)
@@ -854,11 +890,13 @@ internal class NativeGatewaySocket(
         requestId: String,
         sessionId: String,
         generation: Long,
+        beforeSend: () -> Unit,
     ) {
         val context = currentCoroutineContext()
         val sent =
             synchronized(lock) {
                 context.ensureActive()
+                beforeSend()
                 if (!ownsClarification(handle, requestId, sessionId, generation)) throw permissionDenied()
                 val response = JSONObject().put("jsonrpc", "2.0").put("id", requestId).put("result", JSONObject())
                 activeSocket(handle).send(response.toString())
@@ -875,6 +913,9 @@ internal class NativeGatewaySocket(
         response: Response,
     ) {
         if (response.code != 101 || response.headers(WS_PROTOCOL_HEADER) != listOf(GATEWAY_PROTOCOL)) {
+            synchronized(lock) {
+                if (!isClosed) connectionCheck?.httpFailure(response)
+            }
             finish(ApiException("连接已中断"))
             webSocket.cancel()
             return
@@ -1024,7 +1065,7 @@ internal class NativeGatewaySocket(
                         if (rpc.method in nonMutatingCalls) {
                             NativeGatewayRpcException(4003, "profile_mismatch")
                         } else {
-                            ApiException("回执属于其他 Bot，操作结果待核对", maybeAccepted = true)
+                            NativeReceiptScopeMismatch()
                         }
                     rpc.response.completeExceptionally(failure)
                 } else if (rpc.method == "approval.pending" && !matchesPendingApprovals(result, rpc.sessionId)) {
@@ -1089,28 +1130,19 @@ internal class NativeGatewaySocket(
             ) {
                 val eventType = event.string("type")
                 when {
-                    eventType == "btw.complete" ->
+                    eventType == "btw.complete" || eventType == "background.complete" -> {
+                        val payload = event.checkedSidePayload(profile, sessionId, epoch) ?: continue
                         safe.put(
                             JSONObject().apply {
-                                put("type", "btw.complete")
+                                put("type", eventType)
                                 put("session_id", sessionId)
                                 put("profile", profile)
                                 put("replay_epoch", epoch)
                                 event.nativeInteger("seq")?.let { put("seq", it) }
-                                put("payload", sanitizeBtwPayload(event.optJSONObject("payload") ?: JSONObject()))
+                                put("payload", payload)
                             },
                         )
-                    eventType == "background.complete" ->
-                        safe.put(
-                            JSONObject().apply {
-                                put("type", "background.complete")
-                                put("session_id", sessionId)
-                                put("profile", profile)
-                                put("replay_epoch", epoch)
-                                event.nativeInteger("seq")?.let { put("seq", it) }
-                                put("payload", sanitizeBackgroundPayload(event.optJSONObject("payload") ?: JSONObject()))
-                            },
-                        )
+                    }
                     eventType in moaEventTypes ->
                         safe.put(
                             JSONObject().apply {
@@ -1164,6 +1196,8 @@ internal class NativeGatewaySocket(
         if (type == "gateway.ready" && readyEvent == null) {
             if (params.optJSONObject("payload") == null || params.string("session_id") != null) return EventOutcome()
             readyEvent = params
+            // A protocol upgrade alone does not establish that the gateway is ready.
+            connectionCheck?.success()
             ready.complete(Unit)
             return EventOutcome()
         }
@@ -1471,13 +1505,14 @@ internal class NativeGatewaySocket(
             if (readyEvent?.authorityReady() != true || route == null || route.replayGap) return EventOutcome()
             val epoch = frame.string("replay_epoch")
             if (epoch != null && epoch != route.epoch) return EventOutcome()
-            val safePayload = sanitizeBtwPayload(frame.optJSONObject("payload") ?: JSONObject())
+            val safePayload = frame.checkedSidePayload(profile, sessionId, route.epoch) ?: return EventOutcome()
             val safeFrame =
                 JSONObject().apply {
                     put("type", "btw.complete")
                     put("session_id", sessionId)
                     put("profile", profile)
                     if (epoch != null) put("replay_epoch", epoch)
+                    frame.nativeInteger("seq")?.let { put("seq", it) }
                     put("payload", safePayload)
                 }
             val recipients = subscribers(sessionId, route.epoch)
@@ -1498,7 +1533,7 @@ internal class NativeGatewaySocket(
             if (readyEvent?.authorityReady() != true) return EventOutcome()
             val epoch = frame.string("replay_epoch")
             if (route != null && (route.replayGap || (epoch != null && epoch != route.epoch))) return EventOutcome()
-            val safePayload = sanitizeBackgroundPayload(frame.optJSONObject("payload") ?: JSONObject())
+            val safePayload = frame.checkedSidePayload(profile, sessionId, route?.epoch) ?: return EventOutcome()
             val safeFrame =
                 JSONObject().apply {
                     put("type", "background.complete")
@@ -1718,7 +1753,10 @@ internal class NativeGatewaySocket(
         t: Throwable,
         response: Response?,
     ) {
-        val error = response?.takeIf { it.code != 101 }?.let { gatewayHttpError(it.code, upgrading = true) }
+        synchronized(lock) {
+            if (!isClosed) connectionCheck?.socketFailed(t, response, opened = socket === webSocket)
+        }
+        val error = response?.takeIf { it.code != 101 }?.let { gatewayHttpError(it.code, upgrading = true, retryAfterHeader = it.header("Retry-After")) }
         finish(error ?: ApiException("连接已中断", retryable = true))
     }
 
@@ -1727,7 +1765,7 @@ internal class NativeGatewaySocket(
         code: Int,
         reason: String,
     ) {
-        finish(ApiException("连接已中断", retryable = true))
+        unexpectedDisconnect(webSocket)
         webSocket.close(1000, null)
     }
 
@@ -1736,6 +1774,13 @@ internal class NativeGatewaySocket(
         code: Int,
         reason: String,
     ) {
+        unexpectedDisconnect(webSocket)
+    }
+
+    private fun unexpectedDisconnect(webSocket: WebSocket) {
+        synchronized(lock) {
+            if (!isClosed && socket === webSocket) connectionCheck?.failure(ServiceIssue.INTERRUPTED)
+        }
         finish(ApiException("连接已中断", retryable = true))
     }
 
@@ -1789,6 +1834,7 @@ private val sessionControlMutateOperations = setOf("model", "reasoning", "compre
 private val authorityOnlyProfileWorkspaceMethods =
     setOf(
         "inbox.list",
+        "session.active_list",
         "subagent.roster",
         "bot_delivery.list",
         "session.foreign.list",
@@ -1803,6 +1849,8 @@ private fun isAllowedSessionControlCall(
     when (method) {
         "session.mutate" -> params.string("operation") in sessionControlMutateOperations
         "session.control" -> params.validGoalChange()
+        "prompt.cancel" -> chatCallAllowed(NativeChatContract.SessionAuthority, method, params)
+        "prompt.resolve_unknown" -> chatCallAllowed(NativeChatContract.SessionAuthority, method, params)
         "prompt.submit" -> params.validGoalContinuation()
         "config.set" -> params.string("key") == "service_tier"
         "file.attach",

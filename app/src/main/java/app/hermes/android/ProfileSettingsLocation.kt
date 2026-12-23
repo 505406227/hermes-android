@@ -7,8 +7,6 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -17,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,10 +31,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.hermesChevron
 import java.time.ZoneId
 
-internal fun PhonePlace.canReuse(now: Long, minutes: Int): Boolean =
-    minutes > 0 && sampledNanos in 1L..now && now - sampledNanos <= locationLifetime(minutes)
+internal fun PhonePlace.canReuse(
+    now: Long,
+    minutes: Int,
+): Boolean = minutes > 0 && sampledNanos in 1L..now && now - sampledNanos <= locationLifetime(minutes)
 
 @Composable
 internal fun ProfileSettingsLocation(
@@ -102,9 +104,15 @@ internal fun ProfileSettingsLocation(
             if (valid && !force) return@repeatOnLifecycle
             loading = true
             try {
-                val next = readPhoneLocation(
-                    context, value.precision, zone, preview = true, fresh = force, minutes = value.reuseMinutes,
-                )
+                val next =
+                    readPhoneLocation(
+                        context,
+                        value.precision,
+                        zone,
+                        preview = true,
+                        fresh = force,
+                        minutes = value.reuseMinutes,
+                    )
                 if (!context.allowsPhoneLocation(value, next?.precision ?: required)) {
                     sample = null
                     failed = true
@@ -118,7 +126,9 @@ internal fun ProfileSettingsLocation(
         }
     }
     LocationDial(
-        value.reuseMinutes, sample, loading,
+        value.reuseMinutes,
+        sample,
+        loading,
         when {
             !allowed -> "未授权 · 不发送位置"
             failed -> "未获取新位置"

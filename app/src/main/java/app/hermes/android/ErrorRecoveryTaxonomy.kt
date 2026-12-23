@@ -206,6 +206,7 @@ internal data class StructuredErrorReport(
     val errorCode: String? = null,
     val technicalSummary: String? = null,
     val occurredAtMs: Long = System.currentTimeMillis(),
+    val interruptedDuringModelWait: Boolean = false,
 ) {
     val primaryAction: ErrorRecoveryAction?
         get() = actions.firstOrNull { it.primary } ?: actions.firstOrNull()
@@ -434,7 +435,7 @@ internal object ErrorRecoveryClassifier {
                 .orEmpty()
         val detailLower = rawDetail.lowercase(Locale.ROOT)
 
-        val inferredPartialState =
+        val observedPartialState =
             signal.partialState ?: inferPartialState(
                 throwable = throwable,
                 layer = layer,
@@ -442,9 +443,7 @@ internal object ErrorRecoveryClassifier {
                 isStreamingPhase = signal.isStreamingPhase,
             )
 
-        val retryAfter = extractCredibleRetryAfter(signal, signal.nowMs)
-
-        val classification =
+        val classified =
             classifyCore(
                 signal = signal,
                 throwable = throwable,
@@ -454,6 +453,23 @@ internal object ErrorRecoveryClassifier {
                 detailLower = detailLower,
             )
 
+        // This upstream message identifies when the interruption happened, not what caused it.
+        // Never infer a broken gateway, a model outage, or a safely repeatable request.
+        val interrupted = providerWaitInterrupted(rawDetail) &&
+            classified.category in setOf(ErrorRecoveryCategory.GATEWAY, ErrorRecoveryCategory.PROVIDER)
+        val classification = if (interrupted) {
+            CoreClassification(
+                category = ErrorRecoveryCategory.PROVIDER,
+                sourceKind = ErrorAttributionSource.MODEL_API,
+                title = "任务已中断",
+                cause = "中断前，Hermes 正在等待模型服务恢复。",
+                deterministicNonRetryable = false,
+            )
+        } else classified
+        val inferredPartialState = if (interrupted && !observedPartialState.hasPossibleSideEffects) {
+            observedPartialState.copy(deliveryState = ErrorDeliveryState.MAYBE_ACCEPTED)
+        } else observedPartialState
+        val retryAfter = if (interrupted) null else extractCredibleRetryAfter(signal, signal.nowMs)
         val policy =
             buildRetryPolicy(
                 category = classification.category,
@@ -500,6 +516,7 @@ internal object ErrorRecoveryClassifier {
             errorCode = code,
             technicalSummary = sanitizeErrorDetail(rawDetail),
             occurredAtMs = signal.nowMs,
+            interruptedDuringModelWait = interrupted,
         )
     }
 
@@ -1084,6 +1101,7 @@ internal object ErrorRecoveryClassifier {
             }
 
             ErrorRecoveryCategory.PROVIDER -> {
+                if (partialState.hasPossibleSideEffects) add(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS, primary = true)
                 if (policy.canArmAutoRetry && retryAfter != null) {
                     add(ErrorRecoveryActionKind.ARM_RETRY_AFTER, primary = true)
                     add(ErrorRecoveryActionKind.SWITCH_PROVIDER)

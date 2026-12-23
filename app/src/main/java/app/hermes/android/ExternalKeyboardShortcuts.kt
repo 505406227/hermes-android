@@ -118,7 +118,7 @@ internal object ExternalKeyboardShortcutRegistry {
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.K, primaryModifier = true),
                 action = ExternalShortcutAction.OpenCommandPalette,
-                label = "打开命令面板",
+                label = "搜索对话和功能",
                 category = "导航",
             ),
             ExternalShortcutBinding(
@@ -130,13 +130,13 @@ internal object ExternalKeyboardShortcutRegistry {
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.ENTER, primaryModifier = true),
                 action = ExternalShortcutAction.SendMessage,
-                label = "发送消息",
+                label = "发送输入框中的内容",
                 category = "对话",
             ),
             ExternalShortcutBinding(
                 chord = KeyChord(LogicalKey.ESCAPE),
                 action = ExternalShortcutAction.DismissOrStop,
-                label = "关闭浮层或停止生成",
+                label = "关闭浮层或选择停止方式",
                 category = "对话",
             ),
             ExternalShortcutBinding(
@@ -202,8 +202,8 @@ internal object ExternalKeyboardShortcutRegistry {
                 ExternalShortcutBinding(
                     chord = KeyChord(digit, primaryModifier = true),
                     action = ExternalShortcutAction.SwitchBotIndex(idx),
-                    label = "切换到第 ${idx + 1} 个 Agent",
-                    category = "Agent",
+                    label = "切换到第 ${idx + 1} 个伙伴",
+                    category = "伙伴",
                 )
             }
 
@@ -215,6 +215,7 @@ internal object ExternalKeyboardShortcutRegistry {
         composerFocused: Boolean = false,
         enterToSend: Boolean = false,
     ): ExternalShortcutAction? {
+        if (chord.key == LogicalKey.ENTER && !composerFocused) return null
         if (chord.key == LogicalKey.ENTER && !chord.primaryModifier && !chord.alt && !chord.shift) {
             return if (composerFocused && enterToSend) ExternalShortcutAction.SendMessage else null
         }
@@ -248,22 +249,52 @@ private fun Key.toLogicalKeyOrNull(): LogicalKey? =
         else -> null
     }
 
+internal fun androidx.compose.ui.input.key.KeyEvent.hermesShortcut(
+    composerFocused: Boolean,
+    enterToSend: Boolean = false,
+): ExternalShortcutAction? {
+    if (type != KeyEventType.KeyDown || isCtrlPressed && isMetaPressed) return null
+    val logical = key.toLogicalKeyOrNull() ?: return null
+    return ExternalKeyboardShortcutRegistry.resolve(
+        KeyChord(
+            key = logical,
+            primaryModifier = isCtrlPressed || isMetaPressed,
+            shift = isShiftPressed,
+            alt = isAltPressed,
+        ),
+        composerFocused,
+        enterToSend,
+    )
+}
+
 internal fun Modifier.hermesExternalKeyboardShortcuts(
     composerFocused: Boolean = false,
     enterToSend: Boolean = false,
     onAction: (ExternalShortcutAction) -> Boolean,
 ): Modifier =
     onPreviewKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-        val logical = event.key.toLogicalKeyOrNull() ?: return@onPreviewKeyEvent false
-        val chord =
-            KeyChord(
-                key = logical,
-                primaryModifier = event.isCtrlPressed || event.isMetaPressed,
-                shift = event.isShiftPressed,
-                alt = event.isAltPressed,
-            )
-        val action = ExternalKeyboardShortcutRegistry.resolve(chord, composerFocused, enterToSend)
-            ?: return@onPreviewKeyEvent false
+        val action = event.hermesShortcut(composerFocused, enterToSend) ?: return@onPreviewKeyEvent false
+        // Holding a chord must never repeat a send, change recipients again or
+        // dismiss a confirmation opened on the initial key-down.
+        if (event.nativeKeyEvent.repeatCount > 0 || event.nativeKeyEvent.isCanceled) return@onPreviewKeyEvent true
         onAction(action)
     }
+
+internal val ExternalShortcutAction.requiresStandardMode: Boolean
+    get() =
+        when (this) {
+            ExternalShortcutAction.DismissOrStop, ExternalShortcutAction.SendMessage,
+            ExternalShortcutAction.NewChat, ExternalShortcutAction.OpenSettings,
+            ExternalShortcutAction.ToggleSidebar,
+            -> false
+            else -> true
+        }
+
+/** Move in the visible, authorized recent feed. Do not guess the current item
+ * from a title or default to another recipient if the source has vanished. */
+internal fun List<MessageFeedRow>.adjacentConversation(session: SessionState, step: Int): MessageFeedRow? {
+    if (step != -1 && step != 1 || session.stale || session.previewUnavailable) return null
+    val rows = filter(ConversationFilter.Recent::includes)
+    val index = rows.indices.singleOrNull { rows[it].namesDestination(session) } ?: return null
+    return rows.getOrNull(index + step)
+}

@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconTouchButton
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -86,13 +89,15 @@ internal fun BotProfileFooter(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (subtitle != null) Text(
-                        text = subtitle,
-                        style = typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 AppIcon(
                     name = AppIconName.ChevronRight,
@@ -101,11 +106,10 @@ internal fun BotProfileFooter(
                 )
             }
         }
-        HermesIconButton(
-            icon = AppIconName.Settings,
-            contentDescription = "设置",
-            onClick = onOpenSettings,
-        )
+        Box {
+            HermesIconTouchButton(HermesIcon.Settings, "设置", onOpenSettings)
+            UpdateDot(Modifier.align(Alignment.TopEnd))
+        }
     }
 
     if (picker && visible) {

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -194,6 +195,7 @@ class ReadingIsolationDeviceTest {
         val actions =
             NativeComposerActions(
                 target,
+                TaskAccess(api, state, BotProfileStore(context, owner, api.nativeGateway, null, state::holdUnauthorizedQueues), sprint),
                 state,
                 NativeUploadOwner(owner, "default"),
                 files,

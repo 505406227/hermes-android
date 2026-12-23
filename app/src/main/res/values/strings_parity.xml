@@ -103,13 +103,12 @@
     <string name="parity_system_logs">实时日志</string>
     <string name="parity_voice_live_title">实时语音对话</string>
     <string name="parity_themes_title">外观与主题</string>
-    <string name="parity_themes_marketplace">VS Code 主题市场</string>
 
-    <!-- Onboarding & Language Settings -->
-    <string name="parity_onboarding_welcome">欢迎使用 Hermes</string>
-    <string name="parity_onboarding_skip">跳过引导</string>
-    <string name="parity_onboarding_next">下一步</string>
-    <string name="parity_onboarding_finish">开始使用</string>
+    <!-- Contextual guidance and language -->
+    <string name="parity_hint_dismiss">关闭提示</string>
+    <string name="parity_hint_unread">继续拖动，出现对勾后松手，标为已读。</string>
+    <string name="parity_hint_all">继续拖动，出现对勾后松手，全部标为已读。</string>
+    <string name="parity_hint_activity">向左滑过一半，打开会话活动。</string>
     <string name="parity_language_title">应用语言</string>
     <string name="parity_language_system">跟随系统</string>
     <string name="parity_language_system_desc">与 Android 系统应用语言保持一致（当前：%1$s）</string>

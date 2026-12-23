@@ -250,6 +250,92 @@ class ConversationTimelineTest {
     }
 
     @Test
+    fun exactLocalMessageAndReadingAnchorDoNotCrossRefreshOrSessionBoundaries() {
+        val first = userMsg("重复问题", sentAt = 12)
+        val second = first.copy()
+        val answer = assistantMsg("说明", 8)
+        val session = SessionState("chat").apply {
+            botProfile = "alpha"
+            sessionId = "s1"
+            messages = listOf(first, answer, second)
+        }
+        assertNull(session.locateHistoryMessage(first.copy()))
+        val location = requireNotNull(session.locateHistoryMessage(second))
+        assertTrue(location.original === second)
+        assertTrue(location.canReveal(session))
+        assertNull(location.rowId)
+        assertFalse(location.belongsTo(SessionState("chat").apply { botProfile = "alpha"; sessionId = "s1" }))
+        val rows = deriveLoadedTimelineNodes(session.messages)
+        val old = ChatReadingPosition(listOf(ReadingMark(ReadingRow("assistant", 8, null, 0), "body:read", 44, 78)), 57)
+        session.readingPosition = old
+        assertEquals(0, session.activeQuestion(rows))
+        val navigator = ConversationTimelineNavigator()
+        assertNotNull(navigator.destination(session, rows.last()))
+        val restored = requireNotNull(navigator.returnDestination(session))
+        assertEquals(old, restored.returnTo)
+        assertNull(navigator.returnDestination(session))
+        session.readingPosition = null
+        assertNotNull(navigator.destination(session, rows.first()))
+        session.readingPosition = old
+        assertNotNull(navigator.destination(session, rows.last()))
+        assertTrue(requireNotNull(navigator.returnDestination(session)).followLatest)
+        session.botProfile = "beta"
+        assertFalse(location.belongsTo(session))
+        session.botProfile = "alpha"
+        session.messages = listOf(first.copy(), answer, first.copy(), userMsg("新问题"))
+        assertFalse(location.canReveal(session))
+        session.historyEpoch++
+        assertFalse(restored.belongsTo(session))
+    }
+
+    @Test
+    fun unknownIndexEntryOrNonQuestionCannotRevealAnotherMessage() {
+        val remote = listOf(RemoteTimelineEntry(18, "问题"))
+        val node = mergeTimelineWithServerIndex(emptyList(), remote).single()
+        val session = SessionState("chat").apply {
+            botProfile = "alpha"
+            sessionId = "s1"
+            messages = listOf(assistantMsg("同号回答", 18))
+        }
+        val navigator = ConversationTimelineNavigator()
+        assertNull(navigator.destination(session, node, emptyList()))
+        val request = requireNotNull(navigator.destination(session, node, remote))
+        assertFalse(request.hasCandidate(session))
+        session.messages = listOf(userMsg("问题", 18))
+        assertTrue(request.hasCandidate(session))
+        session.holdForAccessLoss()
+        assertFalse(request.belongsTo(session))
+    }
+
+    @Test
+    fun timelineRefusesMissingOwnerOrRepeatedCursorBeforeAcceptingIndex() = runBlocking {
+        withDashboardTestApi { server, api ->
+            val client = ConversationTimelineClient(api.origin, api.authenticatedHttpClient, { api.identity })
+            val page = JSONObject()
+                .put("session_id", "s1")
+                .put("entries", JSONArray().put(JSONObject().put("row_id", 11).put("preview", "提问")))
+                .put("pagination", JSONObject().put("has_more", true).put("next_cursor", 3))
+            for (body in listOf(JSONObject(page.toString()), page.put("profile", "alpha"))) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString()))
+                try {
+                    client.fetchIndex("s1", "alpha", afterRowId = 3)
+                    fail("Unverified index")
+                } catch (e: ApiException) {
+                    assertEquals(502, e.httpCode)
+                }
+                assertNull(client.cached("alpha", "s1"))
+            }
+            try {
+                client.fetchIndex("s1", "alpha") { throw ApiException("已撤权", 403) }
+                fail("Unexpected request")
+            } catch (e: ApiException) {
+                assertEquals(403, e.httpCode)
+            }
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
     fun bookmarkStoreIsolatesPerBotAndSessionAndPrunesRemovedBots() {
         val storage = InMemoryTimelineStorage()
         val store = ConversationTimelineBookmarkStore(storage)

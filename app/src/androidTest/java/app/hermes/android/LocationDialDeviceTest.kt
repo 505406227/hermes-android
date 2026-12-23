@@ -2,12 +2,18 @@ package app.hermes.android
 
 import android.os.SystemClock
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.test.*
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Assert.assertEquals
 
 class LocationDialDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -15,8 +21,13 @@ class LocationDialDeviceTest {
     @Test fun changeWindowAndRefresh() {
         val minutes = mutableIntStateOf(5)
         var count = 0
-        val place = PhonePlace(PhoneLocationPrecision.APPROXIMATE, "", "上海市 · 14:30:00",
-            SystemClock.elapsedRealtimeNanos() - 180_000_000_000L)
+        val place =
+            PhonePlace(
+                PhoneLocationPrecision.APPROXIMATE,
+                "",
+                "上海市 · 14:30:00",
+                SystemClock.elapsedRealtimeNanos() - 180_000_000_000L,
+            )
         ui.setContent {
             HermesTheme {
                 ProfileSettingsLayout("系统提示词", {}) {

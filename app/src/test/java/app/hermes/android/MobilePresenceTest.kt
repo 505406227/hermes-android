@@ -109,4 +109,34 @@ class MobilePresenceTest {
                 }
             }
         }
+
+    @Test
+    fun readingRequiresTheOriginalPageGrantAndPhysicalTranscript() {
+        fun conversation() = SessionState("local").apply {
+            botProfile = "bot"
+            sessionId = "thread"
+            storedSessionId = "history"
+            sourceChannel = "local"
+        }
+        val original = conversation()
+        val lease = ReadingPage(original)
+        assertTrue(lease.matches(original, visible = true))
+        assertFalse(lease.matches(original, visible = false))
+        assertFalse(lease.matches(conversation(), visible = true))
+        val changes: List<SessionState.() -> Unit> = listOf(
+            { hostedRoomKey = "group" }, { botProfile = "other" }, { sessionId = "other" },
+            { storedSessionId = "other" }, { directoryLegacy = true }, { directoryViewOnly = true },
+            { sourceChannel = "telegram" }, { previewUnavailable = true }, { stale = true },
+            { placeholderSid = true }, { holdForAccessLoss() },
+        )
+        for (change in changes) {
+            val current = conversation()
+            val before = ReadingPage(current)
+            change(current)
+            assertFalse(before.matches(current, visible = true))
+        }
+        assertFalse(MobileReader("account", "bot", "a\nb").matches("account", "bot"))
+        assertFalse(MobileReader("", "bot", "a").matches("", "bot"))
+        assertFalse(MobileReader("account", "", "a").matches("account", ""))
+    }
 }

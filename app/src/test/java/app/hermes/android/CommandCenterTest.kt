@@ -98,14 +98,12 @@ class CommandCenterTest {
                     ),
                 subagents =
                     listOf(
-                        SubagentRosterItem("sub-1", "s1", "审查安全边界", "running", model = "claude-sonnet-4-6", elapsedMs = 4_000L),
+                        SubagentRosterItem("sub-1", "s1", "审查安全边界", "running", model = "claude-sonnet-4-6", elapsedMs = 4_000L, ownerProfile = "coder"),
                     ),
-                subagentProfiles = mapOf("sub-1" to "coder"),
                 processes =
                     listOf(
-                        BackgroundProcessEntry(sessionId = "s1", processId = "p-1", command = "gradle test", status = "running", uptimeSeconds = 12),
+                        BackgroundProcessEntry(sessionId = "s1", processId = "p-1", command = "gradle test", status = "running", uptimeSeconds = 12, ownerProfile = "coder"),
                     ),
-                processProfiles = mapOf("p-1" to "coder"),
             )
 
         val remoteSlice =
@@ -289,6 +287,7 @@ class CommandCenterTest {
                                         .put("status", "running"),
                                 ),
                             )
+                        "session.active_list" -> JSONObject().put("sessions", JSONArray())
                         "approval.pending" -> throw NativeGatewayRpcException(-32601, "unknown_method")
                         "process.list" ->
                             JSONObject().put(
@@ -314,7 +313,7 @@ class CommandCenterTest {
                 allowedProfiles = setOf("default"),
                 activeSessionIdsByProfile = mapOf("default" to listOf("s1")),
             )
-        assertNull(slice.serverError) // -32601 ignored cleanly
+        assertTrue(slice.serverError.orEmpty().contains("待审批 · 服务器不支持")) // show partial results explicitly
         assertEquals(1, slice.scheduledResults.size)
         assertEquals(1, slice.subagents.size)
         assertEquals(1, slice.processes.size)
@@ -343,16 +342,14 @@ class CommandCenterTest {
                 allowedProfiles = setOf("default", "coder"),
                 subagents =
                     listOf(
-                        SubagentRosterItem("sub-mapped", "sess-1", "合法子代理", "running"),
+                        SubagentRosterItem("sub-mapped", "sess-1", "合法子代理", "running", ownerProfile = "coder"),
                         SubagentRosterItem("sub-orphan", "sess-2", "未归属子代理", "running"),
                     ),
-                subagentProfiles = mapOf("sub-mapped" to "coder"),
                 processes =
                     listOf(
-                        BackgroundProcessEntry(sessionId = "sess-1", processId = "p-mapped", command = "pytest", status = "running"),
+                        BackgroundProcessEntry(sessionId = "sess-1", processId = "p-mapped", command = "pytest", status = "running", ownerProfile = "coder"),
                         BackgroundProcessEntry(sessionId = "sess-2", processId = "p-orphan", command = "sleep 99", status = "running"),
                     ),
-                processProfiles = mapOf("p-mapped" to "coder"),
             )
         val snap = CommandCenterAggregator.aggregate(listOf(slice), nowEpochMs = now)
         assertTrue(snap.items.any { it.source.subagentId == "sub-mapped" && it.source.profile == "coder" })
@@ -388,7 +385,8 @@ class CommandCenterTest {
                     }
                 },
             )
-        val loaded = loader.loadServerSlice("s1", "主服", setOf("default"))
+        val loaded = loader.loadServerSlice("s1", "主服", setOf("default"), mapOf("default" to listOf("sid")))
+        assertEquals("sid", loaded.approvals.single().sessionId)
         val approval = loaded.approvals.single()
         assertEquals(1_700_000_000_500L, approval.createdAtEpochMs)
         assertEquals(1_766_404_800_000L, approval.expiresAtEpochMs)

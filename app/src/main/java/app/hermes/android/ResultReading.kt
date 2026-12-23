@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,10 +32,12 @@ internal fun WhileReaderFocused(
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val window = LocalWindowInfo.current
-    LaunchedEffect(lifecycle, window, *keys) {
+    val context = LocalContext.current
+    val lock = remember(context) { AndroidPhoneLock(context) }
+    LaunchedEffect(lifecycle, window, lock, *keys) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { window.isWindowFocused }.collectLatest { focused ->
-                if (focused) observe()
+                if (focused && lock.unlocked()) observe()
             }
         }
     }
@@ -55,7 +59,10 @@ internal fun ResultReading(
             profile != null && sid != null && store.tracksRelay(profile)
         }
     if (rows.isEmpty() && !relay) return
-    WhileReaderFocused(store, rows, reading, scroll, session, sid, profile, relay) {
+    val access = session.accessRevision
+    val context = LocalContext.current
+    val lock = remember(context) { AndroidPhoneLock(context) }
+    WhileReaderFocused(store, rows, reading, scroll, session, sid, profile, relay, access) {
         snapshotFlow {
             reading.revision
             val visible =
@@ -88,7 +95,9 @@ internal fun ResultReading(
                 }
             matched.map { it.key } to ids
         }.collect { (keys, ids) ->
-            if (session.previewUnavailable || session.botProfile != profile || session.historySessionId != sid) return@collect
+            if (session.previewUnavailable || session.botProfile != profile || session.historySessionId != sid ||
+                session.accessRevision != access || session.stale || session.showingPreview || !lock.unlocked()
+            ) return@collect
             keys.forEach(store::read)
             if (profile != null && sid != null && ids.isNotEmpty()) {
                 store.seeRelay(profile, sid, false, ids.map { "row:$it" })
@@ -97,21 +106,34 @@ internal fun ResultReading(
     }
 }
 
-/** Pending requests live in the dock. Measuring its switch button alone must not consume a notice. */
+/** A drawer can cover a still-focused transcript even before its selected anchor changes. */
+internal val LocalDrawerLeavesChatVisible = compositionLocalOf<() -> Boolean> { { true } }
+
+/** A measured card cannot be read or acknowledged under another page, drawer or side sheet. */
 @Composable
 internal fun VisibleRequestCard(
     store: MessageReadState?,
     request: MessageRequest?,
+    onVisible: (suspend (() -> Boolean) -> Unit)? = null,
+    permitted: () -> Boolean = { true },
     content: @Composable () -> Unit,
 ) {
-    var visible by remember { mutableStateOf(false) }
-    if (visible && store != null && request != null) {
+    var visible by remember(request?.key) { mutableStateOf(false) }
+    val currentStore by rememberUpdatedState(store)
+    val latestPermission by rememberUpdatedState(permitted)
+    val window = LocalWindowInfo.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (visible && store != null && request != null && permitted()) {
         val context = LocalContext.current
-        WhileReaderFocused(store, request.key) {
+        WhileReaderFocused(store, request.key, onVisible != null) {
+            fun foreground() = visible && currentStore === store && window.isWindowFocused &&
+                lifecycle.currentState == Lifecycle.State.RESUMED && latestPermission()
+            if (!foreground()) return@WhileReaderFocused
             store.read(listOf(request.key))
-            if (request.profile != null && request.session != null) {
+            if (request.profile != null && request.session != null && foreground()) {
                 ResultInboxStore.get(context, store.owner).seeRelay(request.profile, request.session, true, listOf(request.section))
             }
+            if (foreground()) onVisible?.invoke(::foreground)
         }
     }
     Box(

@@ -163,7 +163,11 @@ internal data class ConnectorBackgroundBinding(
         ConnectorCalendarAlias(id = id, title = id, writable = writable)
     },
     val onAuthExpired: () -> Unit = {},
-)
+) {
+    private val original = MobileProfileSessions.capture(subject.normalizedOrigin, subject.accountIdentity, subject.botProfile)
+
+    val current: Boolean get() = original.current && !store.isRetired(subject)
+}
 
 /**
  * Pure-Kotlin background connector execution engine driving [MobileConnectorBackgroundService].
@@ -205,7 +209,7 @@ internal class ConnectorBackgroundRuntime(
     fun isBoundTo(candidate: ConnectorBackgroundBinding): Boolean = isSameConnectorBinding(binding, candidate)
 
     fun start(): Boolean {
-        if (stopped.get()) return false
+        if (stopped.get() || !binding.current) return false
         val eligibility = currentEligibility(binding.phoneLock.unlocked())
         if (!eligibility.canRunNow) {
             onShouldStopSelf()
@@ -241,7 +245,7 @@ internal class ConnectorBackgroundRuntime(
 
     /** Executes one bounded sync + claim + execute pass (also directly callable from unit tests). */
     suspend fun pollOnce(): Int {
-        if (stopped.get()) return 0
+        if (stopped.get() || !binding.current) return 0
         val unlocked = binding.phoneLock.unlocked()
         val eligibility = currentEligibility(unlocked)
         if (!eligibility.canRunNow) {
@@ -253,6 +257,7 @@ internal class ConnectorBackgroundRuntime(
             return 0
         }
 
+        if (stopped.get() || !binding.current) return 0
         val claimed =
             try {
                 binding.transport.claimPending()
@@ -275,7 +280,7 @@ internal class ConnectorBackgroundRuntime(
 
         var processed = 0
         for (request in claimed) {
-            if (stopped.get()) break
+            if (stopped.get() || !binding.current) break
             val nowUnlocked = binding.phoneLock.unlocked()
             val liveEligibility = currentEligibility(nowUnlocked)
             if (!liveEligibility.canRunNow) {
@@ -295,7 +300,7 @@ internal class ConnectorBackgroundRuntime(
             val job =
                 scope.launch {
                     try {
-                        binding.transport.executeAndSubmit(request, nowUnlocked)
+                        if (!stopped.get() && binding.current) binding.transport.executeAndSubmit(request, nowUnlocked)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: MobileDeviceTokenRequiredException) {
@@ -339,6 +344,10 @@ internal class ConnectorBackgroundRuntime(
 
     internal fun handlePolicyOrLockChange(screenUnlocked: Boolean) {
         if (stopped.get()) return
+        if (!binding.current) {
+            stopInternal()
+            return
+        }
         val eligibility = currentEligibility(screenUnlocked)
         onStatusChanged(eligibility)
         if (!eligibility.canRunNow) {
@@ -377,6 +386,7 @@ internal class ConnectorBackgroundRuntime(
     }
 
     private suspend fun syncWireRegistrationIfNeeded(nextWire: ConnectorWireRegistration): Boolean {
+        if (stopped.get() || !binding.current) return false
         val action =
             synchronized(stateLock) {
                 nextWire.planRemoteSync(
@@ -444,7 +454,7 @@ internal class ConnectorBackgroundRuntime(
                 val prev = lastSyncedWire
                 prev != null && eligibility.wireRegistration.isNarrowerThan(prev)
             }
-        if (needsNarrowSync) {
+        if (needsNarrowSync && !stopped.get() && binding.current) {
             try {
                 binding.transport.syncRegistration(eligibility.wireRegistration)
                 synchronized(stateLock) { lastSyncedWire = eligibility.wireRegistration }
@@ -608,7 +618,8 @@ internal class SharedPreferencesConnectorBindingMetadataStorage(
 internal class ConnectorBindingMetadataStore(
     private val storage: ConnectorBindingMetadataStorage,
 ) {
-    private val lock = Any()
+    // Different lifecycle callbacks create wrappers for the same app-private metadata.
+    private val lock = if (storage is SharedPreferencesConnectorBindingMetadataStorage) Companion else storage
 
     fun save(meta: ConnectorPersistedBindingMeta): Boolean =
         synchronized(lock) {
@@ -650,22 +661,27 @@ internal object MobileConnectorBackgroundRegistry {
     private val runtimeRef = AtomicReference<ConnectorBackgroundRuntime?>(null)
     private val persistedStoreRef = AtomicReference<ConnectorBindingMetadataStore?>(null)
 
+    @Synchronized
     fun attachBinding(
         binding: ConnectorBackgroundBinding,
         context: Context? = null,
         metadataStore: ConnectorBindingMetadataStore? = null,
     ) {
+        check(binding.current) { "原 Bot 的本机授权已停用" }
+        val persistedStore = metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext)
+        if (persistedStore != null) {
+            check(persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(binding.subject, binding.deviceId))) {
+                "未能保存后台连接，请检查本机存储"
+            }
+            persistedStoreRef.set(persistedStore)
+        }
         val previous = bindingRef.getAndSet(binding)
         if (previous != null && !isSameConnectorBinding(previous, binding)) {
             runtimeRef.getAndSet(null)?.close()
         }
-        val persistedStore = metadataStore ?: context?.let(ConnectorBindingMetadataStore::forContext)
-        if (persistedStore != null) {
-            persistedStoreRef.set(persistedStore)
-            persistedStore.save(ConnectorPersistedBindingMeta.fromSubject(binding.subject, binding.deviceId))
-        }
     }
 
+    @Synchronized
     fun clearBinding(
         subject: MobileGrantSubject? = null,
         context: Context? = null,
@@ -698,6 +714,7 @@ internal object MobileConnectorBackgroundRegistry {
      * live `allowBackground` grants in [MobileGrantStore], account/server identity, withdrawal
      * status, and Keystore device binding before reconstructing [ConnectorBackgroundBinding].
      */
+    @Synchronized
     internal fun restoreBindingFromPersistedMeta(
         metadataStore: ConnectorBindingMetadataStore,
         grantStore: MobileGrantStore,
@@ -722,13 +739,22 @@ internal object MobileConnectorBackgroundRegistry {
         if (existing != null) {
             val deviceOk = expectedDeviceId == null || existing.deviceId == expectedDeviceId
             val profileOk = expectedProfile == null || existing.subject.botProfile == expectedProfile
-            if (deviceOk && profileOk) return existing
+            if (deviceOk && profileOk && !registrationWithdrawnOrPending &&
+                accountOrigin?.trimEnd('/') == existing.subject.normalizedOrigin &&
+                accountIdentity == existing.subject.accountIdentity && existing.current
+            ) return existing
         }
         val meta = metadataStore.load() ?: return null
         if (expectedDeviceId != null && meta.deviceId != expectedDeviceId) return null
         if (expectedProfile != null && meta.botProfile != expectedProfile) return null
 
         val subject = meta.toSubject()
+        val normalizedOrigin = accountOrigin?.trim()?.removeSuffix("/").orEmpty()
+        if (normalizedOrigin != subject.normalizedOrigin || accountIdentity != subject.accountIdentity) return null
+        if (registrationWithdrawnOrPending || grantStore.isRetired(subject)) {
+            metadataStore.clear(subject)
+            return null
+        }
         val eligibility =
             evaluateConnectorBackgroundEligibility(
                 store = grantStore,
@@ -738,15 +764,6 @@ internal object MobileConnectorBackgroundRegistry {
                 availableCalendarIds = availableCalendars().keys,
             )
         if (!eligibility.canRunInBackground) {
-            metadataStore.clear(subject)
-            return null
-        }
-
-        val normalizedOrigin = accountOrigin?.trim()?.removeSuffix("/").orEmpty()
-        if (normalizedOrigin != subject.normalizedOrigin || accountIdentity != subject.accountIdentity) {
-            return null
-        }
-        if (registrationWithdrawnOrPending) {
             metadataStore.clear(subject)
             return null
         }
@@ -778,8 +795,13 @@ internal object MobileConnectorBackgroundRegistry {
                     clearBinding(subject = subject, metadataStore = metadataStore)
                 },
             )
-        attachBinding(restored, metadataStore = metadataStore)
-        return restored
+        if (grantStore.isRetired(subject)) return null
+        return try {
+            attachBinding(restored, metadataStore = metadataStore)
+            restored
+        } catch (_: IllegalStateException) {
+            null
+        }
     }
 
     /**
@@ -828,39 +850,22 @@ internal object MobileConnectorBackgroundRegistry {
             dispatcher.asBackgroundTransport(
                 client = account.api.mobileConnector(subject.botProfile),
                 binding = deviceBinding,
+                receipts = MobileReceiptLog(app, account.storage, subject.botProfile),
             )
         },
         clockWallMs: () -> Long = System::currentTimeMillis,
     ): ConnectorBackgroundBinding? {
-        val existing = bindingRef.get()
-        if (existing != null) {
-            val deviceOk = expectedDeviceId == null || existing.deviceId == expectedDeviceId
-            val profileOk = expectedProfile == null || existing.subject.botProfile == expectedProfile
-            if (deviceOk && profileOk) return existing
-        }
         val app = context.applicationContext
         val meta = metadataStore.load() ?: return null
         if (expectedDeviceId != null && meta.deviceId != expectedDeviceId) return null
         if (expectedProfile != null && meta.botProfile != expectedProfile) return null
-        val grantStore = grantStoreFactory(app)
-        val subject = meta.toSubject()
-        val calendarsProvider = { availableCalendarsResolver(app) }
-        val eligibility =
-            evaluateConnectorBackgroundEligibility(
-                store = grantStore,
-                subject = subject,
-                screenUnlocked = true,
-                nowWallMs = clockWallMs(),
-                availableCalendarIds = calendarsProvider().keys,
-            )
-        if (!eligibility.canRunInBackground) {
-            metadataStore.clear(subject)
-            return null
-        }
         val account = accountResolver(app) ?: return null
+        if (meta.accountIdentity != account.storage.identity || meta.normalizedOrigin != account.api.origin.toString().trimEnd('/')) return null
+        val grantStore = grantStoreFactory(app)
+        val calendarsProvider = { availableCalendarsResolver(app) }
         val registration =
             runCatching { MobileRegistration(app, account.storage, meta.botProfile, false) }.getOrNull()
-        val withdrawnOrPending = registration != null && (registration.withdrawn || registration.withdrawalPending)
+        val withdrawnOrPending = registration == null || !registration.registered || registration.deviceId != meta.deviceId
         return restoreBindingFromPersistedMeta(
             metadataStore = metadataStore,
             grantStore = grantStore,
@@ -873,13 +878,18 @@ internal object MobileConnectorBackgroundRegistry {
             transportBuilder = { resolvedSubject, deviceBinding, store, coordinator, calIds ->
                 transportBuilder(app, account, resolvedSubject, deviceBinding, store, coordinator, calIds)
             },
-            expectedDeviceId = expectedDeviceId,
-            expectedProfile = expectedProfile,
+            expectedDeviceId = meta.deviceId,
+            expectedProfile = meta.botProfile,
             clockWallMs = clockWallMs,
         )
     }
 
+    @Synchronized
     internal fun attachRuntime(runtime: ConnectorBackgroundRuntime?) {
+        if (runtime != null && bindingRef.get()?.let { runtime.isBoundTo(it) && it.current } != true) {
+            runtime.close()
+            return
+        }
         val previous = runtimeRef.getAndSet(runtime)
         if (previous != null && previous !== runtime) {
             previous.close()
@@ -906,6 +916,7 @@ internal object MobileConnectorBackgroundRegistry {
 class MobileConnectorBackgroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var runtime: ConnectorBackgroundRuntime? = null
+    private var routeObserver: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -941,6 +952,10 @@ class MobileConnectorBackgroundService : Service() {
         }
 
         promoteForeground(eligibility)
+        if (routeObserver?.isActive != true) {
+            // Passive route observation. Only the existing grant-aware poll loop may claim work.
+            routeObserver = serviceScope.launch { DeviceNetwork.watch(applicationContext).collect {} }
+        }
         val existing = runtime
         if (existing != null && existing.isRunning && existing.isBoundTo(binding)) {
             existing.nudgePoll()

@@ -79,8 +79,8 @@ sealed interface Part {
         val outputTokens: Int,
         val costUsd: Double,
         val outputTail: String,
-        val open: Boolean = false,
-        val threadOpen: Boolean = false,
+        val reasoningTokens: Int = 0,
+        val apiCalls: Int = 0,
         val currentTool: String = "",
         val toolCount: Int = 0,
         val reasoning: String = "",
@@ -105,6 +105,7 @@ sealed interface Part {
         val host: String? = null,
         val risk: String? = null,
         val toolName: String? = null,
+        val device: ToolDevice? = null,
     ) : Part
 
     data class Clarify(
@@ -145,7 +146,7 @@ data class ChatMsg(
     val serverId: Long? = null,
     /**
      * 发生时间（epoch 毫秒）。服务端历史取 timestamp；本地消息写发送/提交时刻。
-     * 只用于“本地回声是否已被服务端收录”的尾部对齐判定（P2-10），不参与任何展示。
+     * 用于本地回声对齐与按需显示的消息时间。0 表示时间未知。
      */
     val sentAt: Long = 0L,
     val nativeAdmissionId: String? = null,
@@ -205,11 +206,7 @@ data class SubagentInfo(
     val filesWritten: List<String> = emptyList(),
     val outputTail: String = "",
 ) {
-    /** 转成 UI 用的 Part.Subagent（展开状态由调用方给，默认收起） */
-    fun toPart(
-        open: Boolean = false,
-        threadOpen: Boolean = false,
-    ): Part.Subagent =
+    fun toPart(): Part.Subagent =
         Part.Subagent(
             subagentId = subagentId,
             childSessionId = childSessionId,
@@ -227,9 +224,12 @@ data class SubagentInfo(
             outputTokens = outputTokens,
             costUsd = costUsd,
             outputTail = outputTail,
-            open = open,
-            threadOpen = threadOpen,
+            reasoningTokens = reasoningTokens,
+            apiCalls = apiCalls,
             toolCount = toolCount,
+            delegationId = delegationId,
+            sourceSubagentId = subagentId,
+            parentSubagentId = parentId,
         )
 }
 
@@ -264,6 +264,7 @@ data class ApprovalInfo(
     val host: String? = null,
     val risk: String? = null,
     val toolName: String? = null,
+    val device: ToolDevice? = null,
 ) {
     fun toPart(resolved: String? = null): Part.Approval =
         Part.Approval(
@@ -282,6 +283,7 @@ data class ApprovalInfo(
             host = host,
             risk = risk,
             toolName = toolName,
+            device = device,
         )
 }
 
@@ -316,6 +318,7 @@ data class SessionMessage(
     internal val writeProof: HistoryWriteProof? = null,
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
+    internal val hiddenHandoffSession: String? = null,
 ) {
     /** 已有会话中的内部通知标记。 */
     val isInternalNotification: Boolean

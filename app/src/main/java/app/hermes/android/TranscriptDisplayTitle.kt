@@ -1,120 +1,101 @@
 package app.hermes.android
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** Keep the recipient and the instance independently legible even for long user-supplied names. */
 @Composable
 internal fun TranscriptDisplayTitle(
-    palette: Palette,
     title: String,
-    settings: TranscriptDisplaySettings,
-    modifier: Modifier,
-    structuredActions: List<ConversationAction> = emptyList(),
-    parameterState: SessionParameterState? = null,
-    onOpenModelParameters: (() -> Unit)? = null,
-    contextSummary: SessionContextSummary? = null,
-    onOpenContextUsage: (() -> Unit)? = null,
+    instance: String,
+    botLabel: String?,
+    showIdentity: Boolean,
+    execution: String?,
+    compactHeight: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    var sheetOpen by remember { mutableStateOf(false) }
-    val scheme = MaterialTheme.colorScheme
-    val containerColor by animateColorAsState(
-        targetValue = if (sheetOpen) scheme.secondaryContainer else scheme.surfaceContainerLow,
-        animationSpec = HermesMotion.effectsFastSpec<Color>(),
-        label = "标题胶囊底色",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (sheetOpen) scheme.onSecondaryContainer else scheme.onSurface,
-        animationSpec = HermesMotion.effectsFastSpec<Color>(),
-        label = "标题胶囊文字",
-    )
-
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Box(
-            modifier =
-                Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = "会话显示方式",
-                        onClick = { sheetOpen = true },
-                    ).semantics {
-                        contentDescription = "会话显示方式"
-                        stateDescription = settings.choice.mode.label
-                    },
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = containerColor,
-                contentColor = contentColor,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = title,
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.titleMediumEmphasized,
-                        color = contentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_right),
-                        contentDescription = null,
-                        modifier =
-                            Modifier
-                                .size(14.dp)
-                                .hermesChevron(open = sheetOpen, closedDegrees = 90f, openDegrees = -90f),
-                        tint = if (sheetOpen) contentColor else palette.ink2,
-                    )
-                }
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val waiting = execution == "待输入" || execution == "等待审批" || execution == "待恢复"
+    val status =
+        when {
+            execution == "待恢复" -> "待恢复"
+            waiting -> "等你处理"
+            execution == RUNNING_LABEL -> execution
+            else -> null
+        }
+    val narrow = LocalDensity.current.fontScale > 1.45f
+    Column(
+        modifier
+            .padding(horizontal = 4.dp, vertical = if (compactHeight) 0.dp else 4.dp)
+            .semantics(mergeDescendants = true) { heading() },
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                title.ifBlank { "新对话" },
+                Modifier.weight(1f, fill = false),
+                style = if (compactHeight || narrow) typography.titleSmall else typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (status != null) {
+                val ink = if (waiting) LocalHermesSemanticColors.current.warning else colors.primary
+                Text(
+                    status,
+                    Modifier.testTag("chat-execution-state"),
+                    color = ensureMinimumContrast(ink, colors.surface),
+                    style = typography.labelMedium,
+                    maxLines = 1,
+                )
             }
         }
+        if (showIdentity) ConversationRecipient(instance, botLabel)
     }
+}
 
-    if (sheetOpen) {
-        SessionToolsSheet(
-            title = title,
-            settings = settings,
-            actions = structuredActions,
-            onDismiss = { sheetOpen = false },
-            parameterState = parameterState,
-            onOpenModelParameters = onOpenModelParameters,
-            contextSummary = contextSummary,
-            onOpenContextUsage = onOpenContextUsage,
+@Composable
+internal fun ConversationRecipient(instance: String, botLabel: String?, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val secondary = ensureMinimumContrast(colors.onSurfaceVariant, colors.surface)
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (!botLabel.isNullOrBlank()) {
+            Text(
+                botLabel,
+                Modifier.weight(1f, fill = false).testTag("chat-bot-label"),
+                color = secondary,
+                style = typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(" · ", color = secondary, style = typography.labelMedium)
+        }
+        Text(
+            instance,
+            Modifier.weight(1f, fill = false).testTag("chat-instance"),
+            color = secondary,
+            style = typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

@@ -756,6 +756,7 @@ internal class TerminalClient(
     private val useWsTicket: Boolean = true,
     private val store: TerminalSessionStore? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val services: ServiceAvailability? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -867,6 +868,17 @@ internal class TerminalClient(
         }
     }
 
+    private fun channel(session: LiveSession, closing: Boolean = false): ServiceTarget? =
+        services?.let {
+            ServiceTarget(
+                ServiceId.HERMES_WS_TERMINAL,
+                if (closing) ServiceAction.WRITE else ServiceAction.CONNECT,
+                it.instancePath,
+                ServiceScope.of(session.mode.name, session.tabId),
+                session.profile?.let { name -> ServiceScope.of(name) },
+            )
+        }
+
     fun connectTab(tabId: String) {
         val session = synchronized(lock) { sessions[tabId] } ?: return
         val gen =
@@ -884,10 +896,15 @@ internal class TerminalClient(
 
         scope.launch {
             try {
+                val target = channel(session)
+                if (target != null) services?.requireRead(target, manual = true)
                 val url = buildSocketUrl(session, closing = false)
                 val req = buildUpgradeRequest(url)
+                synchronized(lock) {
+                    if (session.intentionalClose || session.connectGeneration != gen) return@launch
+                }
                 val listener = createListener(session, gen)
-                val ws = wsClient.newWebSocket(req, listener)
+                val ws = wsClient.openObservedSocket(services, target, req, listener)
                 synchronized(lock) {
                     if (session.intentionalClose || session.connectGeneration != gen) {
                         ws.close(1000, "closed")
@@ -1016,7 +1033,9 @@ internal class TerminalClient(
                     val req = buildUpgradeRequest(closeUrl)
                     var closeSocket: WebSocket? = null
                     closeSocket =
-                        wsClient.newWebSocket(
+                        wsClient.openObservedSocket(
+                            services,
+                            channel(removed, closing = true),
                             req,
                             object : WebSocketListener() {
                                 override fun onOpen(
@@ -1122,6 +1141,7 @@ internal class TerminalClient(
     }
 
     private suspend fun mintWsTicket(): String {
+        services?.let { it.requireRead(it.rest("/api/auth/ws-ticket", "POST"), manual = true) }
         val ticketUrl = requireNotNull(origin.resolve("/api/auth/ws-ticket"))
         val request =
             Request
@@ -1404,6 +1424,15 @@ internal class TerminalClient(
             val job =
                 scope.launch {
                     delay(delayMs)
+                    val target = channel(session)
+                    if (target != null) services?.awaitRead(target)
+                    // Reattach only to the retained terminal. Never start a new shell, replay
+                    // buffered input or repeat a close command because a connection recovered.
+                    synchronized(lock) {
+                        if (session.intentionalClose || session.connectGeneration != gen ||
+                            session.terminalId.isNullOrBlank() || sessions[session.tabId] !== session
+                        ) return@launch
+                    }
                     connectTab(session.tabId)
                 }
             synchronized(lock) { session.reconnectJob = job }

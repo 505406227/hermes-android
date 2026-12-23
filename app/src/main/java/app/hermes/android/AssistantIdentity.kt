@@ -27,14 +27,17 @@ internal fun AccountSurface(
     modifier: Modifier = Modifier,
     library: AccountLibrary? = null,
     mobileActions: MobileActionChat? = null,
+    guidance: GuidanceHost? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     CompositionLocalProvider(
         LocalAvatarDirectory provides profiles,
         LocalDeliveryActions provides library,
         LocalMobileActions provides mobileActions,
+        LocalGuidance provides guidance,
     ) {
-        Box(modifier = modifier, content = content)
+        if (guidance != null) GuidanceDriver(guidance)
+        Box(modifier = modifier.observeGuidance(guidance), content = content)
     }
 }
 

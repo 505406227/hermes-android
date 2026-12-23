@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,6 +58,7 @@ internal fun rememberWorkgroupMaterialActions(
     fun importMaterials(
         load: suspend () -> ImportedProjectHandoff,
         save: (ImportedProjectHandoff, List<ComposerAttachment>) -> Unit,
+        staged: MutableList<ComposerAttachment>? = null,
     ) {
         if (busy) return
         busy = true
@@ -64,12 +66,13 @@ internal fun rememberWorkgroupMaterialActions(
         scope.launch {
             try {
                 val extra = load()
-                val next = (selected + extra.files).distinctBy { it.sourceUri ?: it.id }
-                if (next.size > 8 || next.sumOf { it.size } > 25_000_000L || next.any { it.size <= 0 }) {
+                val next = selected.addingImports(extra.files)
+                if (next.size > GROUP_ATTACHMENT_LIMIT || next.sumOf { it.size } > GROUP_ATTACHMENT_BYTES || next.any { it.size <= 0 }) {
                     error = "最多 8 个非空附件，合计不超过 25 MB"
                     return@launch
                 }
                 save(extra, next)
+                staged?.removeAll(next.toSet())
                 selected = next
             } catch (e: CancellationException) {
                 throw e
@@ -78,22 +81,34 @@ internal fun rememberWorkgroupMaterialActions(
             } catch (_: Exception) {
                 error = "未能添加附件，请重新选择"
             } finally {
+                // Only the picker owns fresh files. Handoff and draft files can still have other owners.
+                if (!staged.isNullOrEmpty()) withContext(NonCancellable + Dispatchers.IO) { staged.forEach(blobs::discard) }
                 busy = false
             }
         }
     }
 
     fun add(load: suspend () -> List<ComposerAttachment>) {
-        importMaterials({ ImportedProjectHandoff("", load()) }) { _, next -> store.saveMaterials(origin.key, next) }
+        importMaterials({ ImportedProjectHandoff("", load()) }, { _, next -> store.saveMaterials(origin.key, next) })
     }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.size + selected.size > 8) {
+            val unique = uris.distinct()
+            val known = selected.mapNotNull { it.sourceUri }.toSet()
+            if (unique.count { it.toString() !in known } + selected.size > GROUP_ATTACHMENT_LIMIT) {
                 error = "最多 8 个附件"
-            } else if (uris.isNotEmpty()) {
-                add {
-                    withContext(Dispatchers.IO) { uris.map { blobs.importUri(it, photoOnly = false) } }
-                }
+            } else if (unique.isNotEmpty()) {
+                val staged = mutableListOf<ComposerAttachment>()
+                importMaterials(
+                    {
+                        for (uri in unique) {
+                            withContext(Dispatchers.IO) { staged += blobs.importUri(uri, photoOnly = false) }
+                        }
+                        ImportedProjectHandoff("", staged.toList())
+                    },
+                    { _, next -> store.saveMaterials(origin.key, next) },
+                    staged,
+                )
             }
         }
     return WorkgroupMaterialActions(selected, busy, error, { picker.launch(arrayOf("*/*")) }, ::add, { file ->
@@ -105,7 +120,7 @@ internal fun rememberWorkgroupMaterialActions(
         } catch (_: Exception) {
             error = "未能移除附件"
         }
-    }, ::importMaterials)
+    }, { load, save -> importMaterials(load, save) })
 }
 
 @Composable
@@ -183,7 +198,7 @@ internal fun WorkgroupMaterials(
         if (displayCount < sourceFiles.size) TextButton(onClick = { displayCount += 6 }) { Text("显示更多群附件") }
         for (file in selected) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(file.name, Modifier.weight(1f), color = LocalPalette.current.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(selected.selectionLabel(file), Modifier.weight(1f), color = LocalPalette.current.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(enabled = !busy, onClick = { remove(file) }) { Text("移除") }
             }
         }

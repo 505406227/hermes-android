@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Duration

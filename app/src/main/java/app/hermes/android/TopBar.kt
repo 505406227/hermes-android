@@ -1,277 +1,134 @@
 package app.hermes.android
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.hermes.android.designsystem.HermesTopBar
 
 internal fun shouldShowTopBarSplitButton(
     hasToggleCallback: Boolean,
     splitAllowed: Boolean?,
     barWidthDp: Float,
-): Boolean = hasToggleCallback && (splitAllowed ?: canShowSplitMode(barWidthDp))
+): Boolean = hasToggleCallback && splitAllowed != false && barWidthDp >= SPLIT_COMPACT_BREAKPOINT_DP
 
-/**
- * 常驻会话顶栏。
- *
- * - 采用左右等宽对称网格，确保会话标题严格对齐屏幕中线，兼顾顶部居中的屏幕挖孔
- * - 左侧为返回或打开侧栏
- * - 中部显示标题、当前 Bot 和进行中的任务状态
- * - 右区容纳新建会话或分屏，以及当前会话的操作菜单
- * - 所有旧版可选参数均保留以兼容既有调用方与测试，默认不渲染旧参数条/旧标题下拉/旧徽标
- */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** Size against the actual pane. The host has already consumed the status bar and cutout insets. */
 @Composable
 internal fun TopBar(
-    p: Palette,
     title: String,
-    cutoutTopDp: Dp,
-    onNewChat: () -> Unit,
-    badge: String? = null,
-    onOpenSidebar: (() -> Unit)? = null,
-    onBackToMessages: (() -> Unit)? = null,
-    displaySettings: TranscriptDisplaySettings? = null,
-    structuredActions: List<ConversationAction> = emptyList(),
-    scrolled: Boolean = false,
-    hasUnreadRoutinesInbox: Boolean = false,
-    parameterState: SessionParameterState? = null,
-    onOpenModelParameters: (() -> Unit)? = null,
-    contextSummary: SessionContextSummary? = null,
-    onOpenContextUsage: (() -> Unit)? = null,
-    parameterStrip: (@Composable () -> Unit)? = null,
-    splitOpen: Boolean = false,
-    splitVertical: Boolean = false,
-    onToggleSplit: (() -> Unit)? = null,
-    compactHeight: Boolean = false,
-    showLegacyTools: Boolean = false,
-    splitAllowed: Boolean? = null,
-    overflow: (@Composable () -> Unit)? = null,
-    botLabel: String? = null,
-    execution: String? = null,
-    botIdentity: (@Composable () -> Unit)? = null,
+    instance: String,
+    onOpenSidebar: () -> Unit,
+    onSearch: () -> Unit,
+    onBackToMessages: (() -> Unit)?,
+    minimal: Boolean,
+    splitOpen: Boolean,
+    onToggleSplit: (() -> Unit)?,
+    compactHeight: Boolean,
+    botLabel: String?,
+    execution: String?,
+    botIdentity: (@Composable () -> Unit)?,
+    overflow: @Composable (showSplitInMenu: Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val containerColor by animateColorAsState(
-        targetValue = if (scrolled) scheme.surfaceContainer else scheme.surface,
-        animationSpec = HermesMotion.effectsFastSpec<Color>(),
-        label = "顶栏底色",
-    )
-    val hasDetails = !botLabel.isNullOrBlank() || !execution.isNullOrBlank()
-    val barHeight = if (compactHeight) 48.dp else 56.dp
-
-    Column(
+    BoxWithConstraints(
         Modifier
-            .fillMaxWidth()
             .zIndex(1f)
-            .background(containerColor).foldedHeader(centeredTitle = true),
+            .fillMaxWidth()
+            .background(scheme.surface)
+            .foldedHeader()
+            .testTag("chat-header"),
     ) {
-        Spacer(Modifier.height(cutoutTopDp.coerceAtLeast(0.dp)))
-
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 8.dp),
-        ) {
-            val showSplitButton =
-                shouldShowTopBarSplitButton(
-                    hasToggleCallback = onToggleSplit != null,
-                    splitAllowed = splitAllowed,
-                    barWidthDp = maxWidth.value,
-                )
-            val symmetricSideWidth = if (showSplitButton || overflow != null) HandTarget * 2 else HandTarget
-            val wideDetails = hasDetails && !showLegacyTools &&
-                maxWidth - symmetricSideWidth * 2 < 108.dp * LocalDensity.current.fontScale
-
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = barHeight),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 左区：与右区严格等宽，保证中间标题对齐屏幕中线
-                    Box(
-                        modifier = Modifier.width(symmetricSideWidth),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (onBackToMessages != null) {
-                            HermesIconButton(
-                                icon = AppIconName.Back,
-                                contentDescription = "返回消息",
-                                onClick = onBackToMessages,
-                            )
-                        } else if (onOpenSidebar != null) {
-                            HermesIconButton(
-                                icon = AppIconName.Menu,
-                                contentDescription = "展开会话栏",
-                                onClick = onOpenSidebar,
-                                badgeDot = hasUnreadRoutinesInbox,
-                                modifier =
-                                    Modifier.semantics {
-                                        if (hasUnreadRoutinesInbox) {
-                                            stateDescription = "有未读定时收件箱消息"
-                                        }
-                                    },
-                            )
-                        }
+        val large = LocalDensity.current.fontScale > 1.45f
+        val showSplit = shouldShowTopBarSplitButton(onToggleSplit != null, true, maxWidth.value)
+        val showSidebar = onBackToMessages == null || maxWidth >= 430.dp
+        val canShowAvatar = !compactHeight && maxWidth >= if (large) 500.dp else 370.dp
+        val separateIdentity = !compactHeight && maxWidth < if (large) 480.dp else 354.dp
+        var details by remember(title, instance, botLabel) { mutableStateOf(false) }
+        Column {
+            HermesTopBar(
+                title = title,
+                compactHeight = compactHeight,
+                navigation = {
+                    if (onBackToMessages != null) {
+                        HermesIconButton(AppIconName.Back, "返回上一页", onBackToMessages)
                     }
-
-                    // 中部保持居中，Bot 名称可以省略，状态保留完整。
-                    Box(
-                        modifier = Modifier.weight(1f).padding(4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (showLegacyTools && displaySettings != null) {
-                            TranscriptDisplayTitle(
-                                palette = p,
-                                title = title.ifBlank { "新会话" },
-                                settings = displaySettings,
-                                modifier = Modifier.fillMaxWidth(),
-                                structuredActions = structuredActions,
-                                parameterState = parameterState,
-                                onOpenModelParameters = onOpenModelParameters,
-                                contextSummary = contextSummary,
-                                onOpenContextUsage = onOpenContextUsage,
-                            )
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = title.ifBlank { "新会话" },
-                                    color = scheme.onSurface,
-                                    fontSize = 15.sp,
-                                    lineHeight = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                if (hasDetails && !wideDetails) {
-                                    ChatIdentity(botLabel, botIdentity, execution)
-                                }
-                            }
-                        }
+                    if (showSidebar) {
+                        HermesIconButton(
+                            AppIconName.Menu,
+                            if (minimal) "历史对话" else "最近对话和栏目",
+                            onOpenSidebar,
+                        )
                     }
-
-                    // 右区与左区等宽，菜单以最右侧按钮为锚点。
-                    Row(
-                        modifier = Modifier.width(symmetricSideWidth),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (showSplitButton && onToggleSplit != null) {
-                            HermesIconButton(
-                                icon = if (splitVertical) AppIconName.SplitV else AppIconName.SplitH,
-                                contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
-                                selected = splitOpen,
-                                onClick = onToggleSplit,
-                            )
-                        }
-                        if (!showSplitButton || overflow == null) {
-                            HermesIconButton(
-                                icon = AppIconName.NewChat,
-                                contentDescription = "新建会话",
-                                onClick = onNewChat,
-                            )
-                        }
-                        overflow?.invoke()
+                    if (canShowAvatar) botIdentity?.invoke()
+                },
+                titleContent = {
+                    TranscriptDisplayTitle(
+                        title = title,
+                        instance = instance,
+                        botLabel = botLabel,
+                        showIdentity = !separateIdentity,
+                        execution = execution,
+                        compactHeight = compactHeight,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button, onClickLabel = "查看完整名称和收件人") { details = true },
+                    )
+                },
+                trailingExtra = {
+                    if (showSplit && onToggleSplit != null) {
+                        HermesIconButton(
+                            icon = AppIconName.SplitV,
+                            contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
+                            selected = splitOpen,
+                            onClick = onToggleSplit,
+                        )
                     }
-                }
-                if (wideDetails) {
-                    Box(Modifier.padding(bottom = 5.dp)) {
-                        ChatIdentity(botLabel, botIdentity, execution)
-                    }
-                }
-            }
-        }
-
-        if (showLegacyTools && !badge.isNullOrBlank()) {
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                HermesTonalBadge(text = badge, tone = HermesBadgeTone.Primary, tabular = false)
-            }
-        }
-
-        if (showLegacyTools) {
-            parameterStrip?.invoke()
-        }
-
-        if (scrolled) {
-            HermesEdgeShadow(p)
-        }
-    }
-}
-
-@Composable
-private fun ChatIdentity(botLabel: String?, botIdentity: (@Composable () -> Unit)?, execution: String?) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (!botLabel.isNullOrBlank()) {
-            botIdentity?.invoke()
-            Text(
-                botLabel,
-                modifier = Modifier.weight(1f, fill = false).testTag("chat-bot-label"),
-                maxLines = 1,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                color = scheme.onSurfaceVariant,
-                overflow = TextOverflow.Ellipsis,
+                    HermesIconButton(
+                        AppIconName.Search,
+                        "搜索对话和功能",
+                        onSearch,
+                        modifier = Modifier.testTag("chat-search"),
+                    )
+                    overflow(!showSplit)
+                },
             )
+            if (separateIdentity) {
+                ConversationRecipient(instance, botLabel, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
+            }
         }
-        if (!execution.isNullOrBlank()) {
-            val waiting = execution == "待输入" || execution == "等待审批"
-            val ink = if (waiting) LocalHermesSemanticColors.current.warning else scheme.primary
-            if (waiting) Spacer(Modifier.size(6.dp).background(ink, CircleShape))
-            Text(
-                text = if (waiting) "等你处理" else execution,
-                modifier = Modifier.testTag("chat-execution-state"),
-                maxLines = 1,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                color = ink,
+        if (details) {
+            AlertDialog(
+                onDismissRequest = { details = false },
+                title = { Text("当前对话") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(title.ifBlank { "新对话" }, style = MaterialTheme.typography.titleMedium)
+                        if (!botLabel.isNullOrBlank()) Text("伙伴　$botLabel")
+                        Text("实例　$instance")
+                    }
+                },
+                confirmButton = { TextButton(onClick = { details = false }) { Text("关闭") } },
             )
         }
     }

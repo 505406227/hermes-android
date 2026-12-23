@@ -28,6 +28,7 @@ open class ApiException(
     val httpCode: Int = 0,
     val retryable: Boolean = false,
     val maybeAccepted: Boolean = false,
+    val retryAfterHeader: String? = null,
 ) : Exception(message)
 
 sealed interface SessionMessagesOutcome {
@@ -64,6 +65,7 @@ class Api internal constructor(
         fun newIdempotencyKey(): String = UUID.randomUUID().toString().replace("-", "")
     }
 
+    internal val services: ServiceAvailability get() = phone?.services ?: requireNotNull(auth).services
     internal val identity: NativeAccountIdentity? get() = phone?.identity ?: auth?.account
     internal val photoAccount: String? get() = identity?.let { AccountStorageScope.forAccount(origin, it).identity }
 
@@ -98,7 +100,7 @@ class Api internal constructor(
         )
 
     internal val nativeGateway =
-        NativeGateway(origin, client, socketTransport = transport, phone = phone) {
+        NativeGateway(origin, client, socketTransport = transport, phone = phone, services = { services }) {
             identity?.let { AccountStorageScope.forAccount(origin, it).identity }
         }.also { gateway ->
             photoContext?.let { gateway.installPhoneAccess(it.applicationContext) }
@@ -110,6 +112,7 @@ class Api internal constructor(
         grant: (() -> Long)? = null,
         authorizedRoomDeliveries: () -> Set<String> = { emptySet() },
         allowItemWrites: Boolean = true,
+        automaticReads: Boolean = false,
     ): ScheduledTaskClient {
         val owner = identity
         val issued = grant?.let { runCatching { it() }.getOrNull() }
@@ -118,7 +121,8 @@ class Api internal constructor(
             origin = origin,
             client = client,
             profile = profile,
-            allowItemWrites = allowItemWrites,
+            allowItemWrites = allowItemWrites && !automaticReads,
+            automaticReadAccess = if (automaticReads) WorkspaceReadAccess(this, profile) else null,
             writeGuard =
                 NativeWriteGuard {
                     check(owner != null && identity == owner)
@@ -215,13 +219,17 @@ class Api internal constructor(
         if (phone != null) deactivate()
     }
 
-    internal suspend fun signInWithNous(browser: LoginBrowser): String? =
+    internal suspend fun signInWithNous(
+        browser: LoginBrowser,
+        report: (NativeSignInException) -> Unit = {},
+    ): String? =
         try {
             requireNotNull(auth).signIn(browser)
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: NativeSignInException) {
+            report(failure)
             failure.message ?: "Nous 登录未完成，请重试。"
         } catch (_: IOException) {
             "暂时无法连接 Hermes，请检查网络后重试。"
@@ -242,6 +250,13 @@ class Api internal constructor(
         provider: String,
         username: String,
         password: CharArray,
+    ): String? = signInWithPassword(provider, username, password) {}
+
+    internal suspend fun signInWithPassword(
+        provider: String,
+        username: String,
+        password: CharArray,
+        report: (NativeSignInException) -> Unit,
     ): String? =
         try {
             requireNotNull(auth).signInWithPassword(provider, username, password)
@@ -249,6 +264,7 @@ class Api internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: NativeSignInException) {
+            report(failure)
             failure.message ?: "账号密码登录未完成，请重试。"
         } catch (_: IOException) {
             "暂时无法连接 Hermes，请检查网络后重试。"
@@ -288,9 +304,11 @@ class Api internal constructor(
         profile: String,
         archivedMode: DirectoryArchivedMode = DirectoryArchivedMode.EXCLUDE,
         includeExternalSources: Boolean = false,
+        beforeSend: () -> Unit = {},
     ): DirectoryResponse {
         val generation = nativeGateway.authenticationGeneration
         return recentDirectory.load(profile, archivedMode, includeExternalSources) {
+            beforeSend()
             if (generation != nativeGateway.authenticationGeneration) throw CancellationException("登录状态已变化")
         }
     }
@@ -299,11 +317,15 @@ class Api internal constructor(
     internal suspend fun emptySessionForRecheck(
         profile: String,
         id: String,
+        beforeSend: () -> Unit = {},
     ): DirectorySession? {
-        val metadata = recentDirectory.metadata(profile, id)
+        val metadata = recentDirectory.metadata(profile, id, beforeSend)
         if (metadata.pageInt("message_count") != 0) return null
         return metadata.directorySession(profile, DirectoryArchivedMode.INCLUDE, allowEmpty = true)
     }
+
+    internal fun historyEndpoint(sessionId: String): HttpUrl =
+        sessionsEndpoint.newBuilder().addPathSegment(sessionId).addPathSegment("messages").build()
 
     suspend fun getSessionMessagesOutcome(
         sessionId: String,
@@ -311,30 +333,33 @@ class Api internal constructor(
         limit: Int = PAGE_SIZE,
         offset: Int = 0,
         toolPreviewChars: Int = DEFAULT_HISTORY_TOOL_PREVIEW_CHARS,
+        inlineImages: Boolean = true,
+        beforeSend: () -> Unit = {},
     ): SessionMessagesOutcome {
         val invalid = invalidSessionRoute(profile, nativeGateway.currentProfile, sessionId)
         if (invalid != null) return SessionMessagesOutcome.Failure(invalid, retryable = false)
         if (limit !in 1..500 || offset < 0) return SessionMessagesOutcome.Failure("无效的历史页码", retryable = false)
         val boundedToolPreviewChars = toolPreviewChars.coerceIn(100, 10_000)
         val url =
-            sessionsEndpoint
+            historyEndpoint(sessionId)
                 .newBuilder()
-                .addPathSegment(sessionId)
-                .addPathSegment("messages")
                 .addQueryParameter("profile", profile)
                 .addQueryParameter("limit", limit.toString())
                 .addQueryParameter("offset", offset.toString())
                 .addQueryParameter("order", "latest")
                 .addQueryParameter("include_compacted", "true")
                 .addQueryParameter("tool_preview_chars", boundedToolPreviewChars.toString())
+                .apply { if (!inlineImages) addQueryParameter("inline_images", "false") }
                 .build()
         val account = identity
         return try {
-            val body = client.dashboardObject(url)
+            beforeSend()
+            val body = client.dashboardObject(url, beforeSend)
+            beforeSend()
             val page =
                 withContext(Dispatchers.IO) {
                     val lookup: PhotoLookup = { row, album ->
-                        if (account == null || account != identity) null else sentPhotos()?.lookup(profile, sessionId)?.invoke(row, album)
+                        if (!inlineImages || account == null || account != identity) null else sentPhotos()?.lookup(profile, sessionId)?.invoke(row, album)
                     }
                     body.checkedHistoryPage(profile, sessionId, limit, offset, lookup)
                 }
@@ -462,6 +487,7 @@ internal class RecentDirectoryClient(
     suspend fun metadata(
         profile: String,
         sessionId: String,
+        beforeSend: () -> Unit = {},
     ): JSONObject {
         invalidSessionRoute(profile, currentProfile(), sessionId)?.let { throw ApiException(it) }
         val url =
@@ -470,7 +496,9 @@ internal class RecentDirectoryClient(
                 .addPathSegment(sessionId)
                 .addQueryParameter("profile", profile)
                 .build()
-        val row = client.dashboardObject(url)
+        beforeSend()
+        val row = client.dashboardObject(url, beforeSend)
+        beforeSend()
         if (row.nativeText("id") != sessionId ||
             ((profile == "current" || row.has("profile")) && row.nativeText("profile") != profile)
         ) {
@@ -497,7 +525,7 @@ internal class RecentDirectoryClient(
                     .addQueryParameter("limit", PROFILE_HISTORY_LIMIT.toString())
                     .addQueryParameter("offset", offset.toString())
             if (!includeExternal) builder.addQueryParameter("sources", directDirectorySources.joinToString(","))
-            client.dashboardObject(builder.build()).also { checkAccount() }
+            client.dashboardObject(builder.build(), checkAccount).also { checkAccount() }
         }
 
     suspend fun refresh(
@@ -517,7 +545,7 @@ internal class RecentDirectoryClient(
             checkAccount()
             val updated =
                 try {
-                    metadata(profile, id)
+                    metadata(profile, id, checkAccount)
                 } catch (failure: ApiException) {
                     if (failure.httpCode == 401) throw failure
                     if (failure.retryable || failure.httpCode in setOf(403, 404, 405)) return reconcile()
@@ -553,7 +581,7 @@ internal class RecentDirectoryClient(
             if (!includeExternalSources) {
                 builder.addQueryParameter("sources", directDirectorySources.joinToString(","))
             }
-            client.dashboardObject(builder.build()).also { checkAccount() }
+            client.dashboardObject(builder.build(), checkAccount).also { checkAccount() }
         }
 }
 
@@ -562,7 +590,10 @@ internal class DashboardTransportFailure(
     error: IOException,
 ) : ApiException(friendlyMessage(error), retryable = true)
 
-private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
+private suspend fun OkHttpClient.dashboardObject(
+    url: HttpUrl,
+    beforeSend: (() -> Unit)? = null,
+): JSONObject =
     suspendCancellableCoroutine { continuation ->
         val call =
             newCall(
@@ -570,6 +601,7 @@ private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
                     .Builder()
                     .url(url)
                     .header("Accept", "application/json")
+                    .apply { if (beforeSend != null) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
                     .build(),
             )
         continuation.invokeOnCancellation { call.cancel() }
@@ -579,7 +611,8 @@ private suspend fun OkHttpClient.dashboardObject(url: HttpUrl): JSONObject =
                     call: Call,
                     e: IOException,
                 ) {
-                    continuation.resumeWith(Result.failure(DashboardTransportFailure(e)))
+                    val cause = (e as? NativeWriteGuardAbortedException)?.originalCause ?: DashboardTransportFailure(e)
+                    continuation.resumeWith(Result.failure(cause))
                 }
 
                 override fun onResponse(
@@ -618,6 +651,7 @@ internal fun JSONObject.checkedHistoryPage(
     val rows = optJSONArray("messages")
     if (nativeText("profile") != profile ||
         nativeText("session_id") != sessionId ||
+        !actionSignalsAgree() || !matchesActionOwner(profile, sessionId) ||
         pagination?.nativeText("order") != "latest" ||
         pagination.pageInt("limit") != limit ||
         pagination.pageInt("offset") != offset ||
@@ -628,7 +662,14 @@ internal fun JSONObject.checkedHistoryPage(
     ) {
         throw ApiException("暂时无法读取历史消息", retryable = true)
     }
-    return HistoryPage(readHistoryRows(rows, photos), rows.length() == limit)
+    val hasMore = if (pagination.has("has_more")) {
+        pagination.opt("has_more") as? Boolean
+            ?: throw ApiException("历史分页状态无效。请刷新。", retryable = true)
+    } else {
+        rows.length() == limit
+    }
+    if (hasMore && rows.length() == 0) throw ApiException("历史分页内容缺失。请刷新。", retryable = true)
+    return HistoryPage(readHistoryRows(rows, photos), hasMore)
 }
 
 internal fun JSONObject.pageInt(key: String): Int? =
@@ -674,7 +715,12 @@ internal fun readHistoryRows(
             role == "developer"
         ) {
             // Preserve the physical row count for offset pagination without exposing model-only content.
-            out.add(SessionMessage(role = "hidden", content = "", serverId = rowId))
+            val handoff = if (role == "user" && o.opt("display_kind") == "hidden" &&
+                o.opt("_compressed_summary") == true && o.isNull("display_content") &&
+                o.nativeInteger("active") == 1L && o.nativeInteger("compacted") == 0L &&
+                o.nativeInteger("id") == rowId
+            ) (o.opt("session_id") as? String)?.takeIf(String::isNotBlank) else null
+            out.add(SessionMessage(role = "hidden", content = "", serverId = rowId, hiddenHandoffSession = handoff))
             continue
         }
         val kind = displayKind(o)
@@ -699,7 +745,7 @@ internal fun readHistoryRows(
             }
         val projection = photoSteer?.text ?: display
         val visible = if (projection == null) o else JSONObject(o.toString()).put("content", projection)
-        val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind) else null
+        val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind, fromPreview) else null
         val ordered = if (role == "assistant" && notice == null) {
             orderedAssistantParts(visible.optJSONArray("content"), fromPreview)
         } else emptyList()

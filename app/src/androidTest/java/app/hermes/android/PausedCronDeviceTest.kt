@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test

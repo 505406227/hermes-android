@@ -194,11 +194,14 @@ internal fun contrastRatio(
     return (lighter + 0.05) / (darker + 0.05)
 }
 
-/** Picks an opaque high-contrast ink (`#FFFFFF` or `#111318`) against [backgroundArgb]. */
+/** Preserve soft dark ink when it is legible. Mid-gray surfaces sometimes need pure black. */
 internal fun bestOnColor(backgroundArgb: Int): Int {
     val white = 0xFFFFFFFF.toInt()
     val dark = 0xFF111318.toInt()
-    return if (contrastRatio(white, backgroundArgb) >= contrastRatio(dark, backgroundArgb)) white else dark
+    val preferred = if (contrastRatio(white, backgroundArgb) >= contrastRatio(dark, backgroundArgb)) white else dark
+    if (contrastRatio(preferred, backgroundArgb) >= 4.5) return preferred
+    val black = 0xFF000000.toInt()
+    return if (contrastRatio(black, backgroundArgb) >= contrastRatio(white, backgroundArgb)) black else white
 }
 
 /** Ensures [foregroundArgb] meets [minContrast] against [backgroundArgb] by shifting OKLCH lightness. */
@@ -208,9 +211,8 @@ internal fun ensureContrast(
     minContrast: Double = 4.5,
 ): Int {
     if (contrastRatio(foregroundArgb, backgroundArgb) >= minContrast) return foregroundArgb
-    val bgL = argbToOklch(backgroundArgb).l
     val fg = argbToOklch(foregroundArgb)
-    val moveLighter = bgL < 0.55
+    val moveLighter = contrastRatio(0xFFFFFFFF.toInt(), backgroundArgb) > contrastRatio(0xFF000000.toInt(), backgroundArgb)
     var lo = if (moveLighter) fg.l else 0.0
     var hi = if (moveLighter) 1.0 else fg.l
     var best = bestOnColor(backgroundArgb)

@@ -1,6 +1,9 @@
 package app.hermes.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +23,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 internal val ReportCaption.status: SubState get() = if (failed) SubState.FAILED else SubState.DONE
 
-internal fun ReportCaption.label(count: Int?): String =
-    title ?: count?.let { "子代理 · $it 项任务" } ?: "子代理任务"
+internal fun ReportCaption.label(count: Int?): String = title ?: count?.let { "子代理 · $it 项任务" } ?: "子代理任务"
 
 @Composable
 internal fun DelegationNoticeBlock(
@@ -33,30 +36,54 @@ internal fun DelegationNoticeBlock(
     title: String? = null,
 ) {
     val caption = remember(notice) { notice.caption() }
-    AgentStatusLine(title ?: caption.label(notice.taskCount), caption.status, p)
+    val show = LocalSubagentReader.current
+    val interaction = if (show == null) Modifier else Modifier.heightIn(min = 48.dp)
+        .clickable(role = Role.Button, onClickLabel = "查看委派结果") { show(SubagentReadingRequest(notice)) }
+    AgentStatusLine(title ?: caption.label(notice.taskCount), caption.status, p, interaction)
 }
 
 @Composable
-internal fun SubagentLines(p: Palette, state: SubagentBottomRoundState) {
+internal fun SubagentLines(
+    p: Palette,
+    state: SubagentBottomRoundState,
+) {
     if (state.entries.isEmpty()) return
-    Column(Modifier.fillMaxWidth().testTag("subagent-summary").semantics { stateDescription = formatSubagentBottomRoundLabel(state) }.padding(vertical = 3.dp)) {
-        for (entry in state.entries) AgentStatusLine(entry.goal, subStateOf(entry.status), p)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("subagent-summary")
+            .semantics {
+                stateDescription = formatSubagentBottomRoundLabel(state)
+            }.padding(vertical = 3.dp),
+    ) {
+        val show = LocalSubagentReader.current
+        for (entry in state.entries) {
+            val interaction = if (show == null) Modifier else Modifier.heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClickLabel = "查看子任务过程") { show(SubagentReadingRequest(entry)) }
+            AgentStatusLine(entry.goal, subStateOf(entry.status), p, interaction)
+        }
     }
 }
 
 @Composable
-internal fun AgentStatusLine(title: String, status: SubState, p: Palette = LocalPalette.current) {
+internal fun AgentStatusLine(
+    title: String,
+    status: SubState,
+    p: Palette = LocalPalette.current,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
-    val dot = when (status) {
-        SubState.DONE -> semantic.success
-        SubState.FAILED -> semantic.danger
-        SubState.RUNNING -> colors.primary
-        SubState.QUEUED -> semantic.warning
-        else -> colors.outline
-    }
+    val dot =
+        when (status) {
+            SubState.DONE -> semantic.success
+            SubState.FAILED -> semantic.danger
+            SubState.RUNNING -> colors.primary
+            SubState.QUEUED -> semantic.warning
+            else -> colors.outline
+        }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp),
+        modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {

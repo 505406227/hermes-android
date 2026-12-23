@@ -55,35 +55,6 @@ internal data class HostedGroupMemberEditValidation(
     val blockingReason: String? = null,
 )
 
-internal fun buildUpdatedGroupMembers(
-    currentMembers: List<HostedGroupMember>,
-    selectedProfiles: List<String>,
-    labels: Map<String, String> = emptyMap(),
-): List<HostedGroupMember> {
-    val existingByProfile = currentMembers.associateBy { it.profile }
-    val normalizedSelected = selectedProfiles.distinct().filter { it.isNotBlank() }
-    val usedHandles = mutableSetOf("all", "everyone")
-    for (profile in normalizedSelected) {
-        existingByProfile[profile]?.let { usedHandles.add(it.handle.lowercase()) }
-    }
-    return normalizedSelected.map { profile ->
-        existingByProfile[profile] ?: run {
-            var handle = profile
-            while (!usedHandles.add(handle.lowercase())) {
-                handle = "bot-$handle"
-            }
-            val rawLabel = labels[profile]?.trim().orEmpty().ifBlank { profile }
-            val end = rawLabel.offsetByCodePoints(0, minOf(200, rawLabel.codePointCount(0, rawLabel.length)))
-            HostedGroupMember(
-                profile = profile,
-                id = profile,
-                handle = handle,
-                label = rawLabel.substring(0, end),
-            )
-        }
-    }
-}
-
 internal fun validateGroupMemberEdit(
     state: HostedGroupMemberEditState,
     selectedProfiles: List<String>,
@@ -93,7 +64,8 @@ internal fun validateGroupMemberEdit(
 ): HostedGroupMemberEditValidation {
     val seatable = state.seatableProfiles.filter(nativeProfileName::matches).distinct()
     val seatableSet = seatable.toSet()
-    val currentProfiles = state.currentMembers.map { it.profile }.distinct()
+    val currentProfiles = state.currentMembers.filter { it.isLocal }.map { it.profile }.distinct()
+    val pinned = state.currentMembers.count { it.isRemote }
     val currentSet = currentProfiles.toSet()
     val normalizedSelected = selectedProfiles.distinct()
     val selectedSet = normalizedSelected.toSet()
@@ -103,7 +75,7 @@ internal fun validateGroupMemberEdit(
     val revisionValid = state.roomRevision != null && state.roomRevision >= 0L
     val roomBlocking =
         when {
-            state.hasPeerOrUnknownMembers -> "有远程成员，暂时不能调整成员"
+            !state.currentMembers.canKeepOriginalSeats(state.hasPeerOrUnknownMembers) -> "请先核对群成员的身份和对端实例"
             !contextLoaded -> "暂时不能调整成员"
             !state.idle -> "讨论结束后可调整成员"
             !revisionValid -> "暂时不能调整成员"
@@ -122,7 +94,7 @@ internal fun validateGroupMemberEdit(
         state.leadMemberId?.takeIf { it.isNotBlank() } != effectiveLeadId
     val leadRemovalBlocked =
         when {
-            currentLeadMember != null &&
+            currentLeadMember?.isLocal == true &&
                 currentLeadMember.profile !in selectedSet &&
                 (effectiveLeadId == null || effectiveLeadId == currentLeadMember.id || effectiveLeadId !in selectedMemberIds) -> true
             effectiveLeadId != null && effectiveLeadId !in selectedMemberIds -> true
@@ -132,8 +104,8 @@ internal fun validateGroupMemberEdit(
     val selectionBlocking =
         when {
             roomBlocking != null -> roomBlocking
-            normalizedSelected.any { it !in seatableSet } -> "请重新选择可邀请的成员"
-            normalizedSelected.size !in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS ->
+            normalizedSelected.any { it !in currentSet && it !in seatableSet } -> "请重新选择可邀请的成员"
+            normalizedSelected.size + pinned !in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS ->
                 "请选择 $GROUP_MIN_MEMBERS 至 $GROUP_MAX_MEMBERS 位成员"
             leadRemovalBlocked -> "请先更换负责人"
             leadChanged && !canChangeLead -> "暂时不能更换负责人"
@@ -209,7 +181,7 @@ internal fun HostedGroupMembersSheet(
         remember(state.currentMembers, selectedProfiles, profileLabels) {
             buildUpdatedGroupMembers(state.currentMembers, selectedProfiles, profileLabels)
         }
-    val existingByProfile = remember(state.currentMembers) { state.currentMembers.associateBy { it.profile } }
+    val existingByProfile = remember(state.currentMembers) { state.currentMembers.filter { it.isLocal }.associateBy { it.profile } }
 
     fun displayNameFor(profile: String): String =
         profileLabels[profile]?.takeIf { it.isNotBlank() }
@@ -266,9 +238,9 @@ internal fun HostedGroupMembersSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 HermesTonalBadge(
-                    text = "已选 ${selectedProfiles.size} / $GROUP_MAX_MEMBERS",
+                    text = "已选 ${updatedMembers.size} / $GROUP_MAX_MEMBERS",
                     tone =
-                        if (selectedProfiles.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS) {
+                        if (updatedMembers.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS) {
                             HermesBadgeTone.Secondary
                         } else {
                             HermesBadgeTone.Warning
@@ -311,7 +283,7 @@ internal fun HostedGroupMembersSheet(
                                     selectedLeadId = member.id
                                     localError = null
                                 },
-                                label = { Text(displayNameFor(member.profile)) },
+                                label = { Text("${member.label} · @${member.handle}") },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             )
                         }
@@ -320,6 +292,7 @@ internal fun HostedGroupMembersSheet(
             }
 
             if (remoteMembers.isNotEmpty()) {
+                SettingsNoticeCard("跨服务器成员已固定。可调整本服务器成员。要更换对端，请另建群聊，原群与历史保留。")
                 Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
                     Text(
                         text = "远程成员",
@@ -362,11 +335,9 @@ internal fun HostedGroupMembersSheet(
                                     }
                                 }
                                 Text(
-                                    text = "@${remote.handle}",
+                                    text = listOfNotNull("@${remote.handle}", remote.profile, remote.pin?.installation).joinToString(" · "),
                                     color = scheme.onSurfaceVariant,
                                     style = typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -386,8 +357,7 @@ internal fun HostedGroupMembersSheet(
                     val canToggle =
                         !isBusy &&
                             validation.canEditRoom &&
-                            isSeatable &&
-                            (checked || selectedProfiles.size < GROUP_MAX_MEMBERS)
+                            (checked || isSeatable && updatedMembers.size < GROUP_MAX_MEMBERS)
                     val label = displayNameFor(profile)
                     Row(
                         modifier =

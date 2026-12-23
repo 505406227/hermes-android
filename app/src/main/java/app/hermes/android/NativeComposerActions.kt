@@ -15,9 +15,14 @@ internal data class ImageSteerRequest(
     val input: String,
     val files: List<ComposerAttachment>,
     val connection: NativeGatewayConnection?,
+    val location: TaskLocation?,
+    val accessRevision: Long,
+    val route: Long,
+    val caption: String = input,
 ) {
     fun sameDraft(session: SessionState): Boolean =
-        session.live === turn &&
+        session.live === turn && session.accessRevision == accessRevision && !session.previewUnavailable &&
+            !session.directoryViewOnly && (location == null || location.sameTurn(session)) &&
             !turn.finished &&
             session.input == input &&
             files == session.draftAttachments &&
@@ -29,6 +34,7 @@ internal data class ImageSteerRequest(
         fun capture(
             session: SessionState,
             turn: LiveTurn,
+            location: TaskLocation?,
         ): ImageSteerRequest =
             ImageSteerRequest(
                 turn,
@@ -36,12 +42,16 @@ internal data class ImageSteerRequest(
                 session.input,
                 session.draftAttachments,
                 turn.native?.connection,
+                location,
+                session.accessRevision,
+                DeviceNetwork.state.value.epoch,
             )
     }
 }
 
 internal class NativeComposerActions(
     val owner: SessionActionOwner,
+    val access: TaskAccess,
     val state: ChatState,
     val uploadOwner: NativeUploadOwner,
     val store: ComposerAttachmentStore,
@@ -51,6 +61,7 @@ internal class NativeComposerActions(
     val reviewAvailable: () -> Boolean,
     val followReplacement: () -> Unit,
     private val features: () -> HermesFeatures,
+    val refreshHistory: () -> Unit = {},
 ) {
     val session get() = owner.session
     val supported get() = features()
@@ -58,7 +69,9 @@ internal class NativeComposerActions(
     fun canSteer(request: ImageSteerRequest): Boolean {
         val target = request.target ?: return false
         val connection = request.connection ?: return false
-        return state.current === session &&
+        val location = request.location ?: return false
+        return state.current === session && access.actionable(location) === session &&
+            request.route == access.routeEpoch && access.canReachTarget(location, "session.steer") &&
             owner.allowed() &&
             supported.mediaInput &&
             request.sameDraft(session) &&
@@ -73,7 +86,7 @@ internal class NativeComposerActions(
         val native = turn.native ?: return
         if (native.steering || session.queue.steering != null || !canSteer(request)) return
 
-        val item = QueuedPrompt(Api.newIdempotencyKey(), request.input, request.files)
+        val item = QueuedPrompt(Api.newIdempotencyKey(), request.caption, request.files)
         // During upload only the editor owns the draft. At dispatch the transfer becomes its sole owner.
         val transfer = SteeringPrompt(item, null, keptDraft = true)
         if (!session.saveComposer(session.queue.copy(steering = transfer))) return
@@ -82,7 +95,7 @@ internal class NativeComposerActions(
         val text = item.text.trim()
         native.steering = true
         state.appScope.launch {
-            fun valid() = session.queue.steering == transfer && canSteer(request)
+            fun valid() = session.queue.steering === transfer && canSteer(request)
             val dispatched = transfer.copy(keptDraft = false)
             var submitted = false
             var status = SteerDelivery.Unknown
@@ -111,7 +124,7 @@ internal class NativeComposerActions(
                         }
                         submitted = true
                     }
-                status = response.steerDelivery(target.sessionId, target.admission.generation, text)
+                status = response.steerDelivery(target, text)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -133,8 +146,14 @@ internal class NativeComposerActions(
                 if (state.logged &&
                     state.authGeneration == auth &&
                     state.sessions[session.key] === session &&
-                    session.queue.steering == (if (submitted) dispatched else transfer)
+                    session.accessRevision == request.accessRevision && session.botProfile == target.profile &&
+                    session.sessionId == target.sessionId &&
+                    session.queue.steering === (if (submitted) dispatched else transfer)
                 ) {
+                    // A late response cannot clear the next editor, append to another turn, or release the queue.
+                    if (submitted && (request.route != access.routeEpoch || access.actionable(request.location) !== session ||
+                            !owner.retainsAccess() || !target.matches(session, turn, connection))
+                    ) status = SteerDelivery.Unknown
                     val delivered = status == SteerDelivery.Accepted
                     val unchanged =
                         session.input.isEmpty() &&
@@ -156,7 +175,7 @@ internal class NativeComposerActions(
                     val saved =
                         session.saveComposer(
                             resolved,
-                            if (restore) item.text else session.input,
+                            if (restore) request.input else session.input,
                             if (restore) item.attachments else session.draftAttachments,
                         )
                     if (!saved) {
@@ -213,6 +232,7 @@ internal class NativeComposerActions(
 @Composable
 internal fun rememberComposerActions(
     controller: SprintWorkspaceController,
+    access: TaskAccess,
     wave: Wave2WorkspaceController,
     session: SessionState,
     state: ChatState,
@@ -225,20 +245,24 @@ internal fun rememberComposerActions(
     features: () -> HermesFeatures,
     canReview: () -> Boolean,
     follow: () -> Unit,
+    refreshHistory: () -> Unit,
     current: () -> Boolean,
 ): NativeComposerActions {
     val isCurrent by rememberUpdatedState(current)
     val latestFeatures by rememberUpdatedState(features)
     val canUseReview by rememberUpdatedState(canReview)
     val followUp by rememberUpdatedState(follow)
+    val refresh by rememberUpdatedState(refreshHistory)
     return remember(
         controller,
+        access,
         wave,
         session,
         profile,
         state,
         auth,
         session.sessionId,
+        session.accessRevision,
         identity,
         controller.captureSessionEpoch(session.key),
         controller.captureProfileEpoch(profile),
@@ -249,6 +273,7 @@ internal fun rememberComposerActions(
             }
         NativeComposerActions(
             owner,
+            access,
             state,
             NativeUploadOwner(identity, profile),
             store,
@@ -257,6 +282,8 @@ internal fun rememberComposerActions(
             onUnauthorized,
             { canUseReview() },
             { followUp() },
-        ) { latestFeatures() }
+            features = { latestFeatures() },
+            refreshHistory = { refresh() },
+        )
     }
 }

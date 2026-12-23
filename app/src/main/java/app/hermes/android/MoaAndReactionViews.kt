@@ -1,7 +1,5 @@
 package app.hermes.android
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,11 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,16 +27,17 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -54,26 +48,74 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
+import app.hermes.android.designsystem.tabular
 
 /**
  * Fixed 6-emoji reaction whitelist per design_system.md §6 & §7.2.
  * Emoji are strictly reserved for message reactions and NEVER used as UI icons.
  */
 internal val MESSAGE_REACTION_EMOJIS: List<String> = listOf("👍", "❤️", "🎉", "🤔", "👀", "👎")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReactionPicker(
+    selected: String?,
+    react: (String) -> Unit,
+    dismiss: () -> Unit,
+) {
+    AlertDialog(
+        title = { Text(if (selected == null) "添加回应" else "更换回应") },
+        onDismissRequest = dismiss,
+        text = {
+            FlowRow(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (emoji in MESSAGE_REACTION_EMOJIS) {
+                    val picked = emoji == selected
+                    val label = if (picked) "当前回应 $emoji" else "回应 $emoji"
+                    val colors = MaterialTheme.colorScheme
+                    Box(
+                        Modifier
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(if (picked) colors.primaryContainer else colors.surfaceContainerHigh)
+                            .clickable(enabled = !picked, role = Role.Button) {
+                                dismiss()
+                                react(emoji)
+                            }.semantics { contentDescription = label }
+                            .heightIn(min = HandTarget)
+                            .widthIn(min = HandTarget)
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(emoji, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } },
+        dismissButton = {
+            if (selected != null) {
+                TextButton(onClick = {
+                    dismiss()
+                    react(selected)
+                }) { Text("取消我的回应 $selected") }
+            }
+        },
+    )
+}
 
 @Immutable
 internal data class ReactionChipGroup(
@@ -259,7 +301,8 @@ internal fun MessageReactionBar(
                             scaleX = scale
                             scaleY = scale
                             alpha = if (group.pending) 0.6f else 1f
-                        }.height(28.dp)
+                        }.heightIn(min = HandTarget)
+                        .widthIn(min = HandTarget)
                         .clip(CircleShape)
                         .background(bgColor, CircleShape)
                         .clickable(
@@ -272,9 +315,14 @@ internal fun MessageReactionBar(
                             onToggleReaction(group.emoji)
                         }.semantics {
                             selected = group.reactedByUser
-                            contentDescription = "${group.emoji} 回应，共 ${group.count} 个"
+                            val who = when {
+                                group.reactedByUser && group.count > 1 -> "我和 Agent"
+                                group.reactedByUser -> "我"
+                                else -> "Agent"
+                            }
+                            contentDescription = "$who 回应 ${group.emoji}，共 ${group.count} 个"
                         }.padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(

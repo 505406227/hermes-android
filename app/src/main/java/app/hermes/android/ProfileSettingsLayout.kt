@@ -23,13 +23,8 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +35,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesWallpaperArea
 
 @Composable
 internal fun ProfileSettingsLayout(
@@ -47,7 +44,6 @@ internal fun ProfileSettingsLayout(
     onBack: () -> Unit,
     backEnabled: Boolean = true,
     action: @Composable () -> Unit = {},
-    bottom: (@Composable () -> Unit)? = null,
     scrollState: ScrollState = rememberScrollState(),
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
@@ -60,28 +56,20 @@ internal fun ProfileSettingsLayout(
             .background(MaterialTheme.colorScheme.surface)
             .imePadding(),
     ) {
-        val home = bottom != null
-        val reading = if (home) rememberReadingLayer() else null
-        CompositionLocalProvider(LocalReadingLayer provides reading) {
-            if (bottom == null) HermesPageTopBar(title, onBack, backEnabled, action)
-            else Box(Modifier.zIndex(1f).fillMaxWidth().foldedHeader(behindStatusBar = true)) { HomeTitle(title) }
-            RefreshableContent(
-                refreshing, onRefresh,
-                Modifier.fillMaxWidth().weight(1f).readingWallpaper(WallArea.Settings),
-            ) {
-                val viewport = if (home) Modifier.underNavigation().fadeReadingEdges().recordReadingLayer(reading) else Modifier
-                Column(
-                    Modifier.fillMaxSize().then(viewport).verticalScroll(scrollState)
-                        .padding(
-                            start = 16.dp, end = 16.dp,
-                            top = if (home) FeedTopOverlap + 10.dp else 10.dp,
-                            bottom = if (home) FeedBottomOverlap + 10.dp else 10.dp,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    content = content,
-                )
-            }
-            bottom?.invoke()
+        HermesPageTopBar(title, onBack, backEnabled, action)
+        RefreshableContent(
+            refreshing,
+            onRefresh,
+            Modifier.fillMaxWidth().weight(1f).readingWallpaper(HermesWallpaperArea.Settings),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content,
+            )
         }
     }
 }
@@ -215,8 +203,12 @@ internal fun SettingsHomeRow(
             status?.invoke()
             if (value.isNotBlank()) {
                 Text(
-                    value, Modifier.widthIn(max = 108.dp), color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    value,
+                    Modifier.widthIn(max = 108.dp),
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         },

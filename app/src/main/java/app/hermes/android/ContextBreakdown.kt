@@ -23,10 +23,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import java.util.Locale
 
 @Composable
-internal fun ContextUsageDialog(summary: SessionContextSummary, onDismiss: () -> Unit) {
+internal fun ContextUsageDialog(
+    summary: SessionContextSummary,
+    onDismiss: () -> Unit,
+) {
     Dialog(onDismissRequest = onDismiss) {
         ContextBreakdown(summary, Modifier.glassSurface(MaterialTheme.shapes.large))
     }
@@ -34,17 +39,22 @@ internal fun ContextUsageDialog(summary: SessionContextSummary, onDismiss: () ->
 
 /** The ring already encodes fullness. Show exact values and the available categories here. */
 @Composable
-internal fun ContextBreakdown(summary: SessionContextSummary, modifier: Modifier = Modifier) {
+internal fun ContextBreakdown(
+    summary: SessionContextSummary,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val semantic = LocalHermesSemanticColors.current
     val slices = listOf(colors.primary, colors.tertiary, semantic.warning, colors.secondary, semantic.success, colors.error)
+
     fun number(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
-    val used = when {
-        !summary.usageKnown -> "—"
-        summary.estimated -> "约 ${number(summary.usedTokens)}"
-        else -> number(summary.usedTokens)
-    }
+    val used =
+        when {
+            !summary.usageKnown -> "—"
+            summary.estimated -> "约 ${number(summary.usedTokens)}"
+            else -> number(summary.usedTokens)
+        }
     val capacity = summary.maxTokens.takeIf { it > 0 }?.let(::number) ?: "—"
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
@@ -64,21 +74,26 @@ internal fun ContextBreakdown(summary: SessionContextSummary, modifier: Modifier
         for ((index, category) in categories.withIndex()) {
             if (category.tokens >= 0) ContextPair(category.label, number(category.tokens), slices[index % slices.size])
         }
-        val extra = buildList {
-            summary.cacheReadTokens?.takeIf { it >= 0 }?.let { add("缓存读取" to number(it)) }
-            summary.cacheWriteTokens?.takeIf { it >= 0 }?.let { add("缓存写入" to number(it)) }
-            formatCacheWarmRemaining(summary.promptCacheWarmUntilEpochSec)?.let { add("缓存有效期" to it.first) }
-            summary.tokensPerSecond?.takeIf { it.isFinite() && it > 0 }?.let {
-                add("生成速度" to String.format(Locale.US, "%.1f tok/s", it))
+        val extra =
+            buildList {
+                summary.cacheReadTokens?.takeIf { it >= 0 }?.let { add("缓存读取" to number(it)) }
+                summary.cacheWriteTokens?.takeIf { it >= 0 }?.let { add("缓存写入" to number(it)) }
+                formatCacheWarmRemaining(summary.promptCacheWarmUntilEpochSec)?.let { add("缓存有效期" to it.first) }
+                summary.tokensPerSecond?.takeIf { it.isFinite() && it > 0 }?.let {
+                    add("生成速度" to String.format(Locale.US, "%.1f tok/s", it))
+                }
             }
-        }
         if (extra.isNotEmpty()) HorizontalDivider(color = colors.outlineVariant.copy(.65f))
         extra.forEach { (label, value) -> ContextPair(label, value) }
     }
 }
 
 @Composable
-private fun ContextPair(label: String, value: String, ink: Color? = null) {
+private fun ContextPair(
+    label: String,
+    value: String,
+    ink: Color? = null,
+) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth(),

@@ -98,8 +98,7 @@ internal enum class LiveVoiceChatMode(
     companion object {
         private val byWire = entries.associateBy { it.wireValue }
 
-        fun fromWire(value: String?): LiveVoiceChatMode =
-            value?.trim()?.lowercase(Locale.ROOT)?.let(byWire::get) ?: AUTO
+        fun fromWire(value: String?): LiveVoiceChatMode = value?.trim()?.lowercase(Locale.ROOT)?.let(byWire::get) ?: AUTO
     }
 }
 
@@ -321,14 +320,33 @@ internal class LiveVoiceSessionController(
         private set
     var bargeInCount: Int = 0
         private set
+
+    // Audio may precede the first caption. Remember the interrupted turn's place
+    // even if the user has already started dictating the next question.
+    private data class InterruptedReply(
+        val responseId: String?,
+        val anchorId: String?,
+        var captionId: String?,
+    )
+
+    private var speakingId: String? = null
+    private var interrupted: InterruptedReply? = null
+    private val interruptedById = linkedMapOf<String, InterruptedReply>()
     private val captionLog = mutableListOf<LiveVoiceCaption>()
     val captions: List<LiveVoiceCaption> get() = captionLog.toList()
 
     fun beginConnecting() {
+        activeGrant = null
+        captionLog.clear()
+        speakingId = null
+        interrupted = null
+        interruptedById.clear()
+        bargeInCount = 0
         phase = LiveVoiceCallPhase.CONNECTING
     }
 
     fun onSessionEstablished(grant: LiveVoiceSessionGrant) {
+        if (phase != LiveVoiceCallPhase.CONNECTING) beginConnecting()
         activeGrant = grant
         muted = false
         phase = LiveVoiceCallPhase.LISTENING
@@ -347,6 +365,7 @@ internal class LiveVoiceSessionController(
     fun onUserSpeechFinal(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        speakingId = null
         upsertLiveCaption(LiveCaptionSpeaker.USER, clean, isFinal = true)
         if (phase != LiveVoiceCallPhase.ENDED && phase != LiveVoiceCallPhase.ERROR) {
             phase = LiveVoiceCallPhase.THINKING
@@ -356,22 +375,55 @@ internal class LiveVoiceSessionController(
     fun onAssistantSpeechChunk(
         text: String,
         isFinal: Boolean = false,
+        responseId: String? = null,
     ) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
-        if (phase == LiveVoiceCallPhase.ENDED) return
+        if (activeGrant == null || clean.isEmpty() || phase == LiveVoiceCallPhase.ERROR) return
+        val cancelled =
+            interruptedById[responseId]
+                ?: interrupted?.takeIf { phase == LiveVoiceCallPhase.INTERRUPTED_BARGE_IN }
+        if (cancelled != null) {
+            if (responseId != null && cancelled.responseId != null && responseId != cancelled.responseId) return
+            val slot = captionLog.indexOfLast { it.id == (cancelled.captionId ?: cancelled.anchorId) }
+            if (slot < 0) return
+            if (cancelled.captionId == null) {
+                val caption =
+                    LiveVoiceCaption(
+                        id = UUID.randomUUID().toString(),
+                        speaker = LiveCaptionSpeaker.ASSISTANT,
+                        text = clean,
+                        interrupted = true,
+                        timestampMs = clock(),
+                    )
+                captionLog.add(slot + 1, caption)
+                cancelled.captionId = caption.id
+                trimCaptions()
+            } else {
+                val old = captionLog[slot]
+                val updated = if (isFinal || clean.startsWith(old.text)) clean else old.text + text
+                captionLog[slot] = old.copy(text = updated)
+            }
+            return
+        }
+        speakingId = if (isFinal) null else responseId ?: speakingId
         phase = if (isFinal) LiveVoiceCallPhase.LISTENING else LiveVoiceCallPhase.SPEAKING
         upsertLiveCaption(LiveCaptionSpeaker.ASSISTANT, clean, isFinal = isFinal)
     }
 
-    fun markAssistantSpeaking() {
-        if (activeGrant != null &&
-            phase != LiveVoiceCallPhase.ENDED &&
-            phase != LiveVoiceCallPhase.ERROR &&
-            phase != LiveVoiceCallPhase.INTERRUPTED_BARGE_IN
+    fun wasInterrupted(responseId: String?): Boolean = responseId != null && responseId in interruptedById
+
+    fun markAssistantSpeaking(responseId: String? = null): Boolean {
+        if (activeGrant == null ||
+            phase == LiveVoiceCallPhase.ENDED ||
+            phase == LiveVoiceCallPhase.ERROR ||
+            phase == LiveVoiceCallPhase.INTERRUPTED_BARGE_IN ||
+            wasInterrupted(responseId)
         ) {
-            phase = LiveVoiceCallPhase.SPEAKING
+            return false
         }
+        speakingId = responseId ?: speakingId
+        phase = LiveVoiceCallPhase.SPEAKING
+        return true
     }
 
     /**
@@ -386,9 +438,17 @@ internal class LiveVoiceSessionController(
         bargeInCount++
         onStopPlayback()
         onSendBargeInSignal(grant.liveSessionId)
-        val lastIdx = captionLog.indexOfLast { it.speaker == LiveCaptionSpeaker.ASSISTANT && !it.isFinal }
-        if (lastIdx >= 0) {
-            captionLog[lastIdx] = captionLog[lastIdx].copy(isFinal = true, interrupted = true)
+        val last = captionLog.lastOrNull()
+        val partial = last?.takeIf { it.speaker == LiveCaptionSpeaker.ASSISTANT && !it.isFinal }
+        val cancelled = InterruptedReply(speakingId, last?.id, partial?.id)
+        interrupted = cancelled
+        cancelled.responseId?.let { id ->
+            interruptedById[id] = cancelled
+            if (interruptedById.size > MAX_CAPTIONS) interruptedById.remove(interruptedById.keys.first())
+        }
+        speakingId = null
+        if (partial != null) {
+            captionLog[captionLog.lastIndex] = partial.copy(isFinal = true, interrupted = true)
         }
         phase = if (muted) LiveVoiceCallPhase.MUTED else LiveVoiceCallPhase.INTERRUPTED_BARGE_IN
         return true
@@ -461,9 +521,13 @@ internal class LiveVoiceSessionController(
     }
 
     private fun trimCaptions() {
-        while (captionLog.size > 120) {
+        while (captionLog.size > MAX_CAPTIONS) {
             captionLog.removeAt(0)
         }
+    }
+
+    private companion object {
+        const val MAX_CAPTIONS = 120
     }
 }
 
@@ -665,12 +729,30 @@ internal class LiveVoiceClient(
                 .apply {
                     if (request.sdpOffer.isNotEmpty()) put("sdp", request.sdpOffer)
                     if (request.resumeHandle.isNotBlank()) put("resume_handle", request.resumeHandle.trim())
-                    request.chatSessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("session_id", it) }
-                    request.model?.trim()?.takeIf { it.isNotEmpty() }?.let { put("model", it) }
-                    request.voice?.trim()?.takeIf { it.isNotEmpty() }?.let { put("voice", it) }
-                    request.sttProvider?.trim()?.takeIf { it.isNotEmpty() }?.let { put("stt_provider", it) }
-                    request.ttsProvider?.trim()?.takeIf { it.isNotEmpty() }?.let { put("tts_provider", it) }
-                    request.elevenLabsVoiceId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("elevenlabs_voice_id", it) }
+                    request.chatSessionId
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("session_id", it) }
+                    request.model
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("model", it) }
+                    request.voice
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("voice", it) }
+                    request.sttProvider
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("stt_provider", it) }
+                    request.ttsProvider
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("tts_provider", it) }
+                    request.elevenLabsVoiceId
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { put("elevenlabs_voice_id", it) }
                 }
         val obj = executeJson(Request.Builder().url(url).post(oneShotJson(payload)), beforeSend)
         val releaseId = obj.lvString("release_id")
@@ -894,8 +976,7 @@ internal class LiveVoiceClient(
         return builder.build()
     }
 
-    private fun oneShotJson(body: JSONObject) =
-        OneShotRequestBody(body.toString().encodeToByteArray(), liveVoiceJsonMediaType)
+    private fun oneShotJson(body: JSONObject) = OneShotRequestBody(body.toString().encodeToByteArray(), liveVoiceJsonMediaType)
 
     private suspend fun executeJson(
         builder: Request.Builder,
@@ -1371,6 +1452,7 @@ internal fun encodeLiveVoiceBargeInFrame(engine: LiveVoiceChatMode): String =
 internal sealed interface LiveVoiceInboundEvent {
     data class AudioPcm(
         val bytes: ByteArray,
+        val responseId: String? = null,
     ) : LiveVoiceInboundEvent
 
     data class UserTranscript(
@@ -1381,11 +1463,14 @@ internal sealed interface LiveVoiceInboundEvent {
     data class AssistantTranscript(
         val text: String,
         val isFinal: Boolean,
+        val responseId: String? = null,
     ) : LiveVoiceInboundEvent
 
     data object SpeechStarted : LiveVoiceInboundEvent
 
-    data object TurnComplete : LiveVoiceInboundEvent
+    data class TurnComplete(
+        val responseId: String? = null,
+    ) : LiveVoiceInboundEvent
 
     data class Error(
         val message: String,
@@ -1422,38 +1507,39 @@ internal fun parseLiveVoiceInboundTextFrame(text: String): List<LiveVoiceInbound
             }
         }
         if (serverContent.optBoolean("turnComplete", false)) {
-            events.add(LiveVoiceInboundEvent.TurnComplete)
+            events.add(LiveVoiceInboundEvent.TurnComplete())
         }
         if (events.isNotEmpty()) return events
     }
 
     // 2. OpenAI / Grok Realtime / ElevenLabs Realtime / generic live WS frames
+    val responseId = obj.lvString("response_id") ?: obj.optJSONObject("response")?.lvString("id")
     when (obj.lvString("type")) {
         "response.audio.delta", "response.output_audio.delta" -> {
             val b64 = obj.lvString("delta") ?: obj.lvString("audio")
             b64?.let(::decodeBase64Safe)?.takeIf { it.isNotEmpty() }?.let {
-                events.add(LiveVoiceInboundEvent.AudioPcm(it))
+                events.add(LiveVoiceInboundEvent.AudioPcm(it, responseId))
             }
         }
         "audio" -> {
             val b64 = obj.optJSONObject("audio_event")?.lvString("audio_base_64") ?: obj.lvString("audio")
             b64?.let(::decodeBase64Safe)?.takeIf { it.isNotEmpty() }?.let {
-                events.add(LiveVoiceInboundEvent.AudioPcm(it))
+                events.add(LiveVoiceInboundEvent.AudioPcm(it, responseId))
             }
         }
         "response.audio_transcript.delta", "response.output_audio_transcript.delta", "assistant_delta" -> {
             (obj.lvString("delta") ?: obj.lvString("text"))?.let {
-                events.add(LiveVoiceInboundEvent.AssistantTranscript(it, isFinal = false))
+                events.add(LiveVoiceInboundEvent.AssistantTranscript(it, isFinal = false, responseId = responseId))
             }
         }
         "response.audio_transcript.done", "response.output_audio_transcript.done", "assistant_final" -> {
             (obj.lvString("transcript") ?: obj.lvString("text"))?.let {
-                events.add(LiveVoiceInboundEvent.AssistantTranscript(it, isFinal = true))
+                events.add(LiveVoiceInboundEvent.AssistantTranscript(it, isFinal = true, responseId = responseId))
             }
         }
         "agent_response" -> {
             (obj.optJSONObject("agent_response_event")?.lvString("agent_response") ?: obj.lvString("text"))?.let {
-                events.add(LiveVoiceInboundEvent.AssistantTranscript(it, isFinal = true))
+                events.add(LiveVoiceInboundEvent.AssistantTranscript(it, isFinal = true, responseId = responseId))
             }
         }
         "conversation.item.input_audio_transcription.delta", "input_transcript.delta", "partial" -> {
@@ -1475,7 +1561,7 @@ internal fun parseLiveVoiceInboundTextFrame(text: String): List<LiveVoiceInbound
             events.add(LiveVoiceInboundEvent.SpeechStarted)
         }
         "response.done", "end" -> {
-            events.add(LiveVoiceInboundEvent.TurnComplete)
+            events.add(LiveVoiceInboundEvent.TurnComplete(responseId))
         }
         "error" -> {
             val msg =
@@ -1489,8 +1575,7 @@ internal fun parseLiveVoiceInboundTextFrame(text: String): List<LiveVoiceInbound
     return events
 }
 
-private fun decodeBase64Safe(raw: String): ByteArray? =
-    runCatching { Base64.getDecoder().decode(raw) }.getOrNull()
+private fun decodeBase64Safe(raw: String): ByteArray? = runCatching { Base64.getDecoder().decode(raw) }.getOrNull()
 
 internal fun computePcm16Rms(pcm16: ByteArray): Double {
     val samples = pcm16.size / 2
@@ -1543,6 +1628,7 @@ internal class LiveVoiceMediaSession(
     },
     private val clock: () -> Long = System::currentTimeMillis,
     directWebSocketClient: OkHttpClient? = null,
+    private val services: ServiceAvailability? = null,
 ) : Closeable {
     // Dedicated unauthenticated WebSocket client: never inherits HermesNativeAuth interceptors or cookies,
     // which would reject Upgrade: websocket or non-origin vendor hosts (xAI, Gemini, ElevenLabs).
@@ -1623,7 +1709,7 @@ internal class LiveVoiceMediaSession(
                     if (useDirectWs) {
                         val playback = playbackFactory(DEFAULT_LIVE_OUTPUT_RATE)
                         playbackRef.set(playback)
-                        runDirectLiveWebSocket(grant, capture, playback)
+                        runDirectLiveWebSocket(grant, profile, capture, playback)
                     } else {
                         runChainedVoiceLoop(grant, profile, chatSessionId, capture)
                     }
@@ -1755,6 +1841,7 @@ internal class LiveVoiceMediaSession(
 
     private suspend fun runDirectLiveWebSocket(
         grant: LiveVoiceSessionGrant,
+        profile: String,
         capture: LiveVoiceAudioCapture,
         playback: LiveVoiceAudioPlayback,
     ) {
@@ -1771,8 +1858,9 @@ internal class LiveVoiceMediaSession(
                     grant.sessionUpdateJson?.takeIf { it.isNotBlank() }?.let { update ->
                         webSocket.send(update)
                     }
-                    transportConnectedFlag.set(true)
                     synchronized(controllerLock) {
+                        if (closed.get() || playbackRef.get() !== playback) return
+                        transportConnectedFlag.set(true)
                         controller.onSessionEstablished(grant)
                         publishLocked()
                     }
@@ -1784,20 +1872,7 @@ internal class LiveVoiceMediaSession(
                     bytes: ByteString,
                 ) {
                     if (closed.get() || bytes.size == 0) return
-                    val pcm = bytes.toByteArray()
-                    val allowPlay =
-                        synchronized(controllerLock) {
-                            if (controller.phase == LiveVoiceCallPhase.INTERRUPTED_BARGE_IN ||
-                                controller.phase == LiveVoiceCallPhase.ENDED
-                            ) {
-                                false
-                            } else {
-                                controller.markAssistantSpeaking()
-                                publishLocked()
-                                true
-                            }
-                        }
-                    if (allowPlay) playback.write(pcm)
+                    handleInboundEvent(LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()), playback)
                 }
 
                 override fun onMessage(
@@ -1840,7 +1915,15 @@ internal class LiveVoiceMediaSession(
                 }
             }
 
-        val ws = directWsHttp.newWebSocket(wsRequest, listener)
+        val target =
+            ServiceTarget(
+                liveVoiceService(grant.resolvedEngine),
+                ServiceAction.STREAM,
+                ServicePath.PHONE,
+                ServiceScope.of(wsRequest.url.host, wsRequest.url.port.toString()),
+                ServiceScope.of(profile),
+            )
+        val ws = directWsHttp.openObservedSocket(services, target, wsRequest, listener)
         activeDirectSocket.set(ws)
         try {
             withTimeoutOrNull(15_000L) { opened.await() } ?: throw ApiException("实时语音通道连接超时", 504)
@@ -1872,26 +1955,18 @@ internal class LiveVoiceMediaSession(
         event: LiveVoiceInboundEvent,
         playback: LiveVoiceAudioPlayback,
     ) {
+        if (closed.get() || playbackRef.get() !== playback) return
         when (event) {
             is LiveVoiceInboundEvent.AudioPcm -> {
-                val allowPlay =
-                    synchronized(controllerLock) {
-                        if (controller.phase == LiveVoiceCallPhase.INTERRUPTED_BARGE_IN ||
-                            controller.phase == LiveVoiceCallPhase.ENDED
-                        ) {
-                            false
-                        } else {
-                            controller.markAssistantSpeaking()
-                            publishLocked()
-                            true
-                        }
-                    }
-                if (allowPlay) {
-                    playback.write(event.bytes)
+                synchronized(controllerLock) {
+                    if (playbackRef.get() !== playback || !controller.markAssistantSpeaking(event.responseId)) return
+                    publishLocked()
                 }
+                playback.write(event.bytes)
             }
             is LiveVoiceInboundEvent.UserTranscript -> {
                 synchronized(controllerLock) {
+                    if (playbackRef.get() !== playback) return
                     if (event.isFinal) {
                         controller.onUserSpeechFinal(event.text)
                     } else {
@@ -1902,21 +1977,24 @@ internal class LiveVoiceMediaSession(
             }
             is LiveVoiceInboundEvent.AssistantTranscript -> {
                 synchronized(controllerLock) {
-                    controller.onAssistantSpeechChunk(event.text, isFinal = event.isFinal)
+                    if (playbackRef.get() !== playback) return
+                    controller.onAssistantSpeechChunk(event.text, event.isFinal, event.responseId)
                     publishLocked()
                 }
             }
             LiveVoiceInboundEvent.SpeechStarted -> {
                 synchronized(controllerLock) {
+                    if (playbackRef.get() !== playback) return
                     if (!controller.triggerBargeIn()) {
                         interruptPlaybackHardware()
                     }
                     publishLocked()
                 }
             }
-            LiveVoiceInboundEvent.TurnComplete -> {
+            is LiveVoiceInboundEvent.TurnComplete -> {
                 synchronized(controllerLock) {
-                    if (controller.phase == LiveVoiceCallPhase.SPEAKING) {
+                    if (playbackRef.get() !== playback) return
+                    if (!controller.wasInterrupted(event.responseId) && controller.phase == LiveVoiceCallPhase.SPEAKING) {
                         controller.setMuted(mutedFlag.get())
                         publishLocked()
                     }
@@ -2060,8 +2138,14 @@ internal class LiveVoiceMediaSession(
             val opened = CompletableDeferred<Unit>()
             val frames = Channel<JSONObject>(64)
             val ws =
-                directWsHttp.newWebSocket(
-                    Request.Builder().url(url).header("Cache-Control", "no-store").build(),
+                directWsHttp.openObservedSocket(
+                    services,
+                    services?.socket(profile, VoiceStreamPath.Input),
+                    Request
+                        .Builder()
+                        .url(url)
+                        .header("Cache-Control", "no-store")
+                        .build(),
                     object : WebSocketListener() {
                         override fun onOpen(
                             webSocket: WebSocket,
@@ -2215,7 +2299,10 @@ internal class LiveVoiceMediaSession(
                                 when (frame.data.lvString("type")) {
                                     "start" -> {
                                         currentRate =
-                                            frame.data.lvLong("sample_rate")?.toInt()?.coerceIn(8_000, 48_000)
+                                            frame.data
+                                                .lvLong("sample_rate")
+                                                ?.toInt()
+                                                ?.coerceIn(8_000, 48_000)
                                                 ?: DEFAULT_LIVE_OUTPUT_RATE
                                         ensurePlayback(currentRate)
                                     }
@@ -2252,8 +2339,14 @@ internal class LiveVoiceMediaSession(
         val opened = CompletableDeferred<Unit>()
         val incoming = Channel<VoiceFrame>(256)
         val ws =
-            directWsHttp.newWebSocket(
-                Request.Builder().url(url).header("Cache-Control", "no-store").build(),
+            directWsHttp.openObservedSocket(
+                services,
+                services?.socket(profile, VoiceStreamPath.Output),
+                Request
+                    .Builder()
+                    .url(url)
+                    .header("Cache-Control", "no-store")
+                    .build(),
                 object : WebSocketListener() {
                     override fun onOpen(
                         webSocket: WebSocket,
@@ -2312,7 +2405,10 @@ internal class LiveVoiceMediaSession(
                         when (frame.data.lvString("type")) {
                             "start" -> {
                                 currentRate =
-                                    frame.data.lvLong("sample_rate")?.toInt()?.coerceIn(8_000, 48_000)
+                                    frame.data
+                                        .lvLong("sample_rate")
+                                        ?.toInt()
+                                        ?.coerceIn(8_000, 48_000)
                                         ?: DEFAULT_LIVE_OUTPUT_RATE
                                 ensurePlayback(currentRate)
                             }

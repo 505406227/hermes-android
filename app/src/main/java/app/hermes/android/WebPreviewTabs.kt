@@ -278,7 +278,9 @@ internal class WebPreviewTabManager(
         currentProvenance = provenance
         if (reuseExisting) {
             val existing =
-                visibleTabsFor(provenance).firstOrNull { it.target.sourceKey == target.sourceKey }
+                visibleTabsFor(provenance).firstOrNull {
+                    it.provenance.sessionScopeKey == provenance.sessionScopeKey && it.target.sourceKey == target.sourceKey
+                }
             if (existing != null) {
                 selectTab(existing.tabId, provenance)
                 if (show) panelVisible = true
@@ -471,7 +473,7 @@ internal class WebPreviewTabManager(
 
     /**
      * Triggers scroll-preserving reload on all open tabs matching a modified file path or URL
-     * within the given [provenance]'s profile scope.
+     * within the given [provenance]'s originating session, including when pinned.
      */
     fun notifyAgentUpdatedArtifact(
         provenance: WebPreviewProvenance,
@@ -481,7 +483,7 @@ internal class WebPreviewTabManager(
         if (needle.isEmpty()) return emptyList()
         val matched =
             tabs.filter { tab ->
-                if (tab.provenance.profileScopeKey != provenance.profileScopeKey) return@filter false
+                if (tab.provenance.sessionScopeKey != provenance.sessionScopeKey) return@filter false
                 when (val t = tab.target) {
                     is WebPreviewTarget.RemoteUrl ->
                         t.url == needle || tab.currentUrl == needle

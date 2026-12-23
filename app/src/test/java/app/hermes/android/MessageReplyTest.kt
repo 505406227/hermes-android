@@ -13,6 +13,33 @@ class MessageReplyTest {
         ChatMsg("assistant", listOf(Part.Text("前文\n\n具体数字")), serverId = 8, messageUid = "stable-8")
     private val reply = DraftReply("default", "chat-a", source.selectedReply("具体数字")!!)
 
+    @Test fun proposalRequiresOneCompleteOriginalInTheSameGrantAndConversation() {
+        fun conversation() = SessionState("a").apply {
+            botProfile = "default"
+            sessionId = "chat-a"
+            messages = listOf(source)
+        }
+        val original = conversation()
+        val selection = ReplySelection().apply { touched = source }
+        assertTrue(selection.propose(original, "具体数字"))
+        val proposal = requireNotNull(selection.proposal)
+        assertTrue(proposal.validFor(original))
+        assertFalse(proposal.validFor(conversation()))
+        original.messages = listOf(source, source)
+        assertFalse(proposal.validFor(original))
+        assertFalse(selection.propose(original, "具体数字"))
+        original.messages = listOf(source.copy(parts = listOf(Part.Text("替换后仍含具体数字"))))
+        assertFalse(proposal.validFor(original))
+        assertFalse(selection.propose(original, "具体数字"))
+        original.messages = listOf(source)
+        original.historyEpoch++
+        assertFalse(proposal.validFor(original))
+        assertTrue(selection.propose(original, "具体数字"))
+        val refreshed = requireNotNull(selection.proposal)
+        original.holdForAccessLoss()
+        assertFalse(refreshed.validFor(original))
+    }
+
     @Test fun uidOnlyPaginationUsesTheExactLiveRowAndNeverAnIdenticalCachedExcerpt() {
         val uidOnly = reply.message.copy(rowId = null)
         val duplicateText = source.copy(serverId = 23, messageUid = "different")

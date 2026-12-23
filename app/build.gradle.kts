@@ -1,3 +1,5 @@
+import org.jlleitschuh.gradle.ktlint.tasks.GenerateBaselineTask
+import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
 import java.security.MessageDigest
 
 plugins {
@@ -17,89 +19,115 @@ val archive = payload.resolve("runtime.tar.gz")
 val runtimeFiles = layout.buildDirectory.dir("embedded/$abi")
 
 // Development builds may reuse checked inputs. The installed app never needs a downloader.
-val provisionRuntime = tasks.register<Exec>("provisionRuntime") {
-    onlyIf { prepared == null }
-    inputs.files(rootProject.fileTree("gateway/runtime") { include("**/*.py", "**/plugin.yaml", "sources.json") })
-    inputs.property("abi", abi)
-    if (prepared == null) {
-        outputs.file(archive)
-        outputs.dir(payload.resolve("lib"))
-    }
-    workingDir(rootProject.projectDir)
-    commandLine(
-        providers.gradleProperty("python").orElse("python").get(),
-        "-I", "-B", "gateway/runtime/prepare.py", "--managed",
-        "--cache", "build/hermes-cache", "--work", payload.path, "--abi", abi,
-    )
-    if (gradle.startParameter.isOffline) args("--offline")
-    providers.gradleProperty("hermesRepo").orNull?.let { args("--repo", it) }
-}
-val shellAssets = layout.buildDirectory.dir("phone-shell")
-val phoneShell = tasks.register<Exec>("phoneShell") {
-    inputs.files(rootProject.fileTree("gateway/phone-shell") { include("*.py", "*.js") })
-    outputs.dir(shellAssets)
-    workingDir(rootProject.projectDir)
-    commandLine(
-        providers.gradleProperty("python").orElse("python").get(),
-        "-I", "-B", "gateway/phone-shell/prepare.py", "--cache", "build/hermes-cache/phone-shell",
-        "--output", shellAssets.get().asFile.absolutePath,
-    )
-    if (gradle.startParameter.isOffline) args("--offline")
-}
-// -PgatewayRuntime bypasses provisioning. A valid archive can still carry obsolete phone tools.
-val verifyPrebuiltRuntime = tasks.register<Exec>("verifyPrebuiltRuntime") {
-    dependsOn(provisionRuntime)
-    onlyIf { prepared != null }
-    val stamp = layout.buildDirectory.file("verified-gateway/$abi.txt").get().asFile
-    inputs.file(archive)
-    inputs.files(rootProject.fileTree("gateway/runtime") { include("*.py", "phone_documents/*.py", "phone_documents/plugin.yaml") })
-    outputs.file(stamp)
-    workingDir(rootProject.projectDir)
-    commandLine(
-        providers.gradleProperty("python").orElse("python").get(),
-        "-I", "-B", "gateway/runtime/runtime_payload.py", archive.absolutePath, "--stamp", stamp.absolutePath,
-    )
-}
-val embedRuntime = tasks.register<Sync>("embedRuntime") {
-    dependsOn(verifyPrebuiltRuntime, phoneShell)
-    from(shellAssets) {
-        include("worker.js")
-        into("assets/phone-shell")
-    }
-    from(shellAssets) {
-        include("NOTICE.txt")
-        into("assets/notices")
-        rename { "PhoneShell.txt" }
-    }
-    into(runtimeFiles)
-    from(archive) {
-        into("assets")
-        rename { "runtime.tgz" }
-    }
-    from(payload.resolve("lib")) {
-        include("libproot.so", "libloader.so", "libandroid-shmem.so", "libtalloc.so")
-        into("jni/$abi")
-    }
-    from(rootProject.file("gateway/notices")) { into("assets/notices") }
-    doFirst {
-        require(archive.isFile) { "Missing runtime.tar.gz for $abi" }
-        val elf = payload.resolve("lib/libproot.so").inputStream().use { it.readNBytes(20) }
-        require(elf.size == 20 && elf[18].toInt().and(255) == if (abi == "arm64-v8a") 183 else 62)
-    }
-    doLast {
-        val digest = MessageDigest.getInstance("SHA-256")
-        archive.inputStream().buffered().use { input ->
-            val buf = ByteArray(128 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                digest.update(buf, 0, n)
-            }
+val provisionRuntime =
+    tasks.register<Exec>("provisionRuntime") {
+        onlyIf { prepared == null }
+        inputs.files(rootProject.fileTree("gateway/runtime") { include("**/*.py", "**/plugin.yaml", "sources.json") })
+        inputs.property("abi", abi)
+        if (prepared == null) {
+            outputs.file(archive)
+            outputs.dir(payload.resolve("lib"))
         }
-        val id = digest.digest().joinToString("") { "%02x".format(it) }
-        destinationDir.resolve("assets/runtime.sha256").writeText(id)
+        workingDir(rootProject.projectDir)
+        commandLine(
+            providers.gradleProperty("python").orElse("python").get(),
+            "-I",
+            "-B",
+            "gateway/runtime/prepare.py",
+            "--managed",
+            "--cache",
+            "build/hermes-cache",
+            "--work",
+            payload.path,
+            "--abi",
+            abi,
+        )
+        if (gradle.startParameter.isOffline) args("--offline")
+        providers.gradleProperty("hermesRepo").orNull?.let { args("--repo", it) }
     }
-}
+val shellAssets = layout.buildDirectory.dir("phone-shell")
+val phoneShell =
+    tasks.register<Exec>("phoneShell") {
+        inputs.files(rootProject.fileTree("gateway/phone-shell") { include("*.py", "*.js") })
+        outputs.dir(shellAssets)
+        workingDir(rootProject.projectDir)
+        commandLine(
+            providers.gradleProperty("python").orElse("python").get(),
+            "-I",
+            "-B",
+            "gateway/phone-shell/prepare.py",
+            "--cache",
+            "build/hermes-cache/phone-shell",
+            "--output",
+            shellAssets.get().asFile.absolutePath,
+        )
+        if (gradle.startParameter.isOffline) args("--offline")
+    }
+// -PgatewayRuntime bypasses provisioning. A valid archive can still carry obsolete phone tools.
+val verifyPrebuiltRuntime =
+    tasks.register<Exec>("verifyPrebuiltRuntime") {
+        dependsOn(provisionRuntime)
+        onlyIf { prepared != null }
+        val stamp =
+            layout.buildDirectory
+                .file("verified-gateway/$abi.txt")
+                .get()
+                .asFile
+        inputs.file(archive)
+        inputs.files(rootProject.fileTree("gateway/runtime") { include("*.py", "phone_documents/*.py", "phone_documents/plugin.yaml") })
+        outputs.file(stamp)
+        workingDir(rootProject.projectDir)
+        commandLine(
+            providers.gradleProperty("python").orElse("python").get(),
+            "-I",
+            "-B",
+            "gateway/runtime/runtime_payload.py",
+            archive.absolutePath,
+            "--stamp",
+            stamp.absolutePath,
+        )
+    }
+val embedRuntime =
+    tasks.register<Sync>("embedRuntime") {
+        dependsOn(verifyPrebuiltRuntime, phoneShell)
+        from(shellAssets) {
+            include("worker.js")
+            into("assets/phone-shell")
+        }
+        from(shellAssets) {
+            include("NOTICE.txt")
+            into("assets/notices")
+            rename { "PhoneShell.txt" }
+        }
+        into(runtimeFiles)
+        from(archive) {
+            into("assets")
+            rename { "runtime.tgz" }
+        }
+        from(payload.resolve("lib")) {
+            include("libproot.so", "libloader.so", "libandroid-shmem.so", "libtalloc.so")
+            into("jni/$abi")
+        }
+        from(rootProject.file("gateway/notices")) { into("assets/notices") }
+        doFirst {
+            require(archive.isFile) { "Missing runtime.tar.gz for $abi" }
+            val elf = payload.resolve("lib/libproot.so").inputStream().use { it.readNBytes(20) }
+            require(elf.size == 20 && elf[18].toInt().and(255) == if (abi == "arm64-v8a") 183 else 62)
+        }
+        doLast {
+            val digest = MessageDigest.getInstance("SHA-256")
+            archive.inputStream().buffered().use { input ->
+                val buf = ByteArray(128 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            val id = digest.digest().joinToString("") { "%02x".format(it) }
+            destinationDir.resolve("assets/runtime.sha256").writeText(id)
+        }
+    }
 
 tasks.named("preBuild") { dependsOn(embedRuntime) }
 
@@ -168,8 +196,18 @@ android {
     }
     buildToolsVersion = "37.0.0"
     sourceSets.getByName("main") {
-        assets.directories.add(runtimeFiles.get().dir("assets").asFile.path)
-        jniLibs.directories.add(runtimeFiles.get().dir("jni").asFile.path)
+        assets.directories.add(
+            runtimeFiles
+                .get()
+                .dir("assets")
+                .asFile.path,
+        )
+        jniLibs.directories.add(
+            runtimeFiles
+                .get()
+                .dir("jni")
+                .asFile.path,
+        )
     }
     packaging.jniLibs {
         useLegacyPackaging = true
@@ -238,10 +276,32 @@ android {
     }
 }
 
+// Check every source set. A changed file loses its entire previous baseline.
+val observedKtlint = layout.buildDirectory.file("ktlint/observed.xml")
+val reviewedKtlint = layout.buildDirectory.file("ktlint/reviewed.xml")
 ktlint {
     android = true
     ignoreFailures = false
-    baseline = file("ktlint-baseline.xml")
+    baseline = reviewedKtlint.get().asFile
+}
+
+val observedBaseline =
+    tasks.named<GenerateBaselineTask>("ktlintGenerateBaseline") {
+        baselineFile.set(observedKtlint)
+    }
+
+val reviewKtlintBaseline =
+    tasks.register<Exec>("reviewKtlintBaseline") {
+        dependsOn(observedBaseline)
+        val verifier = rootProject.file("scripts/ktlint_baseline.py")
+        inputs.files(verifier, file("ktlint-baseline.sha256"), observedKtlint)
+        inputs.files(fileTree("src") { include("**/*.kt") })
+        outputs.file(reviewedKtlint)
+        commandLine(providers.gradleProperty("python").orElse("python").get(), "-I", "-B", verifier)
+    }
+
+tasks.withType<GenerateReportsTask>().configureEach {
+    if (name.endsWith("Check")) dependsOn(reviewKtlintBaseline)
 }
 
 dependencies {

@@ -91,6 +91,7 @@ internal fun rememberChatPhotoDrag(
     dock: AttachmentDock,
     intake: AttachmentIntake,
     onSend: suspend (SessionState, ComposerAttachment) -> Boolean,
+    attachmentNotice: String? = null,
 ): ComposerPhotoDrag {
     val open by rememberUpdatedState(dock.open)
     val send by rememberUpdatedState(onSend)
@@ -119,6 +120,6 @@ internal fun rememberChatPhotoDrag(
             review.dispose()
         }
     }
-    review.file?.let { DroppedPhotoPreview(session, intake, review, it, delivery) }
+    review.file?.let { DroppedPhotoPreview(session, intake, review, it, delivery, attachmentNotice) }
     return drag
 }

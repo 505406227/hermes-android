@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -196,6 +197,127 @@ class RecoveryBoundaryTest {
             assertEquals(listOf(image), disk.nativePending?.attachments)
             assertEquals(uncertain, disk.nativePending?.hasSubmissionRisk)
         }
+    }
+
+    private class StorageFault(
+        val original: SharedPreferences = SectionGhFakeSharedPreferences(),
+    ) : SharedPreferences by original {
+        var writable = true
+        var publishInMemory = false
+        var attempts = 0
+
+        override fun edit(): SharedPreferences.Editor {
+            val nested = original.edit()
+            return object : SharedPreferences.Editor by nested {
+                override fun commit(): Boolean {
+                    attempts++
+                    if (!writable) {
+                        if (publishInMemory) nested.commit()
+                        return false
+                    }
+                    return nested.commit()
+                }
+            }
+        }
+    }
+
+    @Test fun aRefusedTurnStaysEditableUntilBothIndexAndDraftHaveADurableReceipt() {
+        for (publish in listOf(false, true)) {
+            for (parallel in listOf(false, true)) {
+                val fault = StorageFault()
+                val disk = ComposerDraftStore(fault)
+                val state = ChatState(disk)
+                val editor = state.trackSession("a", "default")
+                state.useSessionDraft(editor)
+                val prior = ChatMsg("assistant", listOf(Part.Text("要引用的段落")), serverId = 7L)
+                val reply = DraftReply("default", "a", requireNotNull(prior.selectedReply("要引用的段落")))
+                val refused = NativeCheckpoint(attachments = listOf(image), reply = reply)
+                val newFile = image.copy(id = "next")
+                if (parallel) assertTrue(editor.saveComposer(ComposerQueue(), "后写的", listOf(newFile)))
+                val recovered = recoverUnsubmittedNativeTurn(
+                    refused, "one", "  第一条  ", editor.queue, editor.input, editor.draftAttachments,
+                )
+                val returns = state.returnedDrafts
+                returns.stage(editor, "one", NewChatDraft(recovered.queue, recovered.draft, recovered.files), recovered.notice)
+                val before = fault.attempts
+                fault.publishInMemory = publish
+                fault.writable = false
+                assertFalse(returns.commit(fault, disk) { it.putString("index", "cleared") })
+                assertEquals(before + 2, fault.attempts)
+                assertTrue(returns.waiting && editor.awaitingDraftCommit)
+                assertEquals(SessionIssue.DraftStore, editor.queueFeedback?.issue)
+                assertTrue(editor.queueNotice.orEmpty().contains("尚未保存"))
+                assertFalse(editor.queueNotice.orEmpty().contains("已放回"))
+                if (parallel) {
+                    assertEquals("后写的", editor.input)
+                    assertEquals(listOf(newFile), editor.draftAttachments)
+                    assertTrue(editor.queue.paused)
+                    val item = editor.queue.entries.single()
+                    assertEquals("  第一条  ", item.text)
+                    assertEquals(listOf(image), item.attachments)
+                    assertEquals(reply, item.reply)
+                } else {
+                    assertEquals("  第一条  ", editor.input)
+                    assertEquals(listOf(image), editor.draftAttachments)
+                    assertEquals(reply, editor.queue.draftReply)
+                }
+                val failedRevision = fault.getString("delivery-revision", null)
+                if (publish) assertNotNull(failedRevision)
+                if (parallel) editor.input += "编辑"
+                assertTrue(editor.awaitingDraftCommit)
+                fault.writable = true
+                assertTrue(returns.commit(fault, disk) { it.putString("index", "cleared") })
+                assertFalse(returns.waiting || editor.awaitingDraftCommit)
+                assertNull(editor.queueFeedback)
+                assertEquals("cleared", fault.getString("index", null))
+                assertTrue(!fault.getString("delivery-revision", null).isNullOrEmpty())
+                assertTrue(failedRevision != fault.getString("delivery-revision", null))
+                val fresh = ComposerDraftStore(fault)
+                assertEquals(editor.input, fresh.read(editor.composerSlot))
+                assertEquals(editor.queue, fresh.readQueue(editor.composerSlot))
+                assertEquals(editor.draftAttachments, fresh.readAttachments(editor.composerSlot))
+                state.dispose()
+            }
+        }
+    }
+
+    @Test fun anOffscreenRejectedFirstMessageSurvivesFailedWritesAndSwitchingBots() {
+        val fault = StorageFault()
+        val disk = ComposerDraftStore(fault)
+        val state = ChatState(disk)
+        val drafts = listOf(
+            PendingDraft("原问题", "one", 5L, "one", true, listOf(image), "alpha"),
+            PendingDraft("其他", "two", 4L, "two", true, emptyList(), "beta"),
+        )
+        fault.original.edit().putString(KEY_DRAFT, encodeDraftTable(drafts).toString()).commit()
+        val pending = state.restoreSubmission("one", "alpha")
+        state.newChatFor("alpha").input = "后来单独写的"
+        val other = state.newChatFor("beta")
+        fault.writable = false
+        assertFalse(
+            state.returnUnsubmittedNewSession(
+                pending, "one", pending.queue, "建聊期间的输入", emptyList(), "已放回", fault,
+                unsentTurn = QueuedPrompt("one", "原问题", listOf(image)),
+            ),
+        )
+        assertTrue(state.current === other)
+        val editor = state.newChatFor("alpha")
+        assertEquals("后来单独写的", editor.input)
+        assertEquals(setOf("原问题", "建聊期间的输入"), editor.queue.entries.map { it.text }.toSet())
+        assertTrue(editor.queue.paused && editor.queue.entries.all { it.draftOnly })
+        assertEquals(SessionIssue.DraftStore, editor.queueFeedback?.issue)
+        assertFalse(state.returnedDrafts.commit(fault, disk) {})
+        assertEquals(drafts, readDraftTableWithout(fault, ""))
+        state.newChatFor("beta")
+        assertTrue(editor === state.newChatFor("alpha"))
+        fault.writable = true
+        assertTrue(state.returnedDrafts.commit(fault, disk) {})
+        assertEquals(listOf(drafts.last()), readDraftTableWithout(fault, ""))
+        val reopened = ChatState(ComposerDraftStore(fault)).newChatFor("alpha")
+        assertEquals(editor.input, reopened.input)
+        assertEquals(editor.queue, reopened.queue)
+        assertEquals(listOf(image), reopened.queue.entries.single { it.text == "原问题" }.attachments)
+        state.dispose()
     }
 
     @Test fun sixOldFirstMessagesSurviveAndOnlyTheTransferredEntryIsRemoved() {

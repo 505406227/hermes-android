@@ -8,7 +8,11 @@ internal fun libraryTable(item: SafeLibraryArtifact): AssistantTable? {
     if (payload.trimStart().startsWith('|')) {
         assistantRichBlocks(payload).singleOrNull()?.table?.let { return it }
     }
-    val rows = csvCells(payload) ?: return null
+    return delimitedLibraryTable(payload, ',', bounded = false)
+}
+
+internal fun delimitedLibraryTable(payload: String, separator: Char, bounded: Boolean = true): AssistantTable? {
+    val rows = csvCells(payload, separator, bounded) ?: return null
     val columns = rows.first().size
 
     fun runs(row: List<String>) = row.map { listOf(AssistantRun(it)) }
@@ -20,7 +24,7 @@ internal fun libraryTable(item: SafeLibraryArtifact): AssistantTable? {
     )
 }
 
-private fun csvCells(payload: String): List<List<String>>? {
+private fun csvCells(payload: String, separator: Char, bounded: Boolean): List<List<String>>? {
     val result = mutableListOf<List<String>>()
     val row = mutableListOf<String>()
     val value = StringBuilder()
@@ -29,6 +33,7 @@ private fun csvCells(payload: String): List<List<String>>? {
     var i = 0
 
     fun finishRow(): Boolean {
+        if (bounded && (row.size >= 24 || result.size >= 64)) return false
         row.add(value.toString())
         value.clear()
         if (result.isNotEmpty() && row.size != result.first().size) return false
@@ -49,7 +54,8 @@ private fun csvCells(payload: String): List<List<String>>? {
                 quoted = false
                 closed = true
             }
-            char == ',' -> {
+            char == separator -> {
+                if (bounded && row.size >= 23) return null
                 row.add(value.toString())
                 value.clear()
                 closed = false

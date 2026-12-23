@@ -35,6 +35,7 @@ internal enum class RetryInvalidationReason(
     val labelZh: String,
 ) {
     SESSION_SWITCHED("已离开原会话，自动重试已取消"),
+    NETWORK_CHANGED("连接已变化。预约已取消，请核对原消息。"),
     PROCESS_RESTARTED("应用重启后已取消未执行的自动重试"),
     EXPIRED_AFTER_RESTART("已超过恢复重试有效期，避免补发过期请求"),
     PERMISSION_OR_GRANT_REVOKED("权限或授权已撤销，已立即停止自动重试"),
@@ -89,10 +90,10 @@ internal data class RetryExecutionScope(
         get() = serverOrigin.trim().trimEnd('/')
 
     val accountScopeKey: String
-        get() = "$normalizedServerOrigin|${accountId.trim()}"
+        get() = taskKey(normalizedServerOrigin, accountId)
 
     val sessionScopeKey: String
-        get() = "$accountScopeKey|${botProfile.trim()}|${sessionId.trim()}"
+        get() = taskKey(accountScopeKey, botProfile, sessionId)
 }
 
 @Immutable
@@ -346,7 +347,7 @@ internal class SharedPreferencesRetryAfterTaskStore(
                 .put("tasks", tasksArray)
                 .put("tombstones_v2", tombstonesArray)
         // Synchronous commit guarantees crash-durable idempotency tombstones before dispatch.
-        prefs.edit().putString(key, root.toString()).commit()
+        check(prefs.edit().putString(key, root.toString()).commit()) { "重试状态未写入手机" }
     }
 
     override fun clear() {
@@ -616,15 +617,22 @@ internal class RetryAfterScheduler(
                     allowBackgroundExecution = allowBackgroundExecution,
                     status = ArmedRetryStatus.ARMED,
                 )
+            if (tasksById[task.taskId]?.isActive == true) {
+                return ArmRetryOutcome.Rejected(RetryInvalidationReason.DUPLICATE_IDEMPOTENCY_KEY, "已有预约，请核对原消息。")
+            }
             tasksById[task.taskId] = task
-            persistAndPublishLocked()
+            if (!persistAndPublishLocked()) {
+                tasksById.remove(task.taskId)
+                publishLocked()
+                return ArmRetryOutcome.Rejected(RetryInvalidationReason.POLICY_DISALLOWED, "预约未保存。请检查手机存储空间。")
+            }
             workSpec =
                 RetryAfterWorkSpec(
                     uniqueWorkName = workName(task.taskId),
                     taskId = task.taskId,
                     idempotencyKey = task.idempotencyKey,
                     initialDelayMs = (task.retryAtEpochMs - nowMs).coerceAtLeast(0L),
-                    requiresNetwork = true,
+                    requiresNetwork = false,
                     persistedAcrossReboot =
                         policy.restartPolicy == RetryRestartPolicy.RESUME_IF_FRESH_AND_VERIFIED &&
                             allowBackgroundExecution,
@@ -634,6 +642,23 @@ internal class RetryAfterScheduler(
         supersededIds.forEach { backend.cancel(workName(it)) }
         val scheduled = if (allowBackgroundExecution) backend.schedule(workSpec) else true
         return ArmRetryOutcome.Armed(task, backgroundScheduled = scheduled)
+    }
+
+    fun executing(task: ArmedRetryTask): Boolean = synchronized(lock) {
+        tasksById[task.taskId]?.let {
+            it.status == ArmedRetryStatus.EXECUTING && it.idempotencyKey == task.idempotencyKey && it.scope == task.scope
+        } == true
+    }
+
+    fun invalidate(task: ArmedRetryTask, reason: RetryInvalidationReason): Boolean {
+        synchronized(lock) {
+            val current = tasksById[task.taskId] ?: return false
+            if (!current.isActive || current.idempotencyKey != task.idempotencyKey || current.scope != task.scope) return false
+            invalidateLocked(task.taskId, reason, tombstone = true)
+            persistAndPublishLocked()
+        }
+        backend.cancel(workName(task.taskId))
+        return true
     }
 
     fun cancelByUser(taskId: String): Boolean {
@@ -713,7 +738,7 @@ internal class RetryAfterScheduler(
                                 taskId = task.taskId,
                                 idempotencyKey = task.idempotencyKey,
                                 initialDelayMs = (task.retryAtEpochMs - nowMs).coerceAtLeast(0L),
-                                requiresNetwork = true,
+                                requiresNetwork = false,
                                 persistedAcrossReboot = true,
                             )
                     }
@@ -925,7 +950,7 @@ internal class RetryAfterScheduler(
             } catch (cancelled: CancellationException) {
                 synchronized(lock) {
                     if (tasksById[taskId]?.status == ArmedRetryStatus.EXECUTING) {
-                        tasksById[taskId] = candidate.copy(status = ArmedRetryStatus.ARMED)
+                        invalidateLocked(taskId, RetryInvalidationReason.POLICY_DISALLOWED, tombstone = true)
                         persistAndPublishLocked()
                     }
                 }
@@ -997,7 +1022,12 @@ internal class RetryAfterScheduler(
                     // Claim idempotency key durably BEFORE executing the network write so crash/race
                     // can never replay the same submission twice.
                     recordTombstoneLocked(candidate.idempotencyKey, null)
-                    persistAndPublishLocked()
+                    if (!persistAndPublishLocked()) {
+                        val reason = RetryInvalidationReason.POLICY_DISALLOWED
+                        val invalid = invalidateLocked(taskId, reason, tombstone = true)
+                        publishLocked()
+                        preDispatchAbort = RetryExecutionOutcome.Invalidated(invalid, reason)
+                    }
                 }
             }
         }
@@ -1118,7 +1148,7 @@ internal class RetryAfterScheduler(
         if (isProcessRestart && policy.restartPolicy == RetryRestartPolicy.INVALIDATE_ON_RESTART) {
             return RetryInvalidationReason.PROCESS_RESTARTED
         }
-        if (context.revoked || context.currentGrantRevision > task.scope.grantRevision) {
+        if (context.revoked || context.currentGrantRevision != task.scope.grantRevision) {
             return RetryInvalidationReason.PERMISSION_OR_GRANT_REVOKED
         }
         if (normalizeOrigin(context.activeServerOrigin) != task.scope.normalizedServerOrigin) {
@@ -1136,18 +1166,13 @@ internal class RetryAfterScheduler(
         if (task.idempotencyKey in context.appliedIdempotencyKeys) {
             return RetryInvalidationReason.ALREADY_APPLIED_SIDE_EFFECTS
         }
-        val latestTurnEpoch = context.sessionTurnEpochs[task.scope.sessionId]
-        if (latestTurnEpoch != null && latestTurnEpoch > task.scope.sessionTurnEpoch) {
-            return RetryInvalidationReason.SUPERSEDED_BY_NEW_USER_INPUT
-        }
-        val strictSession =
-            policy.sessionSwitchPolicy == RetrySessionSwitchPolicy.INVALIDATE_ON_SWITCH ||
-                !task.allowBackgroundExecution
-        if (strictSession &&
-            context.activeSessionId != null &&
-            context.activeSessionId != task.scope.sessionId
-        ) {
+        // A background worker resolves the original task first. The visible account or chat
+        // must never stand in for a missing target or a different execution generation.
+        if (context.activeBotProfile != task.scope.botProfile || context.activeSessionId != task.scope.sessionId) {
             return RetryInvalidationReason.SESSION_SWITCHED
+        }
+        if ((context.sessionTurnEpochs[task.scope.sessionId] ?: 0L) != task.scope.sessionTurnEpoch) {
+            return RetryInvalidationReason.SUPERSEDED_BY_NEW_USER_INPUT
         }
         if (nowMs > task.retryAtEpochMs + policy.maxOverdueWindowMs) {
             return RetryInvalidationReason.EXPIRED_AFTER_RESTART
@@ -1185,14 +1210,20 @@ internal class RetryAfterScheduler(
         }
     }
 
-    private fun persistAndPublishLocked() {
-        store.save(
-            RetryAfterPersistedState(
-                tasks = tasksById.values.toList(),
-                terminalIdempotencyKeys = terminalKeys.toMap(),
-            ),
-        )
+    private fun persistAndPublishLocked(): Boolean {
+        val saved = try {
+            store.save(
+                RetryAfterPersistedState(
+                    tasks = tasksById.values.toList(),
+                    terminalIdempotencyKeys = terminalKeys.toMap(),
+                ),
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
         publishLocked()
+        return saved
     }
 
     private fun publishLocked() {
@@ -1237,15 +1268,18 @@ internal class RetryAfterScheduler(
  * persisted due retries safely in the background with live context/auth/side-effect checks.
  */
 internal object RetryAfterBackgroundRuntime {
-    internal interface Delegate {
-        suspend fun onBackgroundRetryWake(
-            context: Context,
-            taskId: String,
-        )
+    private val delegates = java.util.concurrent.ConcurrentHashMap<String, suspend () -> Boolean>()
+
+    fun register(task: ArmedRetryTask, wake: suspend () -> Boolean): () -> Unit {
+        val key = taskKey(task.taskId, task.idempotencyKey)
+        delegates[key] = wake
+        return { delegates.remove(key, wake) }
     }
 
-    @Volatile
-    var delegate: Delegate? = null
+    suspend fun wake(taskId: String, idempotencyKey: String): Boolean {
+        if (taskId.isBlank() || idempotencyKey.isBlank()) return false
+        return delegates[taskKey(taskId, idempotencyKey)]?.invoke() == true
+    }
 }
 
 /**
@@ -1259,11 +1293,9 @@ class RetryAfterCoroutineWorker(
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
         val taskId = inputData.getString(RetryAfterWorkSpec.KEY_TASK_ID)?.trim().orEmpty()
-        val delegate = RetryAfterBackgroundRuntime.delegate
-        if (taskId.isEmpty() || delegate == null) return Result.success()
+        val key = inputData.getString(RetryAfterWorkSpec.KEY_IDEMPOTENCY_KEY).orEmpty()
         return try {
-            delegate.onBackgroundRetryWake(applicationContext, taskId)
-            Result.success()
+            if (RetryAfterBackgroundRuntime.wake(taskId, key)) Result.success() else Result.failure()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

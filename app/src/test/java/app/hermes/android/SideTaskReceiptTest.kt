@@ -11,6 +11,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class SideTaskReceiptTest {
+    private val epoch = "a".repeat(32)
     private val owner = NativeUploadOwner("synthetic", "default")
     private val id = "btw_012abc"
     private val token = "5".repeat(32)
@@ -26,7 +27,7 @@ class SideTaskReceiptTest {
         NativeAttachment(
             "a",
             "a",
-            JSONObject().put("replay_epoch", "epoch").put("last_sequence", 14L),
+            JSONObject().put("replay_epoch", epoch).put("last_sequence", 14L),
         )
     private val ack =
         JSONObject()
@@ -48,7 +49,7 @@ class SideTaskReceiptTest {
                 "a",
             ).put("profile", "default")
             .put("seq", seq)
-            .put("replay_epoch", "epoch")
+            .put("replay_epoch", epoch)
             .put(
                 "type",
                 type,
@@ -57,7 +58,7 @@ class SideTaskReceiptTest {
                 JSONObject().put("text", "回复 /home/private/tmp").put("task_id", taskId),
             )
 
-    private fun page(vararg events: JSONObject) = JSONObject().put("replay_epoch", "epoch").put("events", JSONArray(events.toList()))
+    private fun page(vararg events: JSONObject) = JSONObject().put("replay_epoch", epoch).put("events", JSONArray(events.toList()))
 
     @Test fun coldStorageIsScopedAndRetainsNoSensitivePayloads() {
         val raw = SideTaskReceipt.encode(listOf(received))
@@ -110,6 +111,9 @@ class SideTaskReceiptTest {
     @Test fun onlyTheSameTaskAndReplayCanResolveTheTicket() {
         for (wrong in listOf(
             page(event().put("session_id", "b")),
+            page(event().put("accepted", false)),
+            page(event()).put("success", false),
+            page(event()).put("ref", JSONObject().put("profile", "changed")),
             page(event().put("profile", "bot")),
             page(
                 event().put("replay_epoch", "changed"),
@@ -145,39 +149,113 @@ class SideTaskReceiptTest {
                 AuthoritySocketFixture { method, params ->
                     assertEquals("session.events.since", method)
                     assertEquals(14L, params.getLong("last_sequence"))
-                    assertEquals("epoch", params.getString("replay_epoch"))
+                    assertEquals(epoch, params.getString("replay_epoch"))
                     page(event())
                 }
-            val c = fixture.attach(receivePrompts = false, control = true)
+            val initial = fixture.attach(receivePrompts = false, control = true)
+            val before = fixture.frames.size
+            val c = fixture.socket.acquire(false, workspace = NativeWorkspaceAccess.RequestLookup(owner.profile, "a"))
             try {
-                assertNull(received.refresh(c, snapshot.copy(sessionId = "other"), owner) {})
-                val wrongConnection =
-                    runCatching {
-                        val other = owner.copy(accountKey = "different")
-                        SideTaskReceipt
-                            .accepted(
-                                other,
-                                snapshot,
-                                token,
-                                question,
-                                ack,
-                            )!!
-                            .refresh(c, snapshot, other) {
-                            }
+                suspend fun checkEntry(entry: SideTaskReceipt, identity: NativeUploadOwner, sid: String): SideTaskResult? =
+                    entry.refresh(identity, sid, { c.verifyUploadOwner(identity); true }) { params ->
+                        c.call("session.events.since", params) { c.verifyUploadOwner(identity) }
                     }
+
+                assertNull(checkEntry(received, owner, "other"))
+                val wrongConnection = runCatching {
+                    val other = owner.copy(accountKey = "different")
+                    val record = requireNotNull(SideTaskReceipt.accepted(other, snapshot, token, question, ack))
+                    checkEntry(record, other, "a")
+                }
                 assertTrue(wrongConnection.isFailure)
-                val result = received.refresh(c, snapshot, owner) {}!!
+                val result = requireNotNull(checkEntry(received, owner, "a"))
                 assertEquals(15L, result.sequence)
                 assertFalse(result.text.orEmpty().contains("/home"))
-                assertEquals(listOf("session.resume", "session.events.since"), fixture.methods)
+                assertEquals(listOf("session.events.since"), fixture.methods.drop(before))
+                assertNull(c.subscription)
+                var current = true
+                assertTrue(runCatching {
+                    received.refresh(owner, "a", { current }) {
+                        current = false
+                        page(event())
+                    }
+                }.exceptionOrNull() is NativeTurnUnconfirmed)
             } finally {
                 c.close()
+                initial.close()
             }
         }
 
+    @Test fun conflictingLiveOrReplayedTaskEventsNeverSurviveRedaction() = runBlocking {
+        var current = event()
+        val fixture = AuthoritySocketFixture(
+            target = RunningTarget(owner.profile, snapshot.sessionId, epoch, NativeAdmission("turn", 4)),
+        ) { method, _ ->
+            assertEquals("session.events.since", method)
+            page(current)
+        }
+        var signals = 0
+        fixture.onBtwSignal = { signals++ }
+        fixture.onBackgroundSignal = { signals++ }
+        val initial = fixture.attach(receivePrompts = false, control = true)
+        val c = fixture.socket.acquire(false, workspace = NativeWorkspaceAccess.RequestLookup(owner.profile, "a"))
+        suspend fun deliver(frame: JSONObject): JSONObject {
+            current = frame
+            fixture.socket.onMessage(
+                fixture,
+                JSONObject().put("jsonrpc", "2.0").put("method", "event").put("params", frame).toString(),
+            )
+            return c.call(
+                "session.events.since",
+                JSONObject().put("session_id", "a").put("replay_epoch", epoch).put("last_sequence", 14L),
+            )
+        }
+        try {
+            for ((type, task) in listOf("btw.complete" to id, "background.complete" to "bg_123456")) {
+                val baseline = signals
+                fun body(key: String, value: Any) = event(task, type).apply { getJSONObject("payload").put(key, value) }
+                for (frame in listOf(
+                    body("session_id", "b"), body("profile", "other"), body("replay_epoch", "old"),
+                    body("error", true), body("error", false), body("error", JSONObject()), body("error", 7),
+                    body("ref", JSONObject().put("error", false)),
+                    event(task, type).put("ref", JSONObject().put("error", false)),
+                    event(task, type).put("error", false),
+                    body("ref", JSONObject().put("session_id", "b")),
+                    body("ref", JSONObject().put("accepted", false)),
+                    body("ref", JSONObject().put("ref", JSONObject().put("accepted", false))),
+                    event(task, type).put("ref", JSONObject().put("accepted", false)),
+                    event(task, type).put("ref", JSONObject().put("task_id", "btw_112233")),
+                    event(task, type).put("ref", JSONObject().put("replay_epoch", "other")),
+                    event(task, type).put("status", "declined"),
+                )) {
+                    assertNull(received.replay(owner, "a", page(frame)))
+                    val blocked = deliver(frame)
+                    assertTrue(blocked.optBoolean("snapshot_required"))
+                    assertEquals(0, blocked.getJSONArray("events").length())
+                    assertEquals(baseline, signals)
+                }
+                val ok = deliver(event(task, type))
+                assertEquals(baseline + 1, signals)
+                val result = ok.getJSONArray("events").getJSONObject(0).getJSONObject("payload")
+                assertEquals(task, result.getString("task_id"))
+                assertFalse(result.getString("text").contains("/home"))
+                val failed = deliver(body("error", "private failure"))
+                    .getJSONArray("events").getJSONObject(0).getJSONObject("payload")
+                assertTrue(failed.has("error") && !failed.has("text") && !failed.toString().contains("private"))
+                assertEquals(baseline + 2, signals)
+            }
+        } finally {
+            c.close()
+            initial.close()
+        }
+    }
+
     @Test fun liveEventBeforeAckIsRecordedButTimeoutIsNeverCompletion() =
         runBlocking {
-            val fixture = AuthoritySocketFixture()
+            val fixture = AuthoritySocketFixture(
+                target = RunningTarget(owner.profile, snapshot.sessionId, epoch, NativeAdmission("turn", 4)),
+            )
+            assertNull(received.withResult(SideTaskResult("old epoch", null, "b".repeat(32), 16L)).completedAt)
             val btw = BtwCorrelator()
             val bg = BackgroundTaskCorrelator()
             val key = BtwCorrelationKey(1, "default", "a", 0, id)

@@ -40,10 +40,7 @@ internal class NativeLoginCallback : Closeable {
             .addPathSegment("cb")
             .build()
 
-    suspend fun receive(
-        state: String,
-        inApp: Boolean,
-    ): String {
+    suspend fun receive(state: String): String {
         while (true) {
             currentCoroutineContext().ensureActive()
             if (!waiting.get()) throw NativeSignInException("已关闭授权页，登录已取消。")
@@ -63,7 +60,7 @@ internal class NativeLoginCallback : Closeable {
                         }
                     // A browser closing the tab after submitting the callback must not lose a valid authorization.
                     try {
-                        reply(socket, response, inApp)
+                        reply(socket, response)
                     } catch (_: IOException) {
                         // The browser has already disconnected.
                     }
@@ -107,15 +104,13 @@ internal class NativeLoginCallback : Closeable {
     private fun reply(
         socket: Socket,
         response: Reply?,
-        inApp: Boolean,
     ) {
         val status = if (response != null) "200 OK" else "400 Bad Request"
         val text =
             when {
                 response == null -> "这个链接与当前登录不匹配。"
                 response.code == null -> "授权未通过。"
-                inApp -> "Hermes 正在核对账号…"
-                else -> "Hermes 正在核对账号，请返回应用。"
+                else -> "Hermes 正在核对账号。页面未自动关闭时，请返回 Hermes 查看结果。"
             }
         val body =
             "<!doctype html><html lang='zh-CN'><meta charset='utf-8'>" +

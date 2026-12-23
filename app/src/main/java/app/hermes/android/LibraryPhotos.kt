@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,52 +29,67 @@ import kotlinx.coroutines.withContext
 /** Small in-memory cache scoped to this account and this screen. No private file URLs or raw paths. */
 internal class LibraryPhotos {
     private val reads = Semaphore(2)
-    private val previews =
-        object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
-            override fun sizeOf(
-                key: String,
-                value: Bitmap,
-            ): Int = value.allocationByteCount
-        }
+    private class Preview(
+        val source: SafeLibraryArtifact,
+        val authorized: DeliveryPermission,
+        val bitmap: Bitmap,
+    )
 
-    fun retain(ids: Set<String>) {
-        previews
-            .snapshot()
-            .keys
-            .filter { it.substringBefore(':') !in ids }
-            .forEach(previews::remove)
+    private val previews = object : LruCache<String, Preview>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Preview): Int = value.bitmap.allocationByteCount
+    }
+
+    fun retain(items: List<SafeLibraryArtifact>) {
+        val visible = items.associateBy { it.id }
+        for ((id, entry) in previews.snapshot()) {
+            if (visible[id]?.copy(kept = false) != entry.source || !entry.authorized()) previews.remove(id)
+        }
     }
 
     private suspend fun authorizedBytes(
         entry: SafeLibraryArtifact,
         actions: LibraryActions,
+        granted: DeliveryPermission,
     ): ByteArray {
-        require(actions.canRead(entry) && actions.downloadable(entry))
+        require(granted() && actions.downloadable(entry))
         val bytes = actions.download(entry)
         val generated = entry.deliveryReference()
         val expected = entry.picture?.size ?: entry.group?.file?.size ?: generated?.size
         require(generated?.media == true || bytes.size.toLong() == expected)
-        require(actions.canRead(entry) && actions.downloadable(entry))
+        require(granted() && actions.downloadable(entry))
         return bytes
     }
 
     suspend fun open(
         entry: SafeLibraryArtifact,
         actions: LibraryActions,
-    ): PhotoPixels = reads.withPermit { PhotoPixels.fromLibrary(authorizedBytes(entry, actions)) }
+    ): PhotoPixels {
+        val granted = actions.captureItem(entry, transfer = true)
+        return reads.withPermit {
+            PhotoPixels.fromLibrary(authorizedBytes(entry, actions, granted)).also { check(granted()) }
+        }
+    }
 
     suspend fun thumbnail(
         entry: SafeLibraryArtifact,
         actions: LibraryActions,
-    ): Bitmap? =
-        reads.withPermit {
-            if (!actions.canRead(entry) || !actions.downloadable(entry)) return@withPermit null
+        allowFetch: Boolean,
+    ): Bitmap? {
+        val visible = actions.captureItem(entry)
+        val granted = actions.captureItem(entry, transfer = true)
+        return reads.withPermit {
+            if (!visible() || !actions.downloadable(entry)) return@withPermit null
             val edge = 360
-            val key = "${entry.id}:$edge"
+            val source = entry.copy(kept = false)
             val generated = entry.deliveryReference()
-            // Reopen server results through the original message, even if this item was seen before.
-            if (generated == null) previews.get(key)?.let { return@withPermit it }
-            val bytes = authorizedBytes(entry, actions)
+            // Always re-open generated results using their authenticated original message.
+            if (generated == null) {
+                val cached = previews.get(entry.id)
+                if (cached != null && cached.source == source && cached.authorized()) return@withPermit cached.bitmap
+                previews.remove(entry.id)
+            }
+            if (!allowFetch) return@withPermit null
+            val bytes = authorizedBytes(entry, actions, granted)
             val picture =
                 withContext(Dispatchers.Default) {
                     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -85,10 +101,20 @@ internal class LibraryPhotos {
                     while (side / options.inSampleSize > edge) options.inSampleSize *= 2
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                 }
-            if (picture == null || !actions.canRead(entry)) return@withPermit null
-            if (generated == null) previews.put(key, picture)
+            if (picture == null || !granted()) return@withPermit null
+            if (generated == null) previews.put(entry.id, Preview(source, visible, picture))
             picture
         }
+    }
+}
+
+internal fun SafeLibraryArtifact.autoPreview(network: NetworkEnvironment?): Boolean {
+    if (picture != null) return true
+    val size = group?.file?.size ?: deliveryReference()?.size ?: return false
+    // Generated images can have no known size. Do not download a whole album on a
+    // metered connection or turn opening the library into a multi-megabyte fetch.
+    return size in 1L..512L * 1024L &&
+        (network == null || network.metered == false && network.accessIssue == null)
 }
 
 private data class PictureResult(
@@ -102,6 +128,7 @@ internal fun LibraryPicture(
     actions: LibraryActions,
     modifier: Modifier,
     full: Boolean = false,
+    network: NetworkEnvironment? = null,
 ) {
     if (entry.deliveryReference()?.large == true) {
         Box(modifier, contentAlignment = Alignment.Center) {
@@ -109,12 +136,13 @@ internal fun LibraryPicture(
         }
         return
     }
-    val available = actions.downloadable(entry) && actions.canRead(entry)
+    val granted = remember(entry, cache, actions.accessId) { actions.captureItem(entry) }
+    val available = granted() && actions.downloadable(entry)
     if (full) {
         if (available) {
             androidx.compose.runtime.key(entry, cache) {
                 PhotoReader(
-                    "library:${entry.id}",
+                    phoneTextDigest(taskKey(actions.owner, entry.profile, entry.sessionId, entry.id, entry.messageId?.toString())),
                     entry.title,
                     modifier.testTag("library-photo-preview"),
                     MaterialTheme.colorScheme.onSurface,
@@ -125,11 +153,12 @@ internal fun LibraryPicture(
         }
         return
     }
-    val picture by produceState<PictureResult?>(null, entry, cache, available) {
+    val autoPreview = entry.autoPreview(network)
+    val picture by produceState<PictureResult?>(null, entry, cache, available, autoPreview) {
         value = null
         value =
             try {
-                PictureResult(cache.thumbnail(entry, actions))
+                PictureResult(cache.thumbnail(entry, actions, autoPreview))
             } catch (stop: CancellationException) {
                 throw stop
             } catch (_: Exception) {
@@ -149,7 +178,7 @@ internal fun LibraryPicture(
             picture == null -> AppIcon(AppIconName.Photo, size = 22.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             else ->
                 Text(
-                    text = "暂无预览",
+                    text = if (available && !autoPreview) "点按查看原图" else "暂无预览",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                 )

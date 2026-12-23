@@ -199,6 +199,7 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     photoPreview = m.photoPreview,
                     inputFilesDigest = m.inputFilesDigest,
                     messageUid = m.messageUid,
+                    reactions = m.reactions,
                     replyTo = m.replyTo,
                     partialUserInput = m.truncated,
                 )
@@ -225,6 +226,7 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     sentAt = sentAt,
                     structuredSearchText = m.structuredSearchText,
                     completedReply = !m.truncated,
+                    reactions = m.reactions,
                     messageUid = m.messageUid,
                 )
             }

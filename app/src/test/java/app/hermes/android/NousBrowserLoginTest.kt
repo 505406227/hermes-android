@@ -88,6 +88,19 @@ class NousBrowserLoginTest {
             it.getInputStream().bufferedReader().readText()
         }
 
+    private fun assertPendingReply(
+        reply: String,
+        state: String,
+    ) {
+        assertTrue(reply.startsWith("HTTP/1.1 200"))
+        assertTrue("Cache-Control: no-store" in reply)
+        assertTrue("Referrer-Policy: no-referrer" in reply)
+        assertTrue("Content-Security-Policy: default-src 'none'" in reply)
+        assertFalse(state in reply || "test-code" in reply)
+        assertTrue("<p>Hermes 正在核对账号。页面未自动关闭时，请返回 Hermes 查看结果。</p>" in reply)
+        assertFalse("登录成功" in reply || "授权成功" in reply || "Location:" in reply || "href=" in reply)
+    }
+
     @Test
     fun validatesLoopbackAndExchangesOnceBeforeAcceptingTheIdentity() =
         runBlocking {
@@ -111,9 +124,7 @@ class NousBrowserLoginTest {
                             assertTrue(send(callback, "$query&state=previous").startsWith("HTTP/1.1 400"))
                             assertTrue(send(callback, "$query&code=stale").startsWith("HTTP/1.1 400"))
                             val reply = send(callback, query)
-                            assertTrue(reply.startsWith("HTTP/1.1 200"))
-                            assertTrue("Cache-Control: no-store" in reply)
-                            assertFalse(state in reply || "test-code" in reply || "请返回" in reply)
+                            assertPendingReply(reply, state)
                         }
                         LoginWindow(true) { closed++ }
                     }
@@ -194,7 +205,7 @@ class NousBrowserLoginTest {
                             challenge = requireNotNull(url.queryParameter("code_challenge"))
                             launch(Dispatchers.IO) {
                                 val response = send(callback, "state=$state&code=test-code")
-                                assertTrue("请返回" in response)
+                                assertPendingReply(response, state)
                             }
                             LoginWindow(false) {}
                         }

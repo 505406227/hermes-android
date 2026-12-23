@@ -40,6 +40,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -106,7 +109,7 @@ internal fun MemoryEditorScreen(
     fun triggerCommand(cmd: String) {
         if (onSendSlashCommand != null) {
             onSendSlashCommand(cmd)
-            notice = "已发送命令：$cmd"
+            notice = "请在原对话核对命令后再发送。"
         } else {
             copyTextWithToast(context, "Hermes 记忆命令", cmd, "已复制命令：$cmd")
             notice = "已复制命令：$cmd"
@@ -457,7 +460,15 @@ internal fun MemoryEditorScreen(
         MemoryEntryEditorDialog(
             profile = profile,
             entry = entry,
-            limit = if (entry.source == StarMapMemorySource.PROFILE) status?.userLimit ?: DEFAULT_USER_CHAR_LIMIT else status?.memoryLimit ?: DEFAULT_MEMORY_CHAR_LIMIT,
+            limit =
+                if (entry.source ==
+                    StarMapMemorySource.PROFILE
+                ) {
+                    status?.userLimit ?: DEFAULT_USER_CHAR_LIMIT
+                } else {
+                    status?.memoryLimit
+                        ?: DEFAULT_MEMORY_CHAR_LIMIT
+                },
             client = client,
             onChanged = {
                 editingEntry = null
@@ -814,7 +825,13 @@ private fun ExternalMemoryProviderSheet(
             } else {
                 val current = schema
                 val setupInfo = current?.setup ?: provider.setup
-                if (setupInfo != null && (!setupInfo.dependenciesInstalled || setupInfo.pipDependencies.isNotEmpty() || setupInfo.externalDependencies.isNotEmpty())) {
+                if (setupInfo != null &&
+                    (
+                        !setupInfo.dependenciesInstalled ||
+                            setupInfo.pipDependencies.isNotEmpty() ||
+                            setupInfo.externalDependencies.isNotEmpty()
+                    )
+                ) {
                     SettingsNoticeCard(
                         text =
                             if (setupInfo.dependenciesInstalled) {

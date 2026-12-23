@@ -95,9 +95,28 @@ internal enum class BotProfileField(
     Model("模型", "model"),
 }
 
-internal class BotProfileClient(
-    private val call: suspend (String, String, JSONObject) -> JSONObject,
+internal class BotProfileClient private constructor(
+    private val execute: suspend (String, String, JSONObject, () -> Unit) -> JSONObject,
+    private val checkOwner: () -> Unit,
 ) {
+    constructor(call: suspend (String, String, JSONObject) -> JSONObject) :
+        this({ profile, method, params, _ -> call(profile, method, params) }, {})
+
+    constructor(gateway: NativeGateway) : this(gateway::callProfileGuarded, {})
+
+    fun guarded(allowed: DeliveryPermission) =
+        BotProfileClient(execute) {
+            checkOwner()
+            if (!allowed()) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
+        }
+
+    private suspend fun call(profile: String, method: String, params: JSONObject): JSONObject {
+        checkOwner()
+        val result = execute(profile, method, params, checkOwner)
+        checkOwner()
+        return result
+    }
+
     suspend fun summary(profile: String): BotProfileSummary =
         parseBotSummary(profile, call(profile, "profiles.list", JSONObject().put("include_sessions", false)))
 
@@ -227,7 +246,29 @@ internal class BotProfileClient(
 
     suspend fun avatar(profile: String): ByteArray? {
         val result = call(profile, "profiles.get_asset", JSONObject().put("name", profile).put("asset", "avatar"))
-        if (!result.getBoolean("found")) return null
-        return decodeBotAvatar(result)
+        return when (result.opt("found")) {
+            false -> null
+            true -> decodeBotAvatar(result)
+            else -> throw BotProfileProblem("无法核对当前头像")
+        }
+    }
+
+    /** The mobile picker produces a still PNG. Never send source paths, EXIF data, or local slideshow choices. */
+    suspend fun replaceAvatar(profile: String, previous: ByteArray?, next: ByteArray?) {
+        if (!avatar(profile).contentEquals(previous)) throw BotProfileProblem("服务器头像已更改，请重新核对")
+        if (previous.contentEquals(next)) return
+        val payload = JSONObject().put("name", profile).put("asset", "avatar")
+        if (next == null) {
+            payload.put("clear", true)
+        } else {
+            if (next.size !in 1..BOT_AVATAR_MAX_BYTES) throw BotProfileProblem("静态头像最大为 2 MB")
+            payload.put("data", java.util.Base64.getEncoder().encodeToString(next))
+        }
+        if (!allowsBotAvatarEdit(payload)) throw BotProfileProblem("无法读取静态头像")
+        val receipt = call(profile, "profiles.set_asset", payload)
+        val size = receipt.opt("size")
+        if (receipt.opt("ok") != true || receipt.opt("asset") != "avatar" ||
+            size !is Int || size != (next?.size ?: 0) || !avatar(profile).contentEquals(next)
+        ) throw BotProfileProblem("无法确认服务器头像，请刷新后核对")
     }
 }

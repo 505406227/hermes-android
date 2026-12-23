@@ -41,7 +41,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import java.util.Locale
+
+internal enum class DiagnosticSection {
+    Overview, Gateway, Checks, Backups, Share;
+
+    fun first(): List<DiagnosticSection> = listOf(this) + (entries - this)
+}
 
 @Immutable
 internal data class SystemDiagnosticsUiState(
@@ -71,6 +79,7 @@ internal data class SystemDiagnosticsUiState(
 internal fun SystemDiagnosticsScreen(
     state: SystemDiagnosticsUiState,
     isSplitPane: Boolean = false,
+    firstSection: DiagnosticSection = DiagnosticSection.Overview,
     onRefresh: () -> Unit = {},
     onStartGateway: () -> Unit = {},
     onStopGateway: (interrupt: Boolean) -> Unit = {},
@@ -150,60 +159,51 @@ internal fun SystemDiagnosticsScreen(
                     }
                 }
 
-                // 1. System Status Overview
-                item(key = "status_overview") {
-                    SystemStatusOverviewCard(state = state)
-                }
-
-                // 2. Host Hardware & Process Stats
-                if (state.stats != null) {
-                    item(key = "host_stats") {
-                        SystemHostStatsCard(stats = state.stats)
+                for (section in firstSection.first()) {
+                    when (section) {
+                        DiagnosticSection.Overview -> {
+                            item(key = "status_overview") { SystemStatusOverviewCard(state = state) }
+                            if (state.stats != null) {
+                                item(key = "host_stats") { SystemHostStatsCard(stats = state.stats) }
+                            }
+                        }
+                        DiagnosticSection.Gateway -> item(key = "service_controls") {
+                            GatewayLifecycleCard(
+                                status = state.status,
+                                recovering = state.recoveryState is GatewayRecoveryState.Restarting ||
+                                    state.recoveryState is GatewayRecoveryState.WaitingForHealth,
+                                onRequestStart = { confirmAction = "start" },
+                                onRequestStop = { confirmAction = "stop" },
+                                onRequestRestart = { confirmAction = "restart" },
+                            )
+                        }
+                        DiagnosticSection.Checks -> item(key = "troubleshooting") {
+                            TroubleshootingCard(
+                                state = state,
+                                onRunDoctor = onRunDoctor,
+                                onRunSecurityAudit = onRunSecurityAudit,
+                                onOpenLogsViewer = onOpenLogsViewer,
+                            )
+                        }
+                        DiagnosticSection.Backups -> item(key = "backup_restore") {
+                            BackupRestoreCard(
+                                state = state,
+                                routinesPaused = backupRoutinesPaused,
+                                onToggleRoutinesPaused = { backupRoutinesPaused = it },
+                                onCreateBackup = { onCreateBackup(backupRoutinesPaused) },
+                                onDownloadBackup = onDownloadBackup,
+                                onRequestImport = { showImportConfirm = true },
+                            )
+                        }
+                        DiagnosticSection.Share -> item(key = "debug_share") {
+                            DebugShareCard(
+                                outcome = state.debugShareOutcome,
+                                busy = state.debugShareBusy,
+                                onOpenConsentDialog = { showDebugShareConsent = true },
+                                onCopyText = onCopyText,
+                            )
+                        }
                     }
-                }
-
-                // 3. Gateway Lifecycle Controls
-                item(key = "service_controls") {
-                    GatewayLifecycleCard(
-                        status = state.status,
-                        recovering = state.recoveryState is GatewayRecoveryState.Restarting ||
-                            state.recoveryState is GatewayRecoveryState.WaitingForHealth,
-                        onRequestStart = { confirmAction = "start" },
-                        onRequestStop = { confirmAction = "stop" },
-                        onRequestRestart = { confirmAction = "restart" },
-                    )
-                }
-
-                // 4. Troubleshooting (Doctor, Security Audit, Live Logs)
-                item(key = "troubleshooting") {
-                    TroubleshootingCard(
-                        state = state,
-                        onRunDoctor = onRunDoctor,
-                        onRunSecurityAudit = onRunSecurityAudit,
-                        onOpenLogsViewer = onOpenLogsViewer,
-                    )
-                }
-
-                // 5. Backup & Restore
-                item(key = "backup_restore") {
-                    BackupRestoreCard(
-                        state = state,
-                        routinesPaused = backupRoutinesPaused,
-                        onToggleRoutinesPaused = { backupRoutinesPaused = it },
-                        onCreateBackup = { onCreateBackup(backupRoutinesPaused) },
-                        onDownloadBackup = onDownloadBackup,
-                        onRequestImport = { showImportConfirm = true },
-                    )
-                }
-
-                // 6. Debug Share (mandatory informed-consent gate)
-                item(key = "debug_share") {
-                    DebugShareCard(
-                        outcome = state.debugShareOutcome,
-                        busy = state.debugShareBusy,
-                        onOpenConsentDialog = { showDebugShareConsent = true },
-                        onCopyText = onCopyText,
-                    )
                 }
 
                 item(key = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
@@ -363,7 +363,13 @@ private fun SystemStatusOverviewCard(state: SystemDiagnosticsUiState) {
                     text =
                         buildString {
                             append("Hermes ")
-                            append(status?.version?.ifBlank { state.health?.version.orEmpty() }.orEmpty().ifBlank { "未知版本" })
+                            append(
+                                status
+                                    ?.version
+                                    ?.ifBlank { state.health?.version.orEmpty() }
+                                    .orEmpty()
+                                    .ifBlank { "未知版本" },
+                            )
                             val commit = state.health?.commit.orEmpty()
                             if (commit.isNotBlank()) append(" (${commit.take(8)})")
                         },
@@ -384,7 +390,11 @@ private fun SystemStatusOverviewCard(state: SystemDiagnosticsUiState) {
 
         if (status != null) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusMetricChip("Gateway", if (status.gatewayRunning) status.gatewayState.ifBlank { "running" } else "stopped", Modifier.weight(1f))
+                StatusMetricChip(
+                    "Gateway",
+                    if (status.gatewayRunning) status.gatewayState.ifBlank { "running" } else "stopped",
+                    Modifier.weight(1f),
+                )
                 StatusMetricChip("活跃会话", status.activeSessions.toString(), Modifier.weight(1f))
                 StatusMetricChip("运行任务", status.activeAgents.toString(), Modifier.weight(1f))
             }
@@ -723,7 +733,10 @@ private fun DebugShareCard(
             onClick = onOpenConsentDialog,
         )
         if (outcome != null) {
-            val linkText = outcome.viewUrl ?: outcome.uploadId ?: outcome.pasteUrls.values.firstOrNull().orEmpty()
+            val linkText =
+                outcome.viewUrl ?: outcome.uploadId ?: outcome.pasteUrls.values
+                    .firstOrNull()
+                    .orEmpty()
             Column(
                 modifier =
                     Modifier
@@ -733,7 +746,11 @@ private fun DebugShareCard(
                         .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text("目标：${outcome.destination}（已脱敏: ${if (outcome.redacted) "是" else "否"}）", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "目标：${outcome.destination}（已脱敏: ${if (outcome.redacted) "是" else "否"}）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                 if (linkText.isNotBlank()) {
                     Text(linkText, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = scheme.primary)
                     HermesButton(
@@ -788,7 +805,9 @@ internal fun DebugShareInformedConsentDialog(
                 ConsentCheckRow(
                     checked = ackRecipient,
                     onCheckedChange = { ackRecipient = it },
-                    text = "接收方明示：通过 /api/ops/debug-share 与 diagnostics.share_nous 发送至 Nous 内部私密诊断存储（仅 Nous 支持人员经 Google 登录查看）；公共 CLI 路径使用 paste.rs（备选 dpaste.com）。",
+                    text =
+                        "接收方明示：通过 /api/ops/debug-share 与 diagnostics.share_nous 发送至 Nous 内部私密诊断存储（仅 Nous 支持人员经 Google 登录查看）；" +
+                            "公共 CLI 路径使用 paste.rs（备选 dpaste.com）。",
                 )
                 ConsentCheckRow(
                     checked = ackRetention,

@@ -26,6 +26,16 @@ internal enum class ComposerAction(
     Mic("语音输入"),
 }
 
+/** A send chord can never stop work, remove queued text, or open a microphone. */
+internal val ComposerAction.isDraftSubmission: Boolean
+    get() =
+        when (this) {
+            ComposerAction.Send, ComposerAction.Queue, ComposerAction.Interject,
+            ComposerAction.AttachmentsQueue, ComposerAction.ImageChoice,
+            -> true
+            ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic -> false
+        }
+
 internal val ComposerAction.needsSeparateStop: Boolean
     get() = this != ComposerAction.Stop
 

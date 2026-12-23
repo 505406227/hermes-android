@@ -205,6 +205,7 @@ internal fun MobileGrantPolicyOverview(
 ) {
     var revision by remember(subject) { mutableIntStateOf(0) }
     var editingTarget by remember(subject) { mutableStateOf<Pair<MobileCapability, MobileCapabilityGrant?>?>(null) }
+    var changeIssue by remember(subject) { mutableStateOf<String?>(null) }
     val allLedger by coordinator.ledgerFlow.collectAsState()
     val subjectLedger = remember(allLedger, subject) { allLedger.filter { it.subject.matches(subject) } }
     val activeRuns = remember(subjectLedger) { subjectLedger.filterNot { it.status.terminal } }
@@ -313,7 +314,9 @@ internal fun MobileGrantPolicyOverview(
         },
     )
 
+    changeIssue?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
     editingTarget?.let { (capability, targetGrant) ->
+        val original = remember(subject, capability, targetGrant) { store.subjectGenerationFor(subject) }
         MobileGrantEditorDialog(
             subject = subject,
             capability = capability,
@@ -325,7 +328,12 @@ internal fun MobileGrantPolicyOverview(
             nowWallMs = nowWallMs(),
             onDismiss = { editingTarget = null },
             onSave = { updated ->
-                coordinator.updateGrant(updated, nowWallMs())
+                changeIssue = try {
+                    coordinator.updateGrant(updated, nowWallMs(), original)
+                    null
+                } catch (_: Exception) {
+                    "未能保存。请核对配对和访问权限，再重新选择。"
+                }
                 editingTarget = null
                 revision++
             },

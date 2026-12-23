@@ -79,7 +79,7 @@ internal val localServiceTemplates: List<LocalServiceTemplate> =
         ),
         LocalServiceTemplate(
             "MiniMax (内地)",
-            "https://api.minimaxi.com/anthropic",
+            "https://api.minimax.cn/anthropic",
             ProviderTier.T1_OFFICIAL_BUILTIN,
             app.hermes.android.gateway.Provider.API_MODE_ANTHROPIC_MESSAGES,
         ),
@@ -130,7 +130,7 @@ internal fun ServiceChoice(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppIcon(if (customize == null) AppIconName.Shield else AppIconName.Cloud, tint = colors.primary)
-                    Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, Modifier.weight(1f))
                     AppIcon(AppIconName.ChevronDown, size = 18.dp)
                 }
                 if (customize != null) HermesIconButton(AppIconName.Edit, "名称和地址", customize)
@@ -140,14 +140,14 @@ internal fun ServiceChoice(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             shape = MaterialTheme.shapes.large,
-            modifier = Modifier.fillMaxWidth(.8f).heightIn(max = 416.dp),
+            modifier = Modifier.fillMaxWidth(.9f).heightIn(max = 416.dp),
         ) {
             services.forEach { item ->
                 DropdownMenuItem(
                     leadingIcon = { AppIcon(if (item.account != null) AppIconName.Shield else AppIconName.Cloud) },
                     text = {
                         Column {
-                            Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(item.label)
                             Text(
                                 item.model,
                                 style = MaterialTheme.typography.bodySmall,
@@ -167,7 +167,7 @@ internal fun ServiceChoice(
                     leadingIcon = { AppIcon(if (services.isEmpty()) AppIconName.Cloud else AppIconName.Add) },
                     text = {
                         Column {
-                            Text(template.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(template.label)
                             Text(
                                 template.tier.badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
@@ -212,9 +212,9 @@ internal fun LocalModelChoice(
                 .onFocusChanged { if (!it.hasFocus) menu = false },
             keyboardActions = KeyboardActions(onDone = { menu = false; focus.clearFocus() }),
             trailingIcon = {
-                if (loading) {
+                if (loading && !rememberReducedMotion()) {
                     CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
-                } else if (models.isNotEmpty()) {
+                } else if (!loading && models.isNotEmpty()) {
                     HermesIconButton(
                         AppIconName.ChevronDown,
                         "选择模型",

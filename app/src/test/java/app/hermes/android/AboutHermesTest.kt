@@ -2,6 +2,7 @@ package app.hermes.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,6 +17,19 @@ class AboutHermesTest {
     @Test
     fun numberedPreviewIsNotReportedAsAStableBuild() {
         assertTrue(ClientBuild("1.0.4-preview.2", 34L, false).version.contains("预览"))
+    }
+
+    @Test
+    fun remoteRecheckOnlyExplainsKnownNetworkRestrictions() {
+        val lan = NetworkEnvironment(kind = RouteKind.WIFI, internet = false, validated = false)
+        assertNull(remoteDiagnosticHint(lan))
+        assertNull(remoteDiagnosticHint(NetworkEnvironment()))
+        assertNull(remoteDiagnosticHint(NetworkEnvironment(RouteKind.NONE), "https://127.0.0.1:4199/"))
+        assertNull(remoteDiagnosticHint(lan.copy(blocked = true), "https://[::1]:4199/"))
+        assertTrue(remoteDiagnosticHint(NetworkEnvironment(RouteKind.NONE), "https://192.168.1.2/") != null)
+        assertNull(remoteDiagnosticHint(lan.copy(kind = RouteKind.VPN, captive = true)))
+        assertEquals("系统已限制应用联网。解除限制后再检查。", remoteDiagnosticHint(lan.copy(blocked = true)))
+        assertEquals("手机未连接网络。连接服务器所在的网络后再检查。", remoteDiagnosticHint(NetworkEnvironment(kind = RouteKind.NONE)))
     }
 
     private val build = ClientBuild("1.2.3", 55L, true)
@@ -55,6 +69,60 @@ class AboutHermesTest {
         assertEquals(local, build.diagnostics("14", false, server))
         assertTrue(local.contains("未登录"))
         assertFalse(local.contains("服务已停止"))
+    }
+
+    private val current = SettingsServerEntry("https://example.invalid/", secret, secret, isCurrent = true, signedIn = true)
+
+    @Test
+    fun discoveryAndLocalStatusDistinguishUnknownPendingAbsentAndNotApplicable() {
+        fun summary(server: SettingsServerEntry) = build.diagnostics("14", true, server)
+        assertTrue(summary(current).endsWith("登录方式未检测"))
+        assertTrue(summary(current.copy(discoveryPending = true)).endsWith("正在获取登录方式"))
+        assertTrue(summary(current.copy(loginCheck = ServerCheck(checking = true))).endsWith("正在获取登录方式"))
+        assertTrue(summary(current.copy(discoveryChecked = true)).endsWith("未发现手机登录方式"))
+        val providers = current.copy(authProviders = listOf(DashboardAuthProviderOption(secret, secret, true)))
+        assertTrue(summary(providers).endsWith("已获取登录方式"))
+        assertFalse(summary(providers).contains(secret))
+        val local = summary(providers.copy(isLocal = true, health = ServerHealthSnapshot(current.originKey, ServerHealthState.HEALTHY)))
+        assertTrue(local.contains("运行中"))
+        assertTrue(local.contains("本机运行无需服务器登录。"))
+        assertFalse(local.contains("登录方式"))
+        assertFalse(local.contains("站点检测"))
+    }
+
+    @Test
+    fun refreshSeparatesPriorObservationFromCurrentFailureAndIndependentCooldowns() {
+        val cached = current.copy(
+            health = ServerHealthSnapshot(current.originKey, ServerHealthState.DEGRADED, secret, checkedAt = 1_800_000_000_000L),
+            authProviders = listOf(DashboardAuthProviderOption(secret, secret, false)),
+        )
+        val pending = build.diagnostics(
+            "14", true,
+            cached.copy(healthCheck = ServerCheck(checking = true), discoveryPending = true), now = 1000L,
+        )
+        assertTrue(pending.contains("上次站点检测　服务受限"))
+        assertTrue(pending.contains("正在检查连接"))
+        assertTrue(pending.contains("上次已获取登录方式"))
+        assertTrue(pending.contains("正在获取登录方式"))
+        val failed = cached.copy(
+            healthCheck = ServerCheck(issue = ServiceIssue.RATE_LIMITED, retryAtMs = 3_501L),
+            discoveryError = "Bearer $secret",
+            loginCheck = ServerCheck(issue = ServiceIssue.PERMISSION, retryAtMs = 61_000L),
+        )
+        val text = build.diagnostics("14", true, failed, now = 1_000L)
+        assertTrue(text.contains("上次站点检测　服务受限"))
+        assertTrue(text.contains("检测时间"))
+        assertTrue(text.contains("本次检查　" + connectionProblem(ServiceIssue.RATE_LIMITED)))
+        assertTrue(text.contains("连接检查　3 秒后重试"))
+        assertTrue(text.contains("登录方式获取失败　" + connectionProblem(ServiceIssue.PERMISSION)))
+        assertTrue(text.contains("登录方式　1 分钟后重试"))
+        assertFalse(text.contains(secret))
+        val elapsed = build.diagnostics("14", true, failed, now = 61_000L)
+        assertFalse(elapsed.contains("秒后重试"))
+        assertFalse(elapsed.contains("分钟后重试"))
+        assertFalse(build.diagnostics("14", true, failed.copy(isCurrent = false)).contains("服务受限"))
+        val mismatched = failed.copy(health = ServerHealthSnapshot("other", ServerHealthState.HEALTHY))
+        assertFalse(build.diagnostics("14", true, mismatched).contains("在线正常"))
     }
 
     @Test

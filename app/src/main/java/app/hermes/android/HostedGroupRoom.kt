@@ -13,6 +13,8 @@ internal data class HostedGroupMember(
     val handle: String = profile,
     val label: String = profile,
     val targetKind: String = "local",
+    val pin: GroupPeerPin? = null,
+    val hasDisplayName: Boolean = true,
 ) {
     val isLocal: Boolean
         get() = targetKind == "local" && nativeProfileName.matches(profile)
@@ -32,12 +34,17 @@ internal data class HostedGroupMember(
                 if (kind == "local" || profile.isNotBlank()) {
                     put("profile", profile)
                 }
+                if (kind == "peer" && pin != null) {
+                    put("peer_id", pin.peer)
+                    put("installation_id", pin.installation)
+                    put("capability_digest", pin.digest)
+                }
             }
         return JSONObject()
             .put("member_id", id)
             .put("profile", profile)
             .put("handle", handle)
-            .put("display_name", label)
+            .apply { if (hasDisplayName) put("display_name", label) }
             .put("target", target)
     }
 }
@@ -55,11 +62,15 @@ internal data class HostedGroupRoom(
     val context: HostedGroupRoomContext = HostedGroupRoomContext(),
     val hasPeerOrUnknownMembers: Boolean = false,
     val contextLoaded: Boolean = false,
+    val authorityGateway: String? = null,
+    val authorityEpoch: Long? = null,
 ) {
     val key: String get() = "group:${profile.length}:$profile:$id"
 
     fun createParams(): JSONObject {
-        require(members.all { it.isLocal }) { "创建托管群仅支持本地 Bot 席位" }
+        require(members.any { it.isLocal } && members.all { it.isLocal || it.isRemote && it.pin != null }) {
+            "请核对群主与对端成员的身份"
+        }
         return JSONObject()
             .put("room_id", id)
             .put("name", name)
@@ -79,6 +90,8 @@ internal data class HostedGroupRoom(
             .put("context_loaded", contextLoaded)
             .apply {
                 revision?.let { put("revision", it) }
+                authorityGateway?.let { put("authority_gateway_id", it) }
+                authorityEpoch?.let { put("authority_epoch", it) }
                 if (contextLoaded) {
                     put(
                         "context",
@@ -181,6 +194,8 @@ internal fun readGroupRoom(
                 handle = handle,
                 label = groupText(row, "display_name").ifBlank { handle },
                 targetKind = targetKind,
+                pin = target?.takeIf { targetKind == "peer" }?.let { groupPeerPin(it, memberProfile) },
+                hasDisplayName = groupText(row, "display_name").isNotBlank(),
             )
         }
     val revision =
@@ -205,6 +220,8 @@ internal fun readGroupRoom(
         context = context,
         hasPeerOrUnknownMembers = hasPeerOrUnknown,
         contextLoaded = contextLoaded,
+        authorityGateway = data.peerInstallation(),
+        authorityEpoch = data.nativeInteger("authority_epoch")?.takeIf { it > 0L },
     )
 }
 
@@ -285,8 +302,9 @@ internal fun groupDraft(
     selected: List<String>,
     existing: HostedGroupRoom?,
     labels: Map<String, String> = emptyMap(),
+    peers: List<GroupPeerChoice> = emptyList(),
 ): HostedGroupRoom {
-    require(selected.size in 2..6 && selected.none(String::isBlank) && selected.distinctBy { it.lowercase() }.size == selected.size) {
+    require(selected.isNotEmpty() && selected.size + peers.size in 2..6 && selected.none(String::isBlank) && selected.distinctBy { it.lowercase() }.size == selected.size) {
         "请选择 2 至 6 位不同的 Bot"
     }
     val used = mutableSetOf("all", "everyone")
@@ -294,13 +312,17 @@ internal fun groupDraft(
         selected.map { name ->
             var handle = name
             while (!used.add(handle.lowercase())) handle = "bot-$handle"
-            val existingLabel = existing?.members?.firstOrNull { it.profile == name }?.label
+            val existingLabel = existing?.members?.firstOrNull { it.isLocal && it.profile == name }?.label
             val label = labels[name]?.trim().orEmpty().ifBlank { existingLabel ?: name }
             val end = label.offsetByCodePoints(0, minOf(200, label.codePointCount(0, label.length)))
             HostedGroupMember(name, handle = handle, label = label.substring(0, end))
         }
+    val remote = groupPeerMembers(members, peers)
     val keep = existing?.takeIf { !it.created && it.profile == profile }
-    return HostedGroupRoom(profile, keep?.id ?: UUID.randomUUID().toString(), "群聊 · ${members.size} 位 Bot", members, false, 0)
+    return HostedGroupRoom(
+        profile, keep?.id ?: UUID.randomUUID().toString(), "群聊 · ${members.size + remote.size} 位 Bot",
+        members + remote, false, 0, hasPeerOrUnknownMembers = remote.isNotEmpty(),
+    )
 }
 
 internal fun groupServerEventId(id: String): String {

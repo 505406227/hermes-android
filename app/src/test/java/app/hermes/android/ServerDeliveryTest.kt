@@ -189,6 +189,7 @@ class ServerDeliveryTest {
             assertNull(key.confirmedResult(listOf(user, tool)))
             val resolver = ConfirmedDeliveries()
             val indexed = mutableListOf<SafeLibraryArtifact>()
+            val sources = mutableListOf<Part.Tool>()
             var requests = 0
             repeat(2) {
                 resolver.resolve(
@@ -203,10 +204,13 @@ class ServerDeliveryTest {
                     },
                     expand = { error("not truncated") },
                     add = { indexed.addAll(it) },
+                    onVerifiedTools = { sources.addAll(it) },
                 )
             }
             assertEquals(1, requests)
             assertEquals(21L, indexed.single().messageId)
+            assertEquals(21L, sources.single().serverMessageId)
+            assertEquals(receipt.result, sources.single().result)
             val displayed =
                 privateReplyRows(listOf(committed), null, "rose", "s1", false, resolver::get)
             assertEquals(indexed.single(), displayed.getValue(0).generated.single())
@@ -657,6 +661,81 @@ class ServerDeliveryTest {
                     content().setHeader("Content-Disposition", "attachment; filename=wrong.md"),
                 )
                 assertTrue(runCatching { client(server).download(item()) { true } }.isFailure)
+            }
+        }
+
+    @Test fun aRecreatedBotPinsItsOwnBytesAndRejectsAnEarlierOwnersLateDelivery() =
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+                fun open() = LibraryArtifactIndex(prefs, "fixture")
+                val index = open()
+                val first = item()
+                val original = client(server, currentReceipt = index::currentReceipt)
+                assertTrue(index.recordDeliveries(listOf(first)))
+                assertEquals("", first.indexOwner)
+
+                fun queue(text: String) {
+                    server.enqueue(root())
+                    server.enqueue(stat())
+                    server.enqueue(content().setBody(text))
+                    server.enqueue(stat())
+                }
+                queue("report")
+                assertEquals("report", original.download(first) { true }.decodeToString())
+                val prior = phoneTextDigest("report")
+                val oldKey = phoneTextDigest(
+                    "${first.profile}\u0000${first.sessionId}\u0000${first.id}\u0000${first.messageId}\u0000source",
+                )
+                assertEquals(prior, versionRecords[oldKey])
+                assertEquals(prior, original.editorDigest(first) { true })
+                val oldLease = original.lease(first) { true }
+                val versions = DeliveryVersions(versionRecords::get) { key, value ->
+                    versionRecords[key] = value
+                    true
+                }
+                versions.verifyDigest(first, "output", prior, oldLease)
+
+                val worker = open()
+                worker.retainProfiles(setOf("lily"))
+                worker.verifiedProfiles(setOf("rose", "lily"))
+                val next = first.copy(indexOwner = requireNotNull(worker.sourceOwner("rose")))
+                assertNotEquals(first.indexOwner, next.indexOwner)
+                assertTrue(worker.recordDeliveries(listOf(next)))
+                assertFalse(index.currentReceipt(first))
+                assertTrue(index.currentReceipt(next))
+                assertFalse(oldLease.current())
+                assertTrue(runCatching { original.editorDigest(first) { true } }.isFailure)
+                assertTrue(runCatching { original.editorDigest(next) { true } }.isFailure)
+                assertEquals(4, server.requestCount)
+
+                queue("second")
+                assertEquals("second", original.download(next) { true }.decodeToString())
+                val replacement = phoneTextDigest("second")
+                val currentLease = original.lease(next) { true }
+                versions.verifyDigest(next, "output", replacement, currentLease)
+                val pinned = versionRecords.toMap()
+                assertEquals(4, pinned.size)
+                assertEquals(prior, pinned[oldKey])
+                assertTrue(runCatching { versions.verifyDigest(first, "late", prior, oldLease) }.isFailure)
+                assertTrue(runCatching { versions.verifyDigest(next, "output", prior, currentLease) }.isFailure)
+                assertTrue(runCatching { original.download(first) { true } }.isFailure)
+                assertEquals(8, server.requestCount)
+                assertEquals(pinned, versionRecords)
+
+                val reopened = open()
+                val client = client(server, currentReceipt = reopened::currentReceipt)
+                val restored = reopened.all().single()
+                assertEquals(next.indexOwner, restored.indexOwner)
+                assertEquals(replacement, client.editorDigest(restored) { true })
+                queue("second")
+                assertEquals("second", client.download(restored) { true }.decodeToString())
+                queue("report")
+                val changed = runCatching { client.download(restored) { true } }.exceptionOrNull()
+                assertTrue(changed is ApiException && changed.message.orEmpty().contains("上次取回"))
+                assertEquals(16, server.requestCount)
+                assertEquals(pinned, versionRecords)
             }
         }
 

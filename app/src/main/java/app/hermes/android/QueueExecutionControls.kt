@@ -3,6 +3,8 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
@@ -55,12 +58,12 @@ internal enum class BusyInputMode(
     QUEUE(
         wire = "queue",
         label = "排队等候",
-        description = "加入当前会话 FIFO 队列，待本轮完成后按顺序执行。",
+        description = "本轮完成后，按顺序处理新消息。",
     ),
     STEER(
         wire = "steer",
         label = "插话引导",
-        description = "在当前原子工具调用结束后将指令注入正在运行的轮次。",
+        description = "当前操作结束后，将新消息交给本轮任务。",
     ),
     ;
 
@@ -106,6 +109,13 @@ internal interface BusyInputModeGateway {
 internal class GatewayBusyInputModeClient(
     private val rpc: suspend (method: String, params: JSONObject) -> JSONObject,
 ) : BusyInputModeGateway {
+    private fun JSONObject.validBusyScope(profile: String?) =
+        actionSignalsAgree() && listOfNotNull(this, optJSONObject("ref")).all { part ->
+            (!part.has("key") || part.opt("key") == "busy") &&
+                (!part.has("profile") || part.opt("profile") == profile) &&
+                (!part.has("value") || part.opt("value") == opt("value"))
+        }
+
     override suspend fun read(profile: String?): BusyInputMode {
         val params =
             JSONObject().put("key", "busy").apply {
@@ -113,7 +123,8 @@ internal class GatewayBusyInputModeClient(
                 if (clean != null) put("profile", clean)
             }
         val reply = rpc("config.get", params)
-        return BusyInputMode.fromWire(reply.opt("value") as? String) ?: BusyInputMode.INTERRUPT
+        if (!reply.validBusyScope(profile)) throw NativeTurnUnconfirmed()
+        return BusyInputMode.fromWire(reply.opt("value") as? String) ?: throw NativeTurnUnconfirmed()
     }
 
     override suspend fun save(
@@ -129,7 +140,10 @@ internal class GatewayBusyInputModeClient(
                     if (clean != null) put("profile", clean)
                 }
         val reply = rpc("config.set", params)
-        return BusyInputMode.fromWire(reply.opt("value") as? String) ?: mode
+        if (!reply.validBusyScope(profile) || reply.opt("key") != "busy" ||
+            BusyInputMode.fromWire(reply.opt("value") as? String) != mode
+        ) throw NativeTurnUnconfirmed()
+        return mode
     }
 }
 
@@ -197,74 +211,33 @@ internal class BusyInputModeStore(
     ): Boolean = storage.commitFields(mapOf(key(profile) to mode.wire))
 }
 
-internal interface QueueControlTransport {
-    suspend fun resumeServerQueue(request: QueueResumeRequest): JSONObject
-
-    suspend fun cancelServerRow(request: QueueCancelRequest): JSONObject
-
-    suspend fun resolveUnknownRow(request: QueueResolveUnknownRequest): JSONObject
-
-    suspend fun changeServerRow(change: QueueChange): JSONObject
-
-    suspend fun executeStopStep(step: StopRpcStep): JSONObject
-}
-
-@Immutable
-internal data class LocalQueuedEntry(
-    val id: String,
-    val text: String,
-    val attachmentCount: Int = 0,
-    val hasQuoteReply: Boolean = false,
-)
-
 @Immutable
 internal data class QueueExecutionUiState(
-    val busyInputMode: BusyInputMode = BusyInputMode.INTERRUPT,
+    val busyInputMode: BusyInputMode? = null,
+    val confirmed: Boolean = false,
     val busyModeSyncing: Boolean = false,
-    val localPaused: Boolean = false,
-    val serverHeld: Boolean = false,
-    val hasLostUnknownRows: Boolean = false,
-    val busyAction: Boolean = false,
     val error: String? = null,
-) {
-    val effectivePaused: Boolean get() = localPaused || serverHeld || hasLostUnknownRows
-}
+)
 
-/**
- * Coordinates busy input mode (`display.busy_input_mode`), local + server queue pause/resume,
- * durable server hold release (`prompt.resume_queue`), single-item send-now while paused,
- * server row cancel/steer/replace/discard-lost, and 4-tier granular stop execution.
- */
+/** Only the service preference lives here. Queue writes always use the attached session review. */
 internal class QueueExecutionController(
     private val modeStore: BusyInputModeStore,
-    private val modeGateway: BusyInputModeGateway?,
-    private val queueTransport: QueueControlTransport?,
-    private val profile: String? = null,
+    private val modeGateway: BusyInputModeGateway,
+    private val profile: String,
 ) {
     var state by mutableStateOf(
         QueueExecutionUiState(
-            busyInputMode = modeStore.load(profile) ?: BusyInputMode.INTERRUPT,
+            busyInputMode = modeStore.load(profile),
         ),
     )
         private set
 
-    private var lastConfirmedMode: BusyInputMode = state.busyInputMode
+    private var lastConfirmedMode: BusyInputMode? = state.busyInputMode
     private var modeSequence: Long = 0L
 
-    fun syncServerQueueState(serverQueue: ServerQueue?) {
-        val held = serverQueue?.held == true
-        val hasLost = serverQueue?.hasLostUnknownRows == true
-        if (state.serverHeld != held || state.hasLostUnknownRows != hasLost) {
-            state = state.copy(serverHeld = held, hasLostUnknownRows = hasLost)
-        }
-    }
-
-    fun pauseLocalQueue() {
-        state = state.copy(localPaused = true, error = null)
-    }
-
-    suspend fun refreshBusyMode(): BusyInputMode {
-        val gateway = modeGateway ?: return state.busyInputMode
+    suspend fun refreshBusyMode(): BusyInputMode? {
+        if (state.busyModeSyncing) return state.busyInputMode
+        val gateway = modeGateway
         val reqSeq = ++modeSequence
         state = state.copy(busyModeSyncing = true, error = null)
         return try {
@@ -272,14 +245,14 @@ internal class QueueExecutionController(
             if (reqSeq == modeSequence) {
                 lastConfirmedMode = fresh
                 modeStore.save(fresh, profile)
-                state = state.copy(busyInputMode = fresh, busyModeSyncing = false, error = null)
+                state = state.copy(busyInputMode = fresh, busyModeSyncing = false, confirmed = true, error = null)
             }
             state.busyInputMode
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             if (reqSeq == modeSequence) {
-                state = state.copy(busyModeSyncing = false, error = error.message ?: "无法读取繁忙输入模式")
+                state = state.copy(busyModeSyncing = false, confirmed = false, error = "未能读取服务端设置。请刷新。")
             }
             state.busyInputMode
         } finally {
@@ -290,17 +263,13 @@ internal class QueueExecutionController(
     }
 
     suspend fun updateBusyMode(mode: BusyInputMode): Boolean {
+        if (state.busyModeSyncing || !state.confirmed) return false
         val reqSeq = ++modeSequence
         val gateway = modeGateway
-        if (gateway == null) {
-            lastConfirmedMode = mode
-            modeStore.save(mode, profile)
-            state = state.copy(busyInputMode = mode, error = null)
-            return true
-        }
-        state = state.copy(busyInputMode = mode, busyModeSyncing = true, error = null)
+        state = state.copy(busyModeSyncing = true, error = null)
         return try {
             val confirmed = gateway.save(mode, profile)
+            if (confirmed != mode || reqSeq != modeSequence) throw NativeTurnUnconfirmed()
             if (reqSeq == modeSequence) {
                 lastConfirmedMode = confirmed
                 modeStore.save(confirmed, profile)
@@ -318,7 +287,8 @@ internal class QueueExecutionController(
                     state.copy(
                         busyInputMode = lastConfirmedMode,
                         busyModeSyncing = false,
-                        error = error.message ?: "切换繁忙输入模式失败，已恢复原设置",
+                        confirmed = false,
+                        error = "服务端未确认设置。请刷新后核对。",
                     )
             }
             false
@@ -329,186 +299,11 @@ internal class QueueExecutionController(
         }
     }
 
-    /**
-     * Releases a server durable hold (`prompt.resume_queue`) FIRST before unparking the local queue,
-     * matching Desktop `discard-lost-prompt.ts::resumeParkedQueue` so a refused server release never
-     * prematurely drains local items.
-     */
-    suspend fun resumeQueue(
-        sessionId: String,
-        serverQueue: ServerQueue?,
-    ): Boolean {
-        if (state.busyAction) return false
-        if (serverQueue?.hasLostUnknownRows == true) {
-            state = state.copy(error = "请先处理待核对（unknown）条目后再恢复队列")
-            return false
-        }
-        if (serverQueue != null && serverQueue.held) {
-            val transport =
-                queueTransport ?: run {
-                    state = state.copy(error = "当前未连接会话通道，无法恢复远端队列")
-                    return false
-                }
-            val request = QueueResumeRequest(sessionId = sessionId, epoch = serverQueue.epoch)
-            if (!serverQueue.acceptsResume(request)) {
-                state = state.copy(error = "远端队列状态已变化，请刷新后重试")
-                return false
-            }
-            state = state.copy(busyAction = true, error = null)
-            return try {
-                val reply = transport.resumeServerQueue(request)
-                if (!request.acknowledged(reply)) {
-                    state = state.copy(busyAction = false, error = "远端未确认解除队列暂停，请稍后重试")
-                    false
-                } else {
-                    state = state.copy(busyAction = false, serverHeld = false, localPaused = false, error = null)
-                    true
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                state = state.copy(busyAction = false, error = error.message ?: "解除远端队列暂停失败")
-                false
-            } finally {
-                if (state.busyAction) {
-                    state = state.copy(busyAction = false)
-                }
-            }
-        }
-        state = state.copy(localPaused = false, error = null)
-        return true
-    }
-
-    /**
-     * Runs ONE chosen local queued item immediately WITHOUT unpausing the rest of the paused queue.
-     */
-    suspend fun runSingleLocalItemNow(
-        entryId: String,
-        entries: List<LocalQueuedEntry>,
-        dispatch: suspend (LocalQueuedEntry) -> Boolean,
-    ): Boolean {
-        if (state.busyAction) return false
-        if (state.hasLostUnknownRows) {
-            state = state.copy(error = "请先处理待核对（unknown）条目后再发送排队消息")
-            return false
-        }
-        val target = entries.firstOrNull { it.id == entryId } ?: return false
-        state = state.copy(busyAction = true, error = null)
-        return try {
-            val sent = dispatch(target)
-            state =
-                state.copy(
-                    busyAction = false,
-                    error = if (sent) null else "发送单条排队输入失败",
-                )
-            sent
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            state = state.copy(busyAction = false, error = error.message ?: "发送单条排队输入失败")
-            false
-        } finally {
-            if (state.busyAction) {
-                state = state.copy(busyAction = false)
-            }
-        }
-    }
-
-    suspend fun cancelServerRow(
-        serverQueue: ServerQueue,
-        admissionId: String,
-    ): Boolean {
-        if (state.busyAction) return false
-        val transport = queueTransport ?: return false
-        val request = QueueCancelRequest(serverQueue.sessionId, serverQueue.epoch, admissionId)
-        if (!serverQueue.acceptsCancel(request)) return false
-        state = state.copy(busyAction = true, error = null)
-        return try {
-            val reply = transport.cancelServerRow(request)
-            val ok = request.acknowledged(reply)
-            state = state.copy(busyAction = false, error = if (ok) null else "未能取消该排队条目")
-            ok
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            state = state.copy(busyAction = false, error = error.message ?: "取消排队条目失败")
-            false
-        } finally {
-            if (state.busyAction) {
-                state = state.copy(busyAction = false)
-            }
-        }
-    }
-
-    suspend fun discardLostUnknownRow(
-        serverQueue: ServerQueue,
-        admissionId: String,
-    ): Boolean {
-        if (state.busyAction) return false
-        val transport = queueTransport ?: return false
-        val request = QueueResolveUnknownRequest(serverQueue.sessionId, serverQueue.epoch, admissionId)
-        if (!serverQueue.acceptsResolveUnknown(request)) return false
-        state = state.copy(busyAction = true, error = null)
-        return try {
-            val reply = transport.resolveUnknownRow(request)
-            val ok = request.acknowledged(reply)
-            state = state.copy(busyAction = false, error = if (ok) null else "未能确认丢弃待核对条目")
-            ok
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            state = state.copy(busyAction = false, error = error.message ?: "处理待核对条目失败")
-            false
-        } finally {
-            if (state.busyAction) {
-                state = state.copy(busyAction = false)
-            }
-        }
-    }
-
-    suspend fun executeGranularStop(target: GranularStopTarget): Boolean {
-        if (state.busyAction) return false
-        val transport = queueTransport ?: return false
-        if (target.steps.isEmpty()) return false
-        state = state.copy(busyAction = true, error = null)
-        return try {
-            for ((index, step) in target.steps.withIndex()) {
-                val reply = transport.executeStopStep(step)
-                if (reply.has("error") || reply.hasReceiptError()) {
-                    val msg =
-                        if (index > 0) {
-                            "前半步已执行，但「${step.method}」未获服务端确认，请核对运行状态"
-                        } else {
-                            "停止指令未获服务端确认，请核对运行状态"
-                        }
-                    state = state.copy(busyAction = false, error = msg)
-                    return false
-                }
-            }
-            state =
-                state.copy(
-                    busyAction = false,
-                    localPaused = if (target.holdQueue) true else state.localPaused,
-                    serverHeld = if (target.holdQueue) true else state.serverHeld,
-                    error = null,
-                )
-            true
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            state = state.copy(busyAction = false, error = error.message ?: "执行停止操作失败")
-            false
-        } finally {
-            if (state.busyAction) {
-                state = state.copy(busyAction = false)
-            }
-        }
-    }
 }
 
 @Composable
 internal fun BusyInputModePickerRow(
-    selected: BusyInputMode,
+    selected: BusyInputMode?,
     enabled: Boolean = true,
     onSelect: (BusyInputMode) -> Unit,
     modifier: Modifier = Modifier,
@@ -519,11 +314,11 @@ internal fun BusyInputModePickerRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "回复进行中发消息时",
+            text = "服务端收到新消息时",
             style = MaterialTheme.typography.labelLarge,
             color = scheme.onSurface,
         )
-        Row(
+        androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -537,7 +332,7 @@ internal fun BusyInputModePickerRow(
             }
         }
         Text(
-            text = selected.description,
+            text = selected?.description ?: "读取后可选择。",
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
@@ -546,159 +341,133 @@ internal fun BusyInputModePickerRow(
 
 @Composable
 internal fun QueueExecutionPanel(
-    uiState: QueueExecutionUiState,
-    serverQueue: ServerQueue?,
-    localEntries: List<LocalQueuedEntry>,
-    onPauseLocal: () -> Unit,
-    onResumeQueue: () -> Unit,
-    onRunSingleLocalNow: (LocalQueuedEntry) -> Unit,
-    onRemoveLocal: (LocalQueuedEntry) -> Unit,
-    onSteerServerRow: ((ServerQueueRow) -> Unit)? = null,
-    onCancelServerRow: ((ServerQueueRow) -> Unit)? = null,
-    onDiscardLostRow: ((ServerQueueRow) -> Unit)? = null,
-    modifier: Modifier = Modifier,
+    session: SessionState,
+    target: TaskLocation,
+    route: Long,
+    canSubmit: Boolean,
+    server: ServerQueue?,
+    serverReady: Boolean,
+    busy: Boolean,
+    notice: String?,
+    onAction: (LocalQueueAction) -> Unit,
 ) {
-    val serverRows = serverQueue?.rows.orEmpty()
-    val totalCount = serverRows.size + localEntries.size
-    if (totalCount == 0 && !uiState.effectivePaused) return
-    val scheme = MaterialTheme.colorScheme
-    var expandedIds by remember { mutableStateOf(emptySet<String>()) }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = scheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
-        modifier = modifier.fillMaxWidth().testTag("queue-execution-panel"),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+    val queue = session.queue
+    var confirm by remember(target, queue, route, server) { mutableStateOf<LocalQueueAction?>(null) }
+    fun request(kind: LocalQueueOperation, entry: QueuedPrompt? = null) =
+        LocalQueueAction(target, queue, kind, entry, route, server)
+    val canSend = serverReady && server?.isPausedOrHeld != true && canSubmit
+    SettingsControlSection("手机队列 · ${queue.entries.size}") {
+        if (notice != null) Text(notice, color = MaterialTheme.colorScheme.primary)
+        if (busy) Text("正在核对收件状态…")
+        if (queue.entries.isEmpty()) {
+            Text("没有等待发送的消息。")
+        } else {
+            if (queue.awaitingReview) Text("请在输入框上方核对草稿和发送状态。")
+            else if (queue.paused && !canSend) Text(
+                when {
+                    server?.isPausedOrHeld == true -> "请先核对服务器队列。"
+                    !serverReady && server == null -> "请先连接并查看服务器队列。"
+                    !serverReady -> "请刷新服务器队列。"
+                    else -> "请检查会话权限和连接。"
+                },
+            )
+            val head = session.resumableQueueHead()
+            val command = if (queue.paused) request(LocalQueueOperation.Continue, head) else request(LocalQueueOperation.Pause)
+            TextButton(
+                modifier = Modifier.testTag("queue.local.toggle"),
+                enabled = !busy && command.matches(session) && (!command.sends || canSend),
+                onClick = { if (command.sends) confirm = command else onAction(command) },
+            ) { Text(if (queue.paused) "按顺序继续发送" else "暂停后续发送") }
+            queue.entries.forEachIndexed { index, entry ->
+                HorizontalDivider()
+                var expanded by remember(entry) { mutableStateOf(false) }
+                var overflow by remember(entry) { mutableStateOf(false) }
                 Text(
-                    text = if (uiState.effectivePaused) "待发队列（已暂停 · $totalCount）" else "待发队列（$totalCount）",
-                    style = MaterialTheme.typography.labelLarge.tabular(),
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    text = "${index + 1} · " + when {
+                        entry.uncertain -> "收件待核对"
+                        entry.draftOnly -> "仅保留草稿"
+                        queue.paused -> "已暂停"
+                        else -> "等待发送"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
                 )
-                if (uiState.effectivePaused) {
-                    HermesButton(
-                        text = "继续队列",
-                        style = HermesButtonStyle.Primary,
-                        leadingIcon = AppIconName.Play,
-                        enabled = !uiState.busyAction && !uiState.hasLostUnknownRows,
-                        onClick = onResumeQueue,
-                    )
-                } else {
-                    HermesButton(
-                        text = "暂停队列",
-                        style = HermesButtonStyle.Tonal,
-                        enabled = !uiState.busyAction,
-                        onClick = onPauseLocal,
+                if (entry.text.isNotBlank()) {
+                    Text(
+                        entry.text,
+                        maxLines = if (expanded) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow },
                     )
                 }
-            }
-
-            if (!uiState.error.isNullOrBlank()) {
-                SettingsNoticeCard(text = uiState.error, tone = HermesBadgeTone.Danger)
-            }
-
-            for (row in serverRows) {
-                val expanded = row.id in expandedIds
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = row.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurface,
-                            maxLines = if (expanded) 10 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = row.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (row.isLostUnknown) scheme.error else scheme.onSurfaceVariant,
-                        )
+                val metadata = listOfNotNull(
+                    entry.attachments.takeIf { it.isNotEmpty() }?.let { "${it.size} 个附件" },
+                    if (entry.reply != null) "回复消息" else null,
+                    if (entry.references != null) "含会话引用" else null,
+                )
+                if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                androidx.compose.foundation.layout.FlowRow {
+                    if (overflow || expanded) {
+                        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开全文") }
                     }
-                    if (row.text.length > 100 || '\n' in row.text) {
-                        HermesIconButton(
-                            icon = if (expanded) AppIconName.ChevronDown else AppIconName.ChevronRight,
-                            contentDescription = if (expanded) "收起内容" else "展开内容",
-                            compact = true,
-                            glyphSize = 16.dp,
-                            onClick = {
-                                expandedIds = if (expanded) expandedIds - row.id else expandedIds + row.id
-                            },
-                        )
+                    if (queue.paused && entry.canClearWithQueue) {
+                        val single = request(LocalQueueOperation.SendOne, entry)
+                        TextButton(
+                            modifier = Modifier.testTag("queue.local.single.$index"),
+                            enabled = canSend && !busy && single.matches(session) &&
+                                server?.running == null && server?.rows.orEmpty().isEmpty() && server?.hidden.orEmpty().isEmpty(),
+                            onClick = { confirm = single },
+                        ) { Text("只发这条") }
                     }
-                    if (row.isLostUnknown && onDiscardLostRow != null) {
-                        TextButton(enabled = !uiState.busyAction, onClick = { onDiscardLostRow(row) }) {
-                            Text("确认丢弃")
-                        }
-                    } else {
-                        if (row.canSteer && onSteerServerRow != null) {
-                            TextButton(enabled = !uiState.busyAction, onClick = { onSteerServerRow(row) }) {
-                                Text("插话")
-                            }
-                        }
-                        if (row.canCancel && onCancelServerRow != null) {
-                            HermesIconButton(
-                                icon = AppIconName.Close,
-                                contentDescription = "取消排队条目",
-                                compact = true,
-                                enabled = !uiState.busyAction,
-                                glyphSize = 16.dp,
-                                onClick = { onCancelServerRow(row) },
-                            )
-                        }
+                    if (entry.canClearWithQueue) {
+                        val remove = request(LocalQueueOperation.Remove, entry)
+                        TextButton(
+                            enabled = !busy && remove.matches(session),
+                            onClick = { confirm = remove },
+                        ) { Text("移除") }
                     }
-                }
-                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.3f))
-            }
-
-            for (entry in localEntries) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = entry.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (entry.attachmentCount > 0) "本机待发 · ${entry.attachmentCount} 个附件" else "本机待发",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(enabled = !uiState.busyAction, onClick = { onRunSingleLocalNow(entry) }) {
-                        Text("仅发此条")
-                    }
-                    HermesIconButton(
-                        icon = AppIconName.Close,
-                        contentDescription = "移除本机待发",
-                        compact = true,
-                        enabled = !uiState.busyAction,
-                        glyphSize = 16.dp,
-                        onClick = { onRemoveLocal(entry) },
-                    )
                 }
             }
         }
+    }
+    confirm?.let { choice ->
+        val label = when (choice.operation) {
+            LocalQueueOperation.SendOne -> "只发这条"
+            LocalQueueOperation.Continue -> "按顺序继续发送"
+            LocalQueueOperation.Remove -> "移除这条消息"
+            LocalQueueOperation.Pause -> "暂停"
+        }
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("$label？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(listOf(target.owner.profile, session.displayTitle).joinToString(" · "))
+                    when (choice.operation) {
+                        LocalQueueOperation.SendOne -> Text("其余消息保持暂停。")
+                        LocalQueueOperation.Continue -> Text("后续消息将按顺序发送。")
+                        LocalQueueOperation.Remove -> Text("仅移除手机上的这条消息。")
+                        else -> Unit
+                    }
+                    choice.entry?.let { item ->
+                        Text(item.text)
+                        item.attachments.forEach { Text(it.name) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("queue.local.submit"),
+                    enabled = !busy && choice.matches(session) && (!choice.sends || canSend && choice.route == route),
+                    onClick = {
+                        if (confirm === choice) {
+                            confirm = null
+                            onAction(choice)
+                        }
+                    },
+                ) { Text(label) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
+        )
     }
 }
 
@@ -711,6 +480,8 @@ internal fun QueueExecutionPanel(
 @Composable
 internal fun FourTierStopSheet(
     targets: List<GranularStopTarget>,
+    owner: String = "",
+    status: String? = null,
     busy: Boolean = false,
     onConfirmStop: (GranularStopTarget) -> Unit,
     onDismiss: () -> Unit,
@@ -742,8 +513,11 @@ internal fun FourTierStopSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurface,
             )
+            if (owner.isNotBlank()) Text(owner, style = MaterialTheme.typography.bodyMedium)
+            if (status != null) SettingsNoticeCard(text = status, tone = HermesBadgeTone.Neutral)
             if (targets.isEmpty()) {
-                SettingsNoticeCard(text = "当前没有正在运行中的回复、目标、进程或子代理", tone = HermesBadgeTone.Neutral)
+                if (status == null) SettingsNoticeCard(text = "目前没有可停止的任务。", tone = HermesBadgeTone.Neutral)
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭") }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
@@ -768,7 +542,6 @@ internal fun FourTierStopSheet(
                                     pendingConfirm = target
                                 } else {
                                     onConfirmStop(target)
-                                    onDismiss()
                                 }
                             },
                         )
@@ -778,7 +551,7 @@ internal fun FourTierStopSheet(
         }
     }
 
-    val confirmTarget = pendingConfirm
+    val confirmTarget = pendingConfirm?.takeIf { current -> targets.any { it === current } }
     if (confirmTarget != null) {
         AlertDialog(
             onDismissRequest = { pendingConfirm = null },
@@ -807,7 +580,6 @@ internal fun FourTierStopSheet(
                     onClick = {
                         pendingConfirm = null
                         onConfirmStop(confirmTarget)
-                        onDismiss()
                     },
                 ) {
                     Text("确认停止", color = scheme.error)

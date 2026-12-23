@@ -116,6 +116,7 @@ internal fun parseLauncherShortcutIntent(
     if (intent?.action != ACTION_HERMES_LAUNCHER_SHORTCUT) return null
     val kind = LauncherShortcutKind.fromWire(intent.getStringExtra(EXTRA_SHORTCUT_KIND)) ?: return null
     val hash = intent.getStringExtra(EXTRA_SHORTCUT_ACCOUNT_HASH)?.trim()?.takeIf { it.isNotEmpty() }
+    if (intent.hasExtra(EXTRA_SHORTCUT_ACCOUNT_HASH) && (hash == null || hash != expectedAccountHash)) return null
     val profile =
         intent
             .getStringExtra(EXTRA_SHORTCUT_BOT_PROFILE)

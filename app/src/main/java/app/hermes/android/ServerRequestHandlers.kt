@@ -36,7 +36,7 @@ internal data class ServerRequestOption(
 internal data class ServerTourStep(
     val title: String,
     val text: String,
-    val surface: String? = null,
+    val hasSelector: Boolean,
 )
 
 /**
@@ -172,9 +172,11 @@ internal sealed interface ServerRequestPrompt {
         val beat: String,
         val question: String,
         val options: List<ServerRequestOption>,
-        val allowFreeText: Boolean,
+        val suggestedName: String?,
     ) : ServerRequestPrompt {
         override val method: String = "setup_beat"
+
+        override fun toString(): String = "ServerRequestPrompt.SetupBeat(id=$requestIdKey, beat=$beat)"
     }
 
     data class ThemePick(
@@ -186,10 +188,7 @@ internal sealed interface ServerRequestPrompt {
         override val sessionId: String?,
         override val receivedAtMs: Long,
         override val expiresAtMs: Long?,
-        val currentTheme: String?,
-        val currentAccent: String?,
-        val options: List<ServerRequestOption>,
-        val accents: List<String>,
+        val picker: String,
     ) : ServerRequestPrompt {
         override val method: String = "theme.pick"
     }
@@ -208,6 +207,7 @@ internal sealed interface ServerRequestPrompt {
         val text: String,
         val steps: List<ServerTourStep>,
         val initialStepIndex: Int,
+        val hasDesktopTarget: Boolean,
     ) : ServerRequestPrompt {
         override val method: String = "tour"
     }
@@ -286,57 +286,18 @@ internal sealed interface ServerRequestReply {
                     .put("approved", approved)
                     .put("value", if (approved) "allow" else "")
                     .apply {
-                        val cleanReason = reason?.trim()?.take(500)
-                        if (!approved && !cleanReason.isNullOrEmpty()) put("reason", cleanReason)
+                        if (!approved) reason.checkedDenialReason()?.let { put("reason", it) }
                     },
             )
 
-        fun setupBeatAnswer(
-            selectedId: String? = null,
-            said: String? = null,
-            skipped: Boolean = false,
-        ): Result =
-            Result(
-                JSONObject().apply {
-                    val cleanSaid = said?.trim()?.takeIf(String::isNotEmpty)
-                    val cleanSelected = selectedId?.trim()?.takeIf(String::isNotEmpty)
-                    if (skipped) {
-                        put("answer", JSONObject.NULL)
-                        put("wrote_instead", false)
-                    } else if (cleanSaid != null) {
-                        put("said", cleanSaid)
-                        put("wrote_instead", true)
-                    } else if (cleanSelected != null) {
-                        put("answer", JSONObject().put("id", cleanSelected).put("selected", cleanSelected))
-                        put("wrote_instead", false)
-                    } else {
-                        put("answer", JSONObject.NULL)
-                        put("wrote_instead", false)
-                    }
-                },
-            )
+        /** No answer closes one card. It must never skip the entire upstream run. */
+        fun closeSetupCard(): Result = Result(JSONObject())
 
-        fun themePick(
-            theme: String?,
-            accent: String?,
-            cancelled: Boolean = false,
-        ): Result =
-            Result(
-                JSONObject().apply {
-                    if (cancelled || (theme.isNullOrBlank() && accent.isNullOrBlank())) {
-                        put("picked", JSONObject.NULL)
-                        put("cancelled", true)
-                    } else {
-                        val values =
-                            JSONObject().apply {
-                                if (!theme.isNullOrBlank()) put("theme", theme)
-                                if (!accent.isNullOrBlank()) put("accent", accent)
-                            }
-                        put("picked", values)
-                        put("cancelled", false)
-                    }
-                },
-            )
+        /** Only a desktop renderer that actually applied a preference may return a picked value. */
+        fun desktopPreference(words: String?): Result {
+            val said = words?.trim()?.takeIf { it.isNotBlank() }
+            return Result(if (said == null) JSONObject().put("cancelled", true) else JSONObject().put("said", said))
+        }
 
         fun voiceLiveGrant(granted: Boolean): Result =
             Result(
@@ -555,15 +516,18 @@ internal fun parseServerRequestPrompt(
             )
         }
         "setup_beat" -> {
-            val beat = text("beat", fallback = "setup")
-            val card = params.optJSONObject("card") ?: JSONObject()
-            val question =
-                text("question")
-                    .ifBlank { (card.opt("title") as? String)?.trim().orEmpty() }
-                    .ifBlank { (card.opt("prompt") as? String)?.trim().orEmpty() }
-                    .ifBlank { "完成初始化步骤：$beat" }
-            val options = parseServerRequestOptions(card.optJSONArray("options") ?: params.optJSONArray("options"))
-            val allowFreeText = beat.equals("name", ignoreCase = true) || options.isEmpty()
+            val beat = text("beat")
+            val card = params.optJSONObject("card") ?: return null
+            val options =
+                when (beat) {
+                    "name" -> emptyList()
+                    "theme" -> if (card.opt("picker") == "accent") desktopAccents else return null
+                    "layout", "tour", "build" -> parseServerRequestOptions(card.optJSONArray("options"))
+                    "connectors" -> parseStringList(card.optJSONArray("suggested")).map { ServerRequestOption(it, it) }
+                    "plugins" -> parseStringList(card.optJSONArray("plugins")).map { ServerRequestOption(it, it) }
+                    else -> return null
+                }
+            val question = text("question", fallback = setupQuestion(beat))
             ServerRequestPrompt.SetupBeat(
                 requestId = requestId,
                 requestIdKey = key,
@@ -575,21 +539,12 @@ internal fun parseServerRequestPrompt(
                 expiresAtMs = expiresAtMs,
                 beat = beat,
                 question = question,
-                options = options,
-                allowFreeText = allowFreeText,
+                options = options.distinctBy { it.id },
+                suggestedName = if (beat == "name") (card.opt("suggested") as? String)?.trim()?.takeIf { it.isNotEmpty() } else null,
             )
         }
         "theme.pick" -> {
-            val picker = params.optJSONObject("picker") ?: params
-            val themes =
-                parseServerRequestOptions(picker.optJSONArray("themes") ?: picker.optJSONArray("options"))
-                    .ifEmpty {
-                        listOf("nous", "github", "catppuccin", "everforest", "solarized", "midnight", "ember", "slate")
-                            .map { ServerRequestOption(it, it) }
-                    }
-            val accents =
-                parseStringList(picker.optJSONArray("accents"))
-                    .ifEmpty { listOf("mono", "green", "cyan", "nous", "violet", "pink", "red", "orange") }
+            val picker = text("picker").takeIf { it == "accent" || it == "layout" } ?: return null
             ServerRequestPrompt.ThemePick(
                 requestId = requestId,
                 requestIdKey = key,
@@ -599,30 +554,31 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                currentTheme = (picker.opt("current_theme") as? String)?.trim()?.takeIf(String::isNotEmpty),
-                currentAccent = (picker.opt("current_accent") as? String)?.trim()?.takeIf(String::isNotEmpty),
-                options = themes,
-                accents = accents,
+                picker = picker,
             )
         }
         "tour" -> {
             val action = text("action", fallback = "show")
-            val title = text("title", fallback = "功能引导")
+            val title = text("title")
             val bodyText = text("text", "description")
             val rawSteps = params.optJSONArray("steps")
+            // Desktop selectors and built-in presets are unavailable on the phone. Never fake a match.
+            if (action !in setOf("start", "show") || (rawSteps?.length() ?: 0) > 20) return null
             val steps =
                 buildList {
                     if (rawSteps != null) {
                         for (i in 0 until minOf(rawSteps.length(), 20)) {
-                            val obj = rawSteps.optJSONObject(i) ?: continue
-                            val stTitle = (obj.opt("title") as? String)?.trim().orEmpty().ifBlank { "步骤 ${i + 1}" }
-                            val stText = (obj.opt("text") as? String)?.trim().orEmpty()
-                            val surface = (obj.opt("surface") as? String)?.trim()?.takeIf(String::isNotEmpty)
-                            add(ServerTourStep(stTitle, stText, surface))
+                            val obj = rawSteps.optJSONObject(i) ?: return null
+                            val stTitle = (obj.opt("title") as? String)?.trim().orEmpty().take(MAX_SERVER_REQUEST_TEXT_LEN)
+                            val stText = (obj.opt("text") as? String)?.trim().orEmpty().take(MAX_SERVER_REQUEST_TEXT_LEN)
+                            if (stTitle.isBlank() && stText.isBlank()) return null
+                            val hasSelector = !(obj.opt("selector") as? String).isNullOrBlank()
+                            add(ServerTourStep(stTitle.ifBlank { "步骤 ${i + 1}" }, stText, hasSelector))
                         }
                     }
                 }
             val stepIndex = (params.opt("step_index") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+            if (steps.isEmpty() && (action == "start" || title.isBlank() && bodyText.isBlank())) return null
             ServerRequestPrompt.Tour(
                 requestId = requestId,
                 requestIdKey = key,
@@ -633,10 +589,11 @@ internal fun parseServerRequestPrompt(
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
                 action = action,
-                title = title,
+                title = title.ifBlank { "桌面端操作说明" },
                 text = bodyText,
                 steps = steps,
                 initialStepIndex = stepIndex,
+                hasDesktopTarget = text("selector").isNotBlank() || text("surface") == "preview" || steps.any { it.hasSelector },
             )
         }
         "tip.show" ->
@@ -854,7 +811,8 @@ internal class ServerRequestRouter(
         val (expired, entry) =
             synchronized(lock) {
                 val pruned = pruneExpiredLocked(nowMs)
-                val removed = entries.remove(key)
+                // A delayed click from a replaced request cannot answer the replacement.
+                val removed = if (entries[key]?.prompt === prompt) entries.remove(key) else null
                 if (removed != null) publishLocked()
                 pruned to removed
             }

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import app.hermes.android.designsystem.HermesSegmentedControl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -58,9 +59,13 @@ internal fun PluginCenterScreen(
     profile: String,
     client: CapabilityManagementClient,
     embedded: Boolean = false,
+    focus: RouteFocus? = null,
     onBack: (() -> Unit)? = null,
 ) {
-    var subTab by remember(profile) { mutableStateOf(0) } // 0=工具集, 1=插件中心, 2=连接器
+    var subTab by remember(profile, focus) {
+        mutableStateOf(if (focus is RouteFocus.Plugin || focus is RouteFocus.InstallPlugin || focus == RouteFocus.Plugins) 1 else 0)
+    }
+    var install by remember(profile, focus) { mutableStateOf((focus as? RouteFocus.InstallPlugin)?.value) }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -78,8 +83,8 @@ internal fun PluginCenterScreen(
         val bodyModifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (embedded) 0.dp else 16.dp)
         Column(modifier = bodyModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (subTab) {
-                0 -> ToolsetsPane(profile = profile, client = client)
-                1 -> PluginsHubPane(profile = profile, client = client)
+                0 -> ToolsetsPane(profile, client, focus as? RouteFocus.Tool)
+                1 -> PluginsHubPane(profile, client, (focus as? RouteFocus.Plugin)?.id, install) { install = null }
                 else -> ConnectorsPane(profile = profile, client = client)
             }
         }
@@ -90,6 +95,7 @@ internal fun PluginCenterScreen(
 private fun ToolsetsPane(
     profile: String,
     client: CapabilityManagementClient,
+    initial: RouteFocus.Tool?,
 ) {
     val scope = rememberCoroutineScope()
     var toolsets by remember(profile) { mutableStateOf<List<ToolsetItem>>(emptyList()) }
@@ -99,6 +105,10 @@ private fun ToolsetsPane(
     var error by remember(profile) { mutableStateOf<String?>(null) }
     var notice by remember(profile) { mutableStateOf<String?>(null) }
     var inspecting by remember(profile) { mutableStateOf<ToolsetItem?>(null) }
+    var filter by remember(profile, initial) { mutableStateOf(initial) }
+    val shown = toolsets.filter { row ->
+        filter?.let { row.name == it.name && row.platformLabel.ifBlank { row.platform } == it.server } != false
+    }
 
     fun load() {
         scope.launch {
@@ -143,16 +153,22 @@ private fun ToolsetsPane(
                 HermesButton("重试", style = HermesButtonStyle.Text, onClick = ::load)
             }
         }
+        filter?.let { target ->
+            item {
+                TextButton(onClick = { filter = null }) { Text("${target.name} · 查看全部工具集") }
+                shown.singleOrNull()?.tools?.takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" · ")) }
+            }
+        }
         if (loading && toolsets.isEmpty()) {
             item { SettingsProgress() }
-        } else if (toolsets.isEmpty()) {
-            item { SettingsNoticeCard("暂无可配置的工具集") }
+        } else if (shown.isEmpty()) {
+            item { SettingsNoticeCard(if (filter == null) "暂无可配置的工具集" else "未找到这个工具集。请刷新。") }
         } else {
-            itemsIndexed(toolsets, key = { _, item -> item.name }) { index, item ->
+            itemsIndexed(shown, key = { _, item -> taskKey(item.platform, item.name) }) { index, item ->
                 HermesListRow(
                     title = item.label,
                     subtitle = "${item.description.ifBlank { item.name }} · ${item.tools.size} 个工具 · ${item.platformLabel}",
-                    modifier = Modifier.hermesSegmentedCard(index, toolsets.size),
+                    modifier = Modifier.hermesSegmentedCard(index, shown.size),
                     icon = AppIconName.Tool,
                     onClick = { inspecting = item },
                     trailingContent = {
@@ -569,6 +585,9 @@ private sealed interface PendingPluginConsent {
 private fun PluginsHubPane(
     profile: String,
     client: CapabilityManagementClient,
+    initial: String?,
+    install: HermesDeepLink.PluginInstall?,
+    consumeInstall: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var hub by remember(profile) { mutableStateOf<PluginsHubSnapshot?>(null) }
@@ -579,7 +598,10 @@ private fun PluginsHubPane(
     var error by remember(profile) { mutableStateOf<String?>(null) }
     var notice by remember(profile) { mutableStateOf<String?>(null) }
     var showCatalog by remember(profile) { mutableStateOf(false) }
-    var showInstallDialog by remember(profile) { mutableStateOf(false) }
+    var filter by remember(profile, initial) { mutableStateOf(initial) }
+    var showInstallDialog by remember(profile) { mutableStateOf(install != null) }
+    var requestedInstall by remember(profile) { mutableStateOf(install) }
+    LaunchedEffect(install) { if (install != null) consumeInstall() }
     var confirmRemove by remember(profile) { mutableStateOf<HubAgentPlugin?>(null) }
     var pendingConsent by remember(profile) { mutableStateOf<PendingPluginConsent?>(null) }
 
@@ -641,7 +663,7 @@ private fun PluginsHubPane(
                 )
             }
         }
-        autoUpdate?.let { cfg ->
+        autoUpdate?.takeIf { filter == null || showCatalog }?.let { cfg ->
             item {
                 SettingsSegmentedGroup {
                     ProfileSettingsRow(
@@ -736,9 +758,12 @@ private fun PluginsHubPane(
         if (loading && hub == null && catalog == null) {
             item { SettingsProgress() }
         } else if (!showCatalog) {
-            val plugins = hub?.plugins.orEmpty()
+            val plugins = hub?.plugins.orEmpty().filter { filter == null || it.name == filter }
+            filter?.let { target ->
+                item { TextButton(onClick = { filter = null }) { Text("$target · 查看全部插件") } }
+            }
             if (plugins.isEmpty()) {
-                item { SettingsNoticeCard("当前 Bot 尚未安装 Agent 插件") }
+                item { SettingsNoticeCard(if (filter == null) "当前 Bot 尚未安装 Agent 插件" else "未找到这个插件。请刷新。") }
             } else {
                 itemsIndexed(plugins, key = { _, p -> p.name }) { index, plugin ->
                     Column(
@@ -978,13 +1003,17 @@ private fun PluginsHubPane(
     }
 
     if (showInstallDialog) {
-        var identifier by remember { mutableStateOf("") }
+        var identifier by remember { mutableStateOf(requestedInstall?.let { it.repo ?: it.name }.orEmpty()) }
         var ref by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { if (!busy) showInstallDialog = false },
+            onDismissRequest = { if (!busy) { showInstallDialog = false; requestedInstall = null } },
             title = { Text("安装 Agent 插件") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    requestedInstall?.let { request ->
+                        Text("来自外部链接 · " + listOfNotNull(request.name, request.source).joinToString(" · "))
+                        Text("请核对仓库。安装后，插件代码将在实例上运行。")
+                    }
                     OutlinedTextField(
                         value = identifier,
                         onValueChange = { identifier = it },
@@ -1002,7 +1031,7 @@ private fun PluginsHubPane(
                     )
                 }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { showInstallDialog = false }) { Text("取消") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { showInstallDialog = false; requestedInstall = null }) { Text("取消") } },
             confirmButton = {
                 TextButton(
                     enabled = !busy && identifier.isNotBlank(),
@@ -1015,6 +1044,7 @@ private fun PluginsHubPane(
                                 val cleanRef = ref.trim().ifEmpty { null }
                                 val res = client.installAgentPlugin(identifier = cleanId, ref = cleanRef)
                                 showInstallDialog = false
+                                requestedInstall = null
                                 if (res.consentRequired || res.scanBlocked) {
                                     pendingConsent =
                                         PendingPluginConsent.Install(

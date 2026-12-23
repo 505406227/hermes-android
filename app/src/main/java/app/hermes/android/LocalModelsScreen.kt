@@ -1,735 +1,577 @@
 package app.hermes.android
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SuggestionChip
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class LocalModelsTab(
-    val label: String,
-) {
-    CATALOG("推荐目录"),
-    INSTALLED("已安装"),
-    HUGGING_FACE("Hugging Face"),
-    SIDELOAD("导入文件"),
+internal enum class LocalModelsTab(val label: String, val icon: AppIconName) {
+    STATUS("运行服务", AppIconName.Server),
+    CATALOG("推荐模型", AppIconName.Library),
+    INSTALLED("已下载", AppIconName.Attachment),
+    HUB("模型仓库", AppIconName.Search),
+    SIDELOAD("导入文件", AppIconName.Attach),
+    JOBS("下载任务", AppIconName.Inbox),
 }
 
-/**
- * Portrait-first managed local `llama.cpp` runtime & Hugging Face GGUF management screen.
- * Binds directly to [LocalModelsClient] with explicit confirmation for server stop / model delete.
- */
-@OptIn(ExperimentalLayoutApi::class)
+internal const val MODEL_ADOPTION_NOTE =
+    "Hermes 可能把此主机上各 Bot 旧模型目录中的 GGUF 模型和配套文件移到主机共享目录。其他 Bot 也可使用这些文件。"
+
+internal class ModelHostAction(
+    val title: String,
+    val description: String,
+    val label: String,
+    val destructive: Boolean,
+    val jobOnly: Boolean,
+    val perform: suspend () -> String,
+)
+
+/** Data lives only as long as the original instance/profile grant. Failed reads
+ * preserve same-owner results, but never enable a write based on a default value. */
+internal class ModelHost(
+    val client: LocalModelsClient,
+    private val scope: CoroutineScope,
+    val guard: () -> Unit,
+) {
+    val host = client.access?.hostLabel ?: "当前实例"
+    val bot = client.access?.profile ?: "当前 Bot"
+    var status by mutableStateOf<LocalModelsStatus?>(null)
+    var hardware by mutableStateOf<LocalModelsHardware?>(null)
+    var catalog by mutableStateOf<List<LocalCatalogModel>?>(null)
+    var jobs by mutableStateOf<List<LocalModelJob>?>(null)
+    var tab by mutableStateOf(LocalModelsTab.STATUS)
+    var loading by mutableStateOf(false)
+    var writing by mutableStateOf(false)
+    var revoked by mutableStateOf(false)
+    var needsReview by mutableStateOf(false)
+    var action by mutableStateOf<ModelHostAction?>(null)
+    var readingConsent by mutableStateOf(false)
+        private set
+    var deletionCheck by mutableStateOf<StagedLocalModel?>(null)
+        private set
+    var problem by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
+    var progressIssue by mutableStateOf<String?>(null)
+    var acceptedId by mutableStateOf<String?>(null)
+    private val transfers = linkedMapOf<String, Pair<ModelDownloadEvidence, LocalModelDownloadReceipt>>()
+    var verified by mutableStateOf(emptyMap<String, ServiceTarget>())
+        private set
+    private var readRevision = 0
+    var staleStatus by mutableStateOf(false)
+    var staleCatalog by mutableStateOf(false)
+    var staleJobs by mutableStateOf(false)
+    var disconnected by mutableStateOf(false)
+        private set
+
+    var query by mutableStateOf("")
+    var lastQuery by mutableStateOf<String?>(null)
+    var requestedHits by mutableStateOf(20)
+        private set
+    var hits by mutableStateOf<List<HfModelSearchHit>>(emptyList())
+    var selectedRepo by mutableStateOf<String?>(null)
+    var filesFor by mutableStateOf<String?>(null)
+    var files by mutableStateOf<List<HfRepoFileGroup>>(emptyList())
+    var searching by mutableStateOf(false)
+    var searchProblem by mutableStateOf<String?>(null)
+    var sideload by mutableStateOf("")
+    var jobDetail by mutableStateOf<LocalModelJob?>(null)
+    private var request: Job? = null
+    private var searchTicket = 0
+
+    val idle get() = !revoked && !loading && !writing && !searching
+    val writable get() = idle && !needsReview && !staleStatus && !disconnected && status?.supported == true
+    val jobWritable get() = idle && !needsReview && !staleJobs && !disconnected && jobs != null
+    val running get() = jobs.orEmpty().any { it.status == "running" }
+    val title get() = "$host · Bot $bot"
+
+    fun stopIfRevoked(error: Exception): Boolean {
+        if ((error as? ApiException)?.httpCode !in setOf(401, 403)) return false
+        revoked = true
+        cancelSearch()
+        status = null
+        hardware = null
+        catalog = null
+        jobs = null
+        jobDetail = null
+        acceptedId = null
+        transfers.clear()
+        verified = emptyMap()
+        sideload = ""
+        query = ""
+        lastQuery = null
+        hits = emptyList()
+        filesFor = null
+        selectedRepo = null
+        files = emptyList()
+        notice = null
+        progressIssue = null
+        searchProblem = null
+        action = null
+        cancelRead()
+        problem = "登录或访问权限已变化。请重新打开。"
+        return true
+    }
+
+    private suspend fun snapshot(readModels: Boolean) {
+        val errors = mutableListOf<String>()
+        suspend fun read(label: String, action: suspend () -> Unit): Boolean =
+            try {
+                action()
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (stopIfRevoked(error)) throw error
+                errors.add("$label · " + providerOperationProblem(error, "读取失败。请刷新。"))
+                false
+            }
+        if (readModels) {
+            // Only an explicit approval for THIS read reaches the migration-capable endpoint.
+            staleStatus = !read("服务") { status = client.readStatusAndAdoptLegacyModels(guard) }
+            if (status?.supported == false || status == null) {
+                if (status?.supported == false) {
+                    hardware = null
+                    catalog = null
+                    jobs = null
+                    jobDetail = null
+                    acceptedId = null
+                }
+                problem = errors.firstOrNull()
+                return
+            }
+        }
+        progressIssue = null
+        staleJobs = !read("任务") { readJobs() }
+        if (readModels || tab == LocalModelsTab.CATALOG) {
+            read("硬件") { hardware = client.fetchHardware(guard) }
+        }
+        if (!readModels && tab == LocalModelsTab.CATALOG) {
+            staleCatalog = !read("推荐模型") { catalog = client.fetchCatalog(guard) }
+        }
+        if (readModels && !staleStatus && !staleJobs) {
+            confirmFiles()
+            needsReview = false
+        }
+        problem = errors.joinToString("\n").ifBlank { null }
+    }
+
+    fun networkChanged(offline: Boolean) {
+        disconnected = offline
+        if (offline) {
+            cancelSearch()
+            action = null
+            cancelRead()
+            readRevision++
+            staleStatus = true
+            staleJobs = true
+            staleCatalog = true
+        }
+    }
+
+    fun requestRead() {
+        if (idle && !disconnected && action == null && !readingConsent) readingConsent = true
+    }
+
+    fun requestDeletionCheck(file: StagedLocalModel) {
+        if (!writable || readingConsent || action != null ||
+            status?.models?.singleOrNull { it.id == file.id } != file
+        ) return
+        deletionCheck = file
+        readingConsent = true
+    }
+
+    fun cancelRead() {
+        readingConsent = false
+        deletionCheck = null
+    }
+
+    fun refresh() {
+        if (!idle || disconnected) return
+        if (tab == LocalModelsTab.CATALOG || tab == LocalModelsTab.JOBS) load(false)
+        else requestRead()
+    }
+
+    fun consentToReadModels() {
+        if (!readingConsent) return
+        val check = deletionCheck
+        cancelRead()
+        load(true, check)
+    }
+
+    private fun load(readModels: Boolean, check: StagedLocalModel? = null) {
+        if (!idle || disconnected) return
+        val originalDirectory = status?.modelsDir
+        val ticket = ++readRevision
+        loading = true
+        problem = null
+        scope.launch {
+            try {
+                snapshot(readModels)
+                if (ticket != readRevision) {
+                    staleStatus = true
+                    staleJobs = true
+                    staleCatalog = true
+                    return@launch
+                }
+                // Approval to read can only prepare a second, independent confirmation.
+                // A changed directory, file or owner must never retarget an old action.
+                if (check != null && !staleStatus && status?.supported == true && !needsReview) {
+                    if (status?.modelsDir != originalDirectory ||
+                        status?.models?.singleOrNull { it.id == check.id } != check
+                    ) {
+                        problem = "模型文件已变化。请重新选择。"
+                    } else {
+                        loading = false
+                        confirmDeletion(check)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (!stopIfRevoked(error)) problem = providerOperationProblem(error, "请刷新实例状态。")
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun visit(destination: LocalModelsTab) {
+        if (writing || loading || tab == destination) return
+        cancelSearch()
+        tab = destination
+        jobDetail = null
+        if (!disconnected && (destination == LocalModelsTab.JOBS || destination == LocalModelsTab.CATALOG)) load(false)
+    }
+
+    private suspend fun readJobs() {
+        val revision = readRevision
+        val response = client.fetchJobs(guard)
+        if (revision != readRevision || revoked) return
+        val waiting = acceptedId
+        val known = response.firstOrNull { it.jobId == waiting }
+        val all = if (waiting != null && known == null) {
+            // The host truncates recent history. Look up only our own receipt.
+            try {
+                listOf(client.fetchJob(waiting, guard)) + response
+            } catch (e: ApiException) {
+                if (revision != readRevision || revoked) return
+                if (e.httpCode !in setOf(404, 405)) throw e
+                acceptedId = null
+                notice = "实例已不再列出该任务。请检查已下载的模型和服务。"
+                response
+            }
+        } else response
+        if (revision != readRevision || revoked) return
+        val matching = all.firstOrNull { it.jobId == waiting }
+        if (matching != null && !matching.isActive) {
+            acceptedId = null
+            notice = when (matching.status) {
+                "done" -> "任务已完成。请核对模型和服务状态。"
+                "error", "failed" -> null
+                else -> "请查看任务状态。"
+            }
+            if (matching.status in setOf("error", "failed")) progressIssue = "任务失败。请查看下载任务。"
+        }
+        jobs = all
+        staleJobs = false
+    }
+
+    /** Called only in STARTED. No polling paused-only jobs, no POST on recovery. */
+    suspend fun poll() {
+        var wait = 1_500L
+        while (running && !revoked && !loading && !writing) {
+            delay(wait)
+            try {
+                client.awaitJobRead()
+                if (writing || loading || revoked) return
+                val previous = jobs.orEmpty().filter { it.status == "running" }.map { it.jobId }
+                readJobs()
+                if (writing || loading || revoked) return
+                val changed = jobs.orEmpty().filter { it.jobId in previous && it.status != "running" }
+                progressIssue = if (changed.any { it.status == "error" || it.status == "failed" }) {
+                    "任务失败。请查看下载任务。"
+                } else null
+                if (changed.isNotEmpty() || previous.any { id -> jobs.orEmpty().none { it.jobId == id } }) {
+                    // Finishing a job does not authorize adopting legacy files.
+                    // Keep the last snapshot visible until the user requests a new one.
+                    staleStatus = true
+                    staleCatalog = true
+                }
+                wait = 1_500L
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (stopIfRevoked(error)) return
+                staleJobs = true
+                progressIssue = providerOperationProblem(error, "进度暂时无法更新。请稍后刷新。")
+                wait = (wait * 2).coerceAtMost(45_000L)
+            }
+        }
+    }
+
+    fun ask(
+        title: String, message: String, label: String, destructive: Boolean = false, jobOnly: Boolean = false,
+        mayStartRuntime: Boolean = false,
+        perform: suspend () -> String,
+    ) {
+        if (!readingConsent && action == null && (if (jobOnly) jobWritable else writable)) {
+            val extra = if (mayStartRuntime) "\n启动或重载服务时，$MODEL_ADOPTION_NOTE" else ""
+            action = ModelHostAction(title, "${this.title}\n$message$extra", label, destructive, jobOnly, perform)
+        }
+    }
+
+    fun run(expected: ModelHostAction) {
+        if (expected !== action || !(if (expected.jobOnly) jobWritable else writable)) {
+            action = null
+            return
+        }
+        action = null
+        notice = null
+        problem = null
+        readRevision++
+        writing = true
+        scope.launch {
+            try {
+                client.access?.verify()
+                guard()
+                notice = expected.perform()
+                if (!expected.jobOnly) {
+                    staleStatus = true
+                    staleCatalog = true
+                }
+                // The receipt permits checking transfer progress only. Never
+                // repeat GET /status or initiate a catalog refresh here.
+                try {
+                    readJobs()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (!stopIfRevoked(error)) {
+                        staleJobs = true
+                        progressIssue = providerOperationProblem(error, "进度暂时无法更新。请刷新下载任务。")
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (!stopIfRevoked(error)) {
+                    needsReview = (error as? ApiException)?.maybeAccepted == true
+                    if (needsReview || (error as? ApiException)?.httpCode == 409) staleStatus = true
+                    problem = providerOperationProblem(error, "操作失败。请刷新后核对。")
+                }
+            } finally {
+                writing = false
+            }
+        }
+    }
+
+    fun track(job: String): String {
+        acceptedId = job
+        return "实例已接收。请在下载任务中查看进度。"
+    }
+
+    suspend fun download(
+        catalogId: String? = null, repo: String? = null, parts: List<String> = emptyList(),
+        request: suspend () -> LocalModelDownloadReceipt,
+    ): String {
+        val sample = client.access?.let { ModelDownloadEvidence(it, catalogId, repo, parts) }
+        val receipt = request()
+        if (receipt.alreadyDownloaded) return "实例上已有同名模型。请核对文件来源和版本。"
+        val id = checkNotNull(receipt.jobId)
+        if (sample != null) {
+            if (transfers.size >= 32) transfers.remove(transfers.keys.first())
+            transfers[id] = sample to receipt
+        }
+        return track(id)
+    }
+
+    private fun confirmFiles() {
+        val current = status ?: return
+        val listed = jobs.orEmpty().associateBy { it.jobId }
+        verified = verified.filterKeys { it in listed }
+        for ((id, transfer) in transfers.toMap()) {
+            val job = listed[id]
+            if (job?.isActive == true) continue
+            transfers.remove(id)
+            if (job != null && transfer.first.confirm(transfer.second, job, current)) {
+                verified = verified + (id to transfer.first.target)
+            }
+        }
+    }
+
+    fun cancelSearch() {
+        searchTicket++
+        searchProblem = null
+        request?.cancel()
+        searching = false
+    }
+
+    private fun browse(action: suspend (Int) -> Unit) {
+        if (!idle || disconnected) return
+        val id = ++searchTicket
+        searching = true
+        searchProblem = null
+        request = scope.launch {
+            try {
+                action(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (id == searchTicket && !stopIfRevoked(error)) {
+                    searchProblem = providerOperationProblem(error, "仓库查询失败。请检查实例的网络。")
+                }
+            } finally {
+                if (id == searchTicket) searching = false
+            }
+        }
+    }
+
+    fun search(limit: Int = 20) {
+        val term = query.trim()
+        if (term.isBlank() || !idle) return
+        selectedRepo = null
+        browse { id ->
+            val rows = client.searchHuggingFace(term, limit, beforeSend = guard)
+            if (id == searchTicket && term == query.trim()) {
+                requestedHits = limit
+                lastQuery = term
+                hits = rows
+            }
+        }
+    }
+
+    fun inspect(repo: String) {
+        if (!idle) return
+        selectedRepo = repo
+        browse { id ->
+            val rows = client.fetchHuggingFaceRepoFiles(repo, guard)
+            if (id == searchTicket && selectedRepo == repo) {
+                filesFor = repo
+                files = rows
+            }
+        }
+    }
+
+    fun inspectJob(id: String) {
+        browse { ticket ->
+            val updated = client.fetchJob(id, guard)
+            if (ticket == searchTicket) jobDetail = updated
+        }
+    }
+}
+
 @Composable
 internal fun LocalModelsScreen(
     client: LocalModelsClient,
     onBack: () -> Unit,
     beforeSend: () -> Unit = {},
 ) {
-    val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(LocalModelsTab.CATALOG) }
-    var status by remember { mutableStateOf<LocalModelsStatus?>(null) }
-    var hardware by remember { mutableStateOf<LocalModelsHardware?>(null) }
-    var catalog by remember { mutableStateOf<List<LocalCatalogModel>>(emptyList()) }
-    var jobs by remember { mutableStateOf<List<LocalModelJob>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var busyAction by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    var searchQuery by remember { mutableStateOf("") }
-    var searchHits by remember { mutableStateOf<List<HfModelSearchHit>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    var selectedRepo by remember { mutableStateOf<String?>(null) }
-    var repoFiles by remember { mutableStateOf<List<HfRepoFileGroup>>(emptyList()) }
-    var loadingRepoFiles by remember { mutableStateOf(false) }
-
-    var sideloadPath by remember { mutableStateOf("") }
-    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
-    var confirmStopServer by remember { mutableStateOf(false) }
-    var pollAuthHalted by remember { mutableStateOf(false) }
-    var trackedActiveJobIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    suspend fun refreshAll() {
-        error = null
-        pollAuthHalted = false
-        try {
-            val nextStatus = client.fetchStatus(beforeSend)
-            status = nextStatus
-            if (!nextStatus.supported) {
-                hardware = null
-                catalog = emptyList()
-                jobs = emptyList()
-                trackedActiveJobIds = emptySet()
-                return
-            }
-            val partialErrors = mutableListOf<String>()
-            hardware =
-                try {
-                    client.fetchHardware(beforeSend)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    partialErrors += e.message ?: "硬件信息读取失败"
-                    hardware
-                }
-            catalog =
-                try {
-                    client.fetchCatalog(beforeSend)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    partialErrors += e.message ?: "模型目录读取失败"
-                    catalog
-                }
-            jobs =
-                try {
-                    client.fetchJobs(beforeSend)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    partialErrors += e.message ?: "任务列表读取失败"
-                    jobs
-                }
-            trackedActiveJobIds = jobs.filter(LocalModelJob::isActive).mapTo(mutableSetOf()) { it.jobId }
-            if (partialErrors.isNotEmpty()) error = partialErrors.first()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            if ((e as? ApiException)?.httpCode in setOf(401, 403)) pollAuthHalted = true
-            error = e.message ?: "无法加载本地模型状态"
-        } finally {
-            loading = false
-        }
-    }
-
-    LaunchedEffect(client) {
-        loading = true
-        refreshAll()
-    }
-
-    val hasActiveJobs = jobs.any(LocalModelJob::isActive)
-    LaunchedEffect(client, hasActiveJobs, pollAuthHalted) {
-        while (hasActiveJobs && !pollAuthHalted) {
-            delay(1500L)
-            try {
-                val previousIds = trackedActiveJobIds
-                val nextJobs = client.fetchJobs(beforeSend)
-                val nextActiveIds = nextJobs.filter(LocalModelJob::isActive).mapTo(mutableSetOf()) { it.jobId }
-                jobs = nextJobs
-                trackedActiveJobIds = nextActiveIds
-                val finishedIds = previousIds - nextActiveIds
-                if (finishedIds.isNotEmpty()) {
-                    val failed =
-                        nextJobs.firstOrNull {
-                            it.jobId in finishedIds && (it.status == "error" || it.status == "failed")
-                        }
-                    if (failed != null) {
-                        error = failed.error?.takeIf { it.isNotBlank() } ?: "${failed.target} 执行失败"
-                    }
-                    status = client.fetchStatus(beforeSend)
-                    catalog = client.fetchCatalog(beforeSend)
-                    hardware = client.fetchHardware(beforeSend)
-                } else {
-                    status = client.fetchStatus(beforeSend)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                val code = (e as? ApiException)?.httpCode
-                error = e.message ?: "同步下载进度失败"
-                if (code == 401 || code == 403) {
-                    pollAuthHalted = true
-                    break
+    val page = modelPageGate(client.access, "实例模型", onBack) ?: return
+    key(client) {
+        val scope = rememberCoroutineScope()
+        val scroll = rememberScrollState()
+        val host = remember { ModelHost(client, scope, beforeSend) }
+        var restoredTab by rememberSaveable { mutableStateOf(LocalModelsTab.STATUS) }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val offline = !page.remote
+        LaunchedEffect(host) { host.tab = restoredTab }
+        LaunchedEffect(host, offline) { host.networkChanged(offline) }
+        val active = host.running
+        LaunchedEffect(host, lifecycle, host.loading, host.writing, host.revoked, offline) {
+            if (offline) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                androidx.compose.runtime.snapshotFlow { host.running }.collect { pending ->
+                    if (pending && !host.loading && !host.writing && !host.revoked) host.poll()
                 }
             }
         }
-    }
-
-    fun runAction(
-        successMessage: String? = null,
-        block: suspend () -> String?,
-    ) {
-        if (busyAction) return
-        busyAction = true
-        error = null
-        notice = null
-        scope.launch {
-            try {
-                val customMessage = block()
-                refreshAll()
-                val finalMessage = customMessage ?: successMessage
-                if (finalMessage != null) notice = finalMessage
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                if ((e as? ApiException)?.httpCode in setOf(401, 403)) pollAuthHalted = true
-                error = e.message ?: "操作失败，请重试"
-            } finally {
-                busyAction = false
-            }
+        fun visit(next: LocalModelsTab) {
+            restoredTab = next
+            host.visit(next)
+            scope.launch { scroll.scrollTo(0) }
         }
-    }
-
-    ProfileSettingsLayout(
-        title = "本地模型（llama.cpp）",
-        onBack = onBack,
-        refreshing = loading,
-        onRefresh = {
-            scope.launch {
-                loading = true
-                refreshAll()
-            }
-        },
-    ) {
-        if (error != null) SettingsNoticeCard(error.orEmpty(), tone = HermesBadgeTone.Danger)
-        if (notice != null) SettingsNoticeCard(notice.orEmpty(), tone = HermesBadgeTone.Success)
-
-        val currentStatus = status
-        if (loading && currentStatus == null) {
-            SettingsProgress()
-            return@ProfileSettingsLayout
-        }
-        if (currentStatus != null && !currentStatus.supported) {
-            SettingsNoticeCard("当前服务器未启用托管本地 llama.cpp 运行时（/api/local-models 不可用）。")
-            return@ProfileSettingsLayout
-        }
-
-        if (currentStatus != null) {
-            LocalRuntimeStatusCard(
-                status = currentStatus,
-                hardware = hardware,
-                busy = busyAction,
-                onInstallOrUpdate = {
-                    runAction("已开始安装或更新本地运行时") {
-                        client.installRuntime(beforeSend = beforeSend)
-                        null
-                    }
-                },
-                onToggleServer = {
-                    if (currentStatus.serverRunning) {
-                        confirmStopServer = true
-                    } else {
-                        runAction("本地模型服务已启动") {
-                            client.controlServer(LocalServerAction.START, beforeSend)
-                            null
-                        }
-                    }
-                },
-                onQuickstart = {
-                    runAction("已开始一键准备推荐模型") {
-                        client.startQuickstart(beforeSend = beforeSend)
-                        null
-                    }
-                },
-                onEject = { modelId ->
-                    runAction("已释放 $modelId 占用的显存") {
-                        client.ejectModel(modelId, beforeSend)
-                        null
-                    }
-                },
-            )
-        }
-
-        val activeJobs = jobs.filter(LocalModelJob::isActive)
-        if (activeJobs.isNotEmpty()) {
-            SettingsControlSection("进行中的任务") {
-                activeJobs.forEach { job ->
-                    LocalModelJobRow(
-                        job = job,
-                        busy = busyAction,
-                        onPause = {
-                            runAction {
-                                client.pauseDownload(job.jobId, beforeSend)
-                                null
-                            }
-                        },
-                        onResume = {
-                            runAction {
-                                client.resumeDownload(job.jobId, beforeSend)
-                                null
-                            }
-                        },
-                    )
+        ProfileSettingsLayout(
+            title = "实例模型",
+            onBack = onBack,
+            scrollState = scroll,
+            refreshing = host.loading,
+            onRefresh = if (host.idle && !offline) host::refresh else null,
+            action = {
+                val label = when (host.tab) {
+                    LocalModelsTab.CATALOG -> "更新推荐模型"
+                    LocalModelsTab.JOBS -> "刷新下载任务"
+                    else -> "查看实例模型"
                 }
-            }
-        }
-        val recentFailedJobs = jobs.filter { it.status == "error" || it.status == "failed" }.take(3)
-        if (recentFailedJobs.isNotEmpty()) {
-            SettingsControlSection("最近失败的任务") {
-                recentFailedJobs.forEach { failed ->
-                    Text(
-                        "${failed.target}：${failed.error?.takeIf { it.isNotBlank() } ?: "执行失败"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        }
-
-        SettingsChoiceLine(
-            items = LocalModelsTab.entries,
-            current = tab,
-            title = { it.label },
-        ) { tab = it }
-
-        when (tab) {
-            LocalModelsTab.CATALOG -> {
-                if (catalog.isEmpty()) {
-                    SettingsNoticeCard("暂无可用推荐模型。")
-                } else {
-                    catalog.forEach { entry ->
-                        LocalCatalogModelCard(
-                            model = entry,
-                            activeModelId = currentStatus?.activeModelId,
-                            busy = busyAction,
-                            onDownload = {
-                                runAction("已开始下载 ${entry.displayName}") {
-                                    client.startDownload(entry.id, beforeSend)
-                                    null
-                                }
-                            },
-                            onActivate = { targetId ->
-                                runAction("正在将 ${entry.displayName} 设为默认模型") {
-                                    client.activateModel(targetId, beforeSend)
-                                    null
-                                }
-                            },
-                            onQuickstart = {
-                                runAction("已开始一键配置 ${entry.displayName}") {
-                                    client.startQuickstart(entry.id, beforeSend)
-                                    null
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-
-            LocalModelsTab.INSTALLED -> {
-                val staged = currentStatus?.models.orEmpty()
-                if (staged.isEmpty()) {
-                    SettingsNoticeCard("尚未下载本地 GGUF 模型。")
-                } else {
-                    staged.forEach { item ->
-                        val isActive = currentStatus?.activeModelId == item.id
-                        val loadState = currentStatus?.loadedModels?.get(item.id)
-                        val placement = currentStatus?.placement?.get(item.id)
-                        SettingsControlSection(item.id) {
-                            Text(
-                                text =
-                                    buildList {
-                                        add(item.sizeLabel.ifBlank { formatLocalModelBytes(item.sizeBytes) })
-                                        if (isActive) add("默认模型")
-                                        if (loadState != null) add("内存状态：$loadState")
-                                        placement?.grantedWindowLabel?.let { add("上下文 $it") }
-                                        if (placement?.spilled == true) add("已溢出至系统内存")
-                                    }.joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (!isActive) {
-                                    FilledTonalButton(
-                                        enabled = !busyAction,
-                                        onClick = {
-                                            runAction("正在设为默认模型") {
-                                                client.activateModel(item.id, beforeSend)
-                                                null
-                                            }
-                                        },
-                                    ) { Text("设为默认") }
-                                }
-                                if (loadState != null) {
-                                    OutlinedButton(
-                                        enabled = !busyAction,
-                                        onClick = {
-                                            runAction("已卸载模型内存") {
-                                                client.ejectModel(item.id, beforeSend)
-                                                null
-                                            }
-                                        },
-                                    ) { Text("卸载显存") }
-                                }
-                                TextButton(
-                                    enabled = !busyAction,
-                                    onClick = { pendingDeleteId = item.id },
-                                ) {
-                                    Text("删除", color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            LocalModelsTab.HUGGING_FACE -> {
-                SettingsControlSection("搜索 Hugging Face GGUF") {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        label = { Text("模型关键词或仓库名") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        enabled = !searching && searchQuery.isNotBlank(),
-                        onClick = {
-                            searching = true
-                            error = null
-                            selectedRepo = null
-                            repoFiles = emptyList()
-                            scope.launch {
-                                try {
-                                    searchHits = client.searchHuggingFace(searchQuery, beforeSend = beforeSend)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (e: Exception) {
-                                    error = e.message ?: "搜索失败"
-                                } finally {
-                                    searching = false
-                                }
-                            }
-                        },
-                    ) { Text(if (searching) "搜索中…" else "搜索 GGUF") }
-                }
-                searchHits.forEach { hit ->
-                    SettingsControlSection(hit.repo) {
-                        Text(
-                            text = "下载 ${hit.downloads} · 点赞 ${hit.likes}" + if (hit.gated) " · 受限仓库" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(
-                            enabled = !loadingRepoFiles && !hit.gated,
-                            onClick = {
-                                selectedRepo = hit.repo
-                                loadingRepoFiles = true
-                                error = null
-                                scope.launch {
-                                    try {
-                                        repoFiles = client.fetchHuggingFaceRepoFiles(hit.repo, beforeSend)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (e: Exception) {
-                                        error = e.message ?: "无法列出仓库文件"
-                                    } finally {
-                                        loadingRepoFiles = false
-                                    }
-                                }
-                            },
-                        ) { Text(if (selectedRepo == hit.repo) "刷新量化版本" else "查看量化与适配评估") }
-
-                        if (selectedRepo == hit.repo) {
-                            if (loadingRepoFiles) {
-                                SettingsProgress()
-                            } else {
-                                repoFiles.forEach { group ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(group.label, fontWeight = FontWeight.Medium)
-                                            Text(
-                                                "${formatLocalModelBytes(group.totalBytes)} · ${group.fit.label} · ${group.paths.size} 个分片",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        FilledTonalButton(
-                                            enabled = !busyAction,
-                                            onClick = {
-                                                runAction("已开始下载 ${group.label}") {
-                                                    client.downloadBrowsedModel(hit.repo, group.paths, beforeSend)
-                                                    null
-                                                }
-                                            },
-                                        ) { Text("下载") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            LocalModelsTab.SIDELOAD -> {
-                SettingsControlSection("导入服务器已有 GGUF") {
-                    Text(
-                        "仅在服务端托管目录中建立链接（不移动原文件）；删除时只移除 Hermes 链接。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = sideloadPath,
-                        onValueChange = { sideloadPath = it },
-                        label = { Text("服务器上的 .gguf 绝对路径") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        enabled = !busyAction && sideloadPath.trim().lowercase().endsWith(".gguf"),
-                        onClick = {
-                            val target = sideloadPath.trim()
-                            runAction(successMessage = null) {
-                                val res = client.sideloadModel(target, beforeSend)
-                                sideloadPath = ""
-                                if (res.alreadyPresent) {
-                                    "模型 ${res.modelId} 已在托管目录中"
-                                } else {
-                                    "已导入 ${res.modelId}"
-                                }
-                            }
-                        },
-                    ) { Text("注册到托管目录") }
-                }
-            }
-        }
-    }
-
-    pendingDeleteId?.let { targetId ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteId = null },
-            title = { Text("删除本地模型？") },
-            text = { Text("将从服务器托管目录移除 $targetId 的全部 GGUF 分片与配套资源，并刷新运行中的本地服务。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingDeleteId = null
-                    runAction("已删除 $targetId") {
-                        client.deleteModel(targetId, beforeSend)
-                        null
-                    }
-                }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+                HermesIconButton(AppIconName.Refresh, label, host::refresh, enabled = host.idle && !offline)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text("取消") }
-            },
-        )
-    }
-
-    if (confirmStopServer) {
-        AlertDialog(
-            onDismissRequest = { confirmStopServer = false },
-            title = { Text("停止本地 llama.cpp 服务？") },
-            text = { Text("将释放全部已加载模型占用的显存，并关闭本地服务自启动，直到你手动重新开启。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmStopServer = false
-                    runAction("本地模型服务已停止") {
-                        client.controlServer(LocalServerAction.STOP, beforeSend)
-                        null
-                    }
-                }) { Text("确认停止", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmStopServer = false }) { Text("取消") }
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LocalRuntimeStatusCard(
-    status: LocalModelsStatus,
-    hardware: LocalModelsHardware?,
-    busy: Boolean,
-    onInstallOrUpdate: () -> Unit,
-    onToggleServer: () -> Unit,
-    onQuickstart: () -> Unit,
-    onEject: (String) -> Unit,
-) {
-    SettingsControlSection("运行时与硬件预算") {
-        val stateLabel =
-            when {
-                !status.runtimeInstalled -> "未安装 llama.cpp 运行时"
-                status.serverRunning -> "运行中（${status.runtimeBackend ?: "auto"} · ${status.tag}）"
-                else -> "已安装未启动（${status.runtimeBackend ?: "auto"} · ${status.tag}）"
-            }
-        Text(stateLabel, style = MaterialTheme.typography.titleSmall)
-        if (hardware != null) {
-            val gpuLine =
-                buildList {
-                    hardware.gpuName?.let(::add)
-                    if (hardware.vramLabel.isNotBlank()) add("显存预算 ${hardware.vramLabel}")
-                    if (hardware.ramTotalBytes > 0L) add("内存 ${formatLocalModelBytes(hardware.ramTotalBytes)}")
-                    hardware.gpuUtilPercent?.let { add("GPU $it%") }
-                }.joinToString(" · ")
-            if (gpuLine.isNotBlank()) {
-                Text(gpuLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        status.activeModelId?.let { active ->
-            Text(
-                "当前默认模型：$active",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!status.runtimeInstalled || status.updateAvailable) {
-                Button(enabled = !busy, onClick = onInstallOrUpdate) {
-                    Text(if (status.runtimeInstalled) "更新引擎至 ${status.configuredTag}" else "安装本地引擎")
-                }
-            }
-            if (status.runtimeInstalled) {
-                FilledTonalButton(enabled = !busy, onClick = onToggleServer) {
-                    Text(if (status.serverRunning) "停止服务" else "启动服务")
-                }
-            }
-            if (status.models.isEmpty()) {
-                OutlinedButton(enabled = !busy, onClick = onQuickstart) { Text("一键配置推荐模型") }
-            }
-        }
-        if (status.loadedModels.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            status.loadedModels.forEach { (modelId, loadState) ->
-                val placement = status.placement[modelId]
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(modelId, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                        Text(
-                            buildList {
-                                add("状态：$loadState")
-                                placement?.grantedWindowLabel?.let { add("窗口 $it") }
-                                if (placement?.spilled == true) add("已溢出 RAM")
-                            }.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(enabled = !busy, onClick = { onEject(modelId) }) { Text("释放显存") }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalModelJobRow(
-    job: LocalModelJob,
-    busy: Boolean,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("${job.target} · ${job.phase}", fontWeight = FontWeight.Medium)
-        if (job.detail.isNotBlank()) {
-            Text(job.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        val pct = job.percent
-        if (pct != null) {
-            LinearProgressIndicator(progress = { (pct / 100f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-        } else {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val metrics =
-                buildList {
-                    pct?.let { add("$it%") }
-                    formatTransferRate(job.bytesPerSec)?.let(::add)
-                    formatEtaDuration(job.etaSeconds)?.let { add("剩余 $it") }
-                }.joinToString(" · ")
-            Text(metrics, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (job.canPause) TextButton(enabled = !busy, onClick = onPause) { Text("暂停") }
-                if (job.canResume) TextButton(enabled = !busy, onClick = onResume) { Text("继续") }
+            ModelWorkspaceSections(
+                client.access, LocalModelsTab.entries.map { it.icon to it.label }, host.tab.ordinal,
+                enabled = !host.writing && !host.loading && !host.revoked,
+            ) { visit(LocalModelsTab.entries[it]) }
+            if (host.loading || host.writing) SettingsProgress()
+            ModelAccessNotice(client.access, page)
+            host.problem?.let { ModelFeedback(it, true) }
+            host.progressIssue?.let { ModelFeedback(it, true) }
+            host.notice?.let { ModelFeedback(it) }
+            if (host.tab != LocalModelsTab.JOBS && (active || host.acceptedId != null)) {
+                TextButton({ visit(LocalModelsTab.JOBS) }, enabled = !host.writing && !host.loading) { Text("查看下载任务") }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LocalCatalogModelCard(
-    model: LocalCatalogModel,
-    activeModelId: String?,
-    busy: Boolean,
-    onDownload: () -> Unit,
-    onActivate: (String) -> Unit,
-    onQuickstart: () -> Unit,
-) {
-    SettingsControlSection(model.displayName) {
-        if (model.description.isNotBlank()) {
-            Text(model.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (model.recommended) SuggestionChip(onClick = {}, label = { Text("本机推荐") })
-            if (model.sizeLabel.isNotBlank()) SuggestionChip(onClick = {}, label = { Text(model.sizeLabel) })
-            model.quant?.let { SuggestionChip(onClick = {}, label = { Text(it) }) }
-            if (model.vision) SuggestionChip(onClick = {}, label = { Text("视觉") })
-            if (model.mtp) SuggestionChip(onClick = {}, label = { Text("MTP") })
-        }
-        if (model.fitSummary.isNotBlank()) {
-            Text(
-                model.fitSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (model.fits) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-            )
-        }
-        model.fitDetail?.let { detail ->
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (model.needsEngine) {
-            Text(
-                "需要更新 llama.cpp 至 ${model.minEngine.orEmpty()} 及以上版本。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        val installedId = model.downloadedModelId
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val status = host.status
+            if (!host.revoked && (status == null || host.staleStatus || host.needsReview) &&
+                (host.tab != LocalModelsTab.JOBS || host.needsReview)
+            ) {
+                ModelSettingNote(
+                    if (status == null) "查看共享服务和模型文件后，才可更改实例模型。"
+                    else "实例状态可能已变化。请重新读取，再更改模型或服务。",
+                )
+                TextButton(
+                    onClick = host::requestRead, enabled = host.idle && !offline,
+                ) { Text("查看实例模型") }
+            }
             when {
-                installedId != null && installedId == activeModelId -> {
-                    Text("当前默认模型", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                }
-                installedId != null -> {
-                    FilledTonalButton(enabled = !busy, onClick = { onActivate(installedId) }) { Text("设为默认") }
-                }
-                model.fits && !model.needsEngine -> {
-                    Button(enabled = !busy, onClick = onDownload) { Text("下载") }
-                    OutlinedButton(enabled = !busy, onClick = onQuickstart) { Text("下载并启用") }
+                host.revoked -> Unit
+                status?.supported == false -> ModelFeedback("此实例不支持管理本地模型。请检查 Hermes 版本。")
+                else -> when (host.tab) {
+                    LocalModelsTab.STATUS -> status?.let { ModelHostStatus(host, it) }
+                    LocalModelsTab.CATALOG -> HostRecommendations(host)
+                    LocalModelsTab.INSTALLED -> status?.let { HostInstalledModels(host, it) }
+                    LocalModelsTab.HUB -> HostModelRepository(host)
+                    LocalModelsTab.SIDELOAD -> HostImport(host)
+                    LocalModelsTab.JOBS -> HostTransfers(host)
                 }
             }
+        }
+        if (host.readingConsent) {
+            val file = host.deletionCheck
+            val purpose = file?.let { "核对 ${it.id}。删除需要另行确认。\n" }.orEmpty()
+            ModelDecision(
+                if (file == null) "核对共享范围" else "删除前核对文件",
+                "${host.title}\n${purpose}读取时，$MODEL_ADOPTION_NOTE",
+                if (file == null) "读取实例模型" else "读取并核对",
+                host::cancelRead,
+            ) { host.consentToReadModels() }
+        }
+        host.action?.let { pending ->
+            ModelDecision(
+                pending.title, pending.description, pending.label, { host.action = null }, destructive = pending.destructive,
+            ) { host.run(pending) }
         }
     }
 }

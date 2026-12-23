@@ -229,8 +229,8 @@ internal enum class StopGranularityTier(
     val scopeNote: String,
 ) {
     CURRENT_TURN(
-        title = "仅停止当前回复",
-        scopeNote = "中断正在生成的这一轮回答，保留目标状态与后台子代理。",
+        title = "停止本轮回复",
+        scopeNote = "本机待发会暂停。关联目标和服务端队列可能暂停。",
     ),
     ENTIRE_GOAL_OR_TASK(
         title = "停止整个目标 / 循环任务",
@@ -315,9 +315,9 @@ internal fun buildGranularStopTargets(
                 title = StopGranularityTier.CURRENT_TURN.title,
                 subtitle =
                     if (holdQueueOnTurnStop) {
-                        "立即中断当前回复并暂停排队中的后续输入"
+                        "停止本轮回复，暂停队列。Hermes 也会暂停关联目标。"
                     } else {
-                        "立即中断当前回复，保留队列自动继续"
+                        "停止本轮回复。本机待发会暂停，服务端队列可能继续。"
                     },
                 sessionId = cleanSid,
                 requiresConfirmation = false,
@@ -356,7 +356,9 @@ internal fun buildGranularStopTargets(
             )
     }
 
-    val runningProcs = activeProcesses.filter { it.running && it.processId.isNotBlank() }
+    val runningProcs =
+        activeProcesses.filter { it.running && it.processId.isNotBlank() && it.processId == it.processId.trim() }
+            .distinctBy { it.processId }
     for (proc in runningProcs) {
         val cleanPid = proc.processId.trim()
         targets +=
@@ -364,7 +366,7 @@ internal fun buildGranularStopTargets(
                 id = "proc:$cleanSid:$cleanPid",
                 tier = StopGranularityTier.BACKGROUND_PROCESS,
                 title = "结束进程 · ${proc.commandPreview.trim().ifBlank { cleanPid }.take(32)}",
-                subtitle = "仅向后台进程 $cleanPid 发送终止信号（process.kill）",
+                subtitle = "仅结束进程 $cleanPid。其他任务继续运行。",
                 sessionId = cleanSid,
                 targetEntityId = cleanPid,
                 requiresConfirmation = false,
@@ -384,19 +386,24 @@ internal fun buildGranularStopTargets(
             GranularStopTarget(
                 id = "proc-all:$cleanSid",
                 tier = StopGranularityTier.BACKGROUND_PROCESS,
-                title = "结束全部后台进程（${runningProcs.size} 个）",
-                subtitle = "调用 process.stop 终止当前服务所有受管后台进程",
+                title = "结束列出的后台进程（${runningProcs.size} 个）",
+                subtitle = "只结束此会话中列出的进程。新进程和子代理继续运行。",
                 sessionId = cleanSid,
                 requiresConfirmation = true,
-                steps = listOf(StopRpcStep("process.stop", JSONObject())),
+                steps = runningProcs.map { proc ->
+                    StopRpcStep(
+                        "process.kill",
+                        JSONObject().put("session_id", cleanSid).put("process_id", proc.processId),
+                    )
+                },
             )
     }
 
     val runningSubagents =
         activeSubagents.filter {
-            it.subagentId.isNotBlank() &&
-                it.status.lowercase() !in setOf("completed", "failed", "cancelled", "stopped", "interrupted")
-        }
+            it.subagentId.isNotBlank() && it.subagentId == it.subagentId.trim() &&
+                subStateOf(it.status) in setOf(SubState.RUNNING, SubState.QUEUED)
+        }.distinctBy { it.subagentId }
     for (sub in runningSubagents) {
         val cleanSub = sub.subagentId.trim()
         targets +=
@@ -404,7 +411,7 @@ internal fun buildGranularStopTargets(
                 id = "subagent:$cleanSid:$cleanSub",
                 tier = StopGranularityTier.SPECIFIC_SUBAGENT,
                 title = "停止子代理 · ${sub.label.trim().ifBlank { cleanSub }.take(32)}",
-                subtitle = "仅中止该子代理（subagent.interrupt），不影响主对话",
+                subtitle = "仅中止子代理 $cleanSub。主对话继续运行。",
                 sessionId = cleanSid,
                 targetEntityId = cleanSub,
                 requiresConfirmation = false,

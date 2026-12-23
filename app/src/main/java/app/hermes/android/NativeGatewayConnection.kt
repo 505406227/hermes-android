@@ -134,7 +134,7 @@ internal class NativeGatewayConnection internal constructor(
             .call(this, selection.destination.method, params) {
                 verify()
                 beforeSend()
-            }.also { it.requireSideOwner(sessionId, owner) }
+            }.also { it.requireSideOwner(sessionId, owner, binding.replayEpoch) }
     }
 
     suspend fun startGoalContinuation(
@@ -246,7 +246,8 @@ internal class NativeGatewayConnection internal constructor(
         requestId: String,
         sessionId: String,
         generation: Long,
-    ) = socket.skipClarification(this, requestId, sessionId, generation)
+        beforeSend: () -> Unit,
+    ) = socket.skipClarification(this, requestId, sessionId, generation, beforeSend)
 
     fun close() = socket.release(this)
 

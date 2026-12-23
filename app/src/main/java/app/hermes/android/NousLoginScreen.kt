@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -106,6 +109,17 @@ internal fun canSubmitPasswordLogin(
         username.isNotBlank() &&
         password.isNotEmpty()
 
+// Raw pasted links can contain credentials or private query arguments. Never put them in a Bundle.
+internal fun restorableServerAddress(input: String): String {
+    val parsed = enteredDashboardAddress(input, allowConfirmedPrivateHttp = true)
+    return if (parsed is DashboardServerInput.Valid) input else ""
+}
+
+private val serverAddressSaver = Saver<String, String>(
+    save = { restorableServerAddress(it) },
+    restore = { restorableServerAddress(it) },
+)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun NousLoginScreen(
@@ -121,6 +135,8 @@ internal fun NousLoginScreen(
     discoverProviders: suspend (DashboardServer) -> List<DashboardAuthProviderOption>,
     lastProvider: (DashboardServer) -> String? = { null },
     onDevice: (() -> Unit)? = null,
+    questions: SharedContentInbox? = null,
+    confirmPrivateServer: ((DashboardServer) -> Unit)? = null,
     signInWithPassword: (suspend (DashboardServer, provider: String, username: String, password: CharArray) -> String?)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -128,7 +144,7 @@ internal fun NousLoginScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    var address by rememberSaveable { mutableStateOf(activeServer?.display.orEmpty()) }
+    var address by rememberSaveable(stateSaver = serverAddressSaver) { mutableStateOf(activeServer?.display.orEmpty()) }
     var confirmedPrivateHttpAddress by rememberSaveable {
         mutableStateOf(activeServer?.takeIf { it.isCleartextHttp }?.display)
     }
@@ -150,13 +166,13 @@ internal fun NousLoginScreen(
     val complete by rememberUpdatedState(onSignedIn)
 
     var confirmed by rememberSaveable { mutableStateOf(activeServer?.originKey) }
-    val loginSite = target?.takeIf { it.originKey == confirmed }
+    val loginSite = target?.takeIf { it.originKey == confirmed && !it.isCleartextHttp }
     var retry by remember { mutableIntStateOf(0) }
     var removal by remember { mutableStateOf<DashboardServer?>(null) }
     var providers by remember(loginSite, retry) { mutableStateOf<List<DashboardAuthProviderOption>?>(null) }
     var discoveryError by remember(loginSite, retry) { mutableStateOf<String?>(null) }
     val modeState = resolveLoginAuthModeUiState(providers.orEmpty(), signInWithPassword != null)
-    var selectedProvider by remember(loginSite) { mutableStateOf(loginSite?.let(lastProvider)) }
+    var selectedProvider by rememberSaveable(loginSite?.originKey) { mutableStateOf(loginSite?.let(lastProvider)) }
     val activeTab =
         if (modeState.supportsPassword && (!modeState.supportsNous || selectedProvider == modeState.passwordProviderName)) {
             LoginAuthTab.PASSWORD
@@ -166,6 +182,10 @@ internal fun NousLoginScreen(
     var username by remember(loginSite) { mutableStateOf("") }
     var password by remember(loginSite) { mutableStateOf("") }
     var passwordVisible by remember(loginSite) { mutableStateOf(false) }
+    var retryAtMs by remember(loginSite, retry) { mutableStateOf<Long?>(null) }
+    val retryHint = rememberServerRetryHint(retryAtMs)
+    ProtectSetupSecrets(password.isNotEmpty())
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { passwordVisible = false }
 
     LaunchedEffect(loginSite, retry) {
         if (loginSite == null) return@LaunchedEffect
@@ -176,10 +196,23 @@ internal fun NousLoginScreen(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: NativeSignInException) {
-            discoveryError = failure.message
-        } catch (_: Exception) {
-            discoveryError = "无法获取登录方式，请检查地址和网络。"
+            retryAtMs = failure.retryAtMs
+            discoveryError = failure.message ?: connectionProblem(failure.issue)
+        } catch (failure: Exception) {
+            discoveryError = connectionProblem(transportIssue(failure))
         }
+    }
+
+    val canConnect = target != null && !target.isCleartextHttp && !pending
+
+    fun connectAddress() {
+        focus.clearFocus()
+        if (!canConnect || job != null) return
+        // A keyboard action can arrive in the same frame as the last edit. Only contact the displayed HTTPS site.
+        val current = (enteredDashboardAddress(address) as? DashboardServerInput.Valid)?.server ?: return
+        if (current != target || current.isCleartextHttp) return
+        error = null
+        confirmed = current.originKey
     }
 
     fun editAddress() {
@@ -192,6 +225,8 @@ internal fun NousLoginScreen(
     fun cancel() {
         job?.cancel()
         job = null
+        password = ""
+        passwordVisible = false
         onCancel()
     }
     BackHandler(enabled = loginSite != null && !pending, onBack = ::editAddress)
@@ -224,6 +259,8 @@ internal fun NousLoginScreen(
         error = null
         val trimmedUser = username.trim()
         val secretChars = password.toCharArray()
+        password = ""
+        passwordVisible = false
         val attempt =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -240,6 +277,7 @@ internal fun NousLoginScreen(
                     if (job === coroutineContext[Job]) job = null
                 }
             }
+        attempt.invokeOnCompletion { secretChars.fill('\u0000') }
         job = attempt
         attempt.start()
     }
@@ -274,11 +312,10 @@ internal fun NousLoginScreen(
         Box(page) { AboutHermes(onBack = { about = false }, signedIn = false) }
         return
     }
-    Column(
-        page.imePadding().padding(horizontal = 24.dp, vertical = 20.dp),
-    ) {
+    Box(page.imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            Modifier.widthIn(max = 584.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.Top,
         ) {
             ConnectionHeader(false, !pending, onDevice?.let { open ->
@@ -291,7 +328,7 @@ internal fun NousLoginScreen(
             when {
                 loginSite == null -> Unit
                 discoveryError != null -> Text(discoveryError.orEmpty(), color = scheme.error)
-                providers == null -> SettingsProgress()
+                providers == null -> Text("正在连接服务器…", style = MaterialTheme.typography.bodyMedium)
                 !modeState.supportsNous && !modeState.supportsPassword ->
                     Text("此服务器不支持手机登录", color = scheme.onSurfaceVariant)
                 pending && activeTab == LoginAuthTab.NOUS -> Text("正在等待 Nous 授权，完成后将自动核对账号。", color = scheme.onSurfaceVariant)
@@ -299,12 +336,14 @@ internal fun NousLoginScreen(
             if (sharedCount > 0) {
                 Spacer(Modifier.height(16.dp))
                 SettingsNoticeCard(
-                    "登录后选择会话，发送 $sharedCount 项分享内容",
+                    "已收到 $sharedCount 项分享。登录后可加入草稿。",
                     tone = HermesBadgeTone.Secondary,
                     iconRes = R.drawable.ic_share,
                 )
             }
             if (loginSite == null) {
+                Text("连接服务器", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = address,
                     onValueChange = {
@@ -317,23 +356,30 @@ internal fun NousLoginScreen(
                     singleLine = true,
                     enabled = !pending,
                     isError = invalid != null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { connectAddress() }, onDone = { connectAddress() }),
                     shape = MaterialTheme.shapes.large,
                 )
                 Spacer(Modifier.height(14.dp))
                 Button(
-                    onClick = {
-                        focus.clearFocus()
-                        error = null
-                        confirmed = target?.originKey
-                    },
-                    enabled = target != null && !pending,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                ) { Text("继续") }
+                    onClick = ::connectAddress,
+                    enabled = canConnect,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-continue"),
+                ) { Text("连接") }
                 if (target != null && !address.startsWith("https://", ignoreCase = true)) {
                     Text(target.display, style = MaterialTheme.typography.bodyMedium)
                 }
+                if (address.isEmpty()) {
+                    Text("输入自己的 Hermes 服务器地址。", style = MaterialTheme.typography.bodySmall)
+                }
                 if (target != null && target.isCleartextHttp) {
+                    Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        address = target.display.replaceFirst("http://", "https://")
+                        confirmedPrivateHttpAddress = null
+                        confirmed = null
+                        error = null
+                    }) { Text("改用 HTTPS") }
                     SettingsNoticeCard(
                         text = target.transportSecurityNotice ?: "私有网络明文 HTTP 连接（未加密）",
                         tone = HermesBadgeTone.Warning,
@@ -350,12 +396,24 @@ internal fun NousLoginScreen(
                         )
                         TextButton(
                             onClick = {
-                                DashboardServerStore(context).add(suggestion, confirmPrivateHttp = true)
+                                try {
+                                    if (confirmPrivateServer != null) confirmPrivateServer(suggestion)
+                                    else DashboardServerStore(context).add(suggestion, confirmPrivateHttp = true)
+                                } catch (_: Exception) {
+                                    error = "无法保存服务器。请重试。"
+                                    return@TextButton
+                                }
                                 confirmedPrivateHttpAddress = suggestion.display
                                 address = suggestion.display
                                 error = null
                             },
-                        ) { Text("确认使用私有网络 HTTP：${suggestion.display}") }
+                        ) { Text("确认使用私有网络 HTTP 并保存 · ${suggestion.display}") }
+                        Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            address = suggestion.display.replaceFirst("http://", "https://")
+                            confirmedPrivateHttpAddress = null
+                            error = null
+                        }) { Text("改用 HTTPS") }
                     } else {
                         TextButton(onClick = { address = suggestion.display }) { Text("采用 ${suggestion.display}") }
                     }
@@ -381,6 +439,11 @@ internal fun NousLoginScreen(
                 )
             }
             if (activeTab == LoginAuthTab.PASSWORD && loginSite != null) {
+                Text(
+                    "账号和密码只发给上方服务器。",
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = username,
@@ -442,6 +505,61 @@ internal fun NousLoginScreen(
                 )
             }
 
+            error?.let { message ->
+                Spacer(Modifier.height(14.dp))
+                SettingsNoticeCard(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, tone = HermesBadgeTone.Danger)
+            }
+            Spacer(Modifier.height(10.dp))
+            if (loginSite != null && (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous))) {
+                Button(
+                    onClick = { retry++ },
+                    enabled = retryHint == null,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("login-retry"),
+                ) { Text(retryHint ?: "重试") }
+            } else if (loginSite != null && activeTab == LoginAuthTab.PASSWORD) {
+                val canSubmit = canSubmitPasswordLogin(target, username, password, pending, modeState)
+                if (!pending && !canSubmit && (username.isNotBlank() || password.isNotEmpty())) {
+                    Text(
+                        if (username.isBlank()) "请输入账号。" else "请输入密码。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Button(
+                    onClick = { startPassword(loginSite) },
+                    enabled = canSubmit,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                ) {
+                    if (pending && !reducedMotion) {
+                        LoadingIndicator(modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = if (pending) "正在登录…" else "密码登录",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            } else if (loginSite != null && modeState.supportsNous) {
+                Button(
+                    onClick = { startNous(loginSite) },
+                    enabled = !pending,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                ) {
+                    if (pending && !reducedMotion) {
+                        LoadingIndicator(modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = if (pending) "正在登录…" else "使用 Nous 登录",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+            if (pending) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消登录") }
+            }
             if (servers.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 SettingsSectionHeader("已保存的服务器")
@@ -455,12 +573,13 @@ internal fun NousLoginScreen(
                                 onClick = {
                                     if (job != null) cancel()
                                     address = server.display
-                                    confirmed = server.originKey
+                                    confirmedPrivateHttpAddress = server.display.takeIf { server.isCleartextHttp }
+                                    confirmed = server.originKey.takeUnless { server.isCleartextHttp }
                                     error = null
                                     password = ""
                                     passwordVisible = false
                                     focus.clearFocus()
-                                    onSelectServer(server)
+                                    if (!server.isCleartextHttp) onSelectServer(server)
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -475,57 +594,14 @@ internal fun NousLoginScreen(
                     }
                 }
             }
-            error?.let { message ->
-                Spacer(Modifier.height(14.dp))
-                SettingsNoticeCard(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, tone = HermesBadgeTone.Danger)
+            if (!pending) {
+                FirstQuestion(questions)
+                TextButton(onClick = {
+                    passwordVisible = false
+                    focus.clearFocus()
+                    about = true
+                }, modifier = Modifier.fillMaxWidth()) { AboutClientLabel() }
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        if (loginSite != null && (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous))) {
-            Button(onClick = { retry++ }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) { Text("重试") }
-        } else if (loginSite != null && activeTab == LoginAuthTab.PASSWORD) {
-            val canSubmit = canSubmitPasswordLogin(target, username, password, pending, modeState)
-            Button(
-                onClick = { startPassword(loginSite) },
-                enabled = canSubmit,
-                shape = CircleShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-            ) {
-                if (pending && !reducedMotion) {
-                    LoadingIndicator(modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    text = if (pending) "正在登录…" else "密码登录",
-                    style = MaterialTheme.typography.labelLargeEmphasized,
-                )
-            }
-        } else if (loginSite != null && modeState.supportsNous) {
-            Button(
-                onClick = { startNous(loginSite) },
-                enabled = !pending,
-                shape = CircleShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-            ) {
-                if (pending && !reducedMotion) {
-                    LoadingIndicator(modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    text = if (pending) "正在登录…" else "使用 Nous 登录",
-                    style = MaterialTheme.typography.labelLargeEmphasized,
-                )
-            }
-        }
-        if (pending) {
-            Spacer(Modifier.height(4.dp))
-            TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消登录") }
-        } else {
-            TextButton(onClick = {
-                passwordVisible = false
-                focus.clearFocus()
-                about = true
-            }, modifier = Modifier.fillMaxWidth()) { AboutClientLabel() }
         }
     }
 }

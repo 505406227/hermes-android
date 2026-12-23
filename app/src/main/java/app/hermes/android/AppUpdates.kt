@@ -36,6 +36,7 @@ internal class AppUpdates(
     private val persistAutomatic: (Boolean) -> Unit = {},
     private val cancelDownloadJob: () -> Unit = {},
     private val journal: UpdateJournal? = null,
+    val services: ServiceAvailability = ServiceAvailability(),
 ) {
     private val enabled = MutableStateFlow(initialAutomatic)
     val automatic = enabled.asStateFlow()

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -855,7 +856,14 @@ private fun GatewayConnectionEditorDialog(
     var sshHost by remember(initial) { mutableStateOf(initial.ssh?.host.orEmpty()) }
     var sshPort by remember(initial) { mutableStateOf((initial.ssh?.port ?: 22).toString()) }
     var sshUser by remember(initial) { mutableStateOf(initial.ssh?.username.orEmpty()) }
-    var sshRemotePort by remember(initial) { mutableStateOf(initial.ssh?.remotePort?.toString().orEmpty()) }
+    var sshRemotePort by remember(initial) {
+        mutableStateOf(
+            initial.ssh
+                ?.remotePort
+                ?.toString()
+                .orEmpty(),
+        )
+    }
     var sshIdentityFile by remember(initial) { mutableStateOf(initial.ssh?.identityFile.orEmpty()) }
     var sshProxyJump by remember(initial) { mutableStateOf(initial.ssh?.proxyJump.orEmpty()) }
     var confirmedPrivateHttpUrl by remember(initial) { mutableStateOf<String?>(null) }
@@ -1118,7 +1126,14 @@ private fun GatewaySshConfigDialog(
     var host by remember(connection) { mutableStateOf(connection.ssh?.host.orEmpty()) }
     var port by remember(connection) { mutableStateOf((connection.ssh?.port ?: 22).toString()) }
     var user by remember(connection) { mutableStateOf(connection.ssh?.username.orEmpty()) }
-    var remotePort by remember(connection) { mutableStateOf(connection.ssh?.remotePort?.toString().orEmpty()) }
+    var remotePort by remember(connection) {
+        mutableStateOf(
+            connection.ssh
+                ?.remotePort
+                ?.toString()
+                .orEmpty(),
+        )
+    }
     var identityFile by remember(connection) { mutableStateOf(connection.ssh?.identityFile.orEmpty()) }
     var proxyJump by remember(connection) { mutableStateOf(connection.ssh?.proxyJump.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }

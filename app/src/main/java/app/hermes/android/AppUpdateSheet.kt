@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.withResumed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -83,6 +84,25 @@ internal fun UpdateDot(modifier: Modifier = Modifier, updates: AppUpdates? = rem
 
 private enum class CheckStatus { Current, Unavailable }
 
+internal fun updateAccessHint(route: NetworkEnvironment, state: ServiceState, action: String): String? =
+    when {
+        route.accessIssue == ServiceIssue.APP_RESTRICTED -> "此应用联网受限。请检查系统联网设置。"
+        route.kind == RouteKind.NONE -> "手机离线。联网后重试。"
+        route.captive -> "请先完成网络登录。"
+        route.internet == false -> "当前网络无法访问互联网。请切换网络。"
+        state.issue == ServiceIssue.RATE_LIMITED -> "GitHub ${action}请求已达上限。${serverRetryHint(state.retryAtMs) ?: "请稍后重试"}。"
+        state.issue == ServiceIssue.SERVER -> "GitHub ${action}暂时无法响应。${serverRetryHint(state.retryAtMs) ?: "请稍后重试"}。"
+        state.issue == ServiceIssue.DNS -> "无法解析 GitHub 地址。请检查网络。"
+        state.issue == ServiceIssue.TLS -> "无法安全连接 GitHub。请检查网络和系统时间。"
+        state.issue == ServiceIssue.TIMEOUT -> "连接 GitHub 超时。请重试。"
+        state.issue == ServiceIssue.INTERRUPTED -> "连接中断。请重试。"
+        state.issue == ServiceIssue.CONNECTION -> "无法连接 GitHub。请检查网络。"
+        else -> null
+    }
+
+internal const val UPDATE_DOWNLOAD_POLICY =
+    "仅在非计费网络自动下载，安装前由你确认。关闭「自动下载更新」后仍会向 GitHub 检查新版本。"
+
 @Composable
 internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
     val state by updates.state.collectAsState()
@@ -112,6 +132,14 @@ internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
     if (show) AppUpdateSheet(updates, state, automatic) { show = false }
 }
 
+/** Search only opens this sheet. The manual check and any download remain separate actions. */
+@Composable
+internal fun AppUpdateSheet(updates: AppUpdates, dismiss: () -> Unit) {
+    val state by updates.state.collectAsState()
+    val automatic by updates.automatic.collectAsState()
+    AppUpdateSheet(updates, state, automatic, dismiss)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppUpdateSheet(
@@ -131,6 +159,9 @@ private fun AppUpdateSheet(
     var manualCheck by remember { mutableStateOf(false) }
     val checking = state.checking || manualCheck
     val downloading = state.stage == UpdateStage.Downloading
+    val routes = remember(updates.services, context) { updates.services.watchNetwork(context) }
+    val route by routes.collectAsStateWithLifecycle(initialValue = updates.services.network)
+    val metadata = rememberServiceState(updates.services, UpdateTargets.metadata)
 
     fun checkNow() {
         installProblem = null
@@ -174,11 +205,12 @@ private fun AppUpdateSheet(
                     )
                 }
             }
-            ProfileSettingSwitch("自动更新", automatic, { feedback = null; updates.setAutomatic(it) })
+            ProfileSettingSwitch("自动下载更新", automatic, { feedback = null; updates.setAutomatic(it) })
+            Text(UPDATE_DOWNLOAD_POLICY, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             val checkLabel = if (manualCheck) "检查中" else "检查更新"
             if (feedback != null) {
                 val message = when {
-                    feedback == CheckStatus.Unavailable -> "暂时无法检查更新"
+                    feedback == CheckStatus.Unavailable -> updateAccessHint(route, metadata, "版本接口") ?: "暂时无法检查更新。请稍后重试。"
                     target == null -> "已是最新版本"
                     else -> null
                 }
@@ -210,7 +242,7 @@ private fun AppUpdateSheet(
                     Text(reason, color = scheme.onSurfaceVariant)
                 } else {
                     key(target.fileId) {
-                        UpdatePackageActions(updates, target, state, checking, installProblem) { message ->
+                        UpdatePackageActions(updates, target, state, route, checking, installProblem) { message ->
                             feedback = null
                             installProblem = message
                         }
@@ -221,6 +253,7 @@ private fun AppUpdateSheet(
             if ((feedback == CheckStatus.Unavailable && !checking) || failed ||
                 (state.stage == UpdateStage.Ready && installProblem != null)
             ) {
+                Text(DIAGNOSTIC_EXPORT_NOTICE, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = export) { Text("导出诊断日志") }
                     TextButton(onClick = {
@@ -238,16 +271,19 @@ private fun UpdatePackageActions(
     updates: AppUpdates,
     target: ClientRelease,
     state: AppUpdateState,
+    route: NetworkEnvironment,
     checking: Boolean,
     problem: String?,
     onProblem: (String?) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val online = rememberNetworkOnline(context, lifecycle)
-    val revision = rememberNetworkRevision(context, lifecycle)
+    val online = route.mayHaveInternet
+    val asset = remember(target.fileId) { UpdateTargets.asset(target.apkUrl) }
+    val observed = rememberServiceState(updates.services, asset)
+    val mayDownload = online && updates.services.mayRead(asset, manual = true)
     var refresh by remember { mutableStateOf(0) }
-    val unmetered = remember(online, revision, state.stage, refresh) { online && updates.unmetered() }
+    val unmetered = remember(route, state.stage, refresh) { online && updates.unmetered() }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
 
@@ -331,8 +367,8 @@ private fun UpdatePackageActions(
         state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载"
         state.issue == UpdateIssue.Move -> "未能保存安装包"
         recheck -> "未能确认安装包是否完整"
-        !online -> "请先联网"
-        state.stage == UpdateStage.Retry -> if (resume) null else "下载未完成"
+        !mayDownload -> updateAccessHint(route, observed, "下载") ?: "暂时无法下载。请稍后重试。"
+        state.stage == UpdateStage.Retry -> updateAccessHint(route, observed, "下载") ?: if (resume) null else "下载未完成"
         else -> null
     }
     if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -359,6 +395,6 @@ private fun UpdatePackageActions(
         modifier = Modifier.fillMaxWidth().testTag("update-install"),
         leadingIcon = if (ready || recheck) null else AppIconName.Download,
         // Local verification and installation don't need an answer from GitHub.
-        enabled = !busy && (ready || recheck || (online && !checking)),
+        enabled = !busy && (ready || recheck || (mayDownload && !checking)),
     )
 }

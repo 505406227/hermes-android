@@ -115,6 +115,14 @@ internal fun migratePhonePrompts(
     )
 }
 
+/** Only the automatic reading block. Calculating it must not sample location, sensors or the network. */
+internal fun PhonePrompts.firstTurnReadingText(contract: NativeChatContract? = null): String? {
+    if (contract == NativeChatContract.PlainDesktop || !firstEnabled || !mobileReading) return null
+    val tags = readingTags.takeIf { it.isNotEmpty() } ?: return null
+    val custom = firstTurn.trim() + "\n" + everyTurn.trim().takeIf { everyEnabled }.orEmpty()
+    return tags.takeUnless { it in custom || LEGACY_READING_EXAMPLE in custom }
+}
+
 internal fun renderPhonePrompt(
     model: PhonePrompts,
     first: Boolean,
@@ -167,10 +175,7 @@ internal fun previewPhonePrompt(
     }
 
     if (useFirst) {
-        val tags = snapshot.text(PhonePromptField.MOBILE_READING, model).orEmpty()
-        if (model.mobileReading && tags.isNotEmpty() && tags !in custom && LEGACY_READING_EXAMPLE !in custom) {
-            add(PromptPhase.First, "手机阅读说明", tags)
-        }
+        add(PromptPhase.First, "手机阅读说明", model.firstTurnReadingText())
         if (model.language && PromptVariable.Language.token !in renderedFields) {
             field(PromptPhase.First, "界面语言", PhonePromptField.LANGUAGE)
         }

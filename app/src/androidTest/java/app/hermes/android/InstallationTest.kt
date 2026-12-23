@@ -1,16 +1,16 @@
 package app.hermes.android
 
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,30 +25,50 @@ class InstallationTest {
     @Test
     fun aboutLinksOpenOnlyTheSelectedPublicDestination() {
         val opened = mutableListOf<String>()
-        val browser =
-            object : UriHandler {
-                override fun openUri(uri: String) {
-                    opened += uri
-                }
-            }
+        val targets = mutableListOf<String?>()
+        val services = ServiceAvailability(routes = MutableStateFlow(NetworkEnvironment()))
+        val links = ProjectLinks(services, ProjectLinkHandlers(playStore = true, browsers = listOf("test.browser"))) { intent ->
+            assertEquals(Intent.ACTION_VIEW, intent.action)
+            assertTrue(intent.extras == null)
+            opened += requireNotNull(intent.dataString)
+            targets += intent.`package`
+        }
         ui.setContent {
-            CompositionLocalProvider(LocalUriHandler provides browser) {
-                HermesTheme { AboutHermes(onBack = {}, signedIn = false) }
-            }
+            HermesTheme { AboutHermes(onBack = {}, signedIn = false, links = links) }
         }
         val repository = "https://github.com/505406227/hermes-android"
         ui.runOnIdle { assertTrue(opened.isEmpty()) }
-        for (label in listOf("项目主页", "Nous Research 官网", "查看更新")) {
-            ui.onNodeWithText("$label ↗").performScrollTo().performClick()
+        for (label in listOf(
+            "查看 Hermes Agent 源码", "Nous Research 官网", "在 Google Play 查看官方应用",
+            "Hermes Android 仓库", "查看 Hermes Android 最新版本", "反馈问题",
+        )) {
+            ui.onNodeWithText(label).performScrollTo().performClick()
         }
-        ui.onNodeWithText("诊断与反馈").performScrollTo().performClick()
-        ui.onNodeWithText("反馈问题 ↗").performScrollTo().performClick()
+        ui.onNodeWithText("诊断信息").performScrollTo().performClick()
+        ui.onNodeWithText("反馈问题").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(
-                listOf(repository, "https://nousresearch.com/", "$repository/releases/latest", "$repository/issues"),
+                listOf(
+                    "https://github.com/NousResearch/hermes-agent",
+                    "https://nousresearch.com/",
+                    "https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile",
+                    repository,
+                    "$repository/releases/latest",
+                    "$repository/issues",
+                    "$repository/issues",
+                ),
                 opened,
             )
+            assertEquals(
+                listOf(
+                    "test.browser", "test.browser", "com.android.vending", "test.browser",
+                    "test.browser", "test.browser", "test.browser",
+                ),
+                targets,
+            )
+            assertEquals(ServiceStatus.UNKNOWN, services.state(OfficialHermesPlay.target).status)
         }
+        services.retire()
     }
 
     @Test

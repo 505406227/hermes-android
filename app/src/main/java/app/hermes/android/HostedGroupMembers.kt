@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
@@ -291,7 +293,7 @@ internal fun HostedGroupInvite(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun HostedGroupMembers(
     p: Palette,
@@ -363,33 +365,38 @@ internal fun HostedGroupMembers(
                                 isRemote = !member.isLocal,
                             )
                         }
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(member.label, color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = member.label,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                listOfNotNull("@${member.handle}", member.profile.takeIf { it != member.handle }, member.pin?.installation)
+                                    .joinToString(" · "),
+                                color = p.ink2, style = MaterialTheme.typography.bodySmall,
                             )
-                            if (isLead) {
-                                HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
-                            }
-                            if (!member.isLocal) {
-                                HermesTonalBadge(
-                                    text = if (member.targetKind == "peer") "远程" else "外部",
-                                    tone = if (member.targetKind == "peer") HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
-                                    tabular = false,
-                                )
-                            }
-                            if (peerRouteStatus != null) {
-                                val (statusText, tone) = formatPeerRouteStatus(peerRouteStatus)
-                                HermesTonalBadge(text = statusText, tone = tone, tabular = false)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (isLead) HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
+                                if (!member.isLocal) {
+                                    HermesTonalBadge(
+                                        text = if (member.isRemote) "远程" else "外部",
+                                        tone = if (member.isRemote) HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
+                                        tabular = false,
+                                    )
+                                }
+                                if (peerRouteStatus != null) {
+                                    val (statusText, tone) = formatPeerRouteStatus(peerRouteStatus)
+                                    HermesTonalBadge(text = statusText, tone = tone, tabular = false)
+                                }
                             }
                         }
-                        Text("@${member.handle}", color = p.ink2)
+                        if (openMember != null) {
+                            HermesIconButton(
+                                AppIconName.Shield,
+                                "设置 @${member.handle} 的默认审批",
+                                onClick = openMember,
+                            )
+                        }
                     }
                 }
             }

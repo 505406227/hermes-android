@@ -1,955 +1,482 @@
 package app.hermes.android
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.HttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import org.json.JSONException
-import org.json.JSONObject
-import java.io.IOException
-import java.nio.charset.CharacterCodingException
-import java.util.concurrent.TimeUnit
-
-internal const val UNREAD_WRITE_GUARD_MS = 10_000L
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal enum class SessionBatchAction(
     val label: String,
-    val reversible: Boolean,
-    val requiresConfirmation: Boolean,
+    val field: String?,
+    val value: Boolean = false,
 ) {
-    ARCHIVE("归档", reversible = true, requiresConfirmation = false),
-    UNARCHIVE("取消归档", reversible = true, requiresConfirmation = false),
-    PIN("置顶", reversible = true, requiresConfirmation = false),
-    UNPIN("取消置顶", reversible = true, requiresConfirmation = false),
-    MARK_READ("标为已读", reversible = true, requiresConfirmation = false),
-    MARK_UNREAD("标为未读", reversible = true, requiresConfirmation = false),
-    DELETE("删除", reversible = false, requiresConfirmation = true),
+    ARCHIVE("归档", "archived", true),
+    UNARCHIVE("取消归档", "archived"),
+    PIN("置顶", "pinned", true),
+    UNPIN("取消置顶", "pinned"),
+    MARK_READ("标为已读", "unread"),
+    MARK_UNREAD("标为未读", "unread", true),
+    DELETE("永久删除", null),
+    ;
+
+    val inverse: SessionBatchAction? get() = this.field?.let { key -> entries.single { it.field == key && it.value != value } }
 }
 
-@Immutable
-internal data class SessionFlagsSnapshot(
-    val sessionId: String,
+/** Only a verified physical id is sent to Hermes. Every selection and receipt retains the qualified key. */
+internal data class BatchTarget(
     val profile: String,
-    val archived: Boolean = false,
-    val pinned: Boolean = false,
-    val unread: Boolean = false,
-)
-
-@Immutable
-internal data class SessionSidebarPatch(
-    val archived: Boolean? = null,
-    val pinned: Boolean? = null,
-    val unread: Boolean? = null,
-    val title: String? = null,
+    val id: String,
+    val owner: TaskOwner,
+    val keys: Set<String>,
+    val title: String,
+    val source: String?,
+    val pinned: Boolean,
+    val archived: Boolean,
+    val unread: Boolean?,
 ) {
-    val isEmpty: Boolean
-        get() = archived == null && pinned == null && unread == null && title == null
+    val key = profileSessionKey(profile, id)
 
-    fun toJsonBody(
-        profile: String?,
-        requestId: String,
-    ): JSONObject =
-        JSONObject().apply {
-            val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty)
-            if (cleanProfile != null) put("profile", cleanProfile)
-            if (requestId.isNotBlank()) put("request_id", requestId)
-            archived?.let { put("archived", it) }
-            pinned?.let { put("pinned", it) }
-            unread?.let { put("unread", it) }
-            title?.let { put("title", it) }
+    fun accepts() =
+        owner.profile == profile && profile != "all" && nativeProfileName.matches(profile) &&
+            validatePhysicalSessionIdForMutation(id) == null && key in keys &&
+            keys.all { it.sessionProfile() == profile && validatePhysicalSessionIdForMutation(it.rawSessionId()) == null } &&
+            isVerifiedDirectSource(source)
+
+    override fun toString() = "BatchTarget"
+
+    companion object {
+        fun from(
+            row: DirectorySession,
+            owner: TaskOwner,
+        ): BatchTarget? {
+            val profile = row.storedSessionId.sessionProfile() ?: return null
+            return BatchTarget(
+                profile,
+                row.storedSessionId.rawSessionId(), owner, row.allKnownKeys() + row.deletionLineage, row.title,
+                row.source, row.pinned, row.archived, row.unread,
+            ).takeIf { it.accepts() }
         }
+
+        fun from(
+            item: SessionSidebarItem,
+            owner: TaskOwner,
+        ): BatchTarget? {
+            val (profile, id) = resolveSidebarPhysicalSessionId(item) ?: return null
+            val row = item.directoryEntry
+            val keys = row?.allKnownKeys().orEmpty() + row?.deletionLineage.orEmpty() + item.sessionIds
+            if (!assessBulkDeleteEligibility(item, null).selectable || row == null && keys.size != 1) return null
+            return BatchTarget(
+                profile, id, owner, keys, item.title, row?.source ?: item.sourceChannel,
+                row?.pinned == true || item.cloudPinned, row?.archived == true || item.cloudArchived, row?.unread,
+            ).takeIf { it.accepts() }
+        }
+    }
 }
 
-internal sealed interface SessionDeleteOutcome {
-    data object Deleted : SessionDeleteOutcome
+internal data class BatchSnapshot(
+    val target: BatchTarget,
+    val revision: Long,
+    val generation: Long,
+    val pinned: Boolean,
+    val archived: Boolean,
+    val unread: Boolean?,
+    val segments: Set<String>,
+    val title: String,
+) {
+    /** Qualified aliases belong to the chosen row. Server segments are physical ids. */
+    fun deletionScope(): Set<String> = segments + target.keys.map { it.rawSessionId() }
 
-    data object AlreadyAbsent : SessionDeleteOutcome
+    fun flag(action: SessionBatchAction): Boolean? =
+        when (action.field) {
+            "archived" -> archived
+            "pinned" -> pinned
+            "unread" -> unread
+            else -> null
+        }
 
-    data object PinnedProtected : SessionDeleteOutcome
-}
-
-internal interface SessionOrganizationGateway {
-    suspend fun patchSession(
-        sessionId: String,
-        profile: String?,
-        patch: SessionSidebarPatch,
-        requestId: String,
+    fun updated(receipt: SessionPatchResult) = copy(
+        revision = requireNotNull(receipt.revision),
+        generation = requireNotNull(receipt.generation),
+        pinned = receipt.pinned ?: pinned,
+        archived = receipt.archived ?: archived,
+        unread = receipt.unread ?: unread,
     )
 
-    suspend fun deleteSession(
-        sessionId: String,
-        profile: String?,
-        keepPinned: Boolean,
-        requestId: String,
-    ): SessionDeleteOutcome
+    override fun toString() = "BatchSnapshot"
 }
+
+internal class SessionBatchAccess(
+    val controller: SessionControlClient,
+    val owner: (String) -> TaskOwner?,
+    val retains: (BatchTarget, Set<String>) -> Boolean,
+    val blocked: (BatchTarget, Set<String>, SessionBatchAction, Boolean) -> String?,
+    val route: (BatchTarget) -> Long,
+    val permitted: (BatchTarget, SessionBatchAction, Boolean) -> Boolean,
+    val changed: (String) -> Unit,
+    val deleted: (String, Set<String>) -> Unit,
+    val unauthorized: (Int) -> Unit,
+    val capture: (BatchTarget, Set<String>) -> (() -> Boolean) = { _, _ -> { true } },
+    val knownTarget: (TaskOwner, String) -> BatchTarget? = { _, _ -> null },
+    val mayVerify: (BatchTarget) -> Boolean = { permitted(it, SessionBatchAction.DELETE, false) },
+)
+
+internal enum class BatchPhase { Ready, Reading, Reviewed, Writing, Unchanged, Skipped, Applied, Deleted, Rejected, Unconfirmed }
+
+internal data class BatchRow(
+    val target: BatchTarget,
+    val snapshot: BatchSnapshot? = null,
+    val phase: BatchPhase = BatchPhase.Ready,
+    val status: String = "",
+    val undo: SessionBatchAction? = null,
+    val reviewRoute: Long? = null,
+    val valid: () -> Boolean = { true },
+) {
+    val segments get() = snapshot?.segments.orEmpty()
+    override fun toString() = "BatchRow($phase)"
+}
+
+private class BatchStopped : Exception()
 
 /**
- * Hardened HTTP client for upstream `PATCH /api/sessions/{session_id}` and
- * `DELETE /api/sessions/{session_id}` (`hermes_cli/web_routers/sessions.py:1242,1324`).
- * Enforces `OneShotRequestBody`, `NativeWriteGuard`, `retryOnConnectionFailure(false)`,
- * idempotent `request_id`, 404 already-absent delete handling, and 409 `session_pinned` detection.
+ * Immutable selection source. A directory refresh cannot reset a confirmed unread value, substitute a
+ * newer revision or move the same bare sid to another Bot. Only explicit review fetches fresh state.
  */
-internal class SessionBatchHttpClient(
-    private val base: HttpUrl,
-    client: OkHttpClient,
-    private val identity: () -> NativeAccountIdentity?,
-    private val generation: () -> Long = { 0L },
-) : SessionOrganizationGateway {
-    private val writeHttp =
-        client
-            .newBuilder()
-            .cache(null)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            .callTimeout(15, TimeUnit.SECONDS)
-            .build()
-
-    override suspend fun patchSession(
-        sessionId: String,
-        profile: String?,
-        patch: SessionSidebarPatch,
-        requestId: String,
-    ) {
-        if (patch.isEmpty) return
-        val owner = identity() ?: throw ApiException("请重新登录", 401)
-        val gen = generation()
-        val cleanSid = validateSessionSegment(sessionId)
-        val cleanProfile = validateProfile(profile)
-        val url =
-            requireNotNull(base.resolve("/api/sessions"))
-                .newBuilder()
-                .addPathSegment(cleanSid)
-                .build()
-        val payloadBytes = patch.toJsonBody(cleanProfile, requestId).toString().toByteArray(Charsets.UTF_8)
-        val guard =
-            NativeWriteGuard {
-                if (identity() != owner || generation() != gen) {
-                    throw ApiException("登录状态已更改", 401)
-                }
-            }
-        val request =
-            Request
-                .Builder()
-                .url(url)
-                .patch(OneShotRequestBody(payloadBytes, "application/json; charset=utf-8".toMediaType()))
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-store")
-                .tag(NativeWriteGuard::class.java, guard)
-                .build()
-        guard.verify()
-        executeWrite(request, owner, gen) { response ->
-            if (response.code !in setOf(200, 204)) {
-                throw mapWriteError(response.code, "更新会话状态失败")
-            }
-            if (response.code == 200) {
-                response.readCapabilityJson()
-            }
-            Unit
-        }
-    }
-
-    override suspend fun deleteSession(
-        sessionId: String,
-        profile: String?,
-        keepPinned: Boolean,
-        requestId: String,
-    ): SessionDeleteOutcome {
-        val owner = identity() ?: throw ApiException("请重新登录", 401)
-        val gen = generation()
-        val cleanSid = validateSessionSegment(sessionId)
-        val cleanProfile = validateProfile(profile)
-        val urlBuilder =
-            requireNotNull(base.resolve("/api/sessions"))
-                .newBuilder()
-                .addPathSegment(cleanSid)
-        if (cleanProfile != null) urlBuilder.addQueryParameter("profile", cleanProfile)
-        if (requestId.isNotBlank()) urlBuilder.addQueryParameter("request_id", requestId)
-        if (keepPinned) urlBuilder.addQueryParameter("keep_pinned", "true")
-        val guard =
-            NativeWriteGuard {
-                if (identity() != owner || generation() != gen) {
-                    throw ApiException("登录状态已更改", 401)
-                }
-            }
-        val request =
-            Request
-                .Builder()
-                .url(urlBuilder.build())
-                .delete()
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-store")
-                .tag(NativeWriteGuard::class.java, guard)
-                .build()
-        guard.verify()
-        return executeWrite(request, owner, gen) { response ->
-            when (response.code) {
-                200 -> {
-                    val json = response.readCapabilityJson() as? JSONObject
-                    if (json?.opt("already_absent") == true) SessionDeleteOutcome.AlreadyAbsent else SessionDeleteOutcome.Deleted
-                }
-                204 -> SessionDeleteOutcome.Deleted
-                404 -> SessionDeleteOutcome.AlreadyAbsent
-                409 -> {
-                    val detail = runCatching { response.peekBody(1024).string() }.getOrDefault("")
-                    if ("session_pinned" in detail.lowercase()) {
-                        SessionDeleteOutcome.PinnedProtected
-                    } else {
-                        throw ApiException("会话正在变更中，请稍后重试", 409)
-                    }
-                }
-                else -> throw mapWriteError(response.code, "删除会话失败")
-            }
-        }
-    }
-
-    private fun validateSessionSegment(sessionId: String): String {
-        val clean = sessionId.trim()
-        require(clean.isNotEmpty() && '/' !in clean && '\\' !in clean && ".." !in clean) { "会话编号无效" }
-        return clean
-    }
-
-    private fun validateProfile(profile: String?): String? =
-        profile?.trim()?.takeIf(String::isNotEmpty)?.also {
-            require(nativeProfileName.matches(it) && it != "current" && it != "all") { "Bot 名称格式无效" }
-        }
-
-    private fun mapWriteError(
-        code: Int,
-        fallback: String,
-    ): ApiException =
-        when (code) {
-            401 -> ApiException("登录已过期，请重新登录", 401)
-            403 -> ApiException("当前账号无权修改此会话", 403)
-            404 -> ApiException("会话不存在或已删除", 404)
-            409 -> ApiException("会话状态冲突，请刷新后重试", 409)
-            else -> ApiException(fallback, code, retryable = true)
-        }
-
-    private suspend fun <T> executeWrite(
-        request: Request,
-        owner: NativeAccountIdentity,
-        expectedGeneration: Long,
-        parse: (Response) -> T,
-    ): T =
-        suspendCancellableCoroutine { continuation ->
-            val call = writeHttp.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException("网络异常，操作结果待核对", 503, retryable = true, maybeAccepted = true),
-                            ),
-                        )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (identity() != owner || generation() != expectedGeneration) {
-                                        throw ApiException("登录状态已更改", 401)
-                                    }
-                                    parse(it)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("服务返回格式无效", 502)
-                                    is IOException -> throw ApiException("网络异常，操作结果待核对", 503, retryable = true, maybeAccepted = true)
-                                    else -> throw error
-                                }
-                            }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
-        }
-}
-
-// ============================================================================
-// Manual Read / Unread Sync with 10s Stale-Page Write Guard (Desktop parity)
-// ============================================================================
-
-@Immutable
-internal data class UnreadWriteGuardEntry(
-    val ownerKey: String,
-    val unread: Boolean,
-    val updatedAtMs: Long,
-    val pending: Boolean,
-    val savedTick: Long = 0L,
-)
-
-/**
- * Optimistic + serialized per-session Read/Unread synchronization controller mirroring
- * Desktop `apps/desktop/src/store/session-unread-remote.ts`.
- * Outranks stale in-flight directory list pages for [UNREAD_WRITE_GUARD_MS] and rolls back
- * visibly to the last confirmed value on failure.
- */
-internal class SessionUnreadSyncController(
-    private val gateway: SessionOrganizationGateway,
-    private val clockMs: () -> Long = System::currentTimeMillis,
-    private val idFactory: () -> String = Api::newIdempotencyKey,
-) {
-    private val lock = Any()
-    private val guards = linkedMapOf<String, UnreadWriteGuardEntry>()
-    private val lastSettledGuards = linkedMapOf<String, UnreadWriteGuardEntry>()
-    private val perSessionMutex = linkedMapOf<String, Mutex>()
-    private var fenceTick: Long = 0L
-
-    var revision by mutableStateOf(0L)
-        private set
-
-    private fun routeKey(
-        ownerKey: String,
-        sessionId: String,
-    ): String = "$ownerKey\u0000$sessionId"
-
-    fun effectiveUnread(
-        ownerKey: String,
-        sessionId: String,
-        serverUnread: Boolean,
-    ): Boolean {
-        val key = routeKey(ownerKey, sessionId)
-        val entry = synchronized(lock) { guards[key] } ?: return serverUnread
-        return if (entry.pending || clockMs() - entry.updatedAtMs < UNREAD_WRITE_GUARD_MS) {
-            entry.unread
-        } else {
-            serverUnread
-        }
-    }
-
-    fun nextRefreshTick(): Long = synchronized(lock) { ++fenceTick }
-
-    suspend fun setUnread(
-        ownerKey: String,
-        profile: String?,
-        sessionId: String,
-        unread: Boolean,
-        currentServerUnread: Boolean,
-    ): Boolean {
-        val key = routeKey(ownerKey, sessionId)
-        val mutex = synchronized(lock) { perSessionMutex.getOrPut(key) { Mutex() } }
-        val entry =
-            UnreadWriteGuardEntry(
-                ownerKey = ownerKey,
-                unread = unread,
-                updatedAtMs = clockMs(),
-                pending = true,
-            )
-        synchronized(lock) {
-            guards[key] = entry
-            revision++
-        }
-
-        fun restoreGuardOnFailure() {
-            val now = clockMs()
-            synchronized(lock) {
-                if (guards[key] === entry) {
-                    val settled = lastSettledGuards[key]?.takeIf { now - it.updatedAtMs < UNREAD_WRITE_GUARD_MS }
-                    if (settled != null) {
-                        guards[key] = settled
-                    } else {
-                        guards.remove(key)
-                    }
-                    revision++
-                }
-            }
-        }
-
-        return mutex.withLock {
-            try {
-                gateway.patchSession(
-                    sessionId = sessionId,
-                    profile = profile,
-                    patch = SessionSidebarPatch(unread = unread),
-                    requestId = idFactory(),
-                )
-                synchronized(lock) {
-                    val settled =
-                        entry.copy(
-                            pending = false,
-                            updatedAtMs = clockMs(),
-                            savedTick = ++fenceTick,
-                        )
-                    lastSettledGuards[key] = settled
-                    if (guards[key] === entry) {
-                        guards[key] = settled
-                        revision++
-                    }
-                }
-                true
-            } catch (cancel: CancellationException) {
-                restoreGuardOnFailure()
-                throw cancel
-            } catch (_: Exception) {
-                restoreGuardOnFailure()
-                false
-            }
-        }
-    }
-
-    /** Only a list page whose [refreshStartedTick] began AFTER a save can retire its guard. */
-    fun confirmFromListPage(
-        ownerKey: String,
-        rows: Map<String, Boolean>,
-        refreshStartedTick: Long,
-    ) {
-        val now = clockMs()
-        synchronized(lock) {
-            var changed = false
-            val iterator = guards.entries.iterator()
-            while (iterator.hasNext()) {
-                val (key, entry) = iterator.next()
-                if (entry.ownerKey != ownerKey || entry.pending || refreshStartedTick <= entry.savedTick) continue
-                val sid = key.substringAfter('\u0000')
-                val serverValue = rows[sid]
-                if (now - entry.updatedAtMs >= UNREAD_WRITE_GUARD_MS || serverValue == entry.unread) {
-                    iterator.remove()
-                    lastSettledGuards.remove(key)
-                    changed = true
-                }
-            }
-            if (changed) revision++
-        }
-    }
-
-    fun clearScope(ownerKey: String) {
-        synchronized(lock) {
-            guards.entries.removeAll { it.value.ownerKey == ownerKey }
-            lastSettledGuards.entries.removeAll { it.value.ownerKey == ownerKey }
-            revision++
-        }
-    }
-}
-
-// ============================================================================
-// Multi-Select Batch Session Organization with Reversible Undo
-// ============================================================================
-
-@Immutable
-internal data class SessionBatchUndoEntry(
-    val action: SessionBatchAction,
-    val profile: String?,
-    val priorSnapshots: List<SessionFlagsSnapshot>,
-)
-
-@Immutable
-internal data class SessionBatchOutcome(
-    val action: SessionBatchAction,
-    val succeededIds: List<String>,
-    val skippedPinnedIds: List<String>,
-    val failedById: Map<String, String>,
-    val undoEntry: SessionBatchUndoEntry?,
-) {
-    val totalAttempted: Int get() = succeededIds.size + skippedPinnedIds.size + failedById.size
-    val allSucceeded: Boolean get() = failedById.isEmpty() && skippedPinnedIds.isEmpty()
-}
-
-@Immutable
-internal data class SessionBatchUiState(
-    val scopeKey: String = "",
-    val selectionMode: Boolean = false,
-    val selectedIds: Set<String> = emptySet(),
-    val running: Boolean = false,
-    val lastUndo: SessionBatchUndoEntry? = null,
-    val bannerMessage: String? = null,
-    val error: String? = null,
-)
-
 internal class SessionBatchController(
-    private val gateway: SessionOrganizationGateway,
-    private val unreadSync: SessionUnreadSyncController? = null,
-    private val idFactory: () -> String = Api::newIdempotencyKey,
+    private val access: SessionBatchAccess,
+    targets: List<BatchTarget>,
+    selected: Set<String> = emptySet(),
 ) {
-    var state by mutableStateOf(SessionBatchUiState())
+    val rows = mutableStateMapOf<String, BatchRow>()
+    val keys = targets.filter { it.accepts() }.map { it.key }.distinct()
+    var selection by mutableStateOf(keys.filter { it in selected }.toSet())
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var stopping by mutableStateOf(false)
+        private set
+    var reviewing by mutableStateOf<SessionBatchAction?>(null)
+        private set
+    private var reviewedSelection by mutableStateOf(emptySet<String>())
+    val visibleKeys get() = if (reviewing == null) keys else keys.filter { it in reviewedSelection }
+    var lastChange by mutableStateOf(emptyList<String>())
+        private set
+    var keepPinned by mutableStateOf(true)
         private set
 
-    fun bindScope(scopeKey: String) {
-        if (state.scopeKey != scopeKey) {
-            state = SessionBatchUiState(scopeKey = scopeKey)
+    init {
+        targets.filter { it.accepts() }.forEach { rows[it.key] = BatchRow(it, valid = access.capture(it, emptySet())) }
+    }
+
+    val prepared get() = keys.filter { it in selection && rows[it]?.phase == BatchPhase.Reviewed }
+    val completed get() = keys.filter { rows[it]?.phase in setOf(BatchPhase.Applied, BatchPhase.Deleted, BatchPhase.Unchanged) }
+
+    fun visible(row: BatchRow) = row.valid() && access.retains(row.target, row.segments)
+
+    fun toggle(key: String) {
+        if (busy || reviewing != null) return
+        val row = rows[key] ?: return
+        selection = if (key in selection) {
+            selection - key
+        } else {
+            if (!visible(row) || row.phase == BatchPhase.Deleted || selection.size >= MAX_BULK_DELETE_BATCH) return
+            selection + key
         }
     }
 
-    fun enterSelection(initialSessionId: String? = null) {
-        val initial = initialSessionId?.trim()?.takeIf(String::isNotEmpty)?.let { setOf(it) } ?: emptySet()
-        state = state.copy(selectionMode = true, selectedIds = state.selectedIds + initial, error = null)
+    fun selectAll(clear: Boolean) {
+        if (busy || reviewing != null) return
+        selection = if (clear) emptySet() else keys.asSequence().filter { key ->
+            val row = rows.getValue(key)
+            row.phase != BatchPhase.Deleted && visible(row)
+        }.take(MAX_BULK_DELETE_BATCH).toSet()
     }
 
-    fun toggleSelection(sessionId: String) {
-        val clean = sessionId.trim()
-        if (clean.isEmpty()) return
-        val next = if (clean in state.selectedIds) state.selectedIds - clean else state.selectedIds + clean
-        state = state.copy(selectionMode = true, selectedIds = next, error = null)
+    fun protectPinned(value: Boolean) {
+        if (!busy && reviewing == null) keepPinned = value
     }
 
-    fun selectAll(sessionIds: Collection<String>) {
-        val clean = sessionIds.map(String::trim).filter(String::isNotEmpty).toSet()
-        state = state.copy(selectionMode = true, selectedIds = clean, error = null)
-    }
-
-    fun exitSelection() {
-        state = state.copy(selectionMode = false, selectedIds = emptySet(), error = null)
-    }
-
-    fun dismissBanner() {
-        state = state.copy(bannerMessage = null, lastUndo = null, error = null)
-    }
-
-    suspend fun execute(
-        action: SessionBatchAction,
-        targets: List<SessionFlagsSnapshot>,
-        profile: String?,
-        ownerKey: String = state.scopeKey,
-        keepPinnedOnDelete: Boolean = true,
-    ): SessionBatchOutcome {
-        if (state.running) {
-            return SessionBatchOutcome(action, emptyList(), emptyList(), emptyMap(), null)
+    fun backToSelection() {
+        if (busy) return
+        reviewing = null
+        reviewedSelection = emptySet()
+        prepared.forEach { key ->
+            rows[key] = rows.getValue(key).copy(phase = BatchPhase.Ready, status = "", reviewRoute = null)
         }
-        val selected = if (state.selectionMode) targets.filter { it.sessionId in state.selectedIds } else targets
-        if (selected.isEmpty()) {
-            return SessionBatchOutcome(action, emptyList(), emptyList(), emptyMap(), null)
-        }
-        val startedScope = state.scopeKey
-        state = state.copy(running = true, error = null)
-        val succeeded = mutableListOf<String>()
-        val skippedPinned = mutableListOf<String>()
-        val failed = linkedMapOf<String, String>()
-        val changedPrior = mutableListOf<SessionFlagsSnapshot>()
+    }
 
+    fun stop() {
+        if (busy) stopping = true
+    }
+
+    suspend fun review(action: SessionBatchAction) {
+        if (busy || reviewing != null || selection.isEmpty() || selection.size > MAX_BULK_DELETE_BATCH) return
+        // Keep the reviewed cohort stable as individual receipts finish or fail.
+        reviewedSelection = selection.toSet()
+        reviewing = action
+        operate(reviewedSelection.toList(), action, write = false)
+    }
+
+    suspend fun confirm() {
+        val action = reviewing ?: return
+        if (busy || prepared.isEmpty()) return
         try {
-            for (item in selected) {
-                if (state.scopeKey != startedScope) break
-                if (action == SessionBatchAction.DELETE) {
-                    if (keepPinnedOnDelete && item.pinned) {
-                        skippedPinned += item.sessionId
-                        continue
-                    }
-                    try {
-                        when (
-                            gateway.deleteSession(
-                                sessionId = item.sessionId,
-                                profile = profile ?: item.profile,
-                                keepPinned = keepPinnedOnDelete,
-                                requestId = idFactory(),
-                            )
-                        ) {
-                            SessionDeleteOutcome.Deleted,
-                            SessionDeleteOutcome.AlreadyAbsent,
-                            -> succeeded += item.sessionId
-                            SessionDeleteOutcome.PinnedProtected -> skippedPinned += item.sessionId
-                        }
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (error: Exception) {
-                        failed[item.sessionId] = error.message ?: "删除失败"
-                    }
-                } else {
-                    val patch = patchForAction(action)
-                    val alreadyMatches = matchesAction(item, action)
-                    if (alreadyMatches) {
-                        succeeded += item.sessionId
-                        continue
-                    }
-                    try {
-                        if (unreadSync != null && (action == SessionBatchAction.MARK_READ || action == SessionBatchAction.MARK_UNREAD)) {
-                            val ok =
-                                unreadSync.setUnread(
-                                    ownerKey = ownerKey,
-                                    profile = profile ?: item.profile,
-                                    sessionId = item.sessionId,
-                                    unread = action == SessionBatchAction.MARK_UNREAD,
-                                    currentServerUnread = item.unread,
-                                )
-                            if (ok) {
-                                succeeded += item.sessionId
-                                changedPrior += item
-                            } else {
-                                failed[item.sessionId] = "更新已读状态失败"
-                            }
-                        } else {
-                            gateway.patchSession(
-                                sessionId = item.sessionId,
-                                profile = profile ?: item.profile,
-                                patch = patch,
-                                requestId = idFactory(),
-                            )
-                            succeeded += item.sessionId
-                            changedPrior += item
-                        }
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (error: Exception) {
-                        failed[item.sessionId] = error.message ?: "${action.label}失败"
-                    }
-                }
-            }
-
-            val undoEntry =
-                if (action.reversible && changedPrior.isNotEmpty() && state.scopeKey == startedScope) {
-                    SessionBatchUndoEntry(action = action, profile = profile, priorSnapshots = changedPrior)
-                } else {
-                    null
-                }
-            if (state.scopeKey == startedScope) {
-                val summary =
-                    buildString {
-                        append("已${action.label} ${succeeded.size} 个会话")
-                        if (skippedPinned.isNotEmpty()) append(" · 跳过 ${skippedPinned.size} 个置顶会话")
-                        if (failed.isNotEmpty()) append(" · ${failed.size} 个失败")
-                    }
-                state =
-                    state.copy(
-                        running = false,
-                        selectionMode = failed.isNotEmpty(),
-                        selectedIds = failed.keys.toSet(),
-                        lastUndo = undoEntry,
-                        bannerMessage = summary,
-                        error = if (failed.isNotEmpty()) "${failed.size} 个会话未能完成${action.label}" else null,
-                    )
-            }
-            return SessionBatchOutcome(action, succeeded, skippedPinned, failed, undoEntry)
+            val confirmed = prepared
+            selection = selection.filterNotTo(mutableSetOf()) { rows[it]?.phase == BatchPhase.Unchanged }
+            operate(confirmed, action, write = true)
+            lastChange = confirmed.filter { rows[it]?.undo != null }
         } finally {
-            if (state.scopeKey == startedScope && state.running) {
-                state = state.copy(running = false)
-            }
+            backToSelection()
         }
     }
 
-    suspend fun undoLast(ownerKey: String = state.scopeKey): Boolean {
-        if (state.running) return false
-        val undo = state.lastUndo ?: return false
-        if (!undo.action.reversible || undo.priorSnapshots.isEmpty()) return false
-        val startedScope = state.scopeKey
-        state = state.copy(running = true, error = null)
-        val failedToRestore = mutableListOf<SessionFlagsSnapshot>()
-        var abortedByScopeSwitch = false
-        try {
-            for (prior in undo.priorSnapshots) {
-                if (state.scopeKey != startedScope) {
-                    abortedByScopeSwitch = true
+    suspend fun undoLast() {
+        if (busy || reviewing != null) return
+        val remaining = lastChange.filter { rows[it]?.undo != null }
+        val action = remaining.firstOrNull()?.let { rows[it]?.undo } ?: return
+        if (remaining.any { rows[it]?.undo != action }) return
+        selection = selection + remaining
+        operate(remaining, action, write = true, undo = true)
+        lastChange = emptyList()
+    }
+
+    suspend fun undo(key: String) {
+        if (busy || reviewing != null) return
+        val row = rows[key] ?: return
+        val action = row.undo ?: return
+        if (row.phase != BatchPhase.Applied || row.snapshot == null) return
+        selection = selection + key
+        operate(listOf(key), action, write = true, undo = true)
+    }
+
+    /**
+     * An unreviewed id in a receipt cannot grant read access or local deletion rights. Limit
+     * follow-up GETs to independent, already known directory rows. Even a verified absence
+     * proves nothing about the row's former parent, so its local state remains untouched.
+     */
+    private suspend fun verifyOtherClaims(
+        target: BatchTarget,
+        others: Set<String>,
+        guard: () -> Unit,
+    ): String {
+        if (others.isEmpty()) return "已删除"
+        var absent = 0
+        var present = false
+        for (id in others.take(3)) {
+            val item = rows[profileSessionKey(target.profile, id)]
+            val other = item?.target ?: access.knownTarget(target.owner, id) ?: continue
+            if (!other.accepts() || other.id != id || other.owner != target.owner ||
+                other.pinned || item?.snapshot?.pinned == true || item?.phase == BatchPhase.Deleted
+            ) continue
+            val scope = item?.segments.orEmpty()
+            val valid = item?.valid ?: access.capture(other, scope)
+            val route = access.route(other)
+            fun canRead() = valid() && access.retains(other, scope) &&
+                access.route(other) == route && access.mayVerify(other) &&
+                access.blocked(other, scope, SessionBatchAction.DELETE, true) == null
+            guard()
+            if (!canRead()) continue
+            try {
+                val snapshot = access.controller.fetchMutationSnapshot(other.profile, id) {
+                    guard()
+                    if (!canRead()) throw BatchStopped()
+                }
+                guard()
+                if (!canRead()) continue
+                if (snapshot.exists) {
+                    present = true
                     break
                 }
-                val restorePatch =
-                    when (undo.action) {
-                        SessionBatchAction.ARCHIVE, SessionBatchAction.UNARCHIVE -> SessionSidebarPatch(archived = prior.archived)
-                        SessionBatchAction.PIN, SessionBatchAction.UNPIN -> SessionSidebarPatch(pinned = prior.pinned)
-                        SessionBatchAction.MARK_READ, SessionBatchAction.MARK_UNREAD -> SessionSidebarPatch(unread = prior.unread)
-                        SessionBatchAction.DELETE -> continue
-                    }
-                try {
-                    if (unreadSync != null && restorePatch.unread != null) {
-                        val ok =
-                            unreadSync.setUnread(
-                                ownerKey = ownerKey,
-                                profile = undo.profile ?: prior.profile,
-                                sessionId = prior.sessionId,
-                                unread = restorePatch.unread,
-                                currentServerUnread = !restorePatch.unread,
-                            )
-                        if (!ok) failedToRestore += prior
-                    } else {
-                        gateway.patchSession(
-                            sessionId = prior.sessionId,
-                            profile = undo.profile ?: prior.profile,
-                            patch = restorePatch,
-                            requestId = idFactory(),
-                        )
-                    }
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    failedToRestore += prior
-                }
+                absent++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (error is ApiException && error.httpCode == 401) throw error
+                // A rate limit or an ambiguous read is never a reason to repeat the DELETE.
+                break
             }
-            if (abortedByScopeSwitch || state.scopeKey != startedScope) {
-                return false
-            }
-            val allRestored = failedToRestore.isEmpty()
-            state =
-                state.copy(
-                    running = false,
-                    lastUndo = if (allRestored) null else undo.copy(priorSnapshots = failedToRestore),
-                    bannerMessage = if (allRestored) "已撤销「${undo.action.label}」" else null,
-                    error = if (allRestored) null else "有 ${failedToRestore.size} 个会话撤销失败，可重试",
-                )
-            return allRestored
-        } finally {
-            if (state.scopeKey == startedScope && state.running) {
-                state = state.copy(running = false)
-            }
+        }
+        return when {
+            present -> "已删除所选对话。回执中的其他对话仍在服务器上，已保留本机记录。"
+            absent == others.size -> "已删除所选对话。另有对话已不在服务器上，已保留本机记录。"
+            else -> "已删除所选对话。另有记录未核实，已保留在本机。"
         }
     }
 
-    private fun patchForAction(action: SessionBatchAction): SessionSidebarPatch =
-        when (action) {
-            SessionBatchAction.ARCHIVE -> SessionSidebarPatch(archived = true)
-            SessionBatchAction.UNARCHIVE -> SessionSidebarPatch(archived = false)
-            SessionBatchAction.PIN -> SessionSidebarPatch(pinned = true)
-            SessionBatchAction.UNPIN -> SessionSidebarPatch(pinned = false)
-            SessionBatchAction.MARK_READ -> SessionSidebarPatch(unread = false)
-            SessionBatchAction.MARK_UNREAD -> SessionSidebarPatch(unread = true)
-            SessionBatchAction.DELETE -> SessionSidebarPatch()
-        }
-
-    private fun matchesAction(
-        item: SessionFlagsSnapshot,
+    private suspend fun operate(
+        ids: List<String>,
         action: SessionBatchAction,
-    ): Boolean =
-        when (action) {
-            SessionBatchAction.ARCHIVE -> item.archived
-            SessionBatchAction.UNARCHIVE -> !item.archived
-            SessionBatchAction.PIN -> item.pinned
-            SessionBatchAction.UNPIN -> !item.pinned
-            SessionBatchAction.MARK_READ -> !item.unread
-            SessionBatchAction.MARK_UNREAD -> item.unread
-            SessionBatchAction.DELETE -> false
-        }
-}
-
-@Composable
-internal fun SessionBatchActionBar(
-    uiState: SessionBatchUiState,
-    selectedSnapshots: List<SessionFlagsSnapshot>,
-    totalVisibleCount: Int,
-    onSelectAll: () -> Unit,
-    onExitSelection: () -> Unit,
-    onExecuteAction: (action: SessionBatchAction, keepPinnedOnDelete: Boolean) -> Unit,
-    onUndo: () -> Unit,
-    onDismissBanner: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    var deleteDialogOpen by remember { mutableStateOf(false) }
-    var keepPinned by remember { mutableStateOf(true) }
-
-    Column(
-        modifier = modifier.fillMaxWidth().navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        write: Boolean,
+        undo: Boolean = false,
     ) {
-        if (!uiState.bannerMessage.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = scheme.surfaceContainerHigh,
-                border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = uiState.bannerMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurface,
-                        modifier = Modifier.weight(1f),
+        val routes = ids.associateWith { access.route(rows.getValue(it).target) }
+        busy = true
+        stopping = false
+        val notStarted = ids.toMutableSet()
+        val disputed = mutableSetOf<String>()
+        try {
+            for (key in ids) {
+                notStarted.remove(key)
+                val row = rows.getValue(key)
+                val target = row.target
+                val route = routes.getValue(key)
+                val profile = target.profile
+                var sent = false
+                var segments = row.segments
+                fun current() = row.valid() && access.retains(target, segments)
+                fun interrupted() = stopping || !current() || access.route(target) != route ||
+                    !access.permitted(target, action, write)
+                fun block() = access.blocked(target, segments, action, keepPinned)
+                fun guard() {
+                    if (interrupted() || block() != null) throw BatchStopped()
+                }
+                fun fail(message: String, uncertain: Boolean = false) {
+                    rows[key] = row.copy(
+                        phase = if (uncertain) BatchPhase.Unconfirmed else BatchPhase.Rejected,
+                        status = message, undo = null, reviewRoute = null,
                     )
-                    if (uiState.lastUndo != null) {
-                        TextButton(enabled = !uiState.running, onClick = onUndo) {
-                            Text("撤销")
+                    if (uncertain && current()) access.changed(profile)
+                }
+                if (!current()) {
+                    fail("无权访问。请重新打开列表。")
+                    continue
+                }
+                if (write && action == SessionBatchAction.DELETE &&
+                    (target.keys.any(disputed::contains) || segments.any { profileSessionKey(profile, it) in disputed })
+                ) {
+                    fail("另一条删除回执提到了这条对话。请重新核对。")
+                    continue
+                }
+                if (interrupted() || write && route != row.reviewRoute) {
+                    fail(
+                        when {
+                            stopping -> "已停止。请重新核对。"
+                            write && route != row.reviewRoute -> "连接已变化。请重新核对。"
+                            else -> "暂时无法连接。请稍后核对。"
+                        },
+                    )
+                    if (stopping || access.route(target) != route) break
+                    continue
+                }
+                val reason = block()
+                if (reason != null) {
+                    fail(reason)
+                    continue
+                }
+                try {
+                    currentCoroutineContext().ensureActive()
+                    if (!write) {
+                        rows[key] = row.copy(phase = BatchPhase.Reading, status = "正在核对", undo = null)
+                        val snapshot = access.controller.reviewSession(target, ::guard)
+                        segments = snapshot.segments
+                        guard()
+                        val captured = access.capture(target, segments)
+                        val reviewed = row.copy(snapshot = snapshot, reviewRoute = route, undo = null, valid = { row.valid() && captured() })
+                        rows[key] = when {
+                            action == SessionBatchAction.DELETE && keepPinned && snapshot.pinned ->
+                                reviewed.copy(phase = BatchPhase.Skipped, status = "已保留置顶对话")
+                            action.field != null && snapshot.flag(action) == null ->
+                                reviewed.copy(phase = BatchPhase.Rejected, status = "未返回标记。请刷新列表。")
+                            action.field != null && snapshot.flag(action) == action.value -> {
+                                reviewed.copy(phase = BatchPhase.Unchanged, status = "状态相同，无需修改")
+                            }
+                            else -> reviewed.copy(phase = BatchPhase.Reviewed, status = "待确认 · ${action.label}")
+                        }
+                        continue
+                    }
+                    val snapshot = row.snapshot ?: throw BatchStopped()
+                    rows[key] = row.copy(phase = BatchPhase.Writing, status = "正在${action.label}", undo = null)
+                    val receipt = if (action == SessionBatchAction.DELETE) {
+                        access.controller.deleteSession(
+                            profile, target.id, knownPinned = snapshot.pinned,
+                            pinnedDeleteConfirmed = !keepPinned, reviewed = snapshot,
+                            expectedRevision = snapshot.revision, expectedGeneration = snapshot.generation, keepPinned = keepPinned,
+                            beforeSend = {
+                                guard()
+                                sent = true
+                            },
+                        )
+                    } else {
+                        access.controller.updateReviewedFlag(snapshot, action) {
+                            guard()
+                            sent = true
                         }
                     }
-                    HermesIconButton(
-                        icon = AppIconName.Close,
-                        contentDescription = "关闭提示",
-                        compact = true,
-                        glyphSize = 16.dp,
-                        onClick = onDismissBanner,
+                    if (!current() || access.route(target) != route || block() != null) {
+                        fail("结果待核实。请刷新对话。", uncertain = sent)
+                        break
+                    }
+                    when (receipt) {
+                        is SessionMutationOutcome.Applied -> when (val value = receipt.value) {
+                            is SessionDeleteResult -> {
+                                value.unreviewedIds.mapTo(disputed) { profileSessionKey(profile, it) }
+                                val summary = verifyOtherClaims(target, value.unreviewedIds, ::guard)
+                                val confirmed = value.deletedIds.intersect(snapshot.deletionScope())
+                                if (target.id !in confirmed || !current() || access.route(target) != route ||
+                                    !access.retains(target, confirmed) || block() != null ||
+                                    access.blocked(target, confirmed, action, keepPinned) != null
+                                ) {
+                                    fail("已删除。请先核对本机草稿和权限。", true)
+                                    break
+                                }
+                                selection = selection - key
+                                rows[key] = row.copy(phase = BatchPhase.Deleted, status = summary, undo = null)
+                                access.deleted(profile, confirmed)
+                            }
+                            is SessionPatchResult -> {
+                                rows[key] = row.copy(
+                                    snapshot = snapshot.updated(value),
+                                    phase = BatchPhase.Applied, status = if (undo) "已撤销" else "已${action.label}",
+                                    undo = if (undo) null else action.inverse,
+                                )
+                                selection = selection - key
+                                access.changed(profile)
+                            }
+                            else -> fail("结果待核实。请刷新对话。", true)
+                        }
+                        is SessionMutationOutcome.Conflict -> fail("状态已变化。请重新核对。")
+                        is SessionMutationOutcome.UnknownOutcome -> fail("结果待核实。请刷新对话。", true)
+                        is SessionMutationOutcome.Rejected -> fail(receipt.reason)
+                        else -> fail("此服务暂不支持该操作。")
+                    }
+                } catch (cancelled: CancellationException) {
+                    fail(if (sent) "结果待核实。请刷新对话。" else "已停止。请重新核对。", sent)
+                    throw cancelled
+                } catch (_: BatchStopped) {
+                    fail(if (sent) "结果待核实。请刷新对话。" else "已停止。请重新核对。", sent)
+                    break
+                } catch (error: Exception) {
+                    val status = (error as? ApiException)?.httpCode
+                    fail(
+                        when (status) {
+                            401 -> "登录已失效。请重新登录。"
+                            403 -> "无权修改这条对话。"
+                            404 -> "找不到对话。请刷新列表。"
+                            409 -> "状态已变化。请重新核对。"
+                            429 -> "请求过多。请稍后核对。"
+                            else -> if (sent) "结果待核实。请刷新对话。" else "无法核对。请检查连接。"
+                        },
+                        sent && status !in setOf(401, 403, 404, 409, 429),
+                    )
+                    if (status == 401 && current()) access.unauthorized(target.owner.login)
+                    if (status == 401 || status == 429 || !current()) break
+                }
+                if (stopping) break
+            }
+        } finally {
+            notStarted.forEach { key ->
+                val row = rows.getValue(key)
+                if (row.phase != BatchPhase.Unconfirmed) {
+                    rows[key] = row.copy(
+                        phase = BatchPhase.Rejected, status = "尚未处理。请重新核对。",
+                        undo = null, reviewRoute = null,
                     )
                 }
             }
+            busy = false
+            stopping = false
         }
-
-        if (uiState.selectionMode) {
-            val count = uiState.selectedIds.size
-            val allArchived = selectedSnapshots.isNotEmpty() && selectedSnapshots.all { it.archived }
-            val allPinned = selectedSnapshots.isNotEmpty() && selectedSnapshots.all { it.pinned }
-            val anyUnread = selectedSnapshots.any { it.unread }
-            val enabled = count > 0 && !uiState.running
-
-            Surface(
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                color = scheme.surfaceContainer,
-                tonalElevation = 4.dp,
-                border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth().testTag("session-batch-action-bar"),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "已选 $count / $totalVisibleCount",
-                            style = MaterialTheme.typography.titleSmall.tabular(),
-                            fontWeight = FontWeight.SemiBold,
-                            color = scheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(enabled = !uiState.running, onClick = onSelectAll) {
-                            Text("全选")
-                        }
-                        TextButton(enabled = !uiState.running, onClick = onExitSelection) {
-                            Text("完成")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HermesButton(
-                            text = if (anyUnread) "标为已读" else "标为未读",
-                            style = HermesButtonStyle.Tonal,
-                            enabled = enabled,
-                            onClick = {
-                                onExecuteAction(
-                                    if (anyUnread) SessionBatchAction.MARK_READ else SessionBatchAction.MARK_UNREAD,
-                                    true,
-                                )
-                            },
-                        )
-                        HermesButton(
-                            text = if (allPinned) "取消置顶" else "置顶",
-                            style = HermesButtonStyle.Tonal,
-                            leadingIcon = AppIconName.Pin,
-                            enabled = enabled,
-                            onClick = {
-                                onExecuteAction(
-                                    if (allPinned) SessionBatchAction.UNPIN else SessionBatchAction.PIN,
-                                    true,
-                                )
-                            },
-                        )
-                        HermesButton(
-                            text = if (allArchived) "取消归档" else "归档",
-                            style = HermesButtonStyle.Tonal,
-                            leadingIcon = AppIconName.Archive,
-                            enabled = enabled,
-                            onClick = {
-                                onExecuteAction(
-                                    if (allArchived) SessionBatchAction.UNARCHIVE else SessionBatchAction.ARCHIVE,
-                                    true,
-                                )
-                            },
-                        )
-                        HermesButton(
-                            text = "删除",
-                            style = HermesButtonStyle.Danger,
-                            leadingIcon = AppIconName.Trash,
-                            enabled = enabled,
-                            onClick = { deleteDialogOpen = true },
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (deleteDialogOpen) {
-        val pinnedCount = selectedSnapshots.count { it.pinned }
-        AlertDialog(
-            onDismissRequest = { deleteDialogOpen = false },
-            shape = RoundedCornerShape(28.dp),
-            containerColor = scheme.surfaceContainerHigh,
-            title = {
-                Text(
-                    text = "永久删除 ${uiState.selectedIds.size} 个会话？",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurface,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "删除操作不可撤销；若只想暂时隐藏，建议使用「归档」。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    if (pinnedCount > 0) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Checkbox(checked = keepPinned, onCheckedChange = { keepPinned = it })
-                            Text(
-                                text = "保留其中的 $pinnedCount 个置顶会话",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteDialogOpen = false }) { Text("取消") }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteDialogOpen = false
-                        onExecuteAction(SessionBatchAction.DELETE, keepPinned)
-                    },
-                ) {
-                    Text("确认删除", color = scheme.error)
-                }
-            },
-        )
     }
 }

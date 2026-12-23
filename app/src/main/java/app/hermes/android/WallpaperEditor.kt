@@ -21,15 +21,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.HermesWallpaperKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,12 +40,12 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun WallpaperEditor(
-    original: HermesAppearanceConfig,
+    original: HermesThemePackSpec,
     onDismiss: () -> Unit,
-    onApply: (ReadingStyle) -> Boolean,
+    onApply: (HermesThemePackSpec) -> Boolean,
 ) {
     // Keep an uncommitted picture through rotation, never put image bytes in saved state.
-    var draft by retain(original) { mutableStateOf(original.reading) }
+    var draft by retain(original) { mutableStateOf(original) }
     var pending by retain(original) { mutableStateOf<PendingWallpaper?>(null) }
     var saving by remember { mutableStateOf(false) }
     val applyLatest by rememberUpdatedState(onApply)
@@ -59,7 +62,7 @@ internal fun WallpaperEditor(
                     try {
                         val selected = withContext(Dispatchers.IO) { app.wallpaperImages().fromPicker(app, uri) }
                         pending = selected
-                        draft = draft.copy(wall = WallKind.Photo, image = selected.id)
+                        draft = draft.copy(wallpaperKind = HermesWallpaperKind.Photo, wallpaperSha256 = selected.id)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -79,14 +82,14 @@ internal fun WallpaperEditor(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WallKind.entries.forEach { wall ->
+                        HermesWallpaperKind.entries.forEach { wall ->
                             FilterChip(
-                                selected = draft.wall == wall,
+                                selected = draft.wallpaperKind == wall,
                                 enabled = !reading && !saving,
                                 label = { Text(wall.label) },
                                 onClick = {
                                     message = ""
-                                    if (wall == WallKind.Photo) {
+                                    if (wall == HermesWallpaperKind.Photo) {
                                         try {
                                             picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
                                         } catch (_: Exception) {
@@ -94,35 +97,65 @@ internal fun WallpaperEditor(
                                         }
                                     } else {
                                         pending = null
-                                        draft = draft.copy(wall = wall, image = "")
+                                        draft = draft.copy(wallpaperKind = wall, wallpaperSha256 = null)
                                     }
                                 },
                             )
                         }
                     }
-                    AppearanceChatPreview(original.copy(reading = draft), pending)
-                    if (draft.wall != WallKind.Plain) {
+                    AppearanceChatPreview(draft, pending)
+                    if (draft.wallpaperKind != HermesWallpaperKind.Plain) {
                         SettingsSectionHeader("显示位置")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            WallArea.entries.forEach { area ->
+                            HermesWallpaperArea.entries.forEach { area ->
                                 FilterChip(
                                     selected = draft.shows(area),
                                     label = { Text(area.label) },
                                     enabled = !saving,
                                     onClick = {
-                                        val changed = draft.areas xor area.bit
-                                        if (changed != 0) draft = draft.copy(areas = changed)
+                                        val changed = draft.wallpaperAreas.toggleOrNull(area)
+                                        if (changed == null) {
+                                            message = "至少保留一个壁纸显示位置"
+                                        } else {
+                                            message = ""
+                                            draft = draft.copy(wallpaperAreas = changed)
+                                        }
                                     },
                                 )
                             }
                         }
-                        WallSlider("不透明度", draft.opacity, 3..20, "%") { if (!saving) draft = draft.copy(opacity = it) }
-                        WallSlider("深色时压暗", draft.dim, 0..100, "%") { if (!saving) draft = draft.copy(dim = it) }
-                        if (draft.wall == WallKind.Photo) {
-                            WallSlider("模糊", draft.blur, 0..4, "", 3) { if (!saving) draft = draft.copy(blur = it) }
-                            WallSlider("缩放", draft.zoom, 100..250, "%") { if (!saving) draft = draft.copy(zoom = it) }
-                            WallSlider("水平位置", draft.left, 0..100, "%") { if (!saving) draft = draft.copy(left = it) }
-                            WallSlider("垂直位置", draft.top, 0..100, "%") { if (!saving) draft = draft.copy(top = it) }
+                        WallSlider("不透明度", draft.wallpaperOpacityPercent, 3..20, "%") {
+                            if (!saving) {
+                                draft =
+                                    draft.copy(wallpaperOpacityPercent = it)
+                            }
+                        }
+                        WallSlider("深色时压暗", draft.wallpaperDimPercent, 0..100, "%") {
+                            if (!saving) {
+                                draft =
+                                    draft.copy(wallpaperDimPercent = it)
+                            }
+                        }
+                        if (draft.wallpaperKind == HermesWallpaperKind.Photo) {
+                            WallSlider("模糊", draft.wallpaperBlur, 0..4, "", 3) { if (!saving) draft = draft.copy(wallpaperBlur = it) }
+                            WallSlider("缩放", draft.wallpaperZoomPercent, 100..250, "%") {
+                                if (!saving) {
+                                    draft =
+                                        draft.copy(wallpaperZoomPercent = it)
+                                }
+                            }
+                            WallSlider("水平位置", draft.wallpaperFocusLeftPercent, 0..100, "%") {
+                                if (!saving) {
+                                    draft =
+                                        draft.copy(wallpaperFocusLeftPercent = it)
+                                }
+                            }
+                            WallSlider("垂直位置", draft.wallpaperFocusTopPercent, 0..100, "%") {
+                                if (!saving) {
+                                    draft =
+                                        draft.copy(wallpaperFocusTopPercent = it)
+                                }
+                            }
                         }
                     }
                 }
@@ -143,7 +176,7 @@ internal fun WallpaperEditor(
                             scope.launch {
                                 try {
                                     if (photo != null) {
-                                        check(selection.image == photo.id)
+                                        check(selection.wallpaperSha256 == photo.id)
                                         withContext(Dispatchers.IO) { app.wallpaperImages().save(photo) }
                                     }
                                     if (draft != selection || !applyLatest(selection)) message = "外观已变化或保存失败，请取消后重试"

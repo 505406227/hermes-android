@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesMotionTokens
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -69,7 +70,7 @@ internal fun rememberAttachmentDock(
     // share the same bottom edge throughout the keyboard's animation.
     val animatedReserve by animateDpAsState(
         if (active) slot else 0.dp,
-        if (exchanging && active) snap() else HermesMotion.spatialFastSpec(),
+        if (exchanging && active) snap() else HermesMotionTokens.spatialFastSpec(),
         label = "附件面板高度",
     )
     val reserve = if (exchanging && active) slot else animatedReserve

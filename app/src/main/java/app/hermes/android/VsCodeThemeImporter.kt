@@ -1,6 +1,9 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -55,7 +58,7 @@ internal data class ExtractedVsCodeThemeVariant(
 internal data class VsCodeImportResult(
     val extensionId: String,
     val displayName: String,
-    val foldedPacks: List<ThemePackV2>,
+    val foldedPacks: List<HermesThemePackSpec>,
     val variants: List<ExtractedVsCodeThemeVariant>,
 )
 
@@ -163,7 +166,9 @@ private fun resolveRelativePath(
     baseDir: String,
     relative: String,
 ): String {
-    require('\u0000' !in relative && !relative.startsWith("/") && !relative.startsWith("\\") && !Regex("^[a-zA-Z]:").containsMatchIn(relative)) {
+    require(
+        '\u0000' !in relative && !relative.startsWith("/") && !relative.startsWith("\\") && !Regex("^[a-zA-Z]:").containsMatchIn(relative),
+    ) {
         "非法的主题引用路径：$relative"
     }
     val combined = if (baseDir.isEmpty()) relative else "$baseDir/$relative"
@@ -199,7 +204,14 @@ private fun parseVsCodeColorObject(
     json: JSONObject,
     uiThemeHint: String?,
 ): Pair<Boolean, ThemeColorTokens> {
+    require(!json.has("format") && !json.has("specVersion")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
     val colors = json.optJSONObject("colors") ?: JSONObject()
+    require(
+        colors.keys().asSequence().any { key ->
+            '.' in key && parseHexArgb(colors.optString(key, ""), rgbaOrder = true) != null
+        } ||
+            (json.optJSONArray("tokenColors")?.length() ?: 0) > 0,
+    ) { "未找到 VS Code 主题颜色" }
 
     fun rawColorOf(vararg keys: String): Int? {
         for (key in keys) {
@@ -223,7 +235,7 @@ private fun parseVsCodeColorObject(
             else -> true
         }
 
-    val fallback = if (provisionalDark) ThemePresetCatalog.github.dark else ThemePresetCatalog.github.light
+    val fallback = HermesThemePack.Window.skin(provisionalDark)
     val bg = rawEditorBg?.let { resolveOpaqueColor(it, fallback.bgPrimary) } ?: fallback.bgPrimary
     val isDark =
         when {
@@ -244,7 +256,8 @@ private fun parseVsCodeColorObject(
     val text = colorOf(bg, "editor.foreground", "foreground") ?: fallback.textPrimary
     val textMuted = colorOf(bg, "descriptionForeground", "tab.inactiveForeground", "editorLineNumber.foreground") ?: fallback.textMuted
     val border = colorOf(bg, "panel.border", "sideBar.border", "editorGroup.border", "contrastBorder") ?: fallback.borderDefault
-    val accent = colorOf(bg, "button.background", "focusBorder", "textLink.foreground", "activityBarBadge.background") ?: fallback.accentPrimary
+    val accent =
+        colorOf(bg, "button.background", "focusBorder", "textLink.foreground", "activityBarBadge.background") ?: fallback.accentPrimary
     val secondary = colorOf(bg, "textLink.activeForeground", "badge.background", "terminal.ansiMagenta") ?: fallback.accentSecondary
     val success = colorOf(bg, "gitDecoration.addedResourceForeground", "terminal.ansiGreen") ?: fallback.statusSuccess
     val warning = colorOf(bg, "editorWarning.foreground", "terminal.ansiYellow") ?: fallback.statusWarning
@@ -252,6 +265,9 @@ private fun parseVsCodeColorObject(
     val info = colorOf(bg, "editorInfo.foreground", "terminal.ansiBlue") ?: fallback.statusInfo
 
     val syntaxMap = extractTokenColors(json.optJSONArray("tokenColors"), backdropArgb = bg)
+    require(syntaxMap.isNotEmpty() || colors.keys().asSequence().any { rawColorOf(it) != null }) {
+        "未找到有效的 VS Code 主题颜色"
+    }
 
     val derived =
         deriveThemeTokens(
@@ -293,7 +309,12 @@ private fun extractTokenColors(
             is String -> scopes.addAll(rawScope.split(',').map { it.trim().lowercase(Locale.ROOT) })
             is JSONArray -> {
                 for (j in 0 until rawScope.length()) {
-                    rawScope.optString(j, "").trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }?.let(scopes::add)
+                    rawScope
+                        .optString(j, "")
+                        .trim()
+                        .lowercase(Locale.ROOT)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let(scopes::add)
                 }
             }
         }
@@ -336,22 +357,33 @@ private fun mergeThemeJsonObjects(
 
 /**
  * Imports a raw pasted VS Code color theme JSON (supports JSONC comments and trailing commas)
- * into a unified [ThemePackV2].
+ * into a unified [HermesThemePackSpec].
  */
 internal fun importRawVsCodeThemeJson(
     rawJson: String,
     fallbackName: String = "VS Code 主题",
-): ThemePackV2 {
+): HermesThemePackSpec = importVsCodeThemeObject(parseColorThemeJson(rawJson), fallbackName)
+
+internal fun parseColorThemeJson(rawJson: String): JSONObject {
     require(rawJson.encodeToByteArray().size in 2..VSIX_MAX_ENTRY_BYTES) { "主题 JSON 体积超出限制" }
-    val json = JSONObject(stripJsoncCommentsAndTrailingCommas(rawJson))
-    val name = json.optString("name", "").trim().ifEmpty { fallbackName }
+    return StrictJsonReader(stripJsoncCommentsAndTrailingCommas(rawJson)).read() as JSONObject
+}
+
+internal fun importVsCodeThemeObject(
+    json: JSONObject,
+    fallbackName: String,
+): HermesThemePackSpec {
+    val name =
+        json
+            .optString("name", "")
+            .trim()
+            .ifEmpty { fallbackName }
+            .take(128)
+
     val (isDark, tokens) = parseVsCodeColorObject(json, uiThemeHint = null)
-    val slug = name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "custom" }
-    return ThemePackV2(
-        id = "vscode-json:$slug:${phoneTextDigest(rawJson).take(8)}",
+    return HermesThemePackSpec(
         name = name,
-        presetId = ThemePresetCatalog.github.id,
-        themeMode = if (isDark) HermesThemeMode.DARK else HermesThemeMode.LIGHT,
+        themeMode = if (isDark) HermesThemeMode.Dark else HermesThemeMode.Light,
         customLight = if (isDark) null else tokens,
         customDark = if (isDark) tokens else null,
         source = "vscode-json",
@@ -365,7 +397,7 @@ internal fun importRawVsCodeThemeJson(
  * - Theme count `<= 64`
  * - Total decompressed JSON bytes `<= 64 MiB`
  * - Strict zip-slip & zip-bomb protection
- * - Folds light and dark variants into unified [ThemePackV2] packs.
+ * - Folds light and dark variants into unified [HermesThemePackSpec] packs.
  */
 internal fun importVsixArchive(
     bytes: ByteArray,
@@ -389,6 +421,9 @@ internal fun importVsixArchive(
             }
             val safePath = normalizeZipEntryPath(entry.name)
             val lower = safePath.lowercase(Locale.ROOT)
+            if (lower.endsWith(".json") || lower.endsWith(".jsonc")) {
+                require(safePath.startsWith("extension/")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
+            }
             val isRelevantJson =
                 safePath == "extension/package.json" ||
                     (safePath.startsWith("extension/") && (lower.endsWith(".json") || lower.endsWith(".jsonc")))
@@ -430,7 +465,8 @@ internal fun importVsixArchive(
     ): JSONObject {
         require(depth <= VSIX_MAX_INCLUDE_DEPTH && path !in visited) { "主题 include 链过深或存在循环：$path" }
         val raw = requireNotNull(jsonEntries[path]) { "找不到主题文件：$path" }
-        val parsed = JSONObject(stripJsoncCommentsAndTrailingCommas(raw))
+        val parsed = parseColorThemeJson(raw)
+        require(!parsed.has("format") && !parsed.has("specVersion")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
         val include = parsed.optString("include", "").trim()
         if (include.isEmpty()) return parsed
         val baseDir = path.substringBeforeLast('/', "extension")
@@ -447,7 +483,9 @@ internal fun importVsixArchive(
         val resolvedPath = resolveRelativePath("extension", relPath)
         val themeJson = loadThemeWithIncludes(resolvedPath, emptySet(), 0)
         val label =
-            decl.optString("label", "").trim()
+            decl
+                .optString("label", "")
+                .trim()
                 .ifEmpty { themeJson.optString("name", "").trim() }
                 .ifEmpty { "$displayName #${i + 1}" }
         val uiTheme = decl.optString("uiTheme", "").trim().takeIf { it.isNotEmpty() }
@@ -456,7 +494,7 @@ internal fun importVsixArchive(
     }
     require(variants.isNotEmpty()) { "未能解析出有效的 VS Code 主题配色" }
 
-    val foldedPacks = foldVsCodeVariantsIntoPacks(extensionId, displayName, variants)
+    val foldedPacks = foldVsCodeVariantsIntoPacks(displayName, variants)
     return VsCodeImportResult(
         extensionId = extensionId,
         displayName = displayName,
@@ -466,24 +504,20 @@ internal fun importVsixArchive(
 }
 
 /**
- * Folds light and dark variants from one VS Code extension into cohesive dual-mode [ThemePackV2] packs.
+ * Folds light and dark variants from one VS Code extension into cohesive dual-mode [HermesThemePackSpec] packs.
  */
-internal fun foldVsCodeVariantsIntoPacks(
-    extensionId: String,
+private fun foldVsCodeVariantsIntoPacks(
     displayName: String,
     variants: List<ExtractedVsCodeThemeVariant>,
-): List<ThemePackV2> {
+): List<HermesThemePackSpec> {
     val lights = variants.filter { !it.isDark }
     val darks = variants.filter { it.isDark }
-    val slug = extensionId.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "-")
 
     if (lights.isNotEmpty() && darks.isNotEmpty()) {
         val primary =
-            ThemePackV2(
-                id = "vscode:$slug",
+            HermesThemePackSpec(
                 name = displayName,
-                presetId = ThemePresetCatalog.github.id,
-                themeMode = HermesThemeMode.SYSTEM,
+                themeMode = HermesThemeMode.System,
                 customLight = lights.first().tokens,
                 customDark = darks.first().tokens,
                 source = "vscode-marketplace",
@@ -491,29 +525,23 @@ internal fun foldVsCodeVariantsIntoPacks(
         if (lights.size == 1 && darks.size == 1) return listOf(primary)
         val extra = mutableListOf(primary)
         for (variant in variants) {
-            val vSlug = variant.label.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "-").trim('-')
             extra.add(
-                ThemePackV2(
-                    id = "vscode:$slug:$vSlug",
+                HermesThemePackSpec(
                     name = variant.label,
-                    presetId = ThemePresetCatalog.github.id,
-                    themeMode = if (variant.isDark) HermesThemeMode.DARK else HermesThemeMode.LIGHT,
+                    themeMode = if (variant.isDark) HermesThemeMode.Dark else HermesThemeMode.Light,
                     customLight = if (variant.isDark) lights.first().tokens else variant.tokens,
                     customDark = if (variant.isDark) variant.tokens else darks.first().tokens,
                     source = "vscode-marketplace",
                 ),
             )
         }
-        return extra.distinctBy { it.id }
+        return extra.distinct()
     }
 
-    return variants.mapIndexed { idx, variant ->
-        val vSlug = variant.label.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "v$idx" }
-        ThemePackV2(
-            id = if (variants.size == 1) "vscode:$slug" else "vscode:$slug:$vSlug",
+    return variants.map { variant ->
+        HermesThemePackSpec(
             name = variant.label,
-            presetId = ThemePresetCatalog.github.id,
-            themeMode = if (variant.isDark) HermesThemeMode.DARK else HermesThemeMode.LIGHT,
+            themeMode = if (variant.isDark) HermesThemeMode.Dark else HermesThemeMode.Light,
             customLight = if (variant.isDark) null else variant.tokens,
             customDark = if (variant.isDark) variant.tokens else null,
             source = "vscode-marketplace",
@@ -528,9 +556,13 @@ internal class VsCodeMarketplaceClient(
     http: OkHttpClient = sharedHttpClient,
     private val galleryEndpoint: HttpUrl = MARKETPLACE_GALLERY_URL.toHttpUrl(),
     private val allowLoopbackHttp: Boolean = false,
+    private val services: ServiceAvailability = ServiceAvailability(),
 ) {
+    private val gallery = ServiceTarget.phone(ServiceId.VISUALSTUDIO_GALLERY, ServiceAction.DISCOVER)
+
     private val safeHttp: OkHttpClient =
-        http.newBuilder()
+        http
+            .newBuilder()
             .followRedirects(true)
             .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -567,21 +599,26 @@ internal class VsCodeMarketplaceClient(
                                 .put("sortBy", if (query.isBlank()) 4 else 0)
                                 .put("sortOrder", 0),
                         ),
-                    )
-                    .put("assetTypes", JSONArray().put(VSIX_ASSET_TYPE).put(VSIX_ICON_ASSET_TYPE))
+                    ).put("assetTypes", JSONArray().put(VSIX_ASSET_TYPE).put(VSIX_ICON_ASSET_TYPE))
                     .put("flags", 914)
 
             val request =
-                Request.Builder()
+                Request
+                    .Builder()
                     .url(galleryEndpoint)
                     .header("Accept", MARKETPLACE_ACCEPT)
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
-            safeHttp.newCall(request).execute().use { response ->
+            services.requireRead(gallery, manual = true)
+            safeHttp.observing(services, gallery).newCall(request).consumeRead { response ->
                 if (!response.isSuccessful) throw IOException("Marketplace 请求失败（HTTP ${response.code}）")
                 require(isAllowedUrl(response.request.url)) { "拒绝非 HTTPS 重定向" }
-                val body = response.body.byteStream().boundedBytes(MARKETPLACE_MAX_RESPONSE_BYTES).decodeToString()
+                val body =
+                    response.body
+                        .byteStream()
+                        .boundedBytes(MARKETPLACE_MAX_RESPONSE_BYTES)
+                        .decodeToString()
                 parseMarketplaceResults(body)
             }
         }
@@ -591,8 +628,19 @@ internal class VsCodeMarketplaceClient(
             val url = item.vsixUrl.toHttpUrl()
             require(isAllowedUrl(url)) { "仅允许通过 HTTPS 下载 VSIX 主题包" }
 
-            val request = Request.Builder().url(url).get().build()
-            safeHttp.newCall(request).execute().use { response ->
+            val request =
+                Request
+                    .Builder()
+                    .url(url)
+                    .get()
+                    .build()
+            val target = ServiceTarget.phone(
+                ServiceId.VISUALSTUDIO_VSIX,
+                ServiceAction.DOWNLOAD,
+                ServiceScope.of(item.extensionId, item.version),
+            )
+            services.requireRead(target, manual = true)
+            safeHttp.observing(services, target).newCall(request).consumeRead { response ->
                 if (response.isRedirect) throw IOException("VSIX 下载拒绝降级或跨协议重定向（HTTP ${response.code}）")
                 if (!response.isSuccessful) throw IOException("VSIX 下载失败（HTTP ${response.code}）")
                 require(isAllowedUrl(response.request.url)) { "拒绝非 HTTPS 重定向下载 VSIX" }
@@ -619,7 +667,8 @@ internal class VsCodeMarketplaceClient(
 
     companion object {
         private val sharedHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            OkHttpClient
+                .Builder()
                 .followRedirects(true)
                 .followSslRedirects(false)
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -629,10 +678,12 @@ internal class VsCodeMarketplaceClient(
         }
 
         val shared: VsCodeMarketplaceClient by lazy { VsCodeMarketplaceClient(http = sharedHttpClient) }
+
         internal fun parseMarketplaceResults(rawJson: String): List<VsCodeMarketplaceThemeItem> {
             val root = JSONObject(rawJson)
             val extensions =
-                root.optJSONArray("results")
+                root
+                    .optJSONArray("results")
                     ?.optJSONObject(0)
                     ?.optJSONArray("extensions")
                     ?: return emptyList()

@@ -53,26 +53,41 @@ internal fun TaskTemplateDialog(
     profiles: BotProfileStore,
     attachments: ComposerAttachmentStore,
     canRead: (TaskTemplate) -> Boolean,
-    onPlace: suspend (String?, String, List<ComposerAttachment>) -> Boolean,
+    routing: TemplateRouting,
     onDismiss: () -> Unit,
 ) {
     val entries = store.entries.filter(canRead)
+    val counts = remember(entries) { entries.groupingBy { it.name }.eachCount() }
     var editing by remember { mutableStateOf(initialText != null) }
     var body by remember { mutableStateOf(initialText ?: currentDraft) }
     var name by remember { mutableStateOf("") }
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    val template = entries.firstOrNull { it.id == selectedId }
+    var selected by remember { mutableStateOf<TaskTemplate?>(null) }
+    val read = remember(selected) { selected?.let(routing.source) }
+    val template = selected?.takeIf { chosen -> entries.any { it === chosen } && read?.invoke() == true }
+    val unavailable = selected != null && template == null
     var material by remember(template) { mutableStateOf("") }
     var focus by remember(template) { mutableStateOf("") }
     var files by remember(template) { mutableStateOf(emptyList<Uri>()) }
+    var pickerOwner by remember { mutableStateOf<TaskTemplate?>(null) }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { result ->
-            if (result.isNotEmpty()) files = result.distinct()
+            if (result.isNotEmpty() && template != null && pickerOwner === template && store.current(template) && canRead(template) && read?.invoke() == true) {
+                files = result.distinct()
+            }
+            pickerOwner = null
         }
     val directory = profiles.directory
     val primary = directory?.defaultProfile
-    var target by remember(template) { mutableStateOf(template?.profile ?: sourceProfile) }
-    var chooseBot by remember { mutableStateOf(false) }
+    var target by remember(template) {
+        val initial = if (template == null || template.ownerRetired) null else template.profile ?: sourceProfile ?: primary
+        mutableStateOf(initial?.let(routing.recipient))
+    }
+    val destination = target?.takeIf { it == routing.recipient(it.owner.profile) }
+    fun label(profile: String): String {
+        val name = profiles.summaries[profile]?.label?.takeIf { it.isNotBlank() && it != profile }
+        return if (name == null) profile else "$name · $profile"
+    }
+    var chooseBot by remember(template) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember(template, editing) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -100,7 +115,10 @@ internal fun TaskTemplateDialog(
                 Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (editing) {
+                if (unavailable) {
+                    SettingsNoticeCard(text = "模板或权限已变化。请重新选择。", tone = HermesBadgeTone.Neutral)
+                    TextButton(onClick = { selected = null }, enabled = !busy) { Text("重新选择模板") }
+                } else if (editing) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -137,7 +155,7 @@ internal fun TaskTemplateDialog(
                                             .fillMaxWidth()
                                             .hermesSegmentedCard(index = index, count = entries.size)
                                             .heightIn(min = 52.dp)
-                                            .clickable { selectedId = row.id }
+                                            .clickable { if (store.current(row) && canRead(row)) selected = row }
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -148,14 +166,27 @@ internal fun TaskTemplateDialog(
                                         modifier = Modifier.size(18.dp),
                                         tint = scheme.primary,
                                     )
-                                    Text(
-                                        text = row.name,
-                                        modifier = Modifier.weight(1f),
-                                        color = scheme.onSurface,
-                                        style = MaterialTheme.typography.titleSmallEmphasized,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = row.name,
+                                            color = scheme.onSurface,
+                                            style = MaterialTheme.typography.titleSmallEmphasized,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val source = if (row.ownerRetired) "本机 · 需选择 Bot" else row.profile?.let(::label) ?: "本机"
+                                        Text(
+                                            text = if (row.room != null) "$source · 工作组" else source,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = scheme.onSurfaceVariant,
+                                        )
+                                        if ((counts[row.name] ?: 0) > 1) {
+                                            Text(
+                                                row.body, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     Icon(
                                         painter = painterResource(R.drawable.ic_chevron_right),
                                         contentDescription = null,
@@ -168,6 +199,9 @@ internal fun TaskTemplateDialog(
                     }
                     FilledTonalButton(onClick = { editing = true }) { Text("新建模板") }
                 } else {
+                    if (material.isBlank() && focus.isBlank() && files.isEmpty()) {
+                        TextButton(enabled = !busy, onClick = { selected = null }) { Text("换模板") }
+                    }
                     Text(
                         text = template.body,
                         modifier =
@@ -180,13 +214,25 @@ internal fun TaskTemplateDialog(
                     )
                     OutlinedTextField(
                         value = material,
+                        enabled = !busy,
                         onValueChange = { material = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("本次材料或文档链接") },
                         shape = MaterialTheme.shapes.medium,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
+                    Column {
+                        OutlinedButton(
+                            onClick = {
+                                pickerOwner = template
+                                try {
+                                    picker.launch(arrayOf("*/*"))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    pickerOwner = null
+                                    error = "无法选择文档。请使用本机文件应用，或填写文档链接。"
+                                }
+                            },
+                            enabled = !busy,
+                        ) {
                             Text(if (files.isEmpty()) "选择文档" else "更换文档（${files.size}）")
                         }
                         if (files.isNotEmpty()) {
@@ -195,27 +241,35 @@ internal fun TaskTemplateDialog(
                     }
                     OutlinedTextField(
                         value = focus,
+                        enabled = !busy,
                         onValueChange = { focus = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("本次评审重点") },
                         shape = MaterialTheme.shapes.medium,
                     )
                     Column {
-                        val label = target ?: primary
                         OutlinedButton(onClick = { chooseBot = true }, enabled = !busy) {
-                            Text("目标 Bot · " + (label?.let { profiles.summaries[it]?.label ?: it } ?: "默认 Bot"))
+                            Text(destination?.let { "新对话草稿 · ${label(it.owner.profile)}" } ?: "选择目标 Bot")
+                        }
+                        if (destination == null) {
+                            Text(
+                                if (template.ownerRetired) "原 Bot 已解绑。请选择接收草稿的 Bot。"
+                                else "原目标不可用。请选择可用的 Bot。",
+                            )
                         }
                         DropdownMenu(
                             expanded = chooseBot,
                             onDismissRequest = { chooseBot = false },
                             containerColor = scheme.surfaceContainerHigh,
                         ) {
-                            (listOf<String?>(null) + directory?.profiles.orEmpty().filter { it != primary }).forEach { profile ->
+                            directory?.profiles.orEmpty().forEach { profile ->
+                                val address = routing.recipient(profile) ?: return@forEach
                                 DropdownMenuItem(
-                                    text = { Text(profile?.let { profiles.summaries[it]?.label ?: it } ?: "默认 Bot") },
+                                    text = { Text(label(profile)) },
                                     onClick = {
                                         chooseBot = false
-                                        target = profile
+                                        target = address
+                                        error = ""
                                     },
                                 )
                             }
@@ -234,18 +288,24 @@ internal fun TaskTemplateDialog(
                             TaskTemplate(UUID.randomUUID().toString(), name.trim(), body.trim(), sourceProfile, sourceRoom, sourceSession)
                         if (canRead(next) && store.save(next)) {
                             editing = false
-                            selectedId = next.id
+                            selected = next
                         } else {
-                            error = "模板未能保存"
+                            error = "模板未能保存。请检查权限和手机存储后重试。"
                         }
                     },
                 ) { Text("保存模板") }
             } else if (template != null) {
                 TextButton(
-                    enabled = !busy && (target == null || target in directory?.profiles.orEmpty()),
-                    onClick = {
+                    enabled = !busy && destination != null,
+                    onClick = place@{
+                        if (busy || destination == null) return@place
+                        fun stillAllowed() = read?.invoke() == true && canRead(template) &&
+                            store.current(template) && destination == routing.recipient(destination.owner.profile)
+                        if (!stillAllowed()) {
+                            error = "模板或目标已变化。请重新选择。"
+                            return@place
+                        }
                         val selectedFiles = files
-                        val destination = target
                         val materialText = material
                         val focusText = focus
                         busy = true
@@ -254,16 +314,29 @@ internal fun TaskTemplateDialog(
                             val staged = mutableListOf<ComposerAttachment>()
                             var placed = false
                             try {
-                                withContext(Dispatchers.IO) { selectedFiles.forEach { staged.add(attachments.importUri(it, false)) } }
+                                for (uri in selectedFiles) {
+                                    if (!stillAllowed()) {
+                                        error = "模板或目标已变化。请重新选择。"
+                                        return@launch
+                                    }
+                                    withContext(Dispatchers.IO) { staged.add(attachments.importUri(uri, false)) }
+                                }
                                 val draft = template.draft(materialText, focusText, staged.map { it.name })
-                                placed = canRead(template) && draft.isNotBlank() && onPlace(destination, draft, staged.toList())
-                                if (placed) onDismiss() else error = "未能保存到目标草稿，请核对材料和 Bot 后重试"
+                                placed = draft.isNotBlank() && stillAllowed() && routing.place(destination, draft, staged.toList())
+                                when {
+                                    placed -> onDismiss()
+                                    draft.isBlank() -> error = "请填写材料或重点。"
+                                    !stillAllowed() -> error = "模板或目标已变化。请重新选择。"
+                                    else -> error = "草稿未保存。请检查附件数量和手机存储后重试。"
+                                }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
                                 error = "文档或目标草稿暂时不可用，请重新选择后重试"
                             } finally {
-                                if (!placed) staged.forEach(attachments::discard)
+                                if (!placed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                    staged.forEach(attachments::discard)
+                                }
                                 busy = false
                             }
                         }

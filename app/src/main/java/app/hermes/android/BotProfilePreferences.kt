@@ -7,7 +7,7 @@ import org.json.JSONArray
 import java.time.ZonedDateTime
 import java.util.Base64
 
-private const val MAX_FAVORITE_MODELS = 200
+internal const val MAX_FAVORITE_MODELS = 200
 
 internal fun modelFavoriteKey(
     provider: String,
@@ -16,7 +16,8 @@ internal fun modelFavoriteKey(
     val cleanProvider = provider.trim().lowercase()
     val cleanModel = model.trim()
     require(cleanProvider.isNotEmpty() && cleanModel.isNotEmpty()) { "模型与服务商不能为空" }
-    return "$cleanProvider/$cleanModel"
+    val route = cleanProvider.replace("%", "%25").replace("/", "%2F")
+    return "$route/$cleanModel"
 }
 
 internal data class PhonePrompts(
@@ -179,8 +180,9 @@ internal class BotProfilePreferences(
         profile: String,
         provider: String,
         model: String,
-    ): Set<String> {
-        val entry = modelFavoriteKey(provider, model)
+    ): Set<String> = toggleFavoriteKey(profile, modelFavoriteKey(provider, model))
+
+    internal fun toggleFavoriteKey(profile: String, entry: String): Set<String> {
         val current = LinkedHashSet(favoriteModels(profile))
         if (!current.remove(entry) && current.size < MAX_FAVORITE_MODELS) {
             current.add(entry)

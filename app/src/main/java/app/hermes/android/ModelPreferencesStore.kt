@@ -42,12 +42,16 @@ internal interface ModelPreferencesBacking {
 
 internal class SharedPrefsModelBacking(
     private val prefs: SharedPreferences,
+    profile: String = "default",
 ) : ModelPreferencesBacking {
-    override fun readJson(): String? = prefs.getString(STORE_KEY, null)
+    // Preserve the original on-device store for the default Bot. Never inherit its
+    // credentials or parameter choices into another profile with matching model IDs.
+    private val key = if (profile == "default") STORE_KEY else "$STORE_KEY.$profile"
+    override fun readJson(): String? = prefs.getString(key, null)
 
     override fun writeJson(payload: String?) {
         val editor = prefs.edit()
-        if (payload == null) editor.remove(STORE_KEY) else editor.putString(STORE_KEY, payload)
+        if (payload == null) editor.remove(key) else editor.putString(key, payload)
         editor.apply()
     }
 }
@@ -75,7 +79,8 @@ internal class ModelPreferencesStore(
     constructor(
         context: Context,
         accountKey: String,
-    ) : this(SharedPrefsModelBacking(context.applicationContext.accountPreferences("model_preferences", accountKey)))
+        profile: String = "default",
+    ) : this(SharedPrefsModelBacking(context.applicationContext.accountPreferences("model_advanced_prefs", accountKey), profile))
 
     private val lock = Any()
 
@@ -164,16 +169,16 @@ internal class ModelPreferencesStore(
         val allowedFast = supportedFastModes.mapNotNullTo(mutableSetOf()) { normalizeFastMode(it) }
 
         val rememberedEffort =
-            saved?.reasoningEffort?.takeIf { allowedEfforts.isEmpty() || it in allowedEfforts }
+            saved?.reasoningEffort?.takeIf { it in allowedEfforts }
         val resolvedEffort =
             rememberedEffort
-                ?: normalizeReasoningEffort(fallbackEffort)?.takeIf { allowedEfforts.isEmpty() || it in allowedEfforts }
+                ?: normalizeReasoningEffort(fallbackEffort)?.takeIf { it in allowedEfforts }
 
         val rememberedFast =
-            saved?.fastMode?.takeIf { allowedFast.isEmpty() || it in allowedFast }
+            saved?.fastMode?.takeIf { it in allowedFast }
         val resolvedFast =
             rememberedFast
-                ?: normalizeFastMode(fallbackFastMode)?.takeIf { allowedFast.isEmpty() || it in allowedFast }
+                ?: normalizeFastMode(fallbackFastMode)?.takeIf { it in allowedFast }
 
         return RestoredModelSelection(
             reasoningEffort = resolvedEffort,
@@ -291,7 +296,7 @@ internal class ModelPreferencesStore(
             val cleanModel = model.trim()
             if (cleanModel.isEmpty()) return null
             val cleanProvider = provider.trim().lowercase()
-            return if (cleanProvider.isEmpty()) cleanModel else "$cleanProvider::$cleanModel"
+            return "${cleanProvider.length}:$cleanProvider$cleanModel"
         }
 
         fun normalizeReasoningEffort(raw: String?): String? {

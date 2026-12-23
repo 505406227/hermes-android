@@ -549,6 +549,22 @@ internal class ResultInboxStore private constructor(
     fun read(key: String) = readAll(setOf(key))
 
     @Synchronized
+    internal fun currentResult(expected: TaskResult, epoch: Long): Boolean =
+        !detached && generation == epoch && canPresent(expected.source) &&
+            data.value.entries.singleOrNull { it.key == expected.key } == expected
+
+    /** Only the same stored result may be acknowledged or marked unread again. */
+    @Synchronized
+    internal fun markTaskRead(expected: TaskResult, read: Boolean, epoch: Long): Boolean {
+        if (expected.source.kind != ResultKind.Native || !currentResult(expected, epoch)) return false
+        if (expected.unread == read) {
+            if (read) this.read(expected.key) else replace(expected.copy(unread = true))
+        }
+        val confirmed = data.value.entries.singleOrNull { it.key == expected.key }
+        return confirmed == expected.copy(unread = !read) || read && confirmed == null && prefs.getBoolean("read:${expected.key}", false)
+    }
+
+    @Synchronized
     fun captureEntryNotices(
         profile: String,
         sessions: Set<String>,
@@ -628,6 +644,24 @@ internal class ResultInboxStore private constructor(
         key: String,
     ) {
         if (activeAccount === account) readAll(setOf(key), share = false)
+    }
+
+    /** Check the captured receipt identities before applying any marks, dismissals or relay writes. */
+    @Synchronized
+    internal fun readVisibleBatch(
+        expected: Long,
+        results: List<TaskResult>,
+        allowed: DeliveryPermission,
+        markNotes: () -> Unit,
+    ): Boolean {
+        if (detached || generation != expected || !allowed()) return false
+        val byKey = data.value.entries.associateBy { it.key }
+        if (byKey.size != data.value.entries.size ||
+            results.any { !it.unread || byKey[it.key] != it || !canPresent(it.source) }
+        ) return false
+        readAll(results.mapTo(mutableSetOf()) { it.key })
+        markNotes()
+        return true
     }
 
     /** One snapshot and one disk edit, even when dismissing the whole account's badge. */

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import okio.ByteString.Companion.toByteString
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -145,6 +146,7 @@ internal class ComposerAttachmentStore(
                     target.length(),
                     sourceUri,
                     staged.processedCopy,
+                    staged.contentDigest,
                 )
             synchronized(guard) {
                 if (epoch != revision) throw IOException("登录状态已变化，请重新选择附件")
@@ -201,7 +203,8 @@ internal class ComposerAttachmentStore(
                 .take(160)
                 .ifBlank { "附件" }
         val type = mime.lowercase().takeIf(composerMime::matches) ?: "application/octet-stream"
-        val item = ComposerAttachment(UUID.randomUUID().toString(), name, type, size, source)
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toByteString().hex()
+        val item = ComposerAttachment(UUID.randomUUID().toString(), name, type, size, source, contentDigest = digest)
         synchronized(guard) {
             blobs.mkdirs()
             val target = blob(item)

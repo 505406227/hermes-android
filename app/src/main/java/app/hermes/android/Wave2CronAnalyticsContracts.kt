@@ -50,6 +50,8 @@ internal data class SafeLibraryArtifact(
     val manual: Boolean = false,
     val picture: LibrarySentPhoto? = null,
     val writeDigest: String? = null,
+    // Empty only for the original source. A recreated Bot receives a fresh local identity.
+    val indexOwner: String = "",
 )
 
 @Immutable

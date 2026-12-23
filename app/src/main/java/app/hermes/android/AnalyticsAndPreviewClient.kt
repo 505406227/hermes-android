@@ -2,13 +2,7 @@ package app.hermes.android
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -19,14 +13,11 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
-import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
 
 private const val MAX_ANALYTICS_HTTP_BYTES: Long = 1024L * 1024L
-private const val MAX_PREVIEW_LINKS_PER_MESSAGE = 6
-private const val MAX_PREVIEW_CONCURRENCY = 2
 
 private val analyticsSkippedKeys: Set<String> =
     setOf(
@@ -43,66 +34,10 @@ private val analyticsSkippedKeys: Set<String> =
         "workspace_path",
     )
 
-private val githubOwnerPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+private val githubOwnerPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 private val githubRepoPattern = Regex("^[A-Za-z0-9._-]{1,100}$")
-private val linearWorkspacePattern = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
-private val linearIdentifierPattern = Regex("^[A-Za-z][A-Za-z0-9]{0,15}-[1-9][0-9]{0,7}$")
-private val githubPrUrlPattern =
-    Regex("""^https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]{0,7})(?:[/?#].*)?$""")
-private val linearIssueUrlPattern =
-    Regex("""^https://linear\.app/([a-z0-9][a-z0-9-]{0,63})/issue/([A-Za-z][A-Za-z0-9]{0,15}-[1-9][0-9]{0,7})(?:[/?#].*)?$""")
-private val inlineHttpsUrlPattern = Regex("""https://[^\s<>"'`)\]}，。！？；：]+""")
-
-internal sealed interface ExternalIssueRef {
-    val canonicalUrl: String
-
-    data class GitHubPr(
-        val owner: String,
-        val repo: String,
-        val number: Int,
-    ) : ExternalIssueRef {
-        override val canonicalUrl: String get() = "https://github.com/$owner/$repo/pull/$number"
-    }
-
-    data class LinearIssue(
-        val workspace: String,
-        val identifier: String,
-    ) : ExternalIssueRef {
-        override val canonicalUrl: String get() = "https://linear.app/$workspace/issue/$identifier"
-    }
-}
-
-internal sealed interface ExternalIssuePreviewItem {
-    data class GitHub(
-        val preview: GitHubPrPreview,
-    ) : ExternalIssuePreviewItem
-
-    data class Linear(
-        val preview: LinearIssuePreview,
-    ) : ExternalIssuePreviewItem
-}
-
-internal fun parseGitHubPrUrl(url: String): ExternalIssueRef.GitHubPr? {
-    val trimmed = url.trim().trimEnd('.', ',', ';', ')', ']')
-    if (trimmed.isEmpty() || '@' in trimmed) return null
-    val match = githubPrUrlPattern.matchEntire(trimmed) ?: return null
-    val owner = match.groupValues[1]
-    val repo = match.groupValues[2]
-    val number = match.groupValues[3].toIntOrNull() ?: return null
-    if (!isValidGitHubPrParams(owner, repo, number)) return null
-    return ExternalIssueRef.GitHubPr(owner = owner, repo = repo, number = number)
-}
-
-internal fun parseLinearIssueUrl(url: String): ExternalIssueRef.LinearIssue? {
-    val trimmed = url.trim().trimEnd('.', ',', ';', ')', ']')
-    if (trimmed.isEmpty() || '@' in trimmed) return null
-    val match = linearIssueUrlPattern.matchEntire(trimmed) ?: return null
-    val workspace = match.groupValues[1]
-    val identifier = match.groupValues[2]
-    if (!isValidLinearIssueParams(workspace, identifier)) return null
-    return ExternalIssueRef.LinearIssue(workspace = workspace, identifier = identifier.uppercase())
-}
-
+private val linearWorkspacePattern = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
+private val linearIdentifierPattern = Regex("^[A-Za-z][A-Za-z0-9]{0,9}-[1-9][0-9]{0,9}$")
 internal fun isValidGitHubPrParams(
     owner: String,
     repo: String,
@@ -113,7 +48,7 @@ internal fun isValidGitHubPrParams(
         repo != "." &&
         repo != ".." &&
         ".." !in repo &&
-        number in 1..99_999_999
+        number > 0
 
 internal fun isValidLinearIssueParams(
     workspace: String,
@@ -121,25 +56,6 @@ internal fun isValidLinearIssueParams(
 ): Boolean =
     linearWorkspacePattern.matches(workspace) &&
         linearIdentifierPattern.matches(identifier)
-
-internal fun extractExternalIssueRefs(
-    markdown: String,
-    maxItems: Int = MAX_PREVIEW_LINKS_PER_MESSAGE,
-): List<ExternalIssueRef> {
-    if (markdown.isBlank() || ("github.com/" !in markdown && "linear.app/" !in markdown)) return emptyList()
-    val bound = maxItems.coerceIn(1, MAX_PREVIEW_LINKS_PER_MESSAGE)
-    val seen = LinkedHashSet<String>()
-    val result = ArrayList<ExternalIssueRef>(bound)
-    for (match in inlineHttpsUrlPattern.findAll(markdown)) {
-        if (result.size >= bound) break
-        val candidate = match.value
-        val ref = parseGitHubPrUrl(candidate) ?: parseLinearIssueUrl(candidate) ?: continue
-        if (seen.add(ref.canonicalUrl)) {
-            result.add(ref)
-        }
-    }
-    return result
-}
 
 /**
  * Read-only Analytics & Same-Origin GitHub PR / Linear Issue Proxy client:
@@ -174,9 +90,6 @@ internal class AnalyticsAndPreviewClient(
             .retryOnConnectionFailure(false)
             .callTimeout(15, TimeUnit.SECONDS)
             .build()
-
-    private val previewCacheLock = Any()
-    private val previewCache = LinkedHashMap<String, ExternalIssuePreviewItem?>()
 
     private fun validateProfile(profile: String) {
         if (!nativeProfileName.matches(profile) || profile == "all") {
@@ -316,213 +229,47 @@ internal class AnalyticsAndPreviewClient(
         )
     }
 
-    private sealed interface PreviewLookupResult<out T> {
-        data class Found<T>(
-            val value: T,
-        ) : PreviewLookupResult<T>
-
-        data object TerminalUnavailable : PreviewLookupResult<Nothing>
-
-        data object TransientFailure : PreviewLookupResult<Nothing>
-    }
-
-    private fun cachePreview(
-        cacheKey: String,
-        item: ExternalIssuePreviewItem?,
-    ) {
-        synchronized(previewCacheLock) {
-            if (previewCache.size >= 256) {
-                val first = previewCache.keys.firstOrNull()
-                if (first != null) previewCache.remove(first)
-            }
-            previewCache[cacheKey] = item
-        }
-    }
-
-    /**
-     * Same-origin proxy `GET /api/git/github-pr?owner=&repo=&number=&profile=P`.
-     * Returns `null` silently on 404/405/429/502/network errors; rethrows 401.
-     */
-    suspend fun fetchGitHubPrPreview(
+    /** Only explicit requests pass the current profile and the specific resource, never the source message. */
+    suspend fun fetchExternalPreview(
         profile: String,
-        owner: String,
-        repo: String,
-        number: Int,
-    ): GitHubPrPreview? = (fetchGitHubPrPreviewInternal(profile, owner, repo, number) as? PreviewLookupResult.Found)?.value
-
-    private suspend fun fetchGitHubPrPreviewInternal(
-        profile: String,
-        owner: String,
-        repo: String,
-        number: Int,
-    ): PreviewLookupResult<GitHubPrPreview> {
-        if (!nativeProfileName.matches(profile) || profile == "all" || (profile == "current" && currentProfile() != profile)) {
-            return PreviewLookupResult.TerminalUnavailable
+        ref: ExternalPreviewRef,
+        guard: () -> Unit,
+    ): ExternalIssuePreviewData {
+        guard()
+        validateProfile(profile)
+        require(parseExternalPreviewUrl(ref.canonicalUrl) == ref)
+        val url = when (ref) {
+            is ExternalPreviewRef.GitHubPr -> githubPrEndpoint.newBuilder()
+                .addQueryParameter("owner", ref.owner)
+                .addQueryParameter("repo", ref.repo)
+                .addQueryParameter("number", ref.number.toString())
+            is ExternalPreviewRef.LinearIssue -> linearIssueEndpoint.newBuilder()
+                .addQueryParameter("workspace", ref.workspace)
+                .addQueryParameter("identifier", ref.identifier)
+        }.addQueryParameter("profile", profile).build()
+        val json = executeStrictGetObject(url, profile, guard)
+        guard()
+        val data = when (ref) {
+            is ExternalPreviewRef.GitHubPr -> projectGitHubPrPreview(json, ref.owner, ref.repo, ref.number, requireIdentity = true)
+                ?.let { ExternalIssuePreviewData.GitHub(it) }
+            is ExternalPreviewRef.LinearIssue -> projectLinearIssuePreview(json, ref.workspace, ref.identifier)
+                ?.let { ExternalIssuePreviewData.Linear(it) }
         }
-        val cleanOwner = owner.trim()
-        val cleanRepo = repo.trim()
-        if (!isValidGitHubPrParams(cleanOwner, cleanRepo, number)) return PreviewLookupResult.TerminalUnavailable
-        val key = capKey(profile, "GET /api/git/github-pr")
-        if (capabilityCache.support(key) == CapabilitySupport.UNSUPPORTED) return PreviewLookupResult.TerminalUnavailable
-        val url =
-            githubPrEndpoint
-                .newBuilder()
-                .addQueryParameter("owner", cleanOwner)
-                .addQueryParameter("repo", cleanRepo)
-                .addQueryParameter("number", number.toString())
-                .addQueryParameter("profile", profile)
-                .build()
-        return try {
-            val json = executeStrictGetObject(url, profile)
-            capabilityCache.markSupported(key)
-            val projected = projectGitHubPrPreview(json, cleanOwner, cleanRepo, number)
-            if (projected != null) PreviewLookupResult.Found(projected) else PreviewLookupResult.TransientFailure
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            when (error.httpCode) {
-                401 -> throw error
-                405, 501 -> {
-                    capabilityCache.markUnsupported(key)
-                    PreviewLookupResult.TerminalUnavailable
-                }
-                404 -> PreviewLookupResult.TerminalUnavailable
-                else -> PreviewLookupResult.TransientFailure
-            }
-        } catch (_: Exception) {
-            PreviewLookupResult.TransientFailure
-        }
-    }
-
-    /**
-     * Same-origin proxy `GET /api/linear/issue?workspace=&identifier=&profile=P`.
-     * Returns `null` silently on 404/405/429/502/network errors; rethrows 401.
-     */
-    suspend fun fetchLinearIssuePreview(
-        profile: String,
-        workspace: String,
-        identifier: String,
-    ): LinearIssuePreview? = (fetchLinearIssuePreviewInternal(profile, workspace, identifier) as? PreviewLookupResult.Found)?.value
-
-    private suspend fun fetchLinearIssuePreviewInternal(
-        profile: String,
-        workspace: String,
-        identifier: String,
-    ): PreviewLookupResult<LinearIssuePreview> {
-        if (!nativeProfileName.matches(profile) || profile == "all" || (profile == "current" && currentProfile() != profile)) {
-            return PreviewLookupResult.TerminalUnavailable
-        }
-        val cleanWorkspace = workspace.trim().lowercase()
-        val cleanIdentifier = identifier.trim().uppercase()
-        if (!isValidLinearIssueParams(cleanWorkspace, cleanIdentifier)) return PreviewLookupResult.TerminalUnavailable
-        val key = capKey(profile, "GET /api/linear/issue")
-        if (capabilityCache.support(key) == CapabilitySupport.UNSUPPORTED) return PreviewLookupResult.TerminalUnavailable
-        val url =
-            linearIssueEndpoint
-                .newBuilder()
-                .addQueryParameter("workspace", cleanWorkspace)
-                .addQueryParameter("identifier", cleanIdentifier)
-                .addQueryParameter("profile", profile)
-                .build()
-        return try {
-            val json = executeStrictGetObject(url, profile)
-            capabilityCache.markSupported(key)
-            val projected = projectLinearIssuePreview(json, cleanWorkspace, cleanIdentifier)
-            if (projected != null) PreviewLookupResult.Found(projected) else PreviewLookupResult.TransientFailure
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            when (error.httpCode) {
-                401 -> throw error
-                405, 501 -> {
-                    capabilityCache.markUnsupported(key)
-                    PreviewLookupResult.TerminalUnavailable
-                }
-                404 -> PreviewLookupResult.TerminalUnavailable
-                else -> PreviewLookupResult.TransientFailure
-            }
-        } catch (_: Exception) {
-            PreviewLookupResult.TransientFailure
-        }
-    }
-
-    suspend fun fetchPreviewsForMessage(
-        profile: String,
-        sessionId: String,
-        messageText: String,
-        maxItems: Int = MAX_PREVIEW_LINKS_PER_MESSAGE,
-        maxConcurrency: Int = MAX_PREVIEW_CONCURRENCY,
-    ): Map<String, ExternalIssuePreviewItem> {
-        val refs = extractExternalIssueRefs(messageText, maxItems = maxItems)
-        if (refs.isEmpty()) return emptyMap()
-        val gen = authGeneration()
-        val semaphore = Semaphore(maxConcurrency.coerceIn(1, MAX_PREVIEW_CONCURRENCY))
-        val fetched =
-            coroutineScope {
-                refs
-                    .map { ref ->
-                        async {
-                            val cacheKey = "$gen|$profile|$sessionId|${ref.canonicalUrl}"
-                            val cached =
-                                synchronized(previewCacheLock) {
-                                    if (cacheKey in previewCache) true to previewCache[cacheKey] else false to null
-                                }
-                            if (cached.first) {
-                                ref.canonicalUrl to cached.second
-                            } else {
-                                val lookup =
-                                    semaphore.withPermit {
-                                        when (ref) {
-                                            is ExternalIssueRef.GitHubPr ->
-                                                when (val res = fetchGitHubPrPreviewInternal(profile, ref.owner, ref.repo, ref.number)) {
-                                                    is PreviewLookupResult.Found ->
-                                                        PreviewLookupResult.Found(ExternalIssuePreviewItem.GitHub(res.value))
-                                                    PreviewLookupResult.TerminalUnavailable -> PreviewLookupResult.TerminalUnavailable
-                                                    PreviewLookupResult.TransientFailure -> PreviewLookupResult.TransientFailure
-                                                }
-                                            is ExternalIssueRef.LinearIssue ->
-                                                when (val res = fetchLinearIssuePreviewInternal(profile, ref.workspace, ref.identifier)) {
-                                                    is PreviewLookupResult.Found ->
-                                                        PreviewLookupResult.Found(ExternalIssuePreviewItem.Linear(res.value))
-                                                    PreviewLookupResult.TerminalUnavailable -> PreviewLookupResult.TerminalUnavailable
-                                                    PreviewLookupResult.TransientFailure -> PreviewLookupResult.TransientFailure
-                                                }
-                                        }
-                                    }
-                                when (lookup) {
-                                    is PreviewLookupResult.Found -> {
-                                        cachePreview(cacheKey, lookup.value)
-                                        ref.canonicalUrl to lookup.value
-                                    }
-                                    PreviewLookupResult.TerminalUnavailable -> {
-                                        cachePreview(cacheKey, null)
-                                        ref.canonicalUrl to null
-                                    }
-                                    PreviewLookupResult.TransientFailure -> ref.canonicalUrl to null
-                                }
-                            }
-                        }
-                    }.awaitAll()
-            }
-        return buildMap {
-            for ((url, item) in fetched) {
-                if (item != null) put(url, item)
-            }
-        }
-    }
-
-    fun clearPreviewCache() {
-        synchronized(previewCacheLock) { previewCache.clear() }
+        return data?.takeIf { it.cacheKey == ref.cacheKey && it.url == ref.canonicalUrl }
+            ?: throw ApiException("无法核对链接预览。", 502)
     }
 
     private suspend fun executeStrictGetObject(
         url: HttpUrl,
         expectedProfile: String,
+        guard: (() -> Unit)? = null,
     ): JSONObject {
+        guard?.invoke()
         val request =
             Request
                 .Builder()
                 .url(url)
+                .apply { if (guard != null) tag(NativeWriteGuard::class.java, NativeWriteGuard(guard)) }
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .get()
@@ -536,7 +283,9 @@ internal class AnalyticsAndPreviewClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        continuation.resumeWith(Result.failure(ApiException("网络或服务暂不可用", retryable = true)))
+                        val cause = (e as? NativeWriteGuardAbortedException)?.originalCause
+                            ?: ApiException("网络或服务暂不可用", retryable = true)
+                        continuation.resumeWith(Result.failure(cause))
                     }
 
                     override fun onResponse(
@@ -712,8 +461,13 @@ internal fun projectGitHubPrPreview(
     owner: String,
     repo: String,
     number: Int,
+    requireIdentity: Boolean = false,
 ): GitHubPrPreview? {
+    if (!isValidGitHubPrParams(owner, repo, number)) return null
     val row = json.optJSONObject("pr") ?: json.optJSONObject("pull_request") ?: json
+    if ((requireIdentity || row.has("owner")) && !owner.equals(row.opt("owner") as? String, ignoreCase = true)) return null
+    if ((requireIdentity || row.has("repo")) && !repo.equals(row.opt("repo") as? String, ignoreCase = true)) return null
+    if ((requireIdentity || row.has("number")) && row.nativeInteger("number") != number.toLong()) return null
     val title = sanitizeFreeTextHostPaths((row.opt("title") as? String).orEmpty()).take(240)
     if (title.isEmpty()) return null
     val merged = row.opt("merged") == true
@@ -722,7 +476,8 @@ internal fun projectGitHubPrPreview(
         when {
             merged || rawState == "merged" -> "merged"
             rawState == "closed" -> "closed"
-            else -> "open"
+            rawState == "open" -> "open"
+            else -> "未知"
         }
     val draft = row.opt("draft") == true
     val rawHeadRef =
@@ -740,16 +495,11 @@ internal fun projectGitHubPrPreview(
         (row.nativeInteger("changed_files") ?: row.nativeInteger("changedFiles"))?.takeIf { it >= 0L }?.toInt()
     val rawBody = (row.opt("body_excerpt") as? String) ?: (row.opt("bodyExcerpt") as? String) ?: (row.opt("body") as? String) ?: ""
     val bodyExcerpt = sanitizeFreeTextHostPaths(rawBody).take(600)
-    val canonicalUrl = "https://github.com/$owner/$repo/pull/$number"
-    val rawUrl = (row.opt("url") as? String)?.trim().orEmpty()
-    val safeUrl =
-        rawUrl.takeIf { candidate ->
-            val parsed = runCatching { URI(candidate) }.getOrNull()
-            parsed != null &&
-                parsed.scheme.equals("https", true) &&
-                parsed.host.equals("github.com", true) &&
-                parsed.rawUserInfo == null
-        } ?: canonicalUrl
+    val safeUrl = "https://github.com/$owner/$repo/pull/$number"
+    if (row.has("url")) {
+        val given = parseExternalPreviewUrl(row.opt("url") as? String ?: return null) ?: return null
+        if (!safeUrl.equals(given.canonicalUrl, ignoreCase = true)) return null
+    }
     return GitHubPrPreview(
         owner = owner,
         repo = repo,
@@ -773,7 +523,11 @@ internal fun projectLinearIssuePreview(
     workspace: String,
     identifier: String,
 ): LinearIssuePreview? {
+    if (!isValidLinearIssueParams(workspace, identifier)) return null
     val row = json.optJSONObject("issue") ?: json
+    if (!workspace.equals(row.opt("workspace") as? String, ignoreCase = true) ||
+        !identifier.equals(row.opt("identifier") as? String, ignoreCase = true)
+    ) return null
     val title = sanitizeFreeTextHostPaths((row.opt("title") as? String).orEmpty()).take(240)
     if (title.isEmpty()) return null
     val stateName =
@@ -820,16 +574,11 @@ internal fun projectLinearIssuePreview(
         }.distinct().take(10)
     val rawBody = (row.opt("body_excerpt") as? String) ?: (row.opt("bodyExcerpt") as? String) ?: (row.opt("description") as? String) ?: ""
     val bodyExcerpt = sanitizeFreeTextHostPaths(rawBody).take(600)
-    val canonicalUrl = "https://linear.app/$workspace/issue/$identifier"
-    val rawUrl = (row.opt("url") as? String)?.trim().orEmpty()
-    val safeUrl =
-        rawUrl.takeIf { candidate ->
-            val parsed = runCatching { URI(candidate) }.getOrNull()
-            parsed != null &&
-                parsed.scheme.equals("https", true) &&
-                parsed.host.equals("linear.app", true) &&
-                parsed.rawUserInfo == null
-        } ?: canonicalUrl
+    val safeUrl = "https://linear.app/$workspace/issue/$identifier"
+    if (row.has("url")) {
+        val given = parseExternalPreviewUrl(row.opt("url") as? String ?: return null) ?: return null
+        if (!safeUrl.equals(given.canonicalUrl, ignoreCase = true)) return null
+    }
     return LinearIssuePreview(
         workspace = workspace,
         identifier = identifier,

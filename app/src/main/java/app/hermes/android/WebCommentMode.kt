@@ -89,18 +89,18 @@ internal data class WebPreviewProvenance(
     val sourcePath: String? = null,
 ) {
     val profileScopeKey: String
-        get() = "${serverId.trim()}|${accountKey.trim()}|${botProfile.trim()}"
+        get() = taskKey(serverId.trimEnd('/'), accountKey, botProfile)
 
     val sessionScopeKey: String
-        get() = "$profileScopeKey|${sessionId.trim()}"
+        get() = taskKey(serverId.trimEnd('/'), accountKey, botProfile, sessionId)
 
     fun scopeForTab(tabId: String): WebCommentScopeKey =
         WebCommentScopeKey(
-            serverId = serverId.trim(),
-            accountKey = accountKey.trim(),
-            botProfile = botProfile.trim(),
-            sessionId = sessionId.trim(),
-            tabId = tabId.trim(),
+            serverId = serverId.trimEnd('/'),
+            accountKey = accountKey,
+            botProfile = botProfile,
+            sessionId = sessionId,
+            tabId = tabId,
         )
 }
 
@@ -112,7 +112,7 @@ internal data class WebCommentScopeKey(
     val tabId: String,
 ) {
     val sessionKey: String
-        get() = "$serverId|$accountKey|$botProfile|$sessionId"
+        get() = taskKey(serverId.trimEnd('/'), accountKey, botProfile, sessionId)
 }
 
 internal enum class WebCommentPinKind {

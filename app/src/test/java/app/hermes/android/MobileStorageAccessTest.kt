@@ -11,10 +11,12 @@ class MobileStorageAccessTest {
         var rawJson: String? = null
         val osPermissions = LinkedHashMap<String, PersistedUriPermissionState>()
         var allFilesGranted: Boolean = false
+        var failWrite = false
 
         override fun loadRawJson(): String? = rawJson
 
         override fun saveRawJson(serialized: String): Boolean {
+            if (failWrite) return false
             rawJson = serialized
             return true
         }
@@ -50,6 +52,59 @@ class MobileStorageAccessTest {
         }
 
         override fun isAllFilesAccessGranted(): Boolean = allFilesGranted
+    }
+
+    @Test
+    fun removingEitherSingleOrMultipleGrantReleasesOnlyUnreferencedAndroidUriFlags() {
+        for (single in listOf(emptyList(), listOf(false), listOf(true), listOf(false, true))) {
+            for (multiple in listOf(emptyList(), listOf(false), listOf(true), listOf(true, false))) {
+                for (read in listOf(true, false)) for (write in listOf(true, false)) {
+                    val references = single + multiple
+                    val actual = unusedFolderPermissions(single, multiple, read, write)
+                    assertEquals(read && references.isEmpty(), actual.read)
+                    assertEquals(write && true !in references, actual.write)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun rosterShrinkAndLogoutKeepOtherOwnersEvenWhenUriAndSiteMatch() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val uri = "content://provider/tree/shared"
+        val site = "https://example.invalid"
+        manager.grantFolder("first", "a", uri, "A", true, site)
+        manager.grantFolder("first", "b", uri, "B", false, site)
+        manager.grantFolder("other", "a", uri, "A", false, site)
+        backend.failWrite = true
+        assertTrue(runCatching { manager.retainProfiles("first", setOf("b")) }.isFailure)
+        assertTrue(backend.osPermissions.getValue(uri).write)
+        assertEquals(1, manager.listFolders("first", "a").size)
+        backend.failWrite = false
+        assertEquals(1, manager.retainProfiles("first", setOf("b")))
+        assertFalse(backend.osPermissions.getValue(uri).write)
+        assertTrue(backend.osPermissions.getValue(uri).read)
+        assertTrue(manager.listFolders("first", "a").isEmpty())
+        assertEquals(1, manager.retainProfiles("first", emptySet()))
+        assertEquals(1, manager.listFolders("other", "a").size)
+        assertTrue(backend.osPermissions.getValue(uri).read)
+        assertEquals(1, manager.revokeAllForProfile("other", "a"))
+        assertTrue(backend.osPermissions.isEmpty())
+    }
+
+    @Test
+    fun unreadableFolderLedgerNeverOverwritesAnotherUsersReferences() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val uri = "content://provider/tree/shared"
+        backend.rawJson = "damaged"
+        backend.takePersistablePermission(uri, true)
+        assertTrue(runCatching { manager.revokeAllForProfile("first", "a") }.isFailure)
+        assertTrue(runCatching { manager.grantFolder("first", "a", uri, "A", false, "site") }.isFailure)
+        assertEquals("damaged", backend.rawJson)
+        assertEquals(null, manager.referencesForTree(uri))
+        assertTrue(backend.osPermissions.getValue(uri).write)
     }
 
     @Test

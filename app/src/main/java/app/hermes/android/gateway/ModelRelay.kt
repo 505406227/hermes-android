@@ -1,11 +1,13 @@
 package app.hermes.android.gateway
 
+import app.hermes.android.ServiceIssue
+import app.hermes.android.httpIssue
+import app.hermes.android.retryAfterMillis
+import app.hermes.android.transportIssue
+
 import okhttp3.Authenticator
 import okhttp3.CookieJar
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 import okio.BufferedSink
 import okio.buffer
@@ -33,6 +35,8 @@ internal class ModelRelay(
     private val provider: Provider,
     transport: OkHttpClient = OkHttpClient(),
 ) : Closeable {
+    @Volatile internal var evidence: RelayEvidence? = null
+
     private val listener =
         ServerSocket().apply {
             reuseAddress = true
@@ -50,6 +54,7 @@ internal class ModelRelay(
             .joinToString("") { "%02x".format(it) }
     val route = RelayRoute(port, grant)
     private val expected = "Bearer $grant".toByteArray()
+    private val expectedApiKey = grant.toByteArray()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val permits = Semaphore(6)
     private val pool = Executors.newCachedThreadPool()
@@ -109,7 +114,9 @@ internal class ModelRelay(
         val source = peer.source().buffer()
         val sink = peer.sink().buffer()
         val method = source.readUtf8LineStrict(128)
-        val chat = method == "POST /v1/chat/completions HTTP/1.1"
+        val messages = provider.apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES
+        val chat = method == "POST /v1/${ProviderModels.inferencePath(provider)} HTTP/1.1" ||
+            (messages && method == "POST /v1/messages?beta=true HTTP/1.1")
         val feed = method == "POST /phone/feed HTTP/1.1"
         if (provider.account != null && !feed) return sink.reject(404)
         if (!chat && !feed && method != "GET /v1/models HTTP/1.1") return sink.reject(404)
@@ -124,7 +131,14 @@ internal class ModelRelay(
             if (headers.put(k, line.substringAfter(':').trim()) != null) return sink.reject(400)
         }
         if (headers["host"] != "127.0.0.1:$port" || "transfer-encoding" in headers) return sink.reject(400)
-        if (!MessageDigest.isEqual(expected, headers["authorization"].orEmpty().toByteArray())) return sink.reject(401)
+        // Hermes' Messages client can present its loopback grant in x-api-key. A caller
+        // must use a single matching credential, and no caller headers travel upstream.
+        val authorized = when {
+            headers.containsKey("authorization") && headers.containsKey("x-api-key") -> false
+            messages && !feed && "x-api-key" in headers -> MessageDigest.isEqual(expectedApiKey, headers.getValue("x-api-key").toByteArray())
+            else -> MessageDigest.isEqual(expected, headers["authorization"].orEmpty().toByteArray())
+        }
+        if (!authorized) return sink.reject(401)
         if (feed) {
             val size = headers["content-length"]?.toLongOrNull() ?: return sink.reject(411)
             if (size !in 8..4096L) return sink.reject(413)
@@ -136,41 +150,68 @@ internal class ModelRelay(
             sink.write(reading.bytes).flush()
             return
         }
+        var attempt: RelayEvidence.Attempt? = null
         val request = if (chat) {
             val size = headers["content-length"]?.toLongOrNull() ?: return sink.reject(411)
             if (size !in 2L..32L * 1024 * 1024) return sink.reject(413)
-            Request.Builder().url(provider.url.newBuilder().addPathSegments("chat/completions").build())
-                .post(source.readByteArray(size).toRequestBody("application/json".toMediaType()))
-                .apply { if (provider.key.isNotEmpty()) header("Authorization", "Bearer " + provider.key) }
-                .build()
+            val body = source.readByteArray(size)
+            // Sample the exact model carried by this request, never the saved
+            // default (another turn can override it while sharing this relay).
+            val ledger = evidence
+            if (ledger != null) {
+                attempt = relayRequestModel(body)?.let { model -> ledger.begin(provider.id, model) }
+                if (attempt == null) ledger.unattributed()
+            }
+            ProviderModels.inference(provider, body)
         } else {
             ProviderModels.request(provider)
         }
         val response =
             try {
                 client.newCall(request).execute()
-            } catch (_: IOException) {
+            } catch (failure: IOException) {
+                attempt?.failure(transportIssue(failure) ?: ServiceIssue.CONNECTION)
                 return sink.reject(502)
             }
         response.use {
-            if (!it.isSuccessful) return sink.reject(if (it.code in 400..599) it.code else 502)
+            if (!it.isSuccessful) {
+                val retry = if (it.code == 429 || it.code == 503) retryAfterMillis(it.header("Retry-After"), it.header("Date")) else null
+                attempt?.failure(httpIssue(it.code), retry)
+                return sink.reject(if (it.code in 400..599) it.code else 502)
+            }
             val type =
                 if (it.header("Content-Type").orEmpty().startsWith("text/event-stream", true)) {
                     "text/event-stream"
                 } else {
                     "application/json"
                 }
-            sink.writeUtf8("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: $type\r\nTransfer-Encoding: chunked\r\n\r\n").flush()
-            val from = it.body.source()
-            val block = Buffer()
-            while (true) {
-                val bytes = from.read(block, 16384)
-                if (bytes == -1L) break
-                sink.writeHexadecimalUnsignedLong(bytes).writeUtf8("\r\n")
-                sink.write(block, bytes)
-                sink.writeUtf8("\r\n").flush()
+            val observed = attempt?.let { RelayReply(provider.apiMode, type == "text/event-stream") }
+            try {
+                sink.writeUtf8("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: $type\r\nTransfer-Encoding: chunked\r\n\r\n").flush()
+                val from = it.body.source()
+                val block = Buffer()
+                while (true) {
+                    val bytes = try {
+                        from.read(block, 16384)
+                    } catch (failure: IOException) {
+                        attempt?.failure(transportIssue(failure, opened = true) ?: ServiceIssue.INTERRUPTED)
+                        throw failure
+                    }
+                    if (bytes == -1L) break
+                    // A shallow immutable segment view lets us forward first.
+                    val view = if (observed != null) block.clone() else null
+                    sink.writeHexadecimalUnsignedLong(bytes).writeUtf8("\r\n")
+                    sink.write(block, bytes)
+                    sink.writeUtf8("\r\n").flush()
+                    if (view != null) observed?.read(view)
+                }
+                if (observed?.confirmed() == true) attempt?.success()
+                sink.writeUtf8("0\r\n\r\n").flush()
+            } finally {
+                // Downstream cancellation and unsupported wire formats are inconclusive.
+                // A completed or failed attempt cannot be overwritten here.
+                attempt?.failure(ServiceIssue.INVALID_RESPONSE)
             }
-            sink.writeUtf8("0\r\n\r\n").flush()
         }
     }
 

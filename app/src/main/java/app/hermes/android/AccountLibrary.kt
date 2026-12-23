@@ -15,14 +15,43 @@ internal class LibraryActions(
     val undo: (SafeLibraryArtifact) -> Boolean,
     val downloadable: (SafeLibraryArtifact) -> Boolean,
     val download: suspend (SafeLibraryArtifact) -> ByteArray,
-    val forward: ((SafeLibraryArtifact, LibraryTransferContent) -> Unit)? = null,
+    val forward: ((LibraryDraft) -> Unit)? = null,
     val current: () -> Boolean = { false },
     val privateAllowed: (String, String) -> Boolean = { _, _ -> false },
     val deliveries: ServerDeliveryClient? = null,
     val confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
     val reportExports: ReportExports? = null,
     val capture: (String, String) -> DeliveryPermission? = { _, _ -> null },
-)
+    val accessId: Any = owner,
+    val resolveGenerated: (SafeLibraryArtifact) -> SafeLibraryArtifact? = { null },
+    val editor: (SafeLibraryArtifact) -> LibraryFileLink? = { null },
+    val services: ServiceAvailability? = null,
+    val host: String? = null,
+    val matchesReplyOwner: (SafeLibraryArtifact) -> Boolean = { it.indexOwner.isEmpty() },
+    val networkGrant: () -> DeliveryPermission = { { true } },
+) {
+    /** Capture before the chooser, the first coroutine suspension or a thumbnail queue.
+     * A fresh grant after revocation cannot finish a previously authorized operation. */
+    fun captureItem(item: SafeLibraryArtifact, transfer: Boolean = false): DeliveryPermission {
+        if (!canRead(item)) return { false }
+        val prior = capture(item.profile, item.sessionId) ?: return { false }
+        val generated = transfer && item.deliveryReference() != null
+        val original = if (generated) editor(item) else null
+        if (original?.edited == true) return { false }
+        val route = if (generated || transfer && item.group?.file != null) networkGrant() else null
+        val version = if (generated) {
+            try {
+                deliveries?.lease(item) { prior() && canRead(item) } ?: return { false }
+            } catch (_: ApiException) {
+                return { false }
+            }
+        } else null
+        return {
+            prior() && route?.invoke() != false && version?.current() != false &&
+                original?.retained?.invoke() != false && canRead(item)
+        }
+    }
+}
 
 /** One permission check for workbench, split pane, search and all result callbacks. */
 internal class AccountLibrary(
@@ -54,7 +83,8 @@ internal class AccountLibrary(
     }
 
     fun canRead(item: SafeLibraryArtifact): Boolean =
-        authorized(item) && visible.any { it.id == item.id && it.copy(kept = item.kept) == item }
+        authorized(item) && index.sourceOwner(item.profile) == item.indexOwner &&
+            visible.any { it.id == item.id && it.copy(kept = item.kept) == item }
 
     fun forgetRoom(room: HostedGroupRoom) {
         index.removeSession(room.profile, room.key)
@@ -62,7 +92,7 @@ internal class AccountLibrary(
     }
 
     suspend fun collectGroupResults() {
-        var previous = emptyMap<String, List<HostedGroupEvent>>()
+        var previous = emptyMap<Pair<String, String>, List<HostedGroupEvent>>()
         snapshotFlow {
             rooms.associateWith { room ->
                 groups.history(room).events.filter { it.memberReply && !it.notice && !it.mine }
@@ -70,14 +100,16 @@ internal class AccountLibrary(
         }.collect { history ->
             for ((room, events) in history) {
                 if (!current()) return@collect
-                val old = previous[room.key].orEmpty().associateBy { it.id }
+                val old = previous[room.profile to room.key].orEmpty().associateBy { it.id }
                 val arrivals = events.filter { old[it.id] != it }
                 if (arrivals.isEmpty()) continue
+                val grant = capture(room.profile, room.key) ?: continue
+                if (!grant()) continue
                 val prepared =
                     withContext(Dispatchers.Default) {
                         index.groupDeliveries(room, arrivals, setOf(room.profile))
                     }
-                if (!current() || room !in rooms || !groups.canReadRoom(room)) continue
+                if (!grant() || room !in rooms || !groups.canReadRoom(room)) continue
                 val now = groups.history(room).events.associateBy { it.id }
                 val matched =
                     prepared.filter { item ->
@@ -86,7 +118,7 @@ internal class AccountLibrary(
                     }
                 if (index.recordDeliveries(matched)) controller.refreshLibraryArtifacts()
             }
-            previous = history.mapKeys { it.key.key }
+            previous = history.mapKeys { it.key.profile to it.key.key }
         }
     }
 
@@ -114,6 +146,7 @@ internal class AccountLibrary(
         text: String,
         photo: UserBubbleAttachment?,
     ): Boolean {
+        val owner = index.sourceOwner(profile) ?: return false
         val row = message.serverId ?: return false
         if (conversation.directoryLegacy ||
             conversation.showingPreview ||
@@ -135,7 +168,7 @@ internal class AccountLibrary(
             } else {
                 keptPrivateText(profile, session, title, original, text)
             } ?: return false
-        return authorized(item) && changed(index.keepFromMessage(item))
+        return authorized(item) && changed(index.keepFromMessage(item.copy(indexOwner = owner)))
     }
 
     /** Resolve only attachments of an actual selected row. This never adds a library entry. */
@@ -144,9 +177,10 @@ internal class AccountLibrary(
         room: HostedGroupRoom?,
         entry: TranscriptEntry,
         index: Int,
+        currentSource: () -> Boolean,
         attachments: (ChatMsg) -> List<UserBubbleAttachment>,
     ): TranscriptImage? {
-        if (!current() || index !in entry.files.indices) return null
+        if (!current() || !currentSource() || index !in entry.files.indices) return null
         if (room != null) {
             if (room !in rooms || !groups.canReadRoom(room)) return null
             val event = groups.history(room).events.singleOrNull { it.id == entry.groupEvent && it.seq == entry.sequence } ?: return null
@@ -161,17 +195,18 @@ internal class AccountLibrary(
                 return null
             }
 
+            val read = groups.captureDownload(room)
             fun available() =
-                current() &&
+                current() && currentSource() && read() &&
                     room in rooms &&
                     groups.canReadRoom(room) &&
                     groups.supports(room.profile, "groups.attachment.download") &&
                     groups.history(room).let { it.driver && it.events.singleOrNull { row -> row.id == event.id } == event }
             if (!available()) return null
-            return TranscriptImage(::available) {
+            return TranscriptImage(::available, fromGroup = true) {
                 withContext(Dispatchers.Main.immediate) {
                     check(available())
-                    groups.download(room, event, file).also { check(available()) }
+                    groups.download(room, event, file, ::available).also { check(available()) }
                 }
             }
         }
@@ -192,7 +227,7 @@ internal class AccountLibrary(
         val lookingAt = keptPrivatePicture(profile, id, "", row, original.sentAt, photo.name, source) ?: return null
 
         fun available() =
-            conversation.botProfile == profile &&
+            currentSource() && conversation.botProfile == profile &&
                 conversation.historySessionId == id &&
                 !conversation.directoryLegacy &&
                 !conversation.showingPreview &&
@@ -220,19 +255,22 @@ internal class AccountLibrary(
     }
 
     private suspend fun download(item: SafeLibraryArtifact): ByteArray {
-        check(downloadable(item)) { "当前无法读取原件" }
-        if (item.deliveryReference() != null) return controller.serverDeliveries.download(item) { canRead(item) }
+        val grant = checkNotNull(capture(item.profile, item.sessionId))
+        val route = if (item.picture == null) controller.captureFileRoute() else null
+        fun permitted() = grant() && route?.invoke() != false && downloadable(item)
+        check(permitted()) { "当前无法读取原件" }
+        if (item.deliveryReference() != null) return controller.serverDeliveries.download(item, ::permitted)
         if (item.picture != null) {
             val bytes = withContext(Dispatchers.IO) { requireNotNull(photos).read(item) }
-            check(canRead(item)) { "文件来源已不可访问" }
+            check(permitted()) { "文件来源已不可访问" }
             return bytes
         }
         val room = checkNotNull(room(item))
         val source = requireNotNull(item.group)
         val event = groups.sourceEvent(room, GroupEventLocation(room.key, source.eventId), source.sequence)
-        check(source.matches(event) && canRead(item)) { "原始附件已变化或不可访问" }
-        val bytes = groups.download(room, event, requireNotNull(source.file))
-        check(canRead(item)) { "文件来源已不可访问" }
+        check(source.matches(event) && permitted()) { "原始附件已变化或不可访问" }
+        val bytes = groups.download(room, event, requireNotNull(source.file), ::permitted)
+        check(permitted()) { "文件来源已不可访问" }
         return bytes
     }
 
@@ -256,8 +294,16 @@ internal class AccountLibrary(
         }
     }
 
+    private fun resolveGenerated(reply: SafeLibraryArtifact): SafeLibraryArtifact? {
+        if (!authorized(reply)) return null
+        // A reply may predate the history proof. Use only a matching canonical
+        // receipt and validate its stronger fingerprint, never the unstamped row.
+        return visible.singleOrNull { it.sameDeliveryAs(reply) }?.takeIf(index::currentReceipt)
+    }
+
     fun actions(
-        forward: ((SafeLibraryArtifact, LibraryTransferContent) -> Unit)? = null,
+        fileLink: (LibraryEditProof) -> LibraryFileLink? = { null },
+        forward: ((LibraryDraft) -> Unit)? = null,
         open: (SafeLibraryArtifact) -> Unit,
     ) = LibraryActions(
         owner = controller.accountKey,
@@ -274,6 +320,22 @@ internal class AccountLibrary(
         confirmed = controller.confirmedDeliveries::get,
         reportExports = controller.reportExports,
         capture = ::capture,
+        accessId = this,
+        resolveGenerated = ::resolveGenerated,
+        editor = { item ->
+            val ref = item.deliveryReference()
+            if (ref?.canEditPreview != true || !canRead(item) || !index.currentReceipt(item)) {
+                null
+            } else capture(item.profile, item.sessionId)?.let { grant ->
+                fileLink(LibraryEditProof(item, controller.serverDeliveries) {
+                    grant() && canRead(item) && index.currentReceipt(item)
+                })
+            }
+        },
+        services = controller.libraryServices,
+        host = controller.libraryHost,
+        matchesReplyOwner = { index.sourceOwner(it.profile) == it.indexOwner },
+        networkGrant = controller::captureFileRoute,
         privateAllowed = { profile, session ->
             current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
         },

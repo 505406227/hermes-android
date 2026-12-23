@@ -39,6 +39,7 @@ internal fun TranscriptToolDialog(
     onRetryHistory: () -> Unit,
     onReveal: (TranscriptEntry) -> Unit,
     onClose: () -> Unit,
+    initialQuery: String = "",
 ) {
     val entries =
         remember(timeline, assistant, room, group?.events) {
@@ -68,8 +69,9 @@ internal fun TranscriptToolDialog(
     }
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        DialogSystemBars(LocalPalette.current.bg)
         Surface(Modifier.fillMaxSize(), color = LocalPalette.current.bg) {
             Column(
                 Modifier
@@ -89,7 +91,7 @@ internal fun TranscriptToolDialog(
                         retry++
                     }) { Text("重试搜索更早的消息") }
                 }
-                TranscriptSearch(entries, onReveal)
+                TranscriptSearch(entries, onReveal, initialQuery)
             }
         }
     }

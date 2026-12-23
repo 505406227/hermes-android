@@ -5,13 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -26,10 +27,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import java.util.Locale
 
 internal fun reasoningEffortLabel(effort: String?): String =
@@ -38,7 +39,7 @@ internal fun reasoningEffortLabel(effort: String?): String =
         "none", "off" -> "关"
         "minimal" -> "极低"
         "low" -> "低"
-        "medium" -> "中"
+        "medium" -> "中等"
         "high" -> "高"
         "xhigh" -> "极高"
         "max" -> "最大"
@@ -117,13 +118,12 @@ internal fun SessionModelConfirmation(
                 onDismissConfirmation()
             }
         },
-        shape = RoundedCornerShape(28.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         containerColor = scheme.surfaceContainerHigh,
         title = {
             Text(
                 text = "确认切换模型",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium,
                 color = scheme.onSurface,
             )
         },
@@ -131,12 +131,11 @@ internal fun SessionModelConfirmation(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "${pendingConfirmation.targetProvider} / ${pendingConfirmation.targetModel}",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurface,
                 )
                 if (safeSummary.isNotBlank()) {
-                    Text(safeSummary, fontSize = 12.sp, lineHeight = 18.sp, color = scheme.onSurfaceVariant)
+                    Text(safeSummary, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
                 pendingConfirmation.warnings.forEach { warn ->
                     val warningText = formatModelConfirmationWarningForDisplay(warn)
@@ -254,6 +253,7 @@ internal fun pendingRewindBannerSpec(
         PendingRewindBannerSpec(
             headline = if (recovery.rewoundConfirmed) "还不确定修改后是否已送达" else "还不确定是否已撤回",
             primaryLabel = "核对结果",
+            secondaryBringBackLabel = if (hasBringBackDraftOnly && recovery.canCopyUnverifiedDraft) "取回草稿" else null,
         )
     } else {
         PendingRewindBannerSpec(
@@ -274,6 +274,7 @@ internal fun resolvePendingRewindPrimaryAction(
         onRestoreDraft
     }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PendingRewindRecoveryBanner(
     recovery: PendingRewindRecovery,
@@ -285,11 +286,35 @@ internal fun PendingRewindRecoveryBanner(
 ) {
     val semantic = LocalHermesSemanticColors.current
     val typography = MaterialTheme.typography
-    val shape = RoundedCornerShape(16.dp)
+    val shape = MaterialTheme.shapes.medium
     val spec = pendingRewindBannerSpec(recovery, hasBringBackDraftOnly = onBringBackDraftOnly != null)
     val bringBackLabel = spec.secondaryBringBackLabel
     val primaryAction = resolvePendingRewindPrimaryAction(recovery, onRestoreDraft, onCheckProgress)
     var discarding by remember(recovery) { mutableStateOf(false) }
+    var confirmingSend by remember(recovery) { mutableStateOf(false) }
+    if (confirmingSend && !recovery.canCheckProgressOnly && primaryAction != null) {
+        val effect = if (recovery.rewoundConfirmed) {
+            "原问答已撤回。将发送下面的修改。"
+        } else {
+            "将撤回原问题及后续记录，再发送下面的修改。"
+        }
+        ModelDecision(
+            title = "继续发送修改？",
+            message = buildString {
+                append(effect).append("工具可能再次执行，模型和工具可能产生费用。")
+                if (recovery.attachmentIds.isNotEmpty()) append("\n原附件 · ").append(recovery.attachmentIds.size)
+                if (recovery.reply != null) append("\n包含原回复引用")
+                append("\n\n").append(recovery.draftText)
+            },
+            confirm = "确认发送",
+            onDismiss = { confirmingSend = false },
+        ) {
+            if (confirmingSend) {
+                confirmingSend = false
+                primaryAction()
+            }
+        }
+    }
     if (discarding) {
         AlertDialog(
             onDismissRequest = { discarding = false },
@@ -302,7 +327,10 @@ internal fun PendingRewindRecoveryBanner(
                 }
             },
             dismissButton = { HermesButton("保留", style = HermesButtonStyle.Text, onClick = { discarding = false }) },
-            confirmButton = { HermesButton("丢弃记录", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            confirmButton = { HermesButton("丢弃记录", style = HermesButtonStyle.Danger, onClick = {
+                discarding = false
+                onDismiss()
+            }) },
         )
     }
 
@@ -330,10 +358,10 @@ internal fun PendingRewindRecoveryBanner(
                 onClick = { discarding = true },
             )
         }
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (bringBackLabel != null && onBringBackDraftOnly != null) {
                 HermesButton(
@@ -346,13 +374,15 @@ internal fun PendingRewindRecoveryBanner(
                 text = spec.primaryLabel,
                 style = HermesButtonStyle.Text,
                 enabled = primaryAction != null,
-                onClick = { primaryAction?.invoke() },
+                onClick = {
+                    if (recovery.canCheckProgressOnly) primaryAction?.invoke() else confirmingSend = true
+                },
             )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ServerQueueHeldBanner(
     queuedCount: Int,
@@ -363,26 +393,26 @@ internal fun ServerQueueHeldBanner(
 ) {
     val semantic = LocalHermesSemanticColors.current
     val typography = MaterialTheme.typography
-    val shape = RoundedCornerShape(16.dp)
+    val shape = MaterialTheme.shapes.medium
     Column(modifier = modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
+        FlowRow(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .clip(shape)
                     .background(semantic.warningContainer, shape)
                     .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = if (queuedCount > 0) "$queuedCount 条消息已暂停发送" else "已暂停发送",
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.align(Alignment.CenterVertically),
                 style = typography.titleSmallEmphasized.tabular(),
                 color = semantic.onWarningContainer,
             )
             HermesButton(
-                text = "继续发送",
+                text = "查看队列",
                 style = HermesButtonStyle.Primary,
                 enabled = !resuming,
                 onClick = onResume,
@@ -397,7 +427,7 @@ internal fun ServerQueueHeldBanner(
 /**
  * Distinct side-question card for `/btw` exchanges so users never confuse it with the main transcript.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun BtwExchangeCard(
     p: Palette,
@@ -407,8 +437,8 @@ internal fun BtwExchangeCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    var collapsed by remember(exchange.taskId) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
+    var collapsed by remember(exchange.cardId) { mutableStateOf(false) }
+    val shape = MaterialTheme.shapes.medium
 
     Row(
         modifier =
@@ -427,10 +457,10 @@ internal fun BtwExchangeCard(
             modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 HermesTonalBadge(text = "临时提问", tone = HermesBadgeTone.Tertiary, tabular = false)
                 Spacer(Modifier.weight(1f))
@@ -452,7 +482,7 @@ internal fun BtwExchangeCard(
                 text = exchange.question,
                 style = typography.labelMedium,
                 color = scheme.onSurfaceVariant,
-                maxLines = if (collapsed) 1 else 3,
+                maxLines = if (collapsed) 1 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!collapsed) {

@@ -50,7 +50,7 @@ internal class ServerSwitcher(
 )
 
 @Composable
-internal fun MessageHeading(sites: ServerSwitcher) {
+internal fun MessageHeading(sites: ServerSwitcher, compact: Boolean) {
     var opened by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val open = {
@@ -72,9 +72,9 @@ internal fun MessageHeading(sites: ServerSwitcher) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "消息",
+                "对话",
                 color = colors.onSurface,
-                style = MaterialTheme.typography.headlineMedium,
+                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
             Icon(

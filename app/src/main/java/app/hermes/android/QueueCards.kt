@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.hermes.android.designsystem.HermesMotionTokens
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.abs
@@ -151,7 +152,7 @@ internal fun QueueCards(
             }
         val height by animateDpAsState(
             wanted,
-            if (resizing) snap() else HermesMotion.spatialDefaultSpec(),
+            if (resizing) snap() else HermesMotionTokens.spatialDefaultSpec(),
             label = "队列展开高度",
         )
         val reorder =

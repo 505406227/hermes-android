@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption
 
 internal const val WALL_PIXELS = 1920
 
-internal fun Context.wallpaperImages() = WallpaperImages(File(applicationContext.noBackupFilesDir, "reading-wallpapers"))
+internal fun Context.wallpaperImages() = WallpaperImages(File(applicationContext.noBackupFilesDir, "compose-theme-wallpapers"))
 
 internal class PendingWallpaper internal constructor(
     internal val bytes: ByteArray,
@@ -90,6 +90,8 @@ internal class WallpaperImages(
             pixels.recycle()
         }
     }
+
+    fun contains(id: String): Boolean = wallKey.matches(id) && File(root, "$id.jpg").length() in 1L..MAX_WALL_IMAGE.toLong()
 
     fun verified(id: String): ByteArray? {
         if (!wallKey.matches(id)) return null

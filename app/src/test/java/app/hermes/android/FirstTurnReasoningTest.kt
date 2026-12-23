@@ -8,6 +8,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FirstTurnReasoningTest {
+    @Test
+    fun reasoningLabelsCoverTheWholeSessionRangeAndDistinguishMediumFromRunning() {
+        val labels = mapOf(
+            "none" to "关", "minimal" to "极低", "low" to "低", "medium" to "中等",
+            "high" to "高", "xhigh" to "极高", "max" to "最大", "ultra" to "超强",
+            "persistent" to "持久",
+        )
+        assertEquals(sessionReasoningEfforts, labels.keys)
+        for ((effort, label) in labels) assertEquals(label, reasoningEffortLabel(effort))
+        assertEquals("关", reasoningEffortLabel("off"))
+        assertEquals("中等", reasoningEffortLabel(" MEDIUM "))
+        assertEquals("custom", reasoningEffortLabel("custom"))
+    }
+
     private val levels = listOf("none", "low", "high", "max")
     private val catalog = ModelCatalogSnapshot(
         providers = listOf("one", "two").map {

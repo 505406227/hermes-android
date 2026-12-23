@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -33,13 +34,26 @@ class WorkgroupReplyRecoveryDeviceTest {
         ui.setContent {
             HermesTheme {
                 ChatScreen(
-                    LocalPalette.current, session, hint = null, allowChat = allowed.value,
-                    loadScope = rememberCoroutineScope(), loadPage = { _, _ -> null },
-                    onSend = { throw AssertionError("review must not send") }, onStop = {},
-                    queue = ComposerQueue(), queueActions = queueActions, attachmentIntake = intake,
-                    onSendDroppedPhoto = { _, _ -> false }, onBranch = {}, onApproval = { _, _, _ -> },
-                    onClarify = { _, _, _ -> }, onRetry = {}, onRetryHistory = {}, onTogglePart = { _, _ -> },
-                    onSettled = {}, onWorkgroupProposal = { source, draft -> reviewed += source to draft },
+                    LocalPalette.current,
+                    session,
+                    hint = null,
+                    allowChat = allowed.value,
+                    loadScope = rememberCoroutineScope(),
+                    loadPage = { _, _ -> null },
+                    onSend = { throw AssertionError("review must not send") },
+                    onStop = {},
+                    queue = ComposerQueue(),
+                    queueActions = queueActions,
+                    attachmentIntake = intake,
+                    onSendDroppedPhoto = { _, _ -> false },
+                    onBranch = {},
+                    onApproval = { _, _, _ -> },
+                    onClarify = { _, _, _ -> },
+                    onRetry = {},
+                    onRetryHistory = {},
+                    onTogglePart = { _, _ -> },
+                    onSettled = {},
+                    onWorkgroupProposal = { source, draft -> reviewed += source to draft },
                 )
             }
         }

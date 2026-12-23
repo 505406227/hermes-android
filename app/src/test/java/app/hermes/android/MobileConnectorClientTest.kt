@@ -256,6 +256,22 @@ class MobileConnectorClientTest {
         }
 
     @Test
+    fun backgroundWakeCannotBypassAClaimThrottleOrAffectAnotherProfile() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.mobileConnector("lab")
+                val binding = MobileBinding("phone", "x".repeat(43))
+                server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "120"))
+                server.enqueue(json("""{"requests":[]}"""))
+                assertTrue(runCatching { client.claimV2(binding) }.exceptionOrNull() is MobileConnectorBusyException)
+                assertTrue(runCatching { client.claimV2(binding) }.exceptionOrNull() is MobileConnectorBusyException)
+                assertEquals(1, server.requestCount)
+                assertTrue(api.mobileConnector("other").claimV2(binding).isEmpty())
+                assertEquals(2, server.requestCount)
+            }
+        }
+
+    @Test
     fun losingTheResponseDoesNotAutomaticallyClaimASecondTime() =
         runBlocking {
             withDashboardTestApi { server, api ->

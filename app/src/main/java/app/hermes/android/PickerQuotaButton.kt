@@ -2,11 +2,12 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,9 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -31,6 +31,7 @@ internal class PickerQuotaSource(
     private val gateway: NativeGateway,
     private val profile: String,
     epoch: Pair<Long, Long>,
+    private val services: ServiceAvailability,
     private val permitted: () -> Boolean,
     private val onUnauthorized: () -> Unit,
 ) {
@@ -52,6 +53,8 @@ internal class PickerQuotaSource(
         if (requested.isEmpty() || !current()) return PickerQuotaPage(generations.value)
         var issued = generations.value
         return try {
+            services.gatewayReads(profile).forEach { services.requireRead(it) }
+            services.requireRead(services.rpc("model.options", profile))
             gateway.withProfileWorkspace(profile, authentication) { connection, generation ->
                 issued = connection.connectionGeneration
 
@@ -83,6 +86,7 @@ internal class PickerQuotaSource(
             if (error is ApiException && error.httpCode == 401 && current()) onUnauthorized()
             val issue =
                 when {
+                    error is ServiceReadDeferred -> error.message ?: "暂缓读取额度"
                     error is ApiException && error.httpCode == 401 -> "登录已过期"
                     error is ApiException &&
                         error.httpCode == 403 ||
@@ -109,7 +113,7 @@ internal fun PickerQuotaButton(
     watch: ModelCatalogWatch?,
 ) {
     val source = watch?.quota
-    val providers = catalog.providers.filter { it.authenticated && it.quota != null }
+    val providers = remember(catalog) { catalog.uniqueRoutes().filter { it.authenticated && it.quota != null } }
     val issue =
         when {
             watch?.quotaUnavailable != null -> watch.quotaUnavailable
@@ -119,8 +123,18 @@ internal fun PickerQuotaButton(
             else -> null
         }
     if (issue != null || source == null) {
-        TextButton(enabled = false, modifier = Modifier.widthIn(max = 152.dp), onClick = {}) {
-            Text("额度 · ${issue ?: "不可用"}", style = MaterialTheme.typography.labelMedium)
+        var explain by remember(issue) { mutableStateOf(false) }
+        IconButton(onClick = { explain = true }, modifier = Modifier.size(48.dp)) {
+            AppIcon(AppIconName.Analytics, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentDescription = "订阅额度不可用，查看原因")
+        }
+        if (explain) {
+            AlertDialog(
+                onDismissRequest = { explain = false },
+                title = { Text("订阅额度") },
+                text = { Text(issue ?: "当前连接不支持查询额度") },
+                confirmButton = { TextButton(onClick = { explain = false }) { Text("关闭") } },
+            )
         }
         return
     }
@@ -129,18 +143,16 @@ internal fun PickerQuotaButton(
     var detail by remember(watch.auth, source.scope, requested) {
         mutableStateOf<PickerQuotaPage?>(null)
     }
-    LaunchedEffect(watch.auth, source.scope, requested) {
-        collectPickerQuota(requested, source.generations, source::current, source::read) {
-            detail =
-                it
+    IconButton(onClick = { shown = true }, modifier = Modifier.size(48.dp)) {
+        AppIcon(AppIconName.Analytics, size = 20.dp, contentDescription = "供应商订阅额度")
+    }
+    if (!shown) return
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, watch.auth, source.scope, requested) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            collectPickerQuota(requested, source.generations, source::current, source::read) { detail = it }
         }
     }
-
-    TextButton(
-        modifier = Modifier.semantics { contentDescription = "供应商订阅额度" },
-        onClick = { shown = true },
-    ) { Text("额度") }
-    if (!shown) return
 
     val rows =
         providers.map { provider ->

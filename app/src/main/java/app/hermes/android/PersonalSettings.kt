@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import app.hermes.android.designsystem.HermesThemePackSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -11,7 +12,7 @@ private const val PORTABLE_VERSION = 1
 /** Keep this schema independent of account configuration and of runtime prompt values. */
 internal data class PersonalSettings(
     val templates: List<SavedPrompt>,
-    val appearance: HermesAppearanceConfig,
+    val appearance: HermesThemePackSpec,
     val runningInput: RunningInput,
     val transcript: TranscriptDisplayMode,
     val speech: PortableSpeech? = null,
@@ -21,10 +22,7 @@ internal data class PersonalSettings(
             JSONObject()
                 .put("format", SETTINGS_FORMAT)
                 .put("version", PORTABLE_VERSION)
-                .put("color", appearance.colorSource.name)
-                .put("brightness", appearance.themeMode.name)
-                .put("reduceMotion", appearance.reduceMotion)
-                .put("reading", appearance.reading.encode())
+                .put("appearance", appearance.toManifestJson())
                 .put("runningInput", runningInput.name)
                 .put("transcript", transcript.name)
                 .apply {
@@ -57,10 +55,7 @@ private val knownPreferences =
     setOf(
         "format",
         "version",
-        "color",
-        "brightness",
-        "reduceMotion",
-        "reading",
+        "appearance",
         "runningInput",
         "transcript",
         "templates",
@@ -107,7 +102,6 @@ internal class PersonalSettingsStore(
 
         val templates = if (file.has("templates")) file.getJSONArray("templates") else JSONArray()
         val additions = decodePromptItems(templates)
-        val color = setting("color", HermesColorSource.entries, before.appearance.colorSource)
 
         fun <T> readPortable(
             name: String,
@@ -124,30 +118,19 @@ internal class PersonalSettingsStore(
 
         val rate = readPortable("speechRateTenths", before.speech?.rate) { it as Int }
         val skip = readPortable("skipCodeBlocks", before.speech?.skipCode) { it as Boolean }
-        val reading = if (file.has("reading")) file.get("reading") as JSONObject else null
+        val manifest = if (file.has("appearance")) file.getJSONObject("appearance") else null
+        val appearance = manifest?.let { decodeThemeManifest(readThemeManifest(it.toString())) } ?: before.appearance
+
         val after =
             PersonalSettings(
                 templates = mergePromptLibrary(before.templates, additions),
-                appearance =
-                    HermesAppearanceConfig(
-                        colorSource = color,
-                        themeMode = setting("brightness", HermesThemeMode.entries, before.appearance.themeMode),
-                        reduceMotion =
-                            if (file.has(
-                                    "reduceMotion",
-                                )
-                            ) {
-                                file.get("reduceMotion") as Boolean
-                            } else {
-                                before.appearance.reduceMotion
-                            },
-                        reading = reading?.let { ReadingStyle.decode(it) } ?: before.appearance.reading,
-                    ),
+                appearance = appearance,
                 runningInput = setting("runningInput", RunningInput.entries, before.runningInput),
                 speech = if (rate != null && skip != null) PortableSpeech(rate, skip) else null,
                 transcript = setting("transcript", TranscriptDisplayMode.entries, before.transcript),
             )
-        return ImportReview(before, after, skipped, reading?.get("wall") == WallKind.Photo.name, this)
+        val imageMissing = manifest?.opt("photoOmitted") == true
+        return ImportReview(before, after, skipped, imageMissing, this)
     }
 
     /** A plan is valid only in the page that inspected it, against the same settings. */

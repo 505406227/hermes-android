@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,10 +94,11 @@ class ConversationBackDeviceTest {
     @Test
     fun inactiveTabAndCoveredRowsNeverStealBack() {
         val hidden = ConversationSwipes().apply { reveal("hidden", true) }
-        val visible = ConversationSwipes().apply {
-            reveal("first", true)
-            reveal("second", true)
-        }
+        val visible =
+            ConversationSwipes().apply {
+                reveal("first", true)
+                reveal("second", true)
+            }
         val covered = mutableStateOf(true)
         lateinit var dispatcher: OnBackPressedDispatcher
         var exits = 0

@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +28,7 @@ class PhoneAssistActivity : ComponentActivity() {
                 LaunchedEffect(Unit) { finish() }
                 return@setContent
             }
-            HermesTheme {
+            HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
                 when (page) {
                     is PhoneAssistPage.Preview ->
                         PhoneAssistPreview(page, ::finish) { text ->
@@ -116,17 +115,18 @@ class PhoneAssistActivity : ComponentActivity() {
             }
             return
         }
-        val controller = page.guide?.let { source ->
-            grant ?: return
-            if (service.guiding || !grant.valid) return
-            if (target != null && target.pkg !in grant.apps) return
-            if (!source.authorized()) {
-                PhoneAssist.notice(this, "请重新选择 Bot")
-                finish()
-                return
+        val controller =
+            page.guide?.let { source ->
+                grant ?: return
+                if (service.guiding || !grant.valid) return
+                if (target != null && target.pkg !in grant.apps) return
+                if (!source.authorized()) {
+                    PhoneAssist.notice(this, "请重新选择 Bot")
+                    finish()
+                    return
+                }
+                ScreenGuideSession(service, source, grant)
             }
-            ScreenGuideSession(service, source, grant)
-        }
         if (!service.begin(target, page.reply, client = controller, action = page.action)) {
             PhoneAssist.notice(this, "暂时无法打开协助，请重试")
             resumeVersion++

@@ -40,11 +40,14 @@ internal fun rememberFirstTurnChoices(
         return null
     }
     val chosen = session.queue.firstTurn
+    val preferences = sprint.modelSettings(session, profile)
     val caps = summary?.takeIf { authority }?.firstTurn ?: FirstTurnCapabilities()
-    val grant = if (profiles.canStartChat(profile)) profiles.profileGrant(profile) else null
+    val grant = profiles.avatarGrant(profile)?.takeIf { authority && profiles.canReceiveChat(profile, it) }
     val slot = session.composerSlot
     val start = session.projectStart
-    val catalog = sprint.modelCatalogs[profile]?.takeIf { grant != null && issue != ControlIssue.Denied }
+    val catalog = sprint.modelCatalogFor(profile)?.takeIf {
+        grant != null && issue != ControlIssue.Denied
+    }
     val catalogIssue = sprint.modelCatalogIssues[profile] ?: if (catalog == null) ControlIssue.Checking else null
     val parameters =
         firstTurnParameters(profile, caps, catalog, chosen)
@@ -67,7 +70,9 @@ internal fun rememberFirstTurnChoices(
             !session.holdingQueue
 
     fun refresh() {
-        if (eligible(checkChoice = false) && grant != null && caps.model && issue == null && profiles.canReceiveChat(profile, grant)) {
+        if (eligible(checkChoice = false) && grant != null && caps.model && issue == null &&
+            profiles.canStartChat(profile) && profiles.canReceiveChat(profile, grant)
+        ) {
             sprint.loadModelCatalog(
                 profile, auth, force = true, readFirstTurnDefault = caps.reasoning, onUnauthorized = onUnauthorized,
             )
@@ -87,16 +92,22 @@ internal fun rememberFirstTurnChoices(
             (
                 grant == null ||
                     issue != null ||
-                    sprint.modelCatalogIssues[profile] != null ||
+                    !sprint.canChangeModel(profile, auth) ||
                     !profiles.canReceiveChat(profile, grant) ||
                     !profiles.canStartChat(profile) ||
-                    !next.allowed(profile, caps, sprint.modelCatalogs[profile])
+                    !next.allowed(profile, caps, sprint.modelCatalogFor(profile))
             )
         ) {
             session.feedback.report(SessionIssue.FirstTurn, "可选模型已变化，请重新选择")
             return
         }
         if (session.saveComposer(session.queue.copy(firstTurn = next))) {
+            // Preserve the explicit draft choice across A → B → A. Following the Bot
+            // remains a distinct action and never mutates the Bot default.
+            chosen?.takeIf { it.valid && it.profile == profile && it.effort != null }?.let {
+                preferences.selected(it.provider, it.model, it.effort)
+            }
+            next?.let { preferences.selected(it.provider, it.model, it.effort) }
             session.projectIssue = null
             session.feedback.resolve(SessionIssue.FirstTurn)
         }
@@ -112,10 +123,14 @@ internal fun rememberFirstTurnChoices(
         state = parameters,
         menu = menu,
         catalog = catalog,
-        catalogWatch = if (menu == SessionMenu.Models) sprint.modelCatalogWatch(profile, auth, features, onUnauthorized) else null,
+        localLibrary = if (menu == SessionMenu.Models && catalog != null) sprint.modelLibrary(profile, auth) else null,
+        catalogWatch = if (menu == SessionMenu.Models && issue == null && grant != null) {
+            sprint.modelCatalogWatch(profile, auth, features, onUnauthorized)
+        } else null,
         summary = null,
         busy = !eligible(),
         firstTurn = true,
+        preferences = preferences,
         recheck = { if (issue == null) refresh() else recheck() },
         loading = loading,
         error = sprint.modelCatalogErrors[profile] ?: unavailable,
@@ -125,7 +140,12 @@ internal fun rememberFirstTurnChoices(
             }
         },
         dismiss = { menu = null },
-        selectModel = { provider, model -> select(FirstTurnModel(profile, provider, model)) },
+        selectModel = { provider, model ->
+            val supported =
+                if (caps.reasoning) sprint.modelCatalogFor(profile)?.effortsFor(provider, model).orEmpty() else emptyList()
+            val effort = preferences.restore(provider, model, efforts = supported).reasoningEffort
+            select(FirstTurnModel(profile, provider, model, effort))
+        },
         selectEffort = { level ->
             if (parameters.allowsEffort(level)) select(FirstTurnModel(profile, parameters.provider, parameters.model, level))
         },

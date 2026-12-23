@@ -8,6 +8,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComposerViewportTest {
+    @Test
+    fun keyboardCannotRemoveTheModelAnchorOrExceedTheRemainingWindow() {
+        for (height in listOf(150, 239, 319, 419)) {
+            val open = composerViewport(height.dp, 46.dp, 0.dp, true, true, false, modelPickerOpen = true)
+            assertEquals(false, open.inline)
+            assertEquals(true, open.height <= height.dp)
+            assertEquals(true, composerViewport(height.dp, 46.dp, 0.dp, true, true, false).inline)
+        }
+    }
+
     @Test fun aShortWindowReservesRoomForTheInputAndAQuestionAtDoubleTypeSize() {
         for (height in listOf(180, 220, 260, 320, 360, 410)) {
             val viewport =

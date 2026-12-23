@@ -34,7 +34,8 @@ internal data class DraftReplacement(
         },
 ) {
     val needsConfirmation get() =
-        existing.isNotEmpty() ||
+        recovery?.canCopyUnverifiedDraft == true ||
+            existing.isNotEmpty() ||
             files.isNotEmpty() ||
             references != null ||
             reply != null
@@ -60,7 +61,7 @@ internal fun SessionState.replaceDraft(
         approved.incomingReply?.matches(botProfile, sessionId) == false ||
         approved.fromEditor &&
         (rewriteText != approved.incoming || rewrite != null) ||
-        approved.recovery?.canCheckProgressOnly == true ||
+        approved.recovery?.let { it.canCheckProgressOnly && !it.canCopyUnverifiedDraft } == true ||
         approved.recovery?.attachmentIds.orEmpty() != files.map { it.id } ||
         approved.incoming.isBlank() &&
         files.isEmpty()
@@ -86,13 +87,18 @@ internal fun DraftReplacementDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("替换当前草稿？") },
+        title = { Text(if (request.recovery?.canCopyUnverifiedDraft == true) "取回原稿？" else "替换当前草稿？") },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("当前草稿", style = MaterialTheme.typography.titleSmall)
+                if (request.recovery?.canCopyUnverifiedDraft == true) {
+                    Text("撤回结果未确认。取回后将清除这份恢复记录。再次发送前，请核对原对话。")
+                }
+                if (request.existing.isNotEmpty() || request.files.isNotEmpty() || request.references != null || request.reply != null) {
+                    Text("当前草稿", style = MaterialTheme.typography.titleSmall)
+                }
                 if (request.existing.isNotEmpty()) Text(request.existing)
                 for (file in request.files) Text("附件 · ${file.name}")
                 for (source in request.references?.items.orEmpty()) Text("引用 · ${source.title}")
@@ -121,10 +127,18 @@ internal fun DraftReplacementDialog(
                     Text("原消息的 $count 个附件")
                     for (file in request.recovery?.localFiles.orEmpty()) Text("附件 · ${file.name}")
                 }
-                Text("替换后不保留当前文字、附件和引用。只放入输入框，不会发送。")
+                if (request.existing.isNotEmpty() || request.files.isNotEmpty() || request.references != null || request.reply != null) {
+                    Text("替换后不保留当前文字、附件和引用。只放入输入框，不会发送。")
+                } else {
+                    Text("只放入输入框，不会发送。")
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("替换草稿") } },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(if (request.recovery?.canCopyUnverifiedDraft == true) "取回草稿" else "替换草稿")
+            }
+        },
     )
 }

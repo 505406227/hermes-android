@@ -298,6 +298,63 @@ class SessionAccessRecheckTest {
             }
         }
 
+    @Test fun directoryActivityOnlyFetchesAuthorizedHistoryAndRejectsTheOldGrant() =
+        runBlocking {
+            val other = profileSessionKey("beta", "live")
+            val external = profileSessionKey("alpha", "external")
+            val visible = (1..6).map {
+                val id = profileSessionKey("alpha", "visible-$it")
+                DirectorySession(id, setOf(id), "visible", 0, false)
+            }
+            state.directory = SessionDirectory(
+                stored = visible + entry + listOf(
+                    DirectorySession(other, setOf(other), "other", 0, false),
+                    DirectorySession(external, setOf(external), "external", 0, false, source = "telegram"),
+                ),
+                activities = mapOf(live to NativeSessionActivity.Waiting, other to NativeSessionActivity.Working,
+                    external to NativeSessionActivity.Working),
+            )
+            val rows = state.directory.previewCandidates(visible) { it.sessionId.sessionProfile() == "alpha" }
+            assertEquals(visible + entry, rows)
+            val search = Search()
+            var grant = 1L
+            val before = state.sessions.toMap()
+            withDashboardTestApi { server, api ->
+                val history =
+                    SessionHistoryLoader(
+                        api, state, state.appScope, state.authGeneration, search, { true },
+                        { error("late unauthorized response must not affect the current login") },
+                        onSessionAvailable = { error("late response recovered access") },
+                        readGrant = { grant },
+                    )
+                val load = async(start = CoroutineStart.UNDISPATCHED) { history.fetchHistory(rows.last().sessionId, 0) }
+                val wire = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("GET", wire.method)
+                assertEquals("/api/sessions/stored/messages", wire.requestUrl?.encodedPath)
+                assertEquals("alpha", wire.requestUrl?.queryParameter("profile"))
+                grant++
+                server.enqueue(historyResponse("stored", PAGE_SIZE))
+                assertTrue(load.await() is SessionMessagesOutcome.Failure)
+                assertTrue(search.recorded.isEmpty())
+                assertEquals(1, server.requestCount)
+                assertEquals(before, state.sessions.toMap())
+            }
+        }
+
+    @Test fun coldObservedSessionMustBeExplicitlyReopened() {
+        val session = state.trackSession("live", "alpha")
+        session.observedNative = NativeCheckpoint(maybeAccepted = true)
+        assertTrue(session.canReviewInterruptedSession())
+        session.directoryOpening = true
+        assertFalse(session.canReviewInterruptedSession())
+        session.directoryOpening = false
+        session.directoryViewOnly = true
+        assertFalse(session.canReviewInterruptedSession())
+        session.directoryViewOnly = false
+        session.nativePending = NativeCheckpoint(maybeAccepted = true)
+        assertFalse(session.canReviewInterruptedSession())
+    }
+
     @Test fun redirectedReadConfirmsOnlyTheVerifiedPhysicalRecordAndCannotRevokeANewerProof() =
         runBlocking {
             val session = coldStart()

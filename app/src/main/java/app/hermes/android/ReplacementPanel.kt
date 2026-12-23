@@ -29,6 +29,14 @@ internal fun ReplacementPanel(
     val working = tracker.writing || tracker.reading
     var confirm by remember(owner) { mutableStateOf<ReplacementReview?>(null) }
     var closing by remember(owner, record?.submissionId) { mutableStateOf(false) }
+    val route = actions.access.routeEpoch
+    var open by remember(owner, record, route) { mutableStateOf<TaskLocation?>(null) }
+    fun canOpen(location: TaskLocation): Boolean =
+        !working && owner.allowed() && session.live == null && session.nativePending == null &&
+            session.runJob?.isActive != true && actions.state.current === session && record != null &&
+            record.newId != null && !record.next.terminal && tracker.read(owner) == record &&
+            route == actions.access.routeEpoch && actions.access.maySubmit(location) &&
+            actions.access.canReachTarget(location, "session.resume")
 
     fun close() {
         if (!working &&
@@ -58,8 +66,18 @@ internal fun ReplacementPanel(
                 if (record != null) {
                     TextButton(enabled = !working, onClick = {
                         actions.checkReplacement()
-                        if (session.live == null) actions.followReplacement()
+                        if (session.live == null) actions.refreshHistory()
                     }) { Text(if (tracker.reading) "核对中…" else "核对结果") }
+                    if (record.newId != null && !record.next.terminal && session.live == null) {
+                        TextButton(enabled = !working, onClick = {
+                            val location = actions.access.locate(session)
+                            if (location != null && canOpen(location)) {
+                                open = location
+                            } else {
+                                tracker.hint = "暂时无法接管。请检查连接或核对原任务。"
+                            }
+                        }) { Text("接管会话") }
+                    }
                 }
                 TextButton(enabled = !working, onClick = {
                     if (record == null || record.unresolved) closing = true else close()
@@ -103,6 +121,28 @@ internal fun ReplacementPanel(
         if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall)
     }
 
+    open?.let { location ->
+        val valid = canOpen(location)
+        AlertDialog(
+            onDismissRequest = { open = null },
+            title = { Text("接管当前会话？") },
+            text = {
+                Text(
+                    if (valid) "打开原会话可能恢复等待中的任务并清除通知。不会重发替代消息。"
+                    else "会话或权限已变化。请返回核对。",
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = valid, onClick = {
+                    if (open === location && canOpen(location)) {
+                        open = null
+                        actions.followReplacement()
+                    }
+                }) { Text("接管会话") }
+            },
+            dismissButton = { TextButton(onClick = { open = null }) { Text("返回") } },
+        )
+    }
     confirm?.let { review ->
         val valid = !working && review.current(actions)
         AlertDialog(
@@ -122,7 +162,7 @@ internal fun ReplacementPanel(
                         }?.let { Text(it.take(240)) }
                     Text("新消息", style = MaterialTheme.typography.titleSmall)
                     Text(review.request.input.trim())
-                    Text("服务器先保存新消息，再尝试停止指定任务。已排队的其他消息仍按原顺序处理。")
+                    Text("打开原会话可能恢复任务并清除通知。服务器先保存新消息，再尝试停止指定任务。新任务可能产生费用，其他排队消息保持原顺序。")
                     if (!valid) Text("原任务、会话或草稿已变化，不能提交。", color = MaterialTheme.colorScheme.error)
                 }
             },

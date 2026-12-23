@@ -134,7 +134,7 @@ class LocalModelsTest {
                 ),
             )
 
-            val status = client.fetchStatus()
+            val status = client.readStatusAndAdoptLegacyModels()
             assertTrue(status.supported)
             assertTrue(status.updateAvailable)
             assertEquals("vulkan", status.runtimeBackend)
@@ -161,7 +161,7 @@ class LocalModelsTest {
     fun unsupportedServerDegradesCleanlyOnStatus404() =
         runBlocking {
             server.enqueue(MockResponse().setResponseCode(404).setBody("""{"detail":"Not Found"}"""))
-            val status = client.fetchStatus()
+            val status = client.readStatusAndAdoptLegacyModels()
             assertFalse(status.supported)
             assertFalse(status.serverRunning)
         }
@@ -304,6 +304,258 @@ class LocalModelsTest {
             }
         }
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun incompleteAndMismatchedReceiptsCannotBecomeSuccessfulDownloadsOrDeletions() = runBlocking {
+        for (response in listOf("{}", """{"ok":true}""", """{"job_id":"../x","model_id":"m"}""",
+            """{"job_id":"job123","model_id":"m","already_downloaded":true}""")) {
+            server.enqueue(MockResponse().setBody(response))
+            val error = runCatching { client.startDownload("m") }.exceptionOrNull() as ApiException
+            assertTrue(error.maybeAccepted)
+        }
+        server.enqueue(MockResponse().setBody("{}"))
+        assertTrue(runCatching { client.deleteModel("m") }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"ok":true,"action":"start"}"""))
+        assertTrue(runCatching { client.controlServer(LocalServerAction.STOP) }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        assertTrue(runCatching { client.sideloadModel("/data/files/m.gguf") }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"jobs":[{"job_id":"abc"}]}"""))
+        assertTrue(runCatching { client.fetchJobs() }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"job_id":"other","status":"done"}"""))
+        assertTrue(runCatching { client.fetchJob("expected") }.isFailure)
+        assertEquals(9, server.requestCount)
+    }
+
+    @Test
+    fun splitFilesAreIndivisibleAndDownloadsNeverUseAHostOrGrantFromAnotherBot() = runBlocking {
+        assertTrue(validModelParts(listOf("Q4/part-1.gguf", "Q4/part-2.GGUF")))
+        listOf("no.txt", "../part-2.gguf", "r\\p.gguf", "part-1.gguf", "/root.gguf", "q//model.gguf").forEach { other ->
+            assertTrue(runCatching { client.downloadBrowsedModel("owner/repo", listOf("Q4/part-1.gguf", other)) }.isFailure)
+        }
+        val owner = ModelWorkspaceAccess(ServiceAvailability(local = true), "work", "synthetic", { false }, {})
+        assertTrue(runCatching { LocalModelsClient(server.url("/"), OkHttpClient(), "other", owner) }.isFailure)
+        val revoked = LocalModelsClient(server.url("/"), OkHttpClient(), "work", owner)
+        assertTrue(runCatching { revoked.activateModel("m") }.isFailure)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun statusAndDeleteDoNotFollowAnImmediate503Replay() = runBlocking {
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0")) }
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        val read = runCatching { client.readStatusAndAdoptLegacyModels() }.exceptionOrNull()
+        assertTrue(read is ApiException && read.maybeAccepted && !read.retryable)
+        assertEquals(1, server.requestCount)
+        val deletion = runCatching { client.deleteModel("demo") }.exceptionOrNull()
+        assertTrue(deletion is ApiException && deletion.maybeAccepted && !deletion.retryable)
+        assertEquals(2, server.requestCount)
+        assertEquals("/api/local-models/status", server.takeRequest().path)
+        assertEquals("/api/local-models/models/demo", server.takeRequest().path)
+    }
+
+    @Test
+    fun aTargetMustStillMatchAndASecondConsentNeverSurvivesDisconnect() = runBlocking {
+        val host = ModelHost(client, this) {}
+        suspend fun finish() = kotlinx.coroutines.withTimeout(5_000L) {
+            while (!host.idle) kotlinx.coroutines.delay(5)
+        }
+        fun enqueueStatus(size: Int) {
+            server.enqueue(MockResponse().setBody(
+                """{"runtime_installed":true,"server_running":true,"models":[{"id":"demo","size_bytes":$size}]}""",
+            ))
+            server.enqueue(MockResponse().setBody("""{"jobs":[]}"""))
+            server.enqueue(MockResponse().setBody("""{"ram_total_bytes":134217728}"""))
+        }
+        enqueueStatus(32)
+        host.requestRead()
+        host.consentToReadModels()
+        finish()
+        val first = checkNotNull(host.status).models.single()
+        host.requestDeletionCheck(first)
+        host.cancelRead()
+        host.consentToReadModels()
+        finish()
+        assertEquals(3, server.requestCount)
+        enqueueStatus(64)
+        host.requestDeletionCheck(first)
+        host.consentToReadModels()
+        finish()
+        assertEquals("模型文件已变化。请重新选择。", host.problem)
+        assertEquals(null, host.action)
+        val next = checkNotNull(host.status).models.single()
+        host.requestDeletionCheck(first)
+        assertFalse(host.readingConsent)
+        enqueueStatus(64)
+        host.requestDeletionCheck(next)
+        host.consentToReadModels()
+        finish()
+        val decision = checkNotNull(host.action)
+        assertTrue(decision.destructive && "demo" in decision.description)
+        host.networkChanged(true)
+        host.networkChanged(false)
+        host.run(decision)
+        finish()
+        assertEquals(9, server.requestCount)
+        repeat(9) { assertEquals("GET", server.takeRequest().method) }
+    }
+
+    @Test
+    fun movingLegacyFilesAlwaysNeedsFreshConsentAndNeverFollowsAJobOrReconnection() = runBlocking {
+        val moved = mutableListOf<String>()
+        val legacy = mutableListOf("before.gguf")
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath == "/api/local-models/status") {
+                moved.addAll(legacy)
+                legacy.clear()
+            }
+            chain.proceed(chain.request())
+        }.build()
+        val api = LocalModelsClient(server.url("/"), transport, "work")
+        val host = ModelHost(api, this) {}
+        suspend fun finish() = kotlinx.coroutines.withTimeout(5_000L) {
+            while (!host.idle) kotlinx.coroutines.delay(5)
+        }
+        host.refresh()
+        host.cancelRead()
+        host.consentToReadModels()
+        host.requestRead()
+        host.networkChanged(true)
+        host.networkChanged(false)
+        host.consentToReadModels()
+        host.visit(LocalModelsTab.INSTALLED)
+        host.visit(LocalModelsTab.STATUS)
+        finish()
+        assertTrue(moved.isEmpty())
+        assertEquals(0, server.requestCount)
+        server.enqueue(MockResponse().setBody("""{"runtime_installed":true,"server_running":true,"models":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"jobs":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"ram_total_bytes":134217728}"""))
+        host.requestRead()
+        host.consentToReadModels()
+        host.consentToReadModels()
+        finish()
+        assertEquals(listOf("before.gguf"), moved)
+        assertEquals(3, server.requestCount)
+        assertEquals("/api/local-models/status", server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)?.path)
+        assertEquals("/api/local-models/jobs", server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)?.path)
+        assertEquals("/api/local-models/hardware", server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)?.path)
+        legacy.add("later.gguf")
+        server.enqueue(MockResponse().setBody("""{"jobs":[]}"""))
+        host.ask("操作", "受控回执", "提交") { "已提交" }
+        host.run(checkNotNull(host.action))
+        finish()
+        assertEquals("/api/local-models/jobs", server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)?.path)
+        host.networkChanged(true)
+        host.networkChanged(false)
+        host.consentToReadModels()
+        val reopened = ModelHost(api, this) {}
+        reopened.consentToReadModels()
+        finish()
+        assertEquals(4, server.requestCount)
+        assertEquals(listOf("later.gguf"), legacy)
+        assertEquals(listOf("before.gguf"), moved)
+    }
+
+    @Test
+    fun missingMixedOrReorderedNumberedPartsAreVisibleButNeverSubmitted() = runBlocking {
+        val one = "quant/sample-00001-of-00002.gguf"
+        val two = "quant/sample-00002-of-00002.gguf"
+        val complete = listOf(one, two)
+        assertTrue(validModelParts(complete))
+        listOf(
+            listOf(one), listOf(two), listOf(one, "ordinary.gguf"), complete.reversed(),
+            listOf(one, two.replace("sample", "different")), listOf(one, two.replace("00002.gguf", "00003.gguf")),
+        ).forEach { paths ->
+            assertFalse(validModelParts(paths))
+            assertTrue(runCatching { client.downloadBrowsedModel("owner/repo", paths) }.isFailure)
+        }
+        assertEquals(0, server.requestCount)
+        server.enqueue(MockResponse().setBody("""{"files":[{"label":"partial","paths":["$one"]},{"label":"full","paths":["ok.gguf"]}]}"""))
+        val rows = client.fetchHuggingFaceRepoFiles("owner/repo")
+        assertFalse(validModelParts(rows.first().paths))
+        assertTrue(validModelParts(rows.last().paths))
+        server.enqueue(MockResponse().setBody("""{"job_id":"job01","model_id":"sample"}"""))
+        assertEquals("sample", client.downloadBrowsedModel("owner/repo", complete).modelId)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun mismatchedHostReceiptsAndDuplicateRepositoryRowsDoNotConfirmTheChosenModel() = runBlocking {
+        val reply = """{"job_id":"job01","model_id":"other"}"""
+        server.enqueue(MockResponse().setBody(reply))
+        assertTrue(runCatching { client.startQuickstart("chosen") }.isFailure)
+        server.enqueue(MockResponse().setBody(reply))
+        assertTrue(runCatching { client.downloadBrowsedModel("owner/repo", listOf("chosen.gguf")) }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"model_id":"other","ok":true}"""))
+        assertTrue(runCatching { client.sideloadModel("/data/chosen.gguf") }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"job_id":"job01","model_id":"chosen","ok":false}"""))
+        assertTrue(runCatching { client.startDownload("chosen") }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"hits":[{"repo":"owner/model"},{"repo":"owner/model"}]}"""))
+        assertTrue(runCatching { client.searchHuggingFace("model") }.isFailure)
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun acquisitionRequiresOneAcceptedJobCompletedBytesAndAnIndependentStagedFile() {
+        var valid = true
+        val services = ServiceAvailability(local = false, elapsed = { 0L })
+        val workspace = ModelWorkspaceAccess(services, "work", "synthetic", { valid }, {})
+        val receipt = LocalModelDownloadReceipt("job", "exact")
+        val job = LocalModelJob("job", "model-download", "target", "family", "done", "done", totalBytes = 4096, doneBytes = 4096)
+        val staged = LocalModelsStatus(models = listOf(StagedLocalModel("exact", 4096, "4 KiB")))
+        fun sample() = ModelDownloadEvidence(workspace, "family", null, emptyList())
+        assertFalse(sample().confirm(receipt, job.copy(jobId = "old"), staged))
+        assertFalse(sample().confirm(receipt, job.copy(status = "running"), staged))
+        assertFalse(sample().confirm(receipt, job.copy(doneBytes = 1), staged))
+        assertFalse(sample().confirm(receipt, job.copy(modelId = "other"), staged))
+        assertFalse(sample().confirm(receipt, job, staged.copy(models = emptyList())))
+        assertFalse(sample().confirm(receipt.copy(alreadyDownloaded = true), job, staged))
+        val blocked = sample()
+        valid = false
+        assertFalse(blocked.confirm(receipt, job, staged))
+        valid = true
+        assertEquals(ServiceStatus.UNKNOWN, services.state(blocked.target).status)
+        val proof = sample()
+        assertTrue(proof.confirm(receipt, job, staged))
+        assertEquals(ServiceStatus.AVAILABLE, services.state(proof.target).status)
+        assertEquals(ServicePath.REMOTE_HERMES, proof.target.path)
+        assertFalse(proof.confirm(receipt, job, staged))
+        val other = ModelDownloadEvidence(workspace, null, "org/repo", listOf("exact.gguf"))
+        assertEquals(ServiceStatus.UNKNOWN, services.state(other.target).status)
+    }
+
+    @Test
+    fun statusReadsAndCachedHubHitsNeitherProveProviderConnectivityNorBypassJobRetryAfter() = runBlocking {
+        var now = 0L
+        val services = ServiceAvailability(local = true, elapsed = { now })
+        val owner = ModelWorkspaceAccess(services, "work", "synthetic", { true }, {})
+        val origin = server.url("/")
+        val transport = OkHttpClient.Builder().addInterceptor { services.observeHermes(it, origin) }.build()
+        val bound = LocalModelsClient(origin, transport, "work", owner)
+        val jobs = services.rest("/api/local-models/jobs")
+        val query = services.rest("/api/local-models/search")
+        val downstream = services.downstream(
+            ServiceId.MODEL_DISCOVERY, ServiceAction.DISCOVER, ServiceScope.of("huggingface", "search"), "work",
+        )
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "90").setBody("{}"))
+        assertTrue(runCatching { bound.fetchJobs() }.isFailure)
+        assertEquals(ServiceIssue.RATE_LIMITED, services.state(jobs).issue)
+        assertTrue(runCatching { bound.fetchJobs() }.exceptionOrNull() is ServiceReadDeferred)
+        assertTrue(services.mayRead(query))
+        server.enqueue(MockResponse().setBody("""{"hits":[{"repo":"org/example"}]}"""))
+        assertEquals("org/example", bound.searchHuggingFace("model").single().repo)
+        assertEquals(ServiceStatus.UNKNOWN, services.state(downstream).status)
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "45").setBody("{}"))
+        assertTrue(runCatching { bound.searchHuggingFace("new") }.isFailure)
+        assertTrue(runCatching { bound.searchHuggingFace("new") }.exceptionOrNull() is ServiceReadDeferred)
+        now = 45_001
+        assertTrue(services.mayRead(query))
+        assertFalse(services.mayRead(jobs))
+        now = 90_001
+        server.enqueue(MockResponse().setBody("""{"jobs":[]}"""))
+        assertTrue(bound.fetchJobs().isEmpty())
+        assertEquals(4, server.requestCount)
     }
 
     @Test

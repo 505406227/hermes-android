@@ -1,12 +1,8 @@
 package app.hermes.android
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -15,6 +11,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,14 +19,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.ScrollState
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,8 +31,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,9 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -68,7 +60,27 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.hermesChevron
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+internal fun HermesWorkspace.Settings.startPage(): String =
+    when {
+        openBot || initialSection == ConsolidatedSettingsSection.PROFILE || initialSection == ConsolidatedSettingsSection.MANAGED_PROFILE -> "bot"
+        initialSection == ConsolidatedSettingsSection.SERVER_ACCOUNT -> "servers"
+        initialSection == ConsolidatedSettingsSection.SESSION_MAINTENANCE -> "conversations"
+        initialSection == ConsolidatedSettingsSection.BOT_AND_CAPABILITIES -> "capabilities"
+        initialSection == ConsolidatedSettingsSection.VOICE_AND_LISTENING -> "voice"
+        initialSection == ConsolidatedSettingsSection.APPEARANCE -> "appearance"
+        initialSection == ConsolidatedSettingsSection.PHONE_EXPERIENCE -> "assist"
+        else -> ""
+    }
 
 internal enum class ConsolidatedSettingsSection(
     val title: String,
@@ -98,6 +110,10 @@ internal data class SettingsServerEntry(
     val discoveryError: String? = null,
     val lastProvider: String? = null,
     val checkingLogin: Boolean = false,
+    val healthCheck: ServerCheck = ServerCheck(),
+    val discoveryChecked: Boolean = false,
+    val isLocal: Boolean = false,
+    val loginCheck: ServerCheck = ServerCheck(),
 )
 
 // Never decrypt a saved credential while drawing a row. Store only presence, scoped
@@ -115,9 +131,10 @@ internal fun rememberServerLogins(
     LaunchedEffect(dashboard, active, auth, revision, servers, visible) {
         if (!visible || present != null) return@LaunchedEffect
         val other = servers.filter { it.originKey != active }
-        val saved = withContext(Dispatchers.IO) {
-            other.filter { dashboard.savedServerCredentialUserId(it) != null }.mapTo(mutableSetOf()) { it.originKey }
-        }
+        val saved =
+            withContext(Dispatchers.IO) {
+                other.filter { dashboard.savedServerCredentialUserId(it) != null }.mapTo(mutableSetOf()) { it.originKey }
+            }
         if (revision == dashboard.credentialRevision && servers == dashboard.servers) {
             present = saved + active
         }
@@ -199,17 +216,6 @@ internal fun resolveConsolidatedServerEntries(
     )
 }
 
-@Immutable
-internal data class AgentQuickPanelNavigationActions(
-    val onNewChat: ((String) -> Unit)? = null,
-    val onSwitchModel: ((String) -> Unit)? = null,
-    val onOpenTasks: ((String) -> Unit)? = null,
-    val onOpenMemory: ((String) -> Unit)? = null,
-    val onOpenCapabilities: ((String) -> Unit)? = null,
-    val onOpenStats: ((String) -> Unit)? = null,
-    val onOpenSettings: ((String) -> Unit)? = null,
-)
-
 internal val LocalAgentDistributionClient =
     staticCompositionLocalOf<AgentDistributionClient?> { null }
 
@@ -219,20 +225,14 @@ internal val LocalBotProfileClient =
 internal val LocalAgentQuickPanelActions =
     staticCompositionLocalOf<AgentQuickPanelNavigationActions?> { null }
 
-internal class PendingAgentArchiveExport(
-    val fileName: String,
-    val mimeType: String,
-    val bytes: ByteArray,
-)
+internal typealias AgentArchiveSink = (fileName: String, mimeType: String, bytes: ByteArray) -> Unit
+
+internal fun resolveArchiveSink(explicit: AgentArchiveSink?, standard: AgentArchiveSink?): AgentArchiveSink? =
+    explicit ?: standard
 
 @Immutable
 internal data class ResolvedBotManagementCallbacks(
-    val onNewChat: ((String) -> Unit)?,
-    val onSwitchModel: ((String) -> Unit)?,
-    val onOpenTasks: ((String) -> Unit)?,
-    val onOpenMemory: ((String) -> Unit)?,
-    val onOpenCapabilities: ((String) -> Unit)?,
-    val onOpenStats: ((String) -> Unit)?,
+    val actions: AgentQuickPanelNavigationActions,
     val onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)?,
 )
 
@@ -288,36 +288,47 @@ internal fun saveAgentArchiveBytesToUri(
     context: Context,
     uri: Uri,
     bytes: ByteArray,
+    allowed: DeliveryPermission = { true },
 ): Result<Int> =
     runCatching {
-        context.contentResolver.openOutputStream(uri)?.use { out ->
-            out.write(bytes)
+        check(allowed() && uri.scheme == "content")
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            var offset = 0
+            while (offset < bytes.size) {
+                check(allowed())
+                val count = minOf(32 * 1024, bytes.size - offset)
+                out.write(bytes, offset, count)
+                offset += count
+            }
             out.flush()
         } ?: error("无法打开所选目标文件")
+        check(allowed())
         bytes.size
     }
 
 internal fun resolveBotManagementCallbacks(
     quickActions: AgentQuickPanelNavigationActions?,
-    explicitOnOpenTasks: ((String) -> Unit)? = null,
-    explicitOnOpenMemory: ((String) -> Unit)? = null,
-    explicitOnOpenStats: ((String) -> Unit)? = null,
+    explicitOnOpenTasks: AgentPanelAction? = null,
+    explicitOnOpenMemory: AgentPanelAction? = null,
+    explicitOnOpenStats: AgentPanelAction? = null,
     explicitOnSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
-    defaultOnNewChat: ((String) -> Unit)? = null,
-    defaultOnSwitchModel: ((String) -> Unit)? = null,
-    defaultOnOpenMemory: ((String) -> Unit)? = null,
-    defaultOnOpenCapabilities: ((String) -> Unit)? = null,
-    defaultOnOpenStats: ((String) -> Unit)? = null,
+    defaultOnNewChat: AgentPanelAction? = null,
+    defaultOnSwitchModel: AgentPanelAction? = null,
+    defaultOnOpenMemory: AgentPanelAction? = null,
+    defaultOnOpenCapabilities: AgentPanelAction? = null,
+    defaultOnOpenStats: AgentPanelAction? = null,
     defaultOnSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
 ): ResolvedBotManagementCallbacks =
     ResolvedBotManagementCallbacks(
-        onNewChat = quickActions?.onNewChat ?: defaultOnNewChat,
-        onSwitchModel = quickActions?.onSwitchModel ?: defaultOnSwitchModel,
-        onOpenTasks = explicitOnOpenTasks ?: quickActions?.onOpenTasks,
-        onOpenMemory = explicitOnOpenMemory ?: quickActions?.onOpenMemory ?: defaultOnOpenMemory,
-        onOpenCapabilities = quickActions?.onOpenCapabilities ?: defaultOnOpenCapabilities,
-        onOpenStats = explicitOnOpenStats ?: quickActions?.onOpenStats ?: defaultOnOpenStats,
-        onSaveExportedArchive = explicitOnSaveExportedArchive ?: defaultOnSaveExportedArchive,
+        actions = (quickActions ?: AgentQuickPanelNavigationActions()).copy(
+            onNewChat = quickActions?.onNewChat ?: defaultOnNewChat,
+            onSwitchModel = quickActions?.onSwitchModel ?: defaultOnSwitchModel,
+            onOpenTasks = explicitOnOpenTasks ?: quickActions?.onOpenTasks,
+            onOpenMemory = explicitOnOpenMemory ?: quickActions?.onOpenMemory ?: defaultOnOpenMemory,
+            onOpenCapabilities = quickActions?.onOpenCapabilities ?: defaultOnOpenCapabilities,
+            onOpenStats = explicitOnOpenStats ?: quickActions?.onOpenStats ?: defaultOnOpenStats,
+        ),
+        onSaveExportedArchive = resolveArchiveSink(explicitOnSaveExportedArchive, defaultOnSaveExportedArchive),
     )
 
 @Composable
@@ -377,7 +388,9 @@ internal fun ProfileSettingsScreen(
     openBot: Boolean = false,
     usageMode: UsageMode = UsageMode.Standard,
     onUsageMode: ((UsageMode) -> Unit)? = null,
-    bottom: (@Composable () -> Unit)? = null,
+    managementPage: MutableState<String>? = null,
+    onOpenModule: ((ParityRoute) -> Unit)? = null,
+    onSearch: (() -> Unit)? = null,
     analyticsOwner: AnalyticsOwner? = null,
     usage: AnalyticsReads? = null,
     onUnauthorized: (Int) -> Unit = {},
@@ -388,74 +401,27 @@ internal fun ProfileSettingsScreen(
     creationModels: ((String) -> BotCreationCatalog)? = null,
     distributionClient: AgentDistributionClient? = LocalAgentDistributionClient.current,
     profileClient: BotProfileClient? = LocalBotProfileClient.current,
-    onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
-    onOpenAgentTasks: ((String) -> Unit)? = null,
-    onOpenAgentMemory: ((String) -> Unit)? = null,
-    onOpenAgentStats: ((String) -> Unit)? = null,
+    onOpenAgentTasks: AgentPanelAction? = null,
+    onOpenAgentMemory: AgentPanelAction? = null,
+    initialBotField: BotProfileField? = null,
+    onOpenAgentStats: AgentPanelAction? = null,
 ) {
-    val context = LocalContext.current
-    val exportScope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val localMemoryClient = LocalMemoryEditorClient.current
     val phoneApi = LocalPhoneApi.current?.takeIf { it.phone?.identity != null }
     val quickPanelActions = LocalAgentQuickPanelActions.current
-    var pendingArchiveExport by remember { mutableStateOf<PendingAgentArchiveExport?>(null) }
-    val saveArchiveLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
-            val pending = pendingArchiveExport
-            pendingArchiveExport = null
-            if (pending == null || uri == null) return@rememberLauncherForActivityResult
-            exportScope.launch {
-                val result =
-                    try {
-                        withContext(Dispatchers.IO) {
-                            saveAgentArchiveBytesToUri(context, uri, pending.bytes)
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    }
-                result
-                    .onSuccess { written ->
-                        Toast
-                            .makeText(
-                                context,
-                                "已保存 ${pending.fileName}（$written 字节）",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                    }.onFailure { err ->
-                        Toast
-                            .makeText(
-                                context,
-                                "保存归档失败：${err.message ?: "无法写入文件"}",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                    }
-            }
-        }
-    LaunchedEffect(store.loginExpired, store.directoryDenied) {
-        if (store.loginExpired || store.directoryDenied) {
-            pendingArchiveExport = null
-        }
-    }
     val reducedMotion = rememberReducedMotion()
     val expandEnter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160))
     val expandExit = if (reducedMotion) ExitTransition.None else fadeOut(tween(140)) + shrinkVertically(tween(140))
     val openServers = initialExpandedSection == ConsolidatedSettingsSection.SERVER_ACCOUNT
-    var page by rememberSaveable(preferences, openBot, initialExpandedSection, serverToLogin) {
-        mutableStateOf(
-            when {
-                openBot || initialExpandedSection == ConsolidatedSettingsSection.PROFILE ||
-                    initialExpandedSection == ConsolidatedSettingsSection.MANAGED_PROFILE -> "bot"
-                openServers -> "servers"
-                initialExpandedSection == ConsolidatedSettingsSection.SESSION_MAINTENANCE -> "conversations"
-                initialExpandedSection == ConsolidatedSettingsSection.BOT_AND_CAPABILITIES -> "capabilities"
-                initialExpandedSection == ConsolidatedSettingsSection.VOICE_AND_LISTENING -> "voice"
-                else -> ""
-            },
-        )
-    }
-    var selectedProfile by rememberSaveable(preferences) { mutableStateOf(profile) }
-    var fromManagement by rememberSaveable(preferences) {
+    val destination: MutableState<String> =
+        managementPage ?: rememberSaveable(preferences, openBot, initialExpandedSection, serverToLogin) {
+            mutableStateOf(HermesWorkspace.Settings(profile, initialExpandedSection, openBot).startPage())
+        }
+    var page by destination
+    var selectedProfile by rememberSaveable(preferences, profile, initialBotField) { mutableStateOf(profile) }
+    var selectedField by rememberSaveable(preferences, profile, initialBotField) { mutableStateOf(initialBotField) }
+    var fromManagement by rememberSaveable(preferences, profile, initialBotField) {
         mutableStateOf(initialExpandedSection == ConsolidatedSettingsSection.MANAGED_PROFILE)
     }
     var initialDefault by rememberSaveable(preferences) { mutableStateOf(store.directory?.defaultProfile) }
@@ -473,6 +439,7 @@ internal fun ProfileSettingsScreen(
     var cloudExpanded by rememberSaveable(preferences) { mutableStateOf(false) }
     val childStates = rememberSaveableStateHolder()
     var showAddServerDialog by remember { mutableStateOf(false) }
+    var suggestedHttps by remember { mutableStateOf("") }
     var pendingRemoveServer by remember { mutableStateOf<SettingsServerEntry?>(null) }
 
     val primary = store.directory?.defaultProfile
@@ -489,15 +456,19 @@ internal fun ProfileSettingsScreen(
     val currentSnapshot = capabilitySnapshot.takeIf { sameProfile && !store.loginExpired }
     val showCapabilities = onRefreshCapabilities != null || currentSnapshot != null
 
-    val usageOwner = analyticsOwner?.takeIf {
-        activeProfile == it.profile && !store.loginExpired && !store.directoryDenied && usage?.available(it) == true
-    }
+    val usageOwner =
+        analyticsOwner?.takeIf {
+            activeProfile == it.profile && !store.loginExpired && !store.directoryDenied && usage?.available(it) == true
+        }
     // Only the settings home and its usage page need these reports. Populating the
     // three windows here means the day selector is a local operation, even mid-read.
     val prepareUsage = usageOwner != null && (page.isEmpty() || page == "usage")
-    val usageRevision = if (prepareUsage && usageOwner != null && usage != null) {
-        remember(usage, usageOwner) { usage.accessRevision(usageOwner) }.collectAsState().value
-    } else null
+    val usageRevision =
+        if (prepareUsage && usageOwner != null && usage != null) {
+            remember(usage, usageOwner) { usage.accessRevision(usageOwner) }.collectAsState().value
+        } else {
+            null
+        }
     LaunchedEffect(prepareUsage, usageOwner, usage, store.directoryVerified, usageRevision) {
         if (prepareUsage && usageOwner != null) {
             usage?.prepare(usageOwner, online = store.directoryVerified, onUnauthorized = onUnauthorized)
@@ -505,16 +476,23 @@ internal fun ProfileSettingsScreen(
     }
     val showDetails = page == "capabilities"
     val readAgain: (() -> Unit)? =
-        if (activeProfile != null && store.directoryVerified && !store.loginExpired && !store.directoryDenied &&
-            activeProfile in store.directory?.profiles.orEmpty() && onRefreshCapabilities != null
+        if (activeProfile != null &&
+            store.directoryVerified &&
+            !store.loginExpired &&
+            !store.directoryDenied &&
+            activeProfile in store.directory?.profiles.orEmpty() &&
+            onRefreshCapabilities != null
         ) {
             { onRefreshCapabilities(activeProfile, true) }
         } else {
             null
         }
-    val refreshSkills: (() -> Unit)? = if (activeProfile != null && readAgain != null && onSkillsChanged != null) {
-        { onSkillsChanged(activeProfile) }
-    } else readAgain
+    val refreshSkills: (() -> Unit)? =
+        if (activeProfile != null && readAgain != null && onSkillsChanged != null) {
+            { onSkillsChanged(activeProfile) }
+        } else {
+            readAgain
+        }
     LaunchedEffect(showDetails, activeProfile, store.directoryVerified) {
         if (showDetails &&
             activeProfile != null &&
@@ -567,25 +545,26 @@ internal fun ProfileSettingsScreen(
                 LaunchedEffect(Unit) { page = parent }
             }
         }
-        "about" -> childStates.SaveableStateProvider("about") {
-            val current = savedServers.firstOrNull { it.isCurrent }
-            AboutHermes(
-                onBack = { page = "" },
-                server = current,
-                check =
-                    if (current != null && onCheckServer != null) {
-                        { onCheckServer(current.originKey) }
-                    } else {
-                        null
-                    },
-                onStorage =
-                    if (storage != null) {
-                        { page = "about-storage" }
-                    } else {
-                        null
-                    },
-            )
-        }
+        "about" ->
+            childStates.SaveableStateProvider("about") {
+                val current = savedServers.firstOrNull { it.isCurrent }
+                AboutHermes(
+                    onBack = { page = "" },
+                    server = current,
+                    check =
+                        if (current != null && !current.isLocal && onCheckServer != null) {
+                            { onCheckServer(current.originKey) }
+                        } else {
+                            null
+                        },
+                    onStorage =
+                        if (storage != null) {
+                            { page = "about-storage" }
+                        } else {
+                            null
+                        },
+                )
+            }
         "mode" ->
             ProfileSettingsLayout("使用模式", { page = "" }) {
                 SettingsSegmentedGroup {
@@ -593,7 +572,11 @@ internal fun ProfileSettingsScreen(
                         ProfileSettingsRow(
                             title = mode.label,
                             trailing = {
-                                if (mode == usageMode) AppIcon(AppIconName.Check, tint = MaterialTheme.colorScheme.primary, contentDescription = "当前模式")
+                                if (mode ==
+                                    usageMode
+                                ) {
+                                    AppIcon(AppIconName.Check, tint = MaterialTheme.colorScheme.primary, contentDescription = "当前模式")
+                                }
                             },
                             value = if (mode == UsageMode.Minimal) "直接进入私聊" else "",
                             index = index,
@@ -611,99 +594,81 @@ internal fun ProfileSettingsScreen(
                 onBack = { page = "" },
                 preferences = themePreferences,
             )
-        "bots" -> childStates.SaveableStateProvider("bots") {
-            val managementCallbacks =
-                resolveBotManagementCallbacks(
-                    quickActions = quickPanelActions,
-                    explicitOnOpenTasks = onOpenAgentTasks,
-                    explicitOnOpenMemory = onOpenAgentMemory,
-                    explicitOnOpenStats = onOpenAgentStats,
-                    explicitOnSaveExportedArchive = onSaveExportedArchive,
-                    defaultOnNewChat = onMessageBot?.let { open -> { target -> open(target, true) } },
-                    defaultOnSwitchModel = { target ->
-                        selectedProfile = target
+        "bots" ->
+            childStates.SaveableStateProvider("bots") {
+                val managementCallbacks =
+                    resolveBotManagementCallbacks(
+                        quickActions = quickPanelActions,
+                        explicitOnOpenTasks = onOpenAgentTasks,
+                        explicitOnOpenMemory = onOpenAgentMemory,
+                        explicitOnOpenStats = onOpenAgentStats,
+                        defaultOnNewChat = onMessageBot?.let { open -> { actor -> open(actor.profile, true); null } },
+                        defaultOnSwitchModel = { actor ->
+                            selectedProfile = actor.profile
+                            selectedField = BotProfileField.Model
+                            fromManagement = true
+                            onSelectedProfileChange?.invoke(actor.profile)
+                            page = "bot"
+                            null
+                        },
+                        defaultOnOpenMemory =
+                            if (localMemoryClient != null || phoneApi != null) {
+                                { actor ->
+                                    if (localMemoryClient == null && actor.profile != "default") {
+                                        "此 Bot 暂时无法读取记忆。"
+                                    } else {
+                                        selectedProfile = actor.profile
+                                        fromManagement = true
+                                        onSelectedProfileChange?.invoke(actor.profile)
+                                        page = "memory"
+                                        null
+                                    }
+                                }
+                            } else null,
+                        defaultOnOpenCapabilities =
+                            if (showCapabilities) {
+                                { actor ->
+                                    selectedProfile = actor.profile
+                                    fromManagement = true
+                                    onSelectedProfileChange?.invoke(actor.profile)
+                                    onRefreshCapabilities?.invoke(actor.profile, false)
+                                    page = "capabilities"
+                                    null
+                                }
+                            } else null,
+                        defaultOnOpenStats =
+                            if (usage != null && analyticsOwner != null && !store.loginExpired && !store.directoryDenied) {
+                                { actor ->
+                                    if (onSelectedProfileChange == null && actor.profile != analyticsOwner.profile) {
+                                        CHANGED_ROUTE_OWNER
+                                    } else {
+                                        selectedProfile = actor.profile
+                                        fromManagement = true
+                                        onSelectedProfileChange?.invoke(actor.profile)
+                                        page = "usage"
+                                        null
+                                    }
+                                }
+                            } else null,
+                    )
+                BotManagementScreen(
+                    store = store,
+                    preferences = preferences,
+                    creator = botCreator,
+                    creationModels = creationModels,
+                    distributionClient = distributionClient,
+                    profileClient = profileClient,
+                    actions = managementCallbacks.actions,
+                    onBack = { page = "" },
+                    onSelect = {
+                        selectedProfile = it
+                        selectedField = null
                         fromManagement = true
-                        onSelectedProfileChange?.invoke(target)
+                        onSelectedProfileChange?.invoke(it)
                         page = "bot"
                     },
-                    defaultOnOpenMemory =
-                        if (localMemoryClient != null ||
-                            (phoneApi != null && "default" in store.directory?.profiles.orEmpty())
-                        ) {
-                            { target ->
-                                selectedProfile = target
-                                fromManagement = true
-                                onSelectedProfileChange?.invoke(target)
-                                page = "memory"
-                            }
-                        } else {
-                            null
-                        },
-                    defaultOnOpenCapabilities =
-                        if (showCapabilities) {
-                            { target ->
-                                selectedProfile = target
-                                fromManagement = true
-                                onSelectedProfileChange?.invoke(target)
-                                onRefreshCapabilities?.invoke(target, false)
-                                page = "capabilities"
-                            }
-                        } else {
-                            null
-                        },
-                    defaultOnOpenStats =
-                        if (usage != null &&
-                            analyticsOwner != null &&
-                            !store.loginExpired &&
-                            !store.directoryDenied
-                        ) {
-                            { target ->
-                                if (onSelectedProfileChange != null || target == analyticsOwner.profile) {
-                                    selectedProfile = target
-                                    fromManagement = true
-                                    onSelectedProfileChange?.invoke(target)
-                                    page = "usage"
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                    defaultOnSaveExportedArchive = { rawFileName, mimeType, bytes ->
-                        val safeName = sanitizeExportArchiveFileName(rawFileName, mimeType)
-                        pendingArchiveExport = PendingAgentArchiveExport(safeName, mimeType, bytes)
-                        try {
-                            saveArchiveLauncher.launch(safeName)
-                        } catch (_: ActivityNotFoundException) {
-                            pendingArchiveExport = null
-                            Toast
-                                .makeText(context, "当前设备未找到可用的文件保存应用", Toast.LENGTH_SHORT)
-                                .show()
-                        }
-                    },
                 )
-            BotManagementScreen(
-                store = store,
-                preferences = preferences,
-                creator = botCreator,
-                creationModels = creationModels,
-                distributionClient = distributionClient,
-                profileClient = profileClient,
-                onNewChat = managementCallbacks.onNewChat,
-                onSwitchModel = managementCallbacks.onSwitchModel,
-                onOpenTasks = managementCallbacks.onOpenTasks,
-                onOpenMemory = managementCallbacks.onOpenMemory,
-                onOpenCapabilities = managementCallbacks.onOpenCapabilities,
-                onOpenStats = managementCallbacks.onOpenStats,
-                onSaveExportedArchive = managementCallbacks.onSaveExportedArchive,
-                onBack = { page = "" },
-                onSelect = {
-                    selectedProfile = it
-                    fromManagement = true
-                    onSelectedProfileChange?.invoke(it)
-                    page = "bot"
-                },
-            )
-        }
+            }
         "memory" -> {
             val memoryBack = { page = if (fromManagement) "bots" else "" }
             val pageMemoryClient =
@@ -754,11 +719,13 @@ internal fun ProfileSettingsScreen(
             key(selectedProfile) {
                 ProfileSettingsBot(
                     store = store,
+                    initialField = selectedField,
                     profile = activeProfile,
                     onBack = { if (openBot) onBack() else page = if (fromManagement) "bots" else "" },
                     onChanged = onProfileChanged,
                     onSelectProfile = {
                         val next = it ?: primary
+                        selectedField = null
                         selectedProfile = next
                         onSelectedProfileChange?.invoke(next)
                     },
@@ -776,7 +743,9 @@ internal fun ProfileSettingsScreen(
             }
         "capabilities" -> {
             val capabilitiesBack = { page = if (fromManagement) "bots" else "" }
-            if (activeProfile == null || !showCapabilities || store.loginExpired ||
+            if (activeProfile == null ||
+                !showCapabilities ||
+                store.loginExpired ||
                 !canDisplayBotProfile(activeProfile, store.directory, store.directoryVerified, store.directoryDenied)
             ) {
                 ProfileSettingsLayout("Bot 能力", capabilitiesBack) {
@@ -806,17 +775,29 @@ internal fun ProfileSettingsScreen(
                         canDisplayBotProfile(it, store.directory, store.directoryVerified, store.directoryDenied)
                     },
                 )
-                val actions = listOfNotNull(
-                    onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
-                    onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },
-                    cleanup?.takeIf { onCountEmptySessions != null && onDeleteEmptySessions != null }?.let { Triple("清理空会话", R.drawable.ic_comment, { showEmptyCleanupDialog = true }) },
-                )
-                if (actions.isNotEmpty()) SettingsSegmentedGroup {
-                    actions.forEachIndexed { index, (label, icon, select) ->
-                        ProfileSettingsRow(
-                            title = label, iconRes = icon, index = index, count = actions.size,
-                            showChevron = false, onClick = select,
-                        )
+                val actions =
+                    listOfNotNull(
+                        onOpenListeningQueue?.takeIf { listeningQueueCount > 0 }?.let { Triple("收听队列", R.drawable.ic_listening, it) },
+                        onStartMultiSelectDelete?.let { Triple("多选批量删除", R.drawable.ic_delete, it) },
+                        cleanup?.takeIf { onCountEmptySessions != null && onDeleteEmptySessions != null }?.let {
+                            Triple("清理空会话", R.drawable.ic_comment, {
+                                showEmptyCleanupDialog =
+                                    true
+                            })
+                        },
+                    )
+                if (actions.isNotEmpty()) {
+                    SettingsSegmentedGroup {
+                        actions.forEachIndexed { index, (label, icon, select) ->
+                            ProfileSettingsRow(
+                                title = label,
+                                iconRes = icon,
+                                index = index,
+                                count = actions.size,
+                                showChevron = false,
+                                onClick = select,
+                            )
+                        }
                     }
                 }
             }
@@ -848,16 +829,20 @@ internal fun ProfileSettingsScreen(
                 }
                 Unit
             }
-            val showCloudRow = shouldShowCloudDiscoveryRow(cloudMachines) ||
-                (!cloudDiscoveryChecked && onOpenCloudMachines != null)
+            val showCloudRow =
+                shouldShowCloudDiscoveryRow(cloudMachines) ||
+                    (!cloudDiscoveryChecked && onOpenCloudMachines != null)
             LaunchedEffect(Unit) { onOpenServers?.invoke() }
             LaunchedEffect(cloudExpanded, showCloudRow) {
                 if (cloudExpanded && showCloudRow) onOpenCloudMachines?.invoke()
             }
             val expandedEntry = serverEntries.singleOrNull { it.originKey == expandedServerKey }
             LaunchedEffect(expandedServerKey, expandedEntry?.signedIn, expandedEntry?.checkingLogin) {
-                if (expandedEntry != null && !expandedEntry.checkingLogin && !expandedEntry.signedIn &&
-                    expandedEntry.originKey != phoneOrigin.toString()
+                if (expandedEntry != null &&
+                    !expandedEntry.checkingLogin &&
+                    !expandedEntry.signedIn &&
+                    !expandedEntry.isLocal &&
+                    !expandedEntry.address.startsWith("http://")
                 ) {
                     onDiscoverLogin?.invoke(expandedEntry.originKey)
                 }
@@ -889,6 +874,11 @@ internal fun ProfileSettingsScreen(
                                         useServer = expandedServerKey?.takeUnless { entry.signedIn }
                                     },
                                     onSwitchToServer = { onSelectSavedServer?.invoke(entry.originKey) },
+                                    onCheck = onCheckServer?.let { check -> { check(entry.originKey) } },
+                                    useHttps = {
+                                        suggestedHttps = entry.address.replaceFirst("http://", "https://")
+                                        showAddServerDialog = true
+                                    },
                                     onStartNousLogin = onStartNousLogin?.takeIf { entry.authProviders.any { it.name == "nous" } },
                                     onRetryDiscovery = onRetryDiscovery?.let { retry -> { retry(entry.originKey) } },
                                     onPasswordLogin = onPasswordLogin,
@@ -939,7 +929,10 @@ internal fun ProfileSettingsScreen(
                         ) {
                             HermesListRow(
                                 title = "Hermes Cloud",
-                                subtitle = cloudMachines.machines.size.takeIf { it > 0 && !cloudExpanded }?.let { "$it 台" },
+                                subtitle =
+                                    cloudMachines.machines.size
+                                        .takeIf { it > 0 && !cloudExpanded }
+                                        ?.let { "$it 台" },
                                 icon = AppIconName.Cloud,
                                 trailingContent = {
                                     AppIcon(
@@ -990,6 +983,7 @@ internal fun ProfileSettingsScreen(
 
             if (showAddServerDialog) {
                 AddHttpsServerDialog(
+                    initialAddress = suggestedHttps,
                     onAdd = { server ->
                         if (onAddServer != null) {
                             onAddServer(server)
@@ -998,7 +992,10 @@ internal fun ProfileSettingsScreen(
                             Result.success(Unit)
                         }
                     },
-                    onDismiss = { showAddServerDialog = false },
+                    onDismiss = {
+                        showAddServerDialog = false
+                        suggestedHttps = ""
+                    },
                     onUse = { target ->
                         expandedServerKey = target.originKey
                         useServer = target.originKey
@@ -1073,130 +1070,84 @@ internal fun ProfileSettingsScreen(
             }
         }
         else -> {
-            ProfileSettingsLayout("设置", onBack, bottom = bottom, scrollState = homeScroll) {
-                val current = serverEntries.firstOrNull { it.isCurrent }
-                SettingsHomeRow(
-                    title = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
-                    icon = R.drawable.ic_server,
-                    status = { ServerConnection(current?.health) },
-                    onClick = { page = "servers" },
-                )
-                rememberAppUpdates()?.let { AppUpdateEntry(it, home = true) }
-                if (usageMode == UsageMode.Minimal) {
-                    SettingsHomeRow("使用模式", R.drawable.ic_panels_vertical, value = usageMode.label) { page = "mode" }
-                    return@ProfileSettingsLayout
-                }
-
-                SettingsSectionHeader("Bot")
-                SettingsSegmentedGroup {
-                    val count = if (showCapabilities) 3 else 2
-                    SettingsHomeRow("Bot 管理", R.drawable.ic_robot, 0, count) {
-                        fromManagement = false
-                        page = "bots"
-                    }
-                    SettingsHomeRow("Bot 资料", R.drawable.ic_account, 1, count, value = activeProfileLabel) {
-                        fromManagement = false
-                        page = "bot"
-                    }
-                    if (showCapabilities) {
-                        SettingsHomeRow("Bot 能力", R.drawable.ic_tool, 2, count) {
-                            fromManagement = false
-                            page = "capabilities"
-                        }
-                    }
-                }
-
-                SettingsSectionHeader("偏好")
-                SettingsSegmentedGroup {
-                    val first = if (onUsageMode == null) 0 else 1
-                    val count = 5 + first
-                    if (onUsageMode != null) {
-                        SettingsHomeRow("使用模式", R.drawable.ic_panels_vertical, 0, count, value = usageMode.label) { page = "mode" }
-                    }
-                    SettingsHomeRow("外观与主题", R.drawable.ic_palette, first, count) { page = "appearance" }
-                    SettingsHomeRow("消息与会话", R.drawable.ic_comment, first + 1, count, value = preferences.runningInput().label) {
-                        page = "conversations"
-                    }
-                    SettingsHomeRow("语音偏好", R.drawable.ic_mic, first + 2, count) { page = "voice" }
-                    SettingsHomeRow("系统提示词", R.drawable.ic_brain, first + 3, count) { page = "phone" }
-                    SettingsHomeRow("自动化", R.drawable.ic_bolt, first + 4, count) { page = "assist" }
-                }
-                val sessionRows =
-                    listOfNotNull(
-                        onOpenArchive?.let { Triple("已归档", R.drawable.ic_archive, it) },
-                        usageOwner?.let {
-                            Triple(
-                                "用量统计",
-                                R.drawable.ic_analytics,
-                                {
-                                    fromManagement = false
-                                    page = "usage"
-                                },
-                            )
-                        },
-                    )
-                if (sessionRows.isNotEmpty()) {
-                    SettingsSectionHeader("会话")
-                    SettingsSegmentedGroup {
-                        sessionRows.forEachIndexed { index, (label, icon, select) ->
-                            SettingsHomeRow(label, icon, index, sessionRows.size, onClick = select)
-                        }
-                    }
-                }
-                SettingsSectionHeader("应用")
-                SettingsSegmentedGroup {
-                    val count = if (storage != null) 2 else 1
-                    if (storage != null) SettingsHomeRow("数据与存储", R.drawable.ic_attach_file, 0, count) { page = "storage" }
-                    SettingsHomeRow("关于 Hermes", R.drawable.ic_info, count - 1, count) { page = "about" }
-                }
-            }
+            val current = serverEntries.firstOrNull { it.isCurrent }
+            ManagementOverview(
+                server = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
+                profile = activeProfileLabel,
+                mode = usageMode,
+                scroll = homeScroll,
+                showCapabilities = showCapabilities,
+                showUsage = usageOwner != null,
+                showStorage = storage != null,
+                changeMode = onUsageMode != null,
+                status = { ServerConnection(current) },
+                onOpenLocal = {
+                    fromManagement = false
+                    page = it
+                },
+                onBack = onBack,
+                onOpenArchive = onOpenArchive,
+                onSearch = onSearch,
+                onOpenModule = onOpenModule,
+            )
         }
     }
 }
 
-internal fun SettingsServerEntry.shortName(): String =
-    nickname ?: address.removePrefix("https://").trimEnd('/').ifBlank { name }
+internal fun SettingsServerEntry.shortName(): String = nickname ?: address.removePrefix("https://").trimEnd('/').ifBlank { name }
 
 internal fun serverConnectionText(health: ServerHealthSnapshot?): String =
     when (health?.state) {
         ServerHealthState.HEALTHY -> "在线"
-        ServerHealthState.GATEWAY_STOPPED -> "服务暂停"
-        ServerHealthState.UNREACHABLE -> "离线"
+        ServerHealthState.GATEWAY_STOPPED -> ServerHealthState.GATEWAY_STOPPED.label
+        ServerHealthState.DEGRADED -> "服务受限"
+        ServerHealthState.UNREACHABLE -> "无法连接"
         ServerHealthState.UNKNOWN -> "状态未知"
-        ServerHealthState.CHECKING, null -> "连接中"
+        ServerHealthState.CHECKING -> "检查中"
+        null -> "尚未检查"
     }
 
+internal fun SettingsServerEntry.connectionLabel(): String {
+    if (isLocal) return if (isCurrent) "本机运行中" else "本机"
+    val last = health?.takeIf { it.checkedAt != null }?.let { " · 上次" + serverConnectionText(it) }.orEmpty()
+    return when {
+        healthCheck.checking -> "检查中$last"
+        healthCheck.issue != null -> "检查失败$last"
+        else -> serverConnectionText(health)
+    }
+}
+
 @Composable
-private fun ServerConnection(health: ServerHealthSnapshot?) {
+private fun ServerConnection(entry: SettingsServerEntry?) {
     val colors = LocalHermesSemanticColors.current
     val tint =
-        when (health?.state) {
+        when (entry?.health?.state?.takeIf { entry.healthCheck.issue == null && !entry.healthCheck.checking }) {
             ServerHealthState.HEALTHY -> colors.success
             ServerHealthState.UNREACHABLE -> colors.danger
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
-        Text(serverConnectionText(health), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(entry?.connectionLabel() ?: "尚未检查", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
-private fun SettingsServerExpandableCard(
+internal fun SettingsServerExpandableCard(
     entry: SettingsServerEntry,
-
     expanded: Boolean,
     index: Int,
     totalCount: Int,
     canRemove: Boolean,
     onToggleExpand: () -> Unit,
     onSwitchToServer: () -> Unit,
+    onCheck: (() -> Unit)?,
+    useHttps: () -> Unit,
     onStartNousLogin: (suspend (String) -> Result<Unit>)?,
     onRetryDiscovery: (() -> Unit)?,
     onPasswordLogin: (suspend (String, String, String, CharArray) -> Result<Unit>)?,
     onSignOutCurrent: () -> Unit,
     onRename: (() -> Unit)?,
-
     useAfterLogin: Boolean,
     onRequestRemove: () -> Unit,
 ) {
@@ -1212,10 +1163,7 @@ private fun SettingsServerExpandableCard(
     var nousPhase by remember(entry.originKey, entry.signedIn) {
         mutableStateOf(if (entry.signedIn) InlineLoginButtonPhase.SIGNED_IN else InlineLoginButtonPhase.IDLE)
     }
-    var nousLogin by remember(entry.originKey) { mutableStateOf<Job?>(null) }
-    LaunchedEffect(entry.originKey, expanded) {
-        if (!expanded) nousLogin?.cancel()
-    }
+    var loginJob by remember(entry.originKey) { mutableStateOf<Job?>(null) }
     var passwordPhase by remember(entry.originKey, entry.signedIn) {
         mutableStateOf(if (entry.signedIn) InlineLoginButtonPhase.SIGNED_IN else InlineLoginButtonPhase.IDLE)
     }
@@ -1224,12 +1172,32 @@ private fun SettingsServerExpandableCard(
     var passwordInput by remember(entry.originKey) { mutableStateOf("") }
     var showPassword by remember(entry.originKey) { mutableStateOf(false) }
 
+    val cleartext = entry.address.startsWith("http://")
+    val retry = rememberServerRetryHint(entry.healthCheck.retryAtMs.takeIf { expanded })
+    val loginRetry = rememberServerRetryHint(entry.loginCheck.retryAtMs.takeIf { expanded })
+    ProtectSetupSecrets(passwordInput.isNotEmpty())
+    LaunchedEffect(entry.originKey, expanded) {
+        if (!expanded) {
+            loginJob?.cancel()
+            username = ""
+            passwordInput = ""
+            showPassword = false
+            authError = null
+        }
+    }
     val statusDotColor =
-        when (entry.health?.state) {
-            ServerHealthState.HEALTHY -> semantic.success
-            ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED -> semantic.warning
-            ServerHealthState.UNREACHABLE -> semantic.danger
-            null -> scheme.onSurfaceVariant
+        when {
+            entry.healthCheck.checking || entry.healthCheck.issue != null -> semantic.warning
+            else ->
+                when (entry.health?.state) {
+                    ServerHealthState.HEALTHY -> semantic.success
+                    ServerHealthState.UNKNOWN,
+                    ServerHealthState.CHECKING,
+                    ServerHealthState.GATEWAY_STOPPED,
+                    ServerHealthState.DEGRADED -> semantic.warning
+                    ServerHealthState.UNREACHABLE -> semantic.danger
+                    null -> scheme.onSurfaceVariant
+                }
         }
     Column(
         modifier =
@@ -1243,10 +1211,10 @@ private fun SettingsServerExpandableCard(
             modifier = Modifier.serverOptions(entry, onToggleExpand),
             subtitle =
                 when {
-                    entry.checkingLogin -> serverConnectionText(entry.health)
-                    !entry.signedIn -> "需登录"
-                    expanded && entry.nickname != null -> entry.address
-                    else -> serverConnectionText(entry.health)
+                    cleartext -> "内网 HTTP · " + entry.connectionLabel()
+                    entry.checkingLogin -> "核对本机登录"
+                    !entry.signedIn -> "需登录 · " + entry.connectionLabel()
+                    else -> entry.connectionLabel()
                 },
             selected = entry.isCurrent && !expanded,
             leadingContent = {
@@ -1290,6 +1258,22 @@ private fun SettingsServerExpandableCard(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+                Text(entry.address, style = MaterialTheme.typography.bodyMedium)
+                if (entry.healthCheck.issue != null) {
+                    Text(connectionProblem(entry.healthCheck.issue), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (onCheck != null) {
+                    HermesButton(
+                        text = retry ?: if (entry.healthCheck.checking) "检查中" else "检查连接",
+                        onClick = onCheck,
+                        enabled = retry == null && !entry.healthCheck.checking,
+                        style = HermesButtonStyle.Text,
+                    )
+                }
+                if (cleartext) {
+                    Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodyMedium)
+                    HermesButton(text = "改用 HTTPS", onClick = useHttps, style = HermesButtonStyle.Tonal)
+                }
                 if (!entry.isCurrent && entry.signedIn) {
                     HermesButton(
                         text = "切换服务器",
@@ -1299,26 +1283,51 @@ private fun SettingsServerExpandableCard(
                     )
                 }
 
-                if (!entry.checkingLogin && !entry.signedIn && onStartNousLogin == null && (passwordProvider == null || onPasswordLogin == null)) {
+                if (!cleartext && !entry.checkingLogin &&
+                    !entry.signedIn &&
+                    onStartNousLogin == null &&
+                    (passwordProvider == null || onPasswordLogin == null)
+                ) {
                     if (entry.discoveryPending && entry.discoveryError == null) {
                         SettingsProgress()
                     } else {
                         Text(
-                            text = if (entry.discoveryError == null) "此服务器不支持手机登录" else "无法连接，请检查服务器地址和网络",
+                            text = entry.discoveryError ?: if (entry.discoveryChecked) "此服务器不支持手机登录" else "尚未检查登录方式",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         if (onRetryDiscovery != null) {
-                            HermesButton(text = "重试", style = HermesButtonStyle.Text, onClick = onRetryDiscovery)
+                            HermesButton(
+                                text = loginRetry ?: "重试",
+                                style = HermesButtonStyle.Text,
+                                onClick = onRetryDiscovery,
+                                enabled = loginRetry == null,
+                            )
                         }
                     }
                 }
 
-                if (!entry.checkingLogin && !entry.signedIn && (onStartNousLogin != null || (passwordProvider != null && onPasswordLogin != null))) {
+                if (!cleartext && !entry.checkingLogin &&
+                    !entry.signedIn &&
+                    (onStartNousLogin != null || (passwordProvider != null && onPasswordLogin != null))
+                ) {
+                    if (entry.discoveryPending) {
+                        Text("正在更新登录方式", style = MaterialTheme.typography.bodySmall)
+                    } else if (entry.loginCheck.issue != null) {
+                        Text("显示上次的登录方式。" + connectionProblem(entry.loginCheck.issue))
+                        if (onRetryDiscovery != null) {
+                            HermesButton(
+                                text = loginRetry ?: "重试",
+                                style = HermesButtonStyle.Text,
+                                onClick = onRetryDiscovery,
+                                enabled = loginRetry == null,
+                            )
+                        }
+                    }
                     if (passwordProvider != null && onStartNousLogin != null && onPasswordLogin != null) {
                         HermesSegmentedControl(
                             options = listOf("Nous 登录", "密码登录"),
                             selectedIndex = authSegmentIndex,
-                            enabled = nousLogin == null && passwordPhase != InlineLoginButtonPhase.SIGNING_IN,
+                            enabled = loginJob == null && passwordPhase != InlineLoginButtonPhase.SIGNING_IN,
                             onSelect = {
                                 authSegmentIndex = it
                                 passwordInput = ""
@@ -1334,7 +1343,8 @@ private fun SettingsServerExpandableCard(
                             (authSegmentIndex == 1 || onStartNousLogin == null)
 
                     if (showPasswordForm) {
-                        val busy = passwordPhase == InlineLoginButtonPhase.SIGNING_IN
+                        val busy = loginJob != null || passwordPhase == InlineLoginButtonPhase.SIGNING_IN
+                        Text("账号和密码只发给上方服务器。", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
                             value = username,
                             onValueChange = {
@@ -1344,7 +1354,7 @@ private fun SettingsServerExpandableCard(
                             enabled = !busy,
                             singleLine = true,
                             label = { Text("账号") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("site-signin-user"),
                             shape = RoundedCornerShape(16.dp),
                         )
                         OutlinedTextField(
@@ -1370,19 +1380,23 @@ private fun SettingsServerExpandableCard(
                                         },
                                 )
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("site-signin-password"),
                             shape = RoundedCornerShape(16.dp),
                         )
                         HermesButton(
                             text = inlineLoginButtonLabel(passwordPhase, "密码登录"),
                             onClick = {
+                                if (loginJob != null) return@HermesButton
                                 val chars = passwordInput.toCharArray()
+                                val user = username.trim()
                                 passwordInput = ""
+                                showPassword = false
                                 passwordPhase = InlineLoginButtonPhase.SIGNING_IN
                                 authError = null
-                                scope.launch {
+                                val attempt = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                                     try {
-                                        val res = onPasswordLogin(entry.originKey, passwordProvider.name, username.trim(), chars)
+                                        val res = onPasswordLogin(entry.originKey, passwordProvider.name, user, chars)
+                                        ensureActive()
                                         res
                                             .onSuccess {
                                                 passwordPhase = InlineLoginButtonPhase.SIGNED_IN
@@ -1392,20 +1406,34 @@ private fun SettingsServerExpandableCard(
                                                 authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
                                             }
                                     } finally {
-                                        chars.fill('\u0000')
+                                        if (loginJob === coroutineContext[Job]) {
+                                            loginJob = null
+                                            if (passwordPhase == InlineLoginButtonPhase.SIGNING_IN) passwordPhase = InlineLoginButtonPhase.IDLE
+                                        }
                                     }
                                 }
+                                attempt.invokeOnCompletion { chars.fill('\u0000') }
+                                loginJob = attempt
+                                attempt.start()
                             },
                             style = HermesButtonStyle.Primary,
                             enabled = !busy && username.isNotBlank() && passwordInput.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (busy) {
+                            HermesButton(
+                                text = "取消登录",
+                                onClick = { loginJob?.cancel() },
+                                style = HermesButtonStyle.Text,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     } else if (onStartNousLogin != null) {
-                        val busy = nousPhase == InlineLoginButtonPhase.SIGNING_IN
+                        val busy = loginJob != null || nousPhase == InlineLoginButtonPhase.SIGNING_IN
                         HermesButton(
                             text = inlineLoginButtonLabel(nousPhase, "Nous 登录"),
                             onClick = {
-                                if (nousLogin != null) return@HermesButton
+                                if (loginJob != null) return@HermesButton
                                 nousPhase = InlineLoginButtonPhase.SIGNING_IN
                                 authError = null
                                 val attempt =
@@ -1422,13 +1450,13 @@ private fun SettingsServerExpandableCard(
                                                     authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
                                                 }
                                         } finally {
-                                            if (nousLogin === coroutineContext[Job]) {
-                                                nousLogin = null
+                                            if (loginJob === coroutineContext[Job]) {
+                                                loginJob = null
                                                 if (nousPhase == InlineLoginButtonPhase.SIGNING_IN) nousPhase = InlineLoginButtonPhase.IDLE
                                             }
                                         }
                                     }
-                                nousLogin = attempt
+                                loginJob = attempt
                                 attempt.start()
                             },
                             style = HermesButtonStyle.Primary,
@@ -1438,7 +1466,7 @@ private fun SettingsServerExpandableCard(
                         if (busy) {
                             HermesButton(
                                 text = "取消登录",
-                                onClick = { nousLogin?.cancel() },
+                                onClick = { loginJob?.cancel() },
                                 style = HermesButtonStyle.Text,
                                 modifier = Modifier.fillMaxWidth(),
                             )

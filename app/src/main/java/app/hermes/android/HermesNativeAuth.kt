@@ -57,7 +57,15 @@ internal class HermesNativeAuth(
         require(origin.isHttps && origin.username.isEmpty() && origin.password.isEmpty() && origin == origin.resolve("/"))
     }
 
-    private val protocol = HermesLoginProtocol(origin, transport)
+    @Volatile
+    var services = servicesForOrigin()
+        private set
+
+    private val protocol =
+        HermesLoginProtocol(
+            origin,
+            transport.newBuilder().addInterceptor { chain -> services.observeHermes(chain, origin) }.build(),
+        )
     private val lock = Any()
     private var generation = 0L
     private var active = true
@@ -91,7 +99,15 @@ internal class HermesNativeAuth(
         return current
     }
 
+    private fun servicesForOrigin() = ServiceAvailability(loopback = DashboardServer(origin).networkPath == ServicePath.LOOPBACK)
+
+    private fun resetServices() {
+        services.retire()
+        if (active) services = servicesForOrigin()
+    }
+
     private fun clearCredentials() {
+        resetServices()
         current = null
         store.write(null)
     }
@@ -192,6 +208,7 @@ internal class HermesNativeAuth(
         rotating?.completeExceptionally(IOException("登录状态已更改"))
         rotating = null
         gateways.forEach(NativeGateway::invalidateAuthentication)
+        resetServices()
         return pending.toList().also { pending.clear() }
     }
 
@@ -204,6 +221,7 @@ internal class HermesNativeAuth(
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .addInterceptor(::intercept)
+            .addInterceptor { chain -> services.observeHermes(chain, origin) }
             .addNetworkInterceptor { chain ->
                 verifyNativeWriteGuard(chain.request())
                 val attempt = chain.request().tag(NativeWriteAttempt::class.java)
@@ -305,6 +323,7 @@ internal class HermesNativeAuth(
                 requireGeneration(expected)
                 if (current !== rejected) throw IOException("登录状态已更改")
                 store.write(renewed)
+                if (renewed == null) resetServices()
                 current = renewed
                 flight.complete(renewed)
             }

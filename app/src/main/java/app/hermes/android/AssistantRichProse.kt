@@ -21,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,10 +55,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 @Immutable
 internal data class ExternalPreviewBundle(
-    val previews: Map<String, ExternalIssuePreviewData>,
+    val previews: Map<String, LinkPreviewState>,
     val onRequest: ((ExternalPreviewRef) -> Unit)?,
     val allowedKeys: Set<String>?,
 )
@@ -270,23 +270,8 @@ internal fun AssistantProseBlock(
                         block.externalRefs.filter { it.cacheKey in allowedExternalRefKeys }
                     }
                 }
-            if (activeRefs.isNotEmpty() && onRequestExternalPreview != null) {
-                LaunchedEffect(activeRefs, onRequestExternalPreview) {
-                    activeRefs.forEach { ref ->
-                        if (lookupExternalPreview(ref, externalPreviews) == null) {
-                            onRequestExternalPreview(ref)
-                        }
-                    }
-                }
-            }
             activeRefs.forEach { ref ->
-                val resolved = lookupExternalPreview(ref, externalPreviews)
-                if (resolved != null) {
-                    ExternalIssuePreviewPill(
-                        data = resolved,
-                        onOpenBrowser = openExternalUrl,
-                    )
-                }
+                ExternalPreviewActions(ref, externalPreviews[ref.cacheKey], onRequestExternalPreview, openExternalUrl)
             }
         }
     }

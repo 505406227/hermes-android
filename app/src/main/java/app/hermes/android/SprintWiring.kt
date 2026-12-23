@@ -131,7 +131,7 @@ internal fun buildSlashCommandCapabilities(
     canBackground: Boolean = false,
     canMoa: Boolean = false,
     supportedWorkflowCommands: Set<String> = emptySet(),
-    handoffPlatforms: List<String> = emptyList(),
+    canLoadHandoff: Boolean = false,
     routeIssue: ControlIssue? = null,
     contextAvailable: Boolean = true,
     contextIssue: ControlIssue? = null,
@@ -161,60 +161,70 @@ internal fun buildSlashCommandCapabilities(
             } else {
                 emptySet()
             },
-        handoffPlatforms = if (interactiveAuthority && hasSessionId && !isStreaming) handoffPlatforms else emptyList(),
+        canLoadHandoff = interactiveAuthority && hasSessionId && !isStreaming && canLoadHandoff,
     )
+}
+
+/** Tool call IDs can be reused by the provider. Only an identified history row owns its full result. */
+internal data class ToolOutputKey(val row: Long?, val call: String, val name: String)
+
+internal val Part.Tool.outputKey get() = ToolOutputKey(serverMessageId, callId, name)
+
+internal data class ToolOutputPage(
+    val owner: TimelineLocation,
+    val rows: Map<ToolOutputKey, ToolFullOutputUiState>,
+) {
+    fun visible(session: SessionState): Map<ToolOutputKey, ToolFullOutputUiState> =
+        if (owner.belongsTo(session) && !session.stale && session.hostedRoomKey == null) rows else emptyMap()
 }
 
 @Composable
 internal fun rememberToolFullOutputMap(
     messages: List<ChatMsg>,
     live: LiveTurn?,
-    loaded: Map<String, ToolFullOutputUiState>,
-): Map<String, ToolFullOutputUiState> = remember(messages, live?.toolParts, loaded) { buildToolFullOutputMap(messages, live, loaded) }
+    loaded: Map<ToolOutputKey, ToolFullOutputUiState>,
+): Map<ToolOutputKey, ToolFullOutputUiState> =
+    remember(messages, live?.toolParts, loaded) { buildToolFullOutputMap(messages, live, loaded) }
 
 internal fun buildToolFullOutputMap(
     messages: List<ChatMsg>,
     live: LiveTurn?,
-    loaded: Map<String, ToolFullOutputUiState>,
-): Map<String, ToolFullOutputUiState> {
-    val out = LinkedHashMap<String, ToolFullOutputUiState>()
+    loaded: Map<ToolOutputKey, ToolFullOutputUiState>,
+): Map<ToolOutputKey, ToolFullOutputUiState> {
+    val out = LinkedHashMap<ToolOutputKey, ToolFullOutputUiState>()
+    val seen = hashSetOf<Long>()
+    val duplicate = hashSetOf<Long>()
+    if (loaded.isNotEmpty()) {
+        for (message in messages) message.serverId?.let { if (!seen.add(it)) duplicate.add(it) }
+    }
     for (msg in messages) {
         for (part in msg.parts) {
-            if (part is Part.Tool && part.callId.isNotBlank() && (part.truncated || part.callId in loaded)) {
-                out[part.callId] = loaded[part.callId] ?: ToolFullOutputUiState(truncated = part.truncated)
-            }
+            if (part !is Part.Tool || !part.truncated || part.callId.isBlank()) continue
+            val key = part.outputKey
+            val stored = key.row != null && key.row == msg.serverId && key.row !in duplicate
+            out[key] = loaded[key]?.takeIf { stored } ?: ToolFullOutputUiState(truncated = true)
         }
     }
     live?.toolParts?.forEach { part ->
-        if (part.callId.isNotBlank() && (part.truncated || part.callId in loaded)) {
-            out[part.callId] = loaded[part.callId] ?: ToolFullOutputUiState(truncated = part.truncated)
+        if (part.callId.isNotBlank() && part.truncated) {
+            out.putIfAbsent(part.outputKey, ToolFullOutputUiState(truncated = true))
         }
-    }
-    for ((callId, state) in loaded) {
-        if (callId !in out) out[callId] = state
     }
     return out
 }
 
-internal fun findToolServerMessageId(
-    messages: List<ChatMsg>,
-    target: Part.Tool,
-): Long? {
-    target.serverMessageId?.takeIf { it > 0L }?.let { return it }
-    if (target.callId.startsWith("msg:")) {
-        target.callId
-            .removePrefix("msg:")
-            .toLongOrNull()
-            ?.takeIf { it > 0L }
-            ?.let { return it }
-    }
-    return messages
-        .firstOrNull { msg ->
-            msg.serverId != null &&
-                msg.serverId > 0L &&
-                msg.parts.any { it is Part.Tool && it.callId == target.callId }
-        }?.serverId
+internal fun findToolServerMessageId(messages: List<ChatMsg>, target: Part.Tool): Long? {
+    val row = target.serverMessageId?.takeIf { it > 0L } ?: return null
+    val original = messages.singleOrNull { it.serverId == row } ?: return null
+    val result = original.parts.singleOrNull() as? Part.Tool ?: return null
+    return row.takeIf { result.truncated && result.callId.isNotBlank() && result.outputKey == target.outputKey }
 }
+
+internal fun SessionMessage.matchesToolResult(key: ToolOutputKey): Boolean =
+    role == "tool" && !truncated && serverId != null && serverId == key.row &&
+        !isInternalNotification &&
+        (toolCallId?.takeIf { it.isNotBlank() } ?: "msg:$serverId") == key.call &&
+        (toolName.isNullOrBlank() || toolName == key.name)
 
 internal fun isRealUserTurnCandidate(msg: ChatMsg): Boolean {
     if (msg.role != "user") return false
@@ -520,8 +530,12 @@ internal suspend fun applyGroupMemberAndLeadUpdate(
     updateMembers: suspend (HostedGroupRoom, List<String>, Map<String, String>) -> HostedGroupRoom,
     updateContext: suspend (HostedGroupRoom, HostedGroupContextDraft) -> HostedGroupRoom,
 ): HostedGroupRoom {
-    val selectedProfiles = draft.members.map { it.profile }.distinct()
-    val currentProfiles = room.members.map { it.profile }.distinct()
+    val originalPeers = room.members.filter { !it.isLocal }
+    check(originalPeers == draft.members.filter { !it.isLocal } && originalPeers.all { it.isRemote && it.pin != null }) {
+        "对端身份已变化，请刷新后重新核对"
+    }
+    val selectedProfiles = draft.members.filter { it.isLocal }.map { it.profile }.distinct()
+    val currentProfiles = room.members.filter { it.isLocal }.map { it.profile }.distinct()
     val membersChanged = selectedProfiles.toSet() != currentProfiles.toSet()
     val currentLeadId = room.context.leadMemberId?.takeIf { it.isNotBlank() }
     val newLeadId = draft.leadMemberId?.takeIf { it.isNotBlank() }
@@ -543,7 +557,7 @@ internal suspend fun applyGroupMemberAndLeadUpdate(
             leadMemberId = leadId,
         )
 
-    val currentLeadProfile = currentLeadId?.let { id -> room.members.firstOrNull { it.id == id }?.profile }
+    val currentLeadProfile = currentLeadId?.let { id -> room.members.singleOrNull { it.id == id && it.isLocal }?.profile }
     val removingOldLead = currentLeadProfile != null && currentLeadProfile !in selectedProfiles
     val newLeadAlreadySeated = newLeadId == null || room.members.any { it.id == newLeadId }
 
@@ -560,18 +574,18 @@ internal suspend fun applyGroupMemberAndLeadUpdate(
                 latest = updateMembers(latest, selectedProfiles, labels)
             }
             val resolvedNewLead =
-                latest.members.firstOrNull { it.id == newLeadId || it.profile == newLeadId }?.id ?: newLeadId
+                latest.members.singleOrNull { it.id == newLeadId && it.isLocal }?.id ?: error("新负责人未确认，请刷新群成员")
             latest = updateContext(latest, contextDraftFor(latest, resolvedNewLead))
         }
         else -> {
             // Removing old lead while promoting a newly added member: add first (keep old lead), switch lead, then prune.
             val bridgeProfiles = (selectedProfiles + listOfNotNull(currentLeadProfile)).distinct()
-            require(bridgeProfiles.size <= GROUP_MAX_MEMBERS) {
+            require(bridgeProfiles.size + originalPeers.size <= GROUP_MAX_MEMBERS) {
                 "当前群聊已达 $GROUP_MAX_MEMBERS 人上限，请先更换为现有成员作领衔后再调整名单"
             }
             latest = updateMembers(latest, bridgeProfiles, labels)
             val resolvedNewLead =
-                latest.members.firstOrNull { it.id == newLeadId || it.profile == newLeadId }?.id ?: newLeadId
+                latest.members.singleOrNull { it.id == newLeadId && it.isLocal }?.id ?: error("新负责人未确认，请刷新群成员")
             latest = updateContext(latest, contextDraftFor(latest, resolvedNewLead))
             latest = updateMembers(latest, selectedProfiles, labels)
         }

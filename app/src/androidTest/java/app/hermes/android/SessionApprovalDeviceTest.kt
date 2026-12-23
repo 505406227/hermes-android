@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -30,14 +31,25 @@ class SessionApprovalDeviceTest {
     }
 
     @Test fun aHiddenSessionStopsWaitingWhenApprovalExpires() {
-        val state = ChatState().apply { logged = true; currentKey = "visible" }
+        val state =
+            ChatState().apply {
+                logged = true
+                currentKey = "visible"
+            }
         val turn = LiveTurn()
         state.sessions["hidden"] = SessionState("hidden").also { it.live = turn }
         state.sessions["visible"] = SessionState("visible")
         ui.setContent { ObservePromptDeadlines(state) }
         ui.runOnIdle {
-            turn.addApproval(ApprovalInfo("pending", "inspect", "", listOf("once", "deny"),
-                expiresAt = System.currentTimeMillis() + 300))
+            turn.addApproval(
+                ApprovalInfo(
+                    "pending",
+                    "inspect",
+                    "",
+                    listOf("once", "deny"),
+                    expiresAt = System.currentTimeMillis() + 300,
+                ),
+            )
             turn.waitingApproval = true
         }
         ui.waitUntil(5_000) { (turn.parts.single() as Part.Approval).resolved == "invalid" }
@@ -54,7 +66,11 @@ class SessionApprovalDeviceTest {
         ui.setContent {
             HermesTheme {
                 ApprovalCard(
-                    LocalPalette.current, prompt, busy = false, available = connected.value, allowSession = true,
+                    LocalPalette.current,
+                    prompt,
+                    busy = false,
+                    available = connected.value,
+                    allowSession = true,
                 ) { choices.add(it) }
             }
         }

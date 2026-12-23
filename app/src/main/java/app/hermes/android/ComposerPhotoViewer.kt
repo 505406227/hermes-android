@@ -64,6 +64,7 @@ internal fun ComposerPhotoViewer(
         return
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        DialogSystemBars(Color.Black)
         val page = pager.currentPage.coerceIn(0, photos.lastIndex)
         val current = photos[page]
         Column(

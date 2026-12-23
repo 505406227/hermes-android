@@ -71,7 +71,7 @@ internal class WorkgroupDraftStore(
                                     if (lane.session == id &&
                                         lane.profile == profile
                                     ) {
-                                        lane.copy(session = null, submitted = false, unavailable = true)
+                                        lane.copy(session = null, submitted = false, unavailable = true, awaitingReceipt = false)
                                     } else {
                                         lane
                                     }
@@ -128,21 +128,20 @@ internal class WorkgroupDraftStore(
         source: String,
         id: String,
         lane: ReviewLane,
+        expected: ReviewLane? = null,
     ) {
         synchronized(prefs) {
             check(canReviewSource(source)) { "原讨论已不可访问" }
             val all = reviews(source)
             val current = all.single { it.id == id }
             val saved = current.lanes.single { it.request == lane.request && it.profile == lane.profile }
-            check(!saved.unavailable) { "评审会话已不可访问" }
+            check(!saved.unavailable && (expected == null || saved == expected)) { "评审记录已更新，请核对。" }
             check(saved.session == null || saved.session == lane.session) { "评审会话身份已变化" }
-            val updated =
-                current.copy(
-                    lanes =
-                        current.lanes.map {
-                            if (it.request == lane.request) lane.copy(submitted = saved.submitted || lane.submitted) else it
-                        },
-                )
+            val updated = current.copy(
+                lanes = current.lanes.map {
+                    if (it == saved) lane.copy(submitted = saved.submitted || lane.submitted) else it
+                },
+            )
             writeReviews(source, all.map { if (it.id == current.id) updated else it })
         }
     }
@@ -282,7 +281,7 @@ internal class WorkgroupDraftStore(
         source: String,
         files: List<ComposerAttachment>,
     ) {
-        check(prefs.edit().putString("files:$source", files.toAttachmentJson().toString()).commit()) { "未能保存交接材料" }
+        check(prefs.commitOrRestore(mapOf("files:$source" to files.toAttachmentJson().toString()))) { "未能保存交接材料" }
     }
 
     fun appendHandoff(

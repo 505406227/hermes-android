@@ -1,479 +1,268 @@
 package app.hermes.android
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesDesign
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
-/**
- * Progressive, skippable, single-handed first-run onboarding flow (Section X).
- *
- * Covers connection choice (local / hosted / self-hosted), provider setup entry, first agent,
- * contextual permission rationales (without auto-prompting system permissions), Make-It-Yours
- * OKLCH theme preview, and starter ideas that pre-fill the composer without auto-sending.
- */
+/** A destination opened by the user. Reading any topic is independent of automatic cue settings. */
 @Composable
 internal fun OnboardingFlowScreen(
-    snapshot: OnboardingSnapshot,
-    onSelectConnection: (OnboardingConnectionChoice) -> Unit,
-    onOpenProviderSetup: (OnboardingConnectionChoice) -> Unit,
-    onUpdateAgentName: (String) -> Unit,
-    onRequestPermission: (OnboardingPermissionPreview) -> Unit,
-    onSelectTheme: (presetId: String, accent: AccentSelection) -> Unit,
-    onSelectStarterIdea: (OnboardingStarterIdea) -> Unit,
-    onAdvance: () -> Unit,
-    onPrevious: () -> Unit,
-    onSkip: () -> Unit,
-    onComplete: () -> Unit,
-    modifier: Modifier = Modifier,
+    store: OnboardingStore,
+    activeBot: String?,
+    availableBots: List<Pair<String, String>>,
+    exampleIssue: String?,
+    onUseExample: (String) -> String?,
+    onSelectBot: (String) -> Boolean,
+    onManageBot: () -> Unit,
+    onOpen: (ParityRoute) -> Unit,
+    onSwitchServer: () -> Unit,
+    onRefreshBots: suspend () -> Unit,
+    onReadProgress: (suspend () -> String)?,
+    onClose: () -> Unit,
+    services: ServiceAvailability? = null,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val step = snapshot.currentStep
-    val totalSteps = OnboardingStep.entries.size
-
-    Surface(
-        modifier = modifier.fillMaxSize().testTag("onboarding-flow-screen"),
-        color = scheme.background,
-    ) {
+    val settings by store.state.collectAsState()
+    var showTips by rememberSaveable { mutableStateOf(false) }
+    var showNotes by rememberSaveable { mutableStateOf(false) }
+    var showBots by rememberSaveable { mutableStateOf(false) }
+    var problem by remember(activeBot, availableBots) { mutableStateOf<String?>(null) }
+    val dims = HermesDesign.dimens
+    ProfileSettingsLayout(title = "使用帮助", onBack = onClose) {
         Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().testTag("usage-help"),
+            verticalArrangement = Arrangement.spacedBy(dims.spacing.sm),
         ) {
-            // Top bar: progressive pill dots + always-accessible Skip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (activeBot == null || problem != null) {
+                GuideReadAction(
+                    services = services,
+                    targets = services?.let { listOf(it.rest("/api/profiles"), it.rest("/api/profiles/active")) }.orEmpty(),
+                    label = "刷新 Bot 列表",
+                    waiting = "正在刷新",
+                    failure = "无法读取 Bot 列表。请检查服务器连接。",
+                    initial = if (activeBot == null) "尚未确认可用的 Bot。可以先查看操作提示。" else null,
                 ) {
-                    for (entry in OnboardingStep.entries) {
-                        val active = entry == step
-                        val done = entry in snapshot.completedSteps
-                        Box(
-                            modifier =
-                                Modifier
-                                    .width(if (active) 20.dp else 6.dp)
-                                    .height(6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            active -> scheme.primary
-                                            done -> scheme.primary.copy(alpha = 0.45f)
-                                            else -> scheme.outlineVariant
-                                        },
-                                    ),
-                        )
+                    onRefreshBots()
+                    problem = null
+                    "已刷新。若没有可用的 Bot，请检查账号权限。"
+                }
+            }
+            if (availableBots.isNotEmpty()) {
+                ProfileSettingsRow(
+                    title = if (showBots) "收起 Bot 列表" else "选择 Bot 开始对话",
+                    value = activeBot?.let { "当前为 $it" }.orEmpty(),
+                    showChevron = false,
+                    onClick = { showBots = !showBots },
+                )
+                if (showBots) {
+                    SettingsSegmentedGroup {
+                        availableBots.forEachIndexed { index, (profile, label) ->
+                            ProfileSettingsRow(
+                                title = label,
+                                value = if (label == profile) "" else profile,
+                                index = index,
+                                count = availableBots.size,
+                                onClick = {
+                                    if (!onSelectBot(profile)) problem = "该 Bot 不可用。请刷新列表。"
+                                },
+                            )
+                        }
                     }
                 }
-                TextButton(
-                    onClick = onSkip,
-                    modifier = Modifier.testTag("onboarding-skip"),
-                ) {
-                    Text(if (snapshot.replaying) "关闭" else "跳过")
+            }
+            problem?.let { ContextualHelp(it, onDismiss = { problem = null }) }
+            if (activeBot != null) {
+                if (availableBots.isEmpty()) {
+                    ContextualHelp("当前没有可对话的 Bot。请检查模型配置或账号权限。")
+                } else {
+                    GuideExamples(activeBot, exampleIssue, onUseExample)
+                }
+                SettingsSectionHeader("连接和权限")
+                SettingsSegmentedGroup {
+                    ProfileSettingsRow("配置模型供应商", index = 0, count = 3) { onOpen(ParityRoute.Providers) }
+                    ProfileSettingsRow("管理 Bot 和默认模型", index = 1, count = 3, onClick = onManageBot)
+                    ProfileSettingsRow("手机配对与授权", index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
                 }
             }
+            ProfileSettingsRow("切换运行方式或服务器", onClick = onSwitchServer)
+            ProfileSettingsRow("选择主题", onClick = { onOpen(ParityRoute.ThemeGallery) })
+        }
 
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "第 ${step.ordinal + 1} / $totalSteps 步",
-                style = MaterialTheme.typography.labelMedium,
-                color = scheme.primary,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = step.title,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onBackground,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = step.subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-
-            Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (step) {
-                    OnboardingStep.WELCOME_CONNECTION ->
-                        ConnectionChoiceStep(
-                            selected = snapshot.selectedConnection,
-                            onSelect = onSelectConnection,
-                        )
-                    OnboardingStep.PROVIDER_SETUP ->
-                        ProviderSetupStep(
-                            connection = snapshot.selectedConnection ?: OnboardingConnectionChoice.LOCAL_DEVICE,
-                            onConfigureProvider = onOpenProviderSetup,
-                        )
-                    OnboardingStep.FIRST_AGENT ->
-                        FirstAgentStep(
-                            initialName = snapshot.selectedAgentName,
-                            onNameChange = onUpdateAgentName,
-                        )
-                    OnboardingStep.CONTEXTUAL_PERMISSIONS ->
-                        ContextualPermissionsStep(onRequest = onRequestPermission)
-                    OnboardingStep.BASIC_PREFERENCES ->
-                        MakeItYoursStep(
-                            selectedPresetId = snapshot.selectedPresetId,
-                            selectedAccent = snapshot.selectedAccent,
-                            onSelectTheme = onSelectTheme,
-                        )
-                    OnboardingStep.FIRST_CHAT_STARTERS ->
-                        StarterIdeasStep(
-                            ideas = OnboardingDefaults.starterIdeas,
-                            onPick = { idea ->
-                                onSelectStarterIdea(idea)
-                                onComplete()
-                            },
-                        )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
+        SettingsControlSection("操作提示") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier.fillMaxWidth()
+                    .heightIn(min = dims.sizes.minTouchTarget)
+                    .testTag("guide-enabled")
+                    .toggleable(value = settings.hintsEnabled, role = Role.Switch, onValueChange = store::setHintsEnabled),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (step.previous() != null) {
-                    OutlinedButton(
-                        onClick = onPrevious,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("上一步")
-                    }
-                }
-                val isLast = step.next() == null
-                Button(
-                    onClick = if (isLast) onComplete else onAdvance,
-                    modifier = Modifier.weight(1.4f).testTag("onboarding-primary-next"),
-                ) {
-                    Text(if (isLast) "进入对话" else "继续")
-                }
+                Text("连续尝试手势未完成时提示", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = settings.hintsEnabled, onCheckedChange = null)
+            }
+            TextButton(onClick = { showTips = !showTips }) { Text(if (showTips) "收起操作提示" else "重看操作提示") }
+            if (showTips) {
+                GuideTopic("标为已读", "拖动未读标记，出现对勾后松手。拖动总数会将全部标为已读。")
+                GuideTopic("会话活动", "在支持侧栏的对话中向左滑过一半。可查看当前会话的任务或资料。")
+                GuideTopic("发送前检查", "点附件按钮添加文件。发送前可移除附件，或修改草稿。")
+                GuideTopic("执行审批", "先核对操作、设备和权限范围。若与预期不符，请拒绝。")
+                GuideTopic("排队和编辑", "回复期间可以排队。发送前可以编辑或移除待发消息。")
+                GuideTopic("群聊", "输入 @，再选择群聊中的 Bot。")
+                GuideTopic("命令", "在输入框输入 /，查看当前会话支持的命令。")
             }
         }
-    }
-}
 
-@Composable
-private fun ConnectionChoiceStep(
-    selected: OnboardingConnectionChoice?,
-    onSelect: (OnboardingConnectionChoice) -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    for (choice in OnboardingConnectionChoice.entries) {
-        val active = selected == choice
-        val icon =
-            when (choice) {
-                OnboardingConnectionChoice.LOCAL_DEVICE -> AppIconName.Bolt
-                OnboardingConnectionChoice.HOSTED_CLOUD -> AppIconName.Cloud
-                OnboardingConnectionChoice.SELF_HOSTED -> AppIconName.Server
-            }
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (active) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceVariant.copy(alpha = 0.5f))
-                    .border(
-                        width = if (active) 2.dp else 1.dp,
-                        color = if (active) scheme.primary else scheme.outlineVariant,
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                    .clickable(role = Role.RadioButton) { onSelect(choice) }
-                    .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AppIcon(icon, size = 24.dp, tint = if (active) scheme.primary else scheme.onSurfaceVariant)
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(choice.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(choice.description, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-            }
-            if (active) AppIcon(AppIconName.Check, size = 20.dp, tint = scheme.primary)
-        }
-    }
-}
-
-@Composable
-private fun ProviderSetupStep(
-    connection: OnboardingConnectionChoice,
-    onConfigureProvider: (OnboardingConnectionChoice) -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val hint =
-        when (connection) {
-            OnboardingConnectionChoice.LOCAL_DEVICE ->
-                "本机模式支持直接登录 Nous / Codex / MiniMax / Grok，或填入 OpenAI、Claude、Gemini、DeepSeek、Ollama 等接口。"
-            OnboardingConnectionChoice.HOSTED_CLOUD ->
-                "登录后会自动同步你云端实例的模型与可用额度，也可随时在设置中追加自定义提供商。"
-            OnboardingConnectionChoice.SELF_HOSTED ->
-                "连接你的自托管站点后将直接复用服务端已配置的模型列表与权限策略。"
-        }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceVariant.copy(alpha = 0.5f))
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(connection.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(hint, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-        OutlinedButton(
-            onClick = { onConfigureProvider(connection) },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("立即配置连接与模型")
-        }
-        Text(
-            "也可以先点「继续」完成预览，稍后在「设置 → 模型与提供商」中配置。",
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun FirstAgentStep(
-    initialName: String,
-    onNameChange: (String) -> Unit,
-) {
-    var draft by rememberSaveable { mutableStateOf(initialName) }
-    val presets = listOf("Hermes", "开发搭档", "阅读与研究", "日程管家")
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(
-            value = draft,
-            onValueChange = {
-                draft = it.take(48)
-                onNameChange(draft)
+        ProfileSettingsRow(
+            title = if (showNotes) "收起版本说明" else "查看版本说明",
+            value = "Hermes Android ${BuildConfig.VERSION_NAME}",
+            showChevron = false,
+            onClick = {
+                showNotes = !showNotes
+                if (showNotes) store.markWhatsNewSeen(BuildConfig.VERSION_CODE)
             },
-            label = { Text("首个助手名称") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (preset in presets) {
-                FilterChip(
-                    selected = draft == preset,
-                    onClick = {
-                        draft = preset
-                        onNameChange(preset)
-                    },
-                    label = { Text(preset) },
-                )
+        if (showNotes) {
+            GuideTopic("直接进入对话", "连接后可直接使用有权限的对话。操作提示可以随时关闭或重看。")
+            GuideTopic("外观", "可以选择主题，单独调整明暗模式和阅读设置。")
+        }
+        if (onReadProgress != null) {
+            GuideReadAction(
+                services = services,
+                targets = services?.let { listOf(it.socket("default"), it.rpc("onboarding.state", "default")) }.orEmpty(),
+                label = "查看桌面端引导状态",
+                waiting = "正在读取",
+                failure = "无法读取桌面端引导状态。手机仍可使用。",
+                read = onReadProgress,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideExamples(bot: String, issue: String?, onUseExample: (String) -> String?) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var failure by remember(bot, issue) { mutableStateOf<String?>(null) }
+    var applied by remember(bot) { mutableStateOf(false) }
+    ProfileSettingsRow(
+        title = if (expanded) "收起示例" else "试用对话示例",
+        value = "先加入 $bot 的当前草稿，由你发送。",
+        showChevron = false,
+        onClick = { expanded = !expanded },
+    )
+    if (expanded) {
+        if (issue != null) {
+            ContextualHelp(issue)
+        } else {
+            failure?.let { ContextualHelp(it, onDismiss = { failure = null }) }
+            OnboardingDefaults.starterIdeas.forEach { example ->
+                SettingsControlSection(example.title) {
+                    Text(example.prompt, style = MaterialTheme.typography.bodyMedium)
+                    HermesButton(
+                        text = "加入草稿",
+                        modifier = Modifier.testTag("use-example-${example.id}"),
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !applied,
+                        onClick = {
+                            if (!applied) {
+                                failure = onUseExample(example.prompt)
+                                applied = failure == null
+                            }
+                        },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ContextualPermissionsStep(onRequest: (OnboardingPermissionPreview) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    for (perm in OnboardingPermissionPreview.entries) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceVariant.copy(alpha = 0.45f))
-                    .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AppIcon(perm.icon, size = 22.dp, tint = scheme.primary)
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(perm.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                Text(perm.rationale, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-            }
-            TextButton(onClick = { onRequest(perm) }) {
-                Text("按需开启")
-            }
-        }
+private fun GuideTopic(title: String, body: String) {
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun MakeItYoursStep(
-    selectedPresetId: String,
-    selectedAccent: AccentSelection,
-    onSelectTheme: (String, AccentSelection) -> Unit,
+private fun GuideReadAction(
+    services: ServiceAvailability?,
+    targets: List<ServiceTarget>,
+    label: String,
+    waiting: String,
+    failure: String,
+    initial: String? = null,
+    read: suspend () -> String,
 ) {
-    val isDark = isSystemInDarkTheme()
-    val featured =
-        remember {
-            listOf(
-                ThemePresetCatalog.windowLight,
-                ThemePresetCatalog.forest,
-                ThemePresetCatalog.nous,
-                ThemePresetCatalog.catppuccin,
-                ThemePresetCatalog.github,
-                ThemePresetCatalog.midnight,
-            )
-        }
-    val previewPack =
-        remember(selectedPresetId, selectedAccent) {
-            val preset = ThemePresetCatalog.byId(selectedPresetId) ?: ThemePresetCatalog.windowLight
-            ThemePackV2(
-                id = preset.id,
-                name = preset.name,
-                presetId = preset.id,
-                accent = selectedAccent,
-                tintBackground = true,
-            )
-        }
-    val previewTokens = remember(previewPack, isDark) { previewPack.resolveTokens(isDark) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Mini OKLCH live preview
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(previewTokens.bgPrimary.toComposeColor())
-                    .border(1.dp, previewTokens.borderDefault.toComposeColor(), RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = previewPack.name,
-                color = previewTokens.textPrimary.toComposeColor(),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(previewTokens.bgUserBubble.toComposeColor())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = "你好 Hermes，一起开始吧！",
-                    color = previewTokens.textPrimary.toComposeColor(),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (preset in featured) {
-                FilterChip(
-                    selected = selectedPresetId == preset.id,
-                    onClick = { onSelectTheme(preset.id, selectedAccent) },
-                    label = { Text(preset.name) },
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(
-                selected = selectedAccent == AccentSelection.ThemeDefault,
-                onClick = { onSelectTheme(selectedPresetId, AccentSelection.ThemeDefault) },
-                label = { Text("默认色") },
-            )
-            for (swatch in AccentSwatch.entries) {
-                val color = (parseHexArgb(swatch.hex(isDark)) ?: 0xFF3B82F6.toInt()).toComposeColor()
-                FilterChip(
-                    selected = selectedAccent == AccentSelection.Preset(swatch),
-                    onClick = { onSelectTheme(selectedPresetId, AccentSelection.Preset(swatch)) },
-                    leadingIcon = { Box(Modifier.size(12.dp).clip(CircleShape).background(color)) },
-                    label = { Text(swatch.label) },
-                )
-            }
-        }
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf(initial) }
+    val states = if (services == null) emptyList() else targets.map { rememberServiceState(services, it) }
+    val issue = states.firstNotNullOfOrNull { it.issue }
+    val canRead = services == null || targets.all { services.shouldCheck(it, manual = true) }
+    Column {
+        val message = guidanceReadProblem(issue) ?: feedback
+        message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        TextButton(
+            enabled = !loading && canRead,
+            onClick = {
+                if (!loading && (services == null || targets.all { services.shouldCheck(it, manual = true) })) {
+                    loading = true
+                    scope.launch {
+                        try {
+                            feedback = read()
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            feedback = failure
+                        } finally {
+                            loading = false
+                        }
+                    }
+                }
+            },
+        ) { Text(if (loading) waiting else label) }
     }
 }
 
-@Composable
-private fun StarterIdeasStep(
-    ideas: List<OnboardingStarterIdea>,
-    onPick: (OnboardingStarterIdea) -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    for (idea in ideas) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceVariant.copy(alpha = 0.5f))
-                    .border(1.dp, scheme.outlineVariant, RoundedCornerShape(16.dp))
-                    .clickable { onPick(idea) }
-                    .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(idea.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(idea.category, style = MaterialTheme.typography.labelSmall, color = scheme.primary)
-            }
-            Text(idea.prompt, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-        }
+internal fun guidanceReadProblem(issue: ServiceIssue?): String? =
+    when (issue) {
+        null -> null
+        ServiceIssue.OFFLINE -> "手机已离线。联网后可重新读取。"
+        ServiceIssue.APP_RESTRICTED -> "此应用的网络访问受限。请检查系统联网设置。"
+        ServiceIssue.CAPTIVE_PORTAL -> "请先完成网络登录。"
+        ServiceIssue.DNS -> "找不到服务器。请检查地址或切换网络。"
+        ServiceIssue.CONNECTION -> "无法连接。请检查服务器地址。"
+        ServiceIssue.TLS -> "无法验证服务器证书。请联系管理员。"
+        ServiceIssue.TIMEOUT -> "连接超时。请稍后重试。"
+        ServiceIssue.INTERRUPTED -> "连接已中断。请重新读取。"
+        ServiceIssue.AUTHENTICATION -> "登录已过期。请重新登录。"
+        ServiceIssue.PERMISSION -> "当前账号无权查看。请联系管理员。"
+        ServiceIssue.RATE_LIMITED -> "请求过多。请稍后重试。"
+        ServiceIssue.GATEWAY_STOPPED -> "网关已停止。请先启动网关。"
+        ServiceIssue.SERVER -> "服务器暂时无法响应。请稍后重试。"
+        ServiceIssue.UNSUPPORTED -> "当前服务器不支持此项。请检查服务器版本。"
+        ServiceIssue.REJECTED -> "服务器拒绝了请求。请检查当前账号。"
+        ServiceIssue.INVALID_RESPONSE -> "无法读取服务器回复。请检查服务器版本。"
     }
-}

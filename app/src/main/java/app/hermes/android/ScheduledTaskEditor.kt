@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -42,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.time.Instant
@@ -92,6 +95,9 @@ internal fun ScheduledTaskEditor(
     deliveryTargets: List<CronDeliveryTargetOption> = emptyList(),
     safeBlueprints: List<SafeCronBlueprintPrefill> = emptyList(),
     blueprints: List<CronBlueprintItem> = emptyList(),
+    requestedBlueprint: String? = null,
+    blueprintLoaded: Boolean = true,
+    onRefreshBlueprints: (() -> Unit)? = null,
     onInstantiateBlueprint: ((blueprintKey: String, values: Map<String, Any?>) -> Unit)? = null,
     onSaveInput: ((CronTaskWriteInput) -> Unit)? = null,
     hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
@@ -383,7 +389,7 @@ internal fun ScheduledTaskEditor(
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val isDark = LocalHermesAppearance.current.resolveDarkTheme(isSystemInDarkTheme())
+    val isDark = LocalHermesAppearance.current.themeMode.resolveDark(isSystemInDarkTheme())
     val theme =
         if (isDark) {
             android.R.style.Theme_Material_Dialog_Alert
@@ -398,6 +404,39 @@ internal fun ScheduledTaskEditor(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (original == null && requestedBlueprint != null) {
+            val requested = blueprints.exactBlueprint(requestedBlueprint)
+            when {
+                onRefreshBlueprints == null -> SettingsNoticeCard("请连接原 Bot 后再查看任务模板。")
+                !blueprintLoaded -> SettingsNoticeCard("正在查找模板「$requestedBlueprint」…")
+                requested == null -> {
+                    SettingsNoticeCard("无法确认模板「$requestedBlueprint」。请检查名称和连接后重试。")
+                    TextButton(onClick = onRefreshBlueprints) { Text("刷新模板") }
+                }
+                else -> {
+                    Text(requested.title, style = typography.titleMedium)
+                    Text(
+                        listOf(requested.key, requested.source, requested.plugin.orEmpty()).filter(String::isNotBlank).joinToString(" · "),
+                        style = typography.bodySmall,
+                    )
+                    if (requested.description.isNotBlank()) Text(requested.description)
+                    HermesButton(
+                        text = if (requested.fields.isNotEmpty() || requested.prefill == null) "检查模板和参数" else "使用模板",
+                        enabled = editable,
+                        maxLines = 3,
+                        onClick = {
+                            if (requested.fields.isNotEmpty() || requested.prefill == null) {
+                                pendingInstantiateBlueprint = requested
+                            } else if (shouldConfirmBlueprintOverwrite(name, prompt)) {
+                                pendingBlueprint = requested.prefill
+                            } else {
+                                applyBlueprint(requested.prefill)
+                            }
+                        },
+                    )
+                }
+            }
+        }
         if (original == null && targetBotOptions.isNotEmpty() && onSelectTargetBot != null) {
             val activeTargetBot = selectedTargetBot?.takeIf(String::isNotBlank) ?: executionBot
             Column(
@@ -701,7 +740,11 @@ internal fun ScheduledTaskEditor(
                 selectedModel?.takeIf(String::isNotBlank)?.let { add(shortModelDisplayName(it)) }
                 if (!preserveOriginal && kind != CronScheduleKind.ONCE && parsedRepeat != null) add("最多 $parsedRepeat 次")
                 if (kind.usesCronClock && catchUpEnabled) add("补跑 $graceMinutes 分钟")
-                if (showReasoningEffort && !selectedReasoningEffort.isNullOrBlank()) add("思考 ${reasoningEffortLabel(selectedReasoningEffort)}")
+                if (showReasoningEffort &&
+                    !selectedReasoningEffort.isNullOrBlank()
+                ) {
+                    add("思考 ${reasoningEffortLabel(selectedReasoningEffort)}")
+                }
             }.joinToString(" · ")
 
         Column(
@@ -723,7 +766,11 @@ internal fun ScheduledTaskEditor(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("高级选项", color = scheme.onSurface, style = typography.titleSmallEmphasized)
-                    if (!advancedOpen && advancedSummary.isNotBlank()) Text(advancedSummary, color = scheme.onSurfaceVariant, style = typography.bodySmall)
+                    if (!advancedOpen &&
+                        advancedSummary.isNotBlank()
+                    ) {
+                        Text(advancedSummary, color = scheme.onSurfaceVariant, style = typography.bodySmall)
+                    }
                 }
                 AppIcon(
                     name = AppIconName.ChevronRight,
@@ -1290,15 +1337,17 @@ internal fun ScheduledTaskEditor(
             onDismissRequest = { pendingInstantiateBlueprint = null },
             containerColor = scheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
-            title = { Text("实例化模板：${bp.title}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text(bp.title, style = typography.titleMedium) },
             text = {
                 Column(
                     modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (bp.description.isNotBlank()) {
-                        Text(bp.description, color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    }
+                    Text("执行 Bot · $executionBot")
+                    Text(listOf(bp.key, bp.source, bp.plugin.orEmpty()).filter(String::isNotBlank).joinToString(" · "))
+                    bp.scheduleHuman.ifBlank { bp.schedule }.takeIf(String::isNotBlank)?.let { Text(it) }
+                    if (bp.description.isNotBlank()) Text(bp.description, color = scheme.onSurfaceVariant)
+                    if (!enabled) Text("请先联网刷新，确认有权创建任务。")
                     bp.fields.forEach { field ->
                         val currentValue = slotValues[field.name].orEmpty()
                         OutlinedTextField(
@@ -1333,7 +1382,12 @@ internal fun ScheduledTaskEditor(
                     )
                     HermesButton(
                         text = "创建任务",
+                        enabled = enabled && editable,
                         onClick = {
+                            if (pendingInstantiateBlueprint !== bp || blueprints.exactBlueprint(bp.key) != bp) {
+                                slotError = "模板已变化。请取消后重新选择。"
+                                return@HermesButton
+                            }
                             val validationError = validateBlueprintInstantiateValues(bp, slotValues)
                             if (validationError != null) {
                                 slotError = validationError
@@ -1388,6 +1442,9 @@ internal fun ScheduledTaskEditor(
         )
     }
 }
+
+internal fun List<CronBlueprintItem>.exactBlueprint(key: String): CronBlueprintItem? =
+    singleOrNull { it.key == key && key.isNotBlank() }
 
 internal fun validateBlueprintInstantiateValues(
     blueprint: CronBlueprintItem,

@@ -8,7 +8,7 @@ private val terminalSubagentStatuses = setOf("completed", "failed", "error", "ti
 internal fun Part.Subagent.isTerminalSubagent(): Boolean = status in terminalSubagentStatuses
 
 internal fun Part.Subagent.nativeTrackingTarget(): NativeSubagentTarget =
-    NativeSubagentTarget(sourceSubagentId, delegationId, if (delegationId.isNotBlank()) taskIndex else null)
+    NativeSubagentTarget(sourceSubagentId, delegationId, if (delegationId.isNotBlank()) taskIndex else null, childSessionId)
 
 internal fun Part.Subagent.matchesNativeSubagent(payload: JSONObject): Boolean =
     nativeTrackingTarget().matches(payload.nativeSubagentTarget())
@@ -37,7 +37,7 @@ internal fun updateSubagentPart(
         (0 until (tail?.length() ?: 0))
             .mapNotNull { tail?.optJSONObject(it) }
             .joinToString("\n") { it.clean("tool") + " " + it.nativeText("preview") }
-    return info.copy(subagentId = id).toPart(old?.open ?: false, old?.threadOpen ?: false).copy(
+    return info.copy(subagentId = id).toPart().copy(
         childSessionId = info.childSessionId ?: old?.childSessionId,
         goal = info.goal.ifBlank { old?.goal.orEmpty() },
         model = info.model ?: old?.model,
@@ -56,7 +56,16 @@ internal fun updateSubagentPart(
                 old?.currentTool.orEmpty()
             },
         toolCount = maxOf(info.toolCount, old?.toolCount ?: 0),
-        outputTail = output.ifBlank { old?.outputTail.orEmpty() },
+        filesRead = info.filesRead.ifEmpty { old?.filesRead.orEmpty() },
+        filesWritten = info.filesWritten.ifEmpty { old?.filesWritten.orEmpty() },
+        taskCount = info.taskCount.takeIf { it > 0 } ?: old?.taskCount ?: 0,
+        durationSeconds = info.durationSeconds.takeIf { it > 0 } ?: old?.durationSeconds ?: 0.0,
+        inputTokens = info.inputTokens.takeIf { it > 0 } ?: old?.inputTokens ?: 0,
+        outputTokens = info.outputTokens.takeIf { it > 0 } ?: old?.outputTokens ?: 0,
+        reasoningTokens = info.reasoningTokens.takeIf { it > 0 } ?: old?.reasoningTokens ?: 0,
+        apiCalls = info.apiCalls.takeIf { it > 0 } ?: old?.apiCalls ?: 0,
+        costUsd = info.costUsd.takeIf { it > 0 && it.isFinite() } ?: old?.costUsd ?: 0.0,
+        outputTail = output.ifBlank { info.outputTail.ifBlank { old?.outputTail.orEmpty() } },
         reasoning = old?.reasoning.orEmpty() + if (type == "subagent.thinking") payload.nativeText("text") else "",
         sourceSubagentId = info.subagentId.ifBlank { old?.sourceSubagentId.orEmpty() },
         delegationId = delegation.ifBlank { old?.delegationId.orEmpty() },
@@ -287,7 +296,7 @@ internal fun overlaySubagentParts(
         parts.map { part ->
             val index = if (part is Part.Subagent) remaining.indexOfFirst { it.sameChild(part) } else -1
             if (part is Part.Subagent && index >= 0) {
-                remaining.removeAt(index).copy(subagentId = part.subagentId, open = part.open, threadOpen = part.threadOpen)
+                remaining.removeAt(index).copy(subagentId = part.subagentId)
             } else {
                 part
             }

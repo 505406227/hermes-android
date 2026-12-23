@@ -5,12 +5,36 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class EmptySessionsCleanupDeviceTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun routeChangeDiscardsThePreviousCountWithoutDeleting() {
+        val target = mutableStateOf(EmptySessionTarget("review", "fixture", 1, 9L, route = 1L))
+        val reads = mutableListOf<Long>()
+        ui.setContent {
+            HermesTheme {
+                EmptySessionsCleanupDialog(
+                    target = target.value,
+                    onCountEmpty = { candidate ->
+                        reads += candidate.route
+                        Result.success(if (candidate.route == 1L) 2 else 0)
+                    },
+                    onDeleteEmpty = { _, _ -> throw AssertionError("a previous count is not authority") },
+                    onDismiss = {},
+                )
+            }
+        }
+        ui.onNodeWithText("确认清理").assertIsDisplayed()
+        ui.runOnIdle { target.value = target.value.copy(route = 2L) }
+        ui.onNodeWithText("没有可清理的空会话").assertIsDisplayed()
+        ui.onNodeWithText("确认清理").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(listOf(1L, 2L), reads) }
+    }
 
     @Test fun unknownCleanupOffersAReadOnlyRecountAndNeverCarriesOverThePriorBot() {
         val first = EmptySessionTarget("review", "fixture", 1, 9L)
@@ -38,6 +62,7 @@ class EmptySessionsCleanupDeviceTest {
             }
         }
         ui.onNodeWithText("清理空会话 · review").assertIsDisplayed()
+        ui.onNodeWithText("执行时符合条件的全部会话", substring = true).assertIsDisplayed()
         ui.onNodeWithText("确认清理").performClick()
         ui.onNodeWithText("清理结果未确认").assertIsDisplayed()
         ui.onNodeWithText("确认清理").assertDoesNotExist()

@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -119,6 +120,7 @@ class R15StreamingPerformanceDeviceTest {
         val actions =
             NativeComposerActions(
                 target,
+                TaskAccess(api, state, BotProfileStore(context, owner, api.nativeGateway, null, state::holdUnauthorizedQueues), sprint),
                 state,
                 NativeUploadOwner(owner, "default"),
                 files,
@@ -290,7 +292,11 @@ class R15StreamingPerformanceDeviceTest {
 
             val jumpToBottom = ui.onNodeWithContentDescription("回到底部").assertIsDisplayed()
             val pinnedNode = ui.onNodeWithText(requireNotNull(pinnedPrefix), substring = true, useUnmergedTree = true)
-            val baselineY = pinnedNode.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+            val baselineY =
+                pinnedNode
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .positionInRoot.y
 
             val driftChecks = 16
             val detachedLatenciesMs = mutableListOf<Double>()
@@ -309,7 +315,11 @@ class R15StreamingPerformanceDeviceTest {
                 clock.advanceTimeBy(64)
                 ui.waitForIdle()
                 detachedLatenciesMs += (System.nanoTime() - t0) / 1_000_000.0
-                val currentY = pinnedNode.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+                val currentY =
+                    pinnedNode
+                        .assertIsDisplayed()
+                        .fetchSemanticsNode()
+                        .positionInRoot.y
                 assertEquals(
                     "Reading position drifted while scrolled up on streaming step $step",
                     baselineY,

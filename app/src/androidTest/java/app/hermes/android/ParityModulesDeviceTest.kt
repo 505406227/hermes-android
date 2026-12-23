@@ -27,17 +27,23 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -65,8 +71,8 @@ import java.util.UUID
 /**
  * Android 14 (API 34+) instrumented Compose & platform verification across parity modules:
  * - Native `LocaleManager` & Arabic RTL layout mirroring (`AppLocaleManager`)
- * - Theme Engine v2 (`ThemeGalleryScreen` + OKLCH `retintTheme`)
- * - Progressive onboarding navigation & skip/replay persistence (`OnboardingFlowScreen` + `OnboardingStore`)
+ * - Theme gallery and reading preferences (`HermesThemePackSpec`)
+ * - Opt-in help and persistent cue choices (`OnboardingFlowScreen` + `OnboardingStore`)
  * - Bilingual Global Search & Command Palette (`CommandPaletteSheet`)
  * - Conversation Question Timeline jump & bookmarking (`ConversationTimelineSheet`)
  * - Star Map Compose canvas layout & layout-only HML v3 share (`StarMapScreen` + `StarMapShareCodec`)
@@ -194,13 +200,7 @@ class ParityModulesDeviceTest {
     @Test
     fun themeGalleryScreenAndOklchRetintRenderAcrossLightAndDarkPresets() {
         // Verify OKLCH retinting contrast and tintBackground toggles across light and dark presets
-        val presets =
-            listOf(
-                ThemePresetCatalog.windowLight,
-                ThemePresetCatalog.forest,
-                ThemePresetCatalog.midnight,
-                ThemePresetCatalog.cyberpunk,
-            )
+        val presets = HermesThemePack.entries
         val accents =
             listOf(
                 AccentSelection.Preset(AccentSwatch.CYAN),
@@ -209,17 +209,17 @@ class ParityModulesDeviceTest {
             )
         for (preset in presets) {
             for (isDark in listOf(false, true)) {
-                val base = if (isDark) preset.dark else preset.light
+                val base = HermesThemePackSpec(themePack = preset).resolveTokens(isDark)
                 for (accent in accents) {
                     val retinted = retintTheme(base, accent, isDark = isDark, tintBackground = true)
                     val untinted = retintTheme(base, accent, isDark = isDark, tintBackground = false)
                     assertEquals(base.bgPrimary, untinted.bgPrimary)
                     assertTrue(
-                        "Accent contrast must stay WCAG-usable for ${preset.id} dark=$isDark accent=$accent",
+                        "Accent contrast must stay WCAG-usable for ${preset.tokenKey} dark=$isDark accent=$accent",
                         contrastRatio(retinted.accentPrimary, retinted.bgPrimary) >= 3.4,
                     )
                     assertTrue(
-                        "Primary text contrast must remain legible for ${preset.id} dark=$isDark accent=$accent",
+                        "Primary text contrast must remain legible for ${preset.tokenKey} dark=$isDark accent=$accent",
                         contrastRatio(retinted.textPrimary, retinted.bgPrimary) >= 4.5,
                     )
                 }
@@ -229,111 +229,105 @@ class ParityModulesDeviceTest {
         }
 
         // Render ThemeGalleryScreen and switch mode, preset, and OKLCH accent interactively
-        var activePack by mutableStateOf(
-            ThemePackV2(
-                id = ThemePresetCatalog.windowLight.id,
-                name = ThemePresetCatalog.windowLight.name,
-                presetId = ThemePresetCatalog.windowLight.id,
-                themeMode = HermesThemeMode.LIGHT,
-            ),
-        )
+        var activePack by mutableStateOf(HermesThemePackSpec(themeMode = HermesThemeMode.Light))
         ui.setContent {
-            HermesTheme {
+            HermesTheme(activePack) {
                 ThemeGalleryScreen(
                     activePack = activePack,
                     installedPacks = emptyList(),
                     onApplyPack = { activePack = it },
-                    onInstallPack = {},
+                    onInstallPacks = {},
                     onRemoveInstalled = {},
                     onBack = {},
                 )
             }
         }
 
-        ui.onNodeWithTag("theme-v2-preview").assertIsDisplayed()
-        ui.onNodeWithTag("theme-v2-preset-row").assertIsDisplayed()
+        ui.onNodeWithTag("theme-preview").assertIsDisplayed()
+        ui.onNodeWithTag("theme-preset-row").performScrollTo().assertIsDisplayed()
 
-        ui.onNodeWithText(HermesThemeMode.DARK.label).performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(HermesThemeMode.DARK, activePack.themeMode) }
+        ui.onNodeWithText(HermesThemeMode.Dark.label).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(HermesThemeMode.Dark, activePack.themeMode) }
 
-        ui.onNodeWithTag("theme-v2-preset-row").performScrollToKey(ThemePresetCatalog.forest.id)
-        ui.onNodeWithText(ThemePresetCatalog.forest.name).performClick()
-        ui.runOnIdle { assertEquals(ThemePresetCatalog.forest.id, activePack.presetId) }
+        ui.onNodeWithTag("theme-preset-row").performScrollToKey(HermesThemePack.Forest.tokenKey)
+        ui.onNodeWithText(HermesThemePack.Forest.label).performClick()
+        ui.runOnIdle { assertEquals(HermesThemePack.Forest, activePack.themePack) }
 
         ui.onNodeWithText("OKLCH 背景与表面润色").performScrollTo()
         ui.onNodeWithText(AccentSwatch.CYAN.label).performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(AccentSelection.Preset(AccentSwatch.CYAN), activePack.accent)
             val resolvedDark = activePack.resolveTokens(isDark = true)
-            assertNotEquals(ThemePresetCatalog.forest.dark.bgPrimary, resolvedDark.bgPrimary)
+            assertNotEquals(HermesThemePackSpec(themePack = HermesThemePack.Forest).resolveTokens(true).bgPrimary, resolvedDark.bgPrimary)
         }
 
-        ui.onNodeWithText(HermesThemeMode.LIGHT.label).performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(HermesThemeMode.LIGHT, activePack.themeMode) }
-        ui.onNodeWithTag("theme-v2-preview").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText(HermesThemeMode.Light.label).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(HermesThemeMode.Light, activePack.themeMode) }
+        ui.onNodeWithTag("theme-preview").performScrollTo().assertIsDisplayed()
     }
 
     @Test
-    fun onboardingFlowScreenNavigatesProgressivelyAndPersistsSkipAndReplay() {
+    fun helpStaysAvailableWithoutConnectivityAndReplayNeverResetsPersonalDecisions() {
         val prefs = isolatedPrefs("onboarding-device")
         val scope = "device-acct:default"
         val store = OnboardingStore(prefs, scopeKey = scope)
-        val totalSteps = OnboardingStep.entries.size
-
+        store.dismiss(GuidanceCue.Activity)
+        store.mastered(GuidanceCue.Unread)
+        var reads = 0
+        var switched = false
         ui.setContent {
-            val snap by store.state.collectAsState()
-            HermesTheme {
+            HermesTheme(HermesThemePackSpec(themeMode = HermesThemeMode.Dark, reduceMotion = true)) {
                 OnboardingFlowScreen(
-                    snapshot = snap,
-                    onSelectConnection = store::selectConnection,
-                    onOpenProviderSetup = {},
-                    onUpdateAgentName = store::updateAgentName,
-                    onRequestPermission = {},
-                    onSelectTheme = store::updateThemeChoice,
-                    onSelectStarterIdea = {},
-                    onAdvance = { store.advanceStep(currentVersionCode = 108) },
-                    onPrevious = store::previousStep,
-                    onSkip = { store.skipOnboarding(currentVersionCode = 108) },
-                    onComplete = { store.completeOnboarding(currentVersionCode = 108) },
+                    store = store,
+                    activeBot = null,
+                    availableBots = emptyList(),
+                    exampleIssue = null,
+                    onUseExample = { error("No target") },
+                    onSelectBot = { error("No grant") },
+                    onManageBot = { error("No grant") },
+                    onOpen = { error("No implicit navigation") },
+                    onSwitchServer = { switched = true },
+                    onRefreshBots = {
+                        reads++
+                        error("Offline")
+                    },
+                    onReadProgress = null,
+                    onClose = {},
                 )
             }
         }
-
-        ui.onNodeWithTag("onboarding-flow-screen").assertIsDisplayed()
-        ui.onNodeWithText("第 1 / $totalSteps 步").assertIsDisplayed()
-        ui.onNodeWithText(OnboardingConnectionChoice.SELF_HOSTED.label).performScrollTo().performClick()
-        ui.onNodeWithTag("onboarding-primary-next").performClick()
-
-        ui.onNodeWithText("第 2 / $totalSteps 步").assertIsDisplayed()
-        ui.onNodeWithText("上一步").performClick()
-        ui.onNodeWithText("第 1 / $totalSteps 步").assertIsDisplayed()
-
-        ui.onNodeWithTag("onboarding-primary-next").performClick()
-        ui.onNodeWithTag("onboarding-primary-next").performClick()
-        ui.onNodeWithText("第 3 / $totalSteps 步").assertIsDisplayed()
-
-        ui.onNodeWithTag("onboarding-skip").performClick()
+        ui.onNodeWithTag("usage-help").assertIsDisplayed()
+        ui.onNodeWithText("配置模型供应商").assertDoesNotExist()
+        ui.onNodeWithText("查看桌面端引导状态").assertDoesNotExist()
+        assertEquals(0, reads)
+        assertFalse(switched)
+        ui.onNodeWithText("刷新 Bot 列表").performScrollTo().performClick()
+        ui.onNodeWithText("无法读取 Bot 列表。请检查服务器连接。").performScrollTo().assertIsDisplayed()
+        assertEquals(1, reads)
+        ui.onNodeWithText("切换运行方式或服务器").performScrollTo().performClick()
+        ui.onNodeWithTag("guide-enabled").performScrollTo().performClick()
+        ui.onNodeWithText("重看操作提示").performScrollTo().performClick()
+        ui.onNodeWithText("标为已读").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("执行审批").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("收起操作提示").performScrollTo().performClick()
+        ui.onNodeWithText("查看版本说明").performScrollTo().performClick()
         ui.runOnIdle {
-            val state = store.state.value
-            assertTrue(state.skipped)
-            assertFalse(state.shouldShowInitialFlow)
-            assertEquals(OnboardingConnectionChoice.SELF_HOSTED, state.selectedConnection)
+            val reloaded = OnboardingStore(prefs, scopeKey = scope).state.value
+            assertTrue(switched)
+            assertEquals(1, reads)
+            assertFalse(reloaded.hintsEnabled)
+            assertTrue(GuidanceCue.Activity.id in reloaded.dismissedCueIds)
+            assertTrue(GuidanceCue.Unread.id in reloaded.masteredCueIds)
+            assertEquals(BuildConfig.VERSION_CODE, reloaded.lastSeenVersionCode)
         }
+    }
 
-        // Fresh store over the same SharedPreferences must retain skip state and support replay
-        val reloaded = OnboardingStore(prefs, scopeKey = scope)
-        assertTrue(reloaded.state.value.skipped)
-        assertFalse(reloaded.state.value.shouldShowInitialFlow)
-        assertEquals(OnboardingConnectionChoice.SELF_HOSTED, reloaded.state.value.selectedConnection)
-
-        reloaded.replayOnboarding()
-        assertTrue(reloaded.state.value.replaying)
-        assertTrue(reloaded.state.value.shouldShowInitialFlow)
-        assertEquals(OnboardingStep.WELCOME_CONNECTION, reloaded.state.value.currentStep)
-
-        reloaded.dismissReplay()
-        assertFalse(reloaded.state.value.replaying)
-        assertFalse(reloaded.state.value.shouldShowInitialFlow)
+    private fun tapPaletteResult(id: String) {
+        val tag = "command-palette-hit:$id"
+        // Ranking runs on Dispatchers.Default. A Compose idle frame alone can
+        // be the waiting state. Require the exact row before injecting touch.
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+        ui.onNodeWithTag(tag).assertIsDisplayed().performClick()
     }
 
     @Test
@@ -348,7 +342,7 @@ class ParityModulesDeviceTest {
             )
         controller.updateSnapshot(
             CommandPaletteDataSourceSnapshot(
-                scope = CommandPaletteScope("https://hermes.invalid", "acct-1", "default"),
+                scope = CommandPaletteScope("https://hermes.invalid", "acct-1", "default", "sess-42", SessionModelOwner()),
                 connected = true,
                 currentModelLabel = "claude-sonnet-4",
                 defaultModelLabel = "claude-sonnet-4",
@@ -392,13 +386,20 @@ class ParityModulesDeviceTest {
                 .first()
                 .hits
                 .first { it.item.isAvailable }
-        ui.onNodeWithTag("command-palette-hit:${firstModelHit.item.id}").performClick()
-        if (firstModelHit.item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED) {
-            ui.onNodeWithText("确认执行").performClick()
+        val expected = CommandPaletteTarget.SelectModel("anthropic/claude-sonnet-4", "anthropic")
+        assertEquals(expected, firstModelHit.item.target)
+        assertEquals(CommandPaletteExecutionSafety.CONFIRM_REQUIRED, firstModelHit.item.safety)
+        tapPaletteResult(firstModelHit.item.id)
+        ui.runOnIdle {
+            assertTrue(dispatched.isEmpty())
+            assertEquals(expected, controller.pendingConfirmation?.target)
         }
+        ui.onNodeWithText("确认切换").assertIsDisplayed().performClick()
         ui.runOnIdle {
             assertEquals(1, dispatched.size)
             assertEquals(firstModelHit.item.id, dispatched.last().second.id)
+            assertEquals(expected, dispatched.single().first)
+            assertEquals("sess-42", dispatched.single().second.scope.sessionId)
             assertFalse(controller.visible)
         }
 
@@ -411,13 +412,60 @@ class ParityModulesDeviceTest {
         val exportGroups = groupCommandPaletteHits(controller.currentHits(), queryBlank = false)
         assertTrue("Expected search hits for 导出", exportGroups.isNotEmpty())
         val firstExportHit = exportGroups.first().hits.first { it.item.isAvailable }
-        ui.onNodeWithTag("command-palette-hit:${firstExportHit.item.id}").performClick()
+        tapPaletteResult(firstExportHit.item.id)
         if (firstExportHit.item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED) {
-            ui.onNodeWithText("确认执行").performClick()
+            ui.onNodeWithText("打开").performClick()
         }
         ui.runOnIdle {
             assertEquals(2, dispatched.size)
             assertEquals(firstExportHit.item.id, dispatched.last().second.id)
+            assertFalse(controller.visible)
+        }
+    }
+
+    @Test
+    fun paletteSearchFindsTheLastModelAndRechecksTheChosenProviderAndOwner() {
+        val dispatches = mutableListOf<CommandPaletteItem>()
+        val controller = CommandPaletteController(
+            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+            onDispatchTarget = { _, item -> dispatches.add(item) },
+        )
+        val scope = CommandPaletteScope("https://hermes.invalid", "demo", "work", "s1", SessionModelOwner())
+        val model = "probe-last-519"
+        val catalog = buildList {
+            listOf("a", "b").forEach { provider ->
+                repeat(260) { position ->
+                    val name = if (position == 259) model else "ordinary-$position"
+                    add(CommandPaletteModelEntry(name, name, provider, "Same · $provider", isFavorite = provider == "b"))
+                }
+            }
+        }
+        val snapshot = CommandPaletteDataSourceSnapshot(
+            scope = scope, connected = true, activeSessionId = "s1", activeProfileId = "work", models = catalog,
+        )
+        controller.updateSnapshot(snapshot)
+        controller.open()
+        ui.setContent { HermesTheme { CommandPaletteSheet(controller) } }
+        val input = ui.onNodeWithTag("command-palette-input")
+        input.performTextReplacement("ordinary")
+        input.performTextReplacement(model)
+        tapPaletteResult("model:b:$model")
+        val wanted = CommandPaletteTarget.SelectModel(model, "b")
+        val next = scope.copy(sessionId = "s2", modelOwner = SessionModelOwner())
+        ui.runOnIdle {
+            assertEquals(wanted, controller.pendingConfirmation?.target)
+            assertTrue(dispatches.isEmpty())
+            controller.updateSnapshot(snapshot.copy(scope = next, activeSessionId = "s2"))
+        }
+        ui.runOnIdle {
+            assertEquals(null, controller.pendingConfirmation)
+            assertTrue(dispatches.isEmpty())
+        }
+        tapPaletteResult("model:b:$model")
+        ui.onNodeWithText("确认切换").assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals(wanted, dispatches.single().target)
+            assertEquals(next, dispatches.single().scope)
             assertFalse(controller.visible)
         }
     }
@@ -471,16 +519,18 @@ class ParityModulesDeviceTest {
         ui.onNodeWithText("5 问").assertIsDisplayed()
 
         // Bookmark node 1 and filter by bookmarked-only chip
-        ui.onAllNodesWithContentDescription("标记为重点提问")[0].performClick()
+        ui.onNodeWithTag("timeline-questions").performScrollToIndex(0)
+        ui.onAllNodesWithContentDescription("标记为重点提问")[0].performScrollTo().assertIsDisplayed().performClick()
         ui.runOnIdle { assertTrue(nodes.first().bookmarked) }
 
-        ui.onNodeWithText("重点标记").performClick()
-        ui.onNodeWithText("第1轮问题：核对 Android 14 特性清单").assertIsDisplayed()
+        ui.onNodeWithText("重点标记").performScrollTo().performClick()
+        ui.onNodeWithText("第1轮问题：核对 Android 14 特性清单").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("第3轮问题：核对 Android 14 特性清单").assertDoesNotExist()
 
         // Clear bookmark filter and jump to node 3
-        ui.onNodeWithText("重点标记").performClick()
-        ui.onNodeWithText("第3轮问题：核对 Android 14 特性清单").performClick()
+        ui.onNodeWithText("重点标记").performScrollTo().performClick()
+        ui.onNodeWithTag("timeline-questions").performScrollToIndex(2)
+        ui.onNodeWithText("第3轮问题：核对 Android 14 特性清单").performScrollTo().assertIsDisplayed().performClick()
         ui.runOnIdle {
             assertEquals("node-3", jumpedNode?.id)
             assertTrue(dismissed)

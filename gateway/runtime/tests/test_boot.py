@@ -78,14 +78,16 @@ class ConfigTests(unittest.TestCase):
             boot.configure(dict(**entry, profiles=[entry]))
             self.assertEqual(boot.profile_yaml().load(cfg.read_text(encoding="utf8"))["model"]["provider"], "custom")
 
-    def connect_with(self, *responses):
+    def connect_with(self, *responses, clock=None):
         gateway = Mock(pid=4422)
         gateway.poll.return_value = None
         state = Mock()
         state.read_text.return_value = '{"pid":4422,"gateway_state":"running"}'
         clients = [Mock(stdout=io.BytesIO(json.dumps(reply).encode() + b"\n")) for reply in responses]
+        clock = [] if clock is None else clock
         with patch.object(boot, "STATE", state), patch.object(boot.sp, "Popen", side_effect=clients), \
-                patch.object(boot.time, "sleep"), patch.object(boot, "stop") as stop:
+                patch.object(boot.time, "monotonic", side_effect=lambda: sum(clock)), \
+                patch.object(boot.time, "sleep", side_effect=clock.append), patch.object(boot, "stop") as stop:
             result = boot.connect(gateway, None)
             self.assertEqual(stop.call_count, len(clients) - 1)
             return result
@@ -95,6 +97,23 @@ class ConfigTests(unittest.TestCase):
         ready = {"type": "hello", "protocol": 1,
                  "endpoint": {"api_origin": "http://127.0.0.1:52013", "profile_id": str(boot.HOME)}}
         self.assertEqual(self.connect_with(first, ready)[1], 52013)
+
+    def test_running_gateway_can_still_be_warming_its_first_turn(self):
+        busy = {"type": "error", "error": {"code": "starting"}}
+        ready = {"type": "hello", "protocol": 1,
+                 "endpoint": {"api_origin": "http://127.0.0.1:52013", "profile_id": str(boot.HOME)}}
+        delays = []
+        self.assertEqual(self.connect_with(*([busy] * 8), ready, clock=delays)[1], 52013)
+        self.assertGreaterEqual(sum(delays), 26)
+        self.assertLessEqual(max(delays), 4)
+
+    def test_discovery_never_retries_forever(self):
+        busy = {"type": "error", "error": {"code": "inaccessible", "reason_code": "control_timeout"}}
+        delays = []
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            self.connect_with(*([busy] * 30), clock=delays)
+        self.assertGreater(sum(delays), 20)
+        self.assertLessEqual(sum(delays), 45)
 
     def test_untrusted_broker_is_never_retried(self):
         for reason in ("invalid_control_peer", "profile_mismatch", "access_denied"):

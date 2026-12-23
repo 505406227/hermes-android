@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,10 +55,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.zip.ZipInputStream
 
 /**
  * Chapter 5 progressive-disclosure navigation groups for all Hermes v1.0.8 parity features.
@@ -72,13 +71,15 @@ internal enum class ParityRouteGroup(
     MODELS_AND_PROVIDERS("模型与供应商", "模型供应商、辅助路由与本机 llama.cpp"),
     CAPABILITIES_AND_MEMORY("能力、记忆与渠道", "插件、技能、记忆编辑器、星图与消息渠道"),
     WORKSPACE_AND_INBOX("工作空间与收件箱", "看板、例行收件箱、指挥中心、用量、模板与导入"),
-    EXPERIENCE_AND_PRIVACY("外观、语言与手机授权", "ThemePack v2、多语言 RTL、自动归档与手机能力授权"),
+    EXPERIENCE_AND_PRIVACY("外观、语言与手机授权", "Hermes 主题、多语言 RTL、自动归档与手机能力授权"),
     DEVELOPER_TOOLS("高级 / 开发者工具", "工作区文件、实时语音、Git 审查、终端、Bot 桌面与密钥库"),
     SYSTEM_AND_DIAGNOSTICS("系统与诊断", "系统健康检查、Doctor、安全审计与运行日志"),
 }
 
 internal sealed interface ParityRoute {
     data object AccountPlan : ParityRoute
+
+    data class BotDistribution(val importing: Boolean) : ParityRoute
 
     data object GatewayConnections : ParityRoute
 
@@ -112,7 +113,6 @@ internal sealed interface ParityRoute {
 
     data class WorkspaceFiles(
         val initialPath: String? = null,
-        val initialHistoryArtifactSlug: String? = null,
     ) : ParityRoute
 
     data object LiveVoice : ParityRoute
@@ -285,9 +285,9 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
         ParityRouteCatalogEntry(
             route = ParityRoute.ThemeGallery,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
-            title = "主题画廊 (ThemePack v2)",
-            subtitle = "14 套精选预设、OKLCH 强调色重染与 VS Code 主题导入",
-            keywords = listOf("theme", "gallery", "oklch", "vscode", "主题", "外观"),
+            title = "主题画廊",
+            subtitle = "选择配色、明暗模式和阅读样式，或导入主题包",
+            keywords = listOf("theme", "gallery", "主题", "外观", "配色", "深色"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.LanguageSettings,
@@ -313,15 +313,15 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
         ParityRouteCatalogEntry(
             route = ParityRoute.OnboardingReplay,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
-            title = "重播首次引导",
-            subtitle = "重新体验连接、命名、主题与核心能力入门引导",
-            keywords = listOf("onboarding", "guide", "tutorial", "引导"),
+            title = "使用帮助",
+            subtitle = "试用对话示例，重看或关闭操作提示",
+            keywords = listOf("onboarding", "guide", "tips", "help", "引导", "手势", "版本说明", "重看"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.WorkspaceFiles(),
             group = ParityRouteGroup.DEVELOPER_TOOLS,
             title = "工作区文件浏览器",
-            subtitle = "浏览远端目录、文本编辑、上传下载与产物追踪",
+            subtitle = "查看对话成果、编辑文件、上传或下载",
             keywords = listOf("files", "workspace", "browser", "editor", "文件"),
         ),
         ParityRouteCatalogEntry(
@@ -566,7 +566,8 @@ internal fun canReadTaskTemplate(
     template: TaskTemplate,
     authorizedProfiles: Set<String>,
 ): Boolean {
-    val targetProfile = template.profile?.trim()?.takeIf(String::isNotEmpty) ?: return true
+    if (template.sourceUnavailable) return false
+    val targetProfile = template.profile?.trim()?.takeIf(String::isNotEmpty) ?: return !template.hasSource
     return targetProfile in authorizedProfiles
 }
 
@@ -623,39 +624,55 @@ internal fun resolveActiveGatewayConnectionId(
         return connections.firstOrNull { it.kind == GatewayConnectionKind.LOCAL }?.id
     }
     val currentDisplay = activeOrigin.toString().trimEnd('/')
-    return connections.firstOrNull { conn ->
-        conn.url?.trimEnd('/').equals(currentDisplay, ignoreCase = true)
-    }?.id
+    return connections
+        .firstOrNull { conn ->
+            conn.url?.trimEnd('/').equals(currentDisplay, ignoreCase = true)
+        }?.id
 }
 
 internal fun importThemePackFromBytes(
     fileName: String,
     bytes: ByteArray,
-): List<ThemePackV2> {
+    active: HermesThemePackSpec = HermesThemePackSpec(),
+): List<ThemeArchive> {
     require(bytes.isNotEmpty() && bytes.size.toLong() <= VSIX_MAX_ARCHIVE_BYTES) {
         "主题文件为空或超过 40 MiB 上限"
     }
     val lower = fileName.trim().lowercase(Locale.ROOT)
-    val isZipMagic = bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
-    if (lower.endsWith(".vsix")) {
-        return importVsixArchive(bytes).foldedPacks
+    val zip = bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+    if (zip || lower.endsWith(".zip") || lower.endsWith(".hermestheme") || lower.endsWith(".vsix")) {
+        // Choose the format once. A rejected Hermes archive must never be retried as an extension.
+        val firstEntry = ZipInputStream(bytes.inputStream()).use { it.nextEntry?.name.orEmpty() }
+        val extension =
+            lower.endsWith(".vsix") ||
+                firstEntry.startsWith("extension/") ||
+                firstEntry in setOf("extension.vsixmanifest", "[Content_Types].xml", "_rels/.rels")
+        if (!extension || lower.endsWith(".hermestheme")) return listOf(readThemePack(bytes))
+        return importVsixArchive(bytes).foldedPacks.map { ThemeArchive(it.colorsOn(active), null, false) }
     }
-    if (isZipMagic || lower.endsWith(".zip") || lower.endsWith(".hermestheme")) {
-        return runCatching { listOf(readThemePackV2Zip(bytes).pack) }
-            .getOrElse { zipErr ->
-                runCatching { importVsixArchive(bytes).foldedPacks }
-                    .getOrElse { throw zipErr }
+
+    val raw = bytes.decodeToString(throwOnInvalidSequence = true)
+    val pack =
+        if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
+            require(!raw.trimStart().startsWith("{") && !Regex("(?m)^\\s*(format|specVersion)\\s*:").containsMatchIn(raw)) {
+                HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
             }
-    }
-    val rawText = bytes.decodeToString(throwOnInvalidSequence = true)
-    val fallbackName =
-        fileName
-            .substringAfterLast('/')
-            .substringBeforeLast('.')
-            .trim()
-            .ifBlank { "导入主题" }
-    return runCatching { listOf(decodeThemePackV2Json(rawText)) }
-        .getOrElse { listOf(importRawVsCodeThemeJson(rawText, fallbackName = fallbackName)) }
+            CanonicalSkinDocument.parseYaml(raw).toThemeSpec()
+        } else {
+            val fallbackName =
+                fileName
+                    .substringAfterLast('/')
+                    .substringBeforeLast('.')
+                    .trim()
+                    .ifBlank { "导入主题" }
+            val json = parseColorThemeJson(raw)
+            if (json.has("format") || json.has("specVersion")) {
+                // Parse the original bytes strictly. Only VS Code themes permit JSONC syntax.
+                return listOf(readThemeText(raw))
+            }
+            importVsCodeThemeObject(json, fallbackName)
+        }
+    return listOf(ThemeArchive(pack.colorsOn(active), null, false))
 }
 
 internal sealed interface ArtifactOpenAction {
@@ -858,7 +875,7 @@ internal suspend fun dispatchCommandCenterLoaderRpc(
 ): JSONObject =
     when (method) {
         "inbox.list" -> callProfile(profile, "inbox.list", params)
-        "subagent.roster" -> callProfile(profile, "subagent.roster", JSONObject())
+        "subagent.roster", "session.active_list" -> callProfile(profile, method, JSONObject())
         else -> callParityTool(profile, method, params)
     }
 
@@ -902,7 +919,7 @@ internal sealed interface CommandCenterActionRoute {
         val processId: String,
     ) : CommandCenterActionRoute
 
-    data object StopPrimaryActiveTurn : CommandCenterActionRoute
+    data class StopPrimaryTurn(val item: CommandCenterItem) : CommandCenterActionRoute
 
     data class StopPeerSubagent(
         val serverOriginKey: String,
@@ -940,9 +957,12 @@ internal fun resolveCommandCenterActionTarget(
     activeProfile: String,
 ): CommandCenterActionRoute {
     val src = action.item.source
-    val isPrimary = src.serverId.isBlank() || src.serverId.trimEnd('/').equals(primaryServerId.trimEnd('/'), ignoreCase = true)
-    val targetProfile = src.profile.ifBlank { activeProfile }
-    val sid = src.sessionId?.trim()?.takeIf(String::isNotEmpty)
+    if (src.serverId.isBlank() || !nativeProfileName.matches(src.profile) ||
+        src.profile in setOf("current", "all") || action.item.expired
+    ) return CommandCenterActionRoute.NoOp
+    val isPrimary = src.serverId.trimEnd('/') == primaryServerId.trimEnd('/')
+    val targetProfile = src.profile
+    val sid = src.sessionId?.takeIf { it.isNotBlank() && it == it.trim() && !it.any(Char::isISOControl) }
     val label = src.serverLabel.ifBlank { src.serverId }
     return when (action) {
         is CommandCenterAction.JumpToSource,
@@ -964,21 +984,20 @@ internal fun resolveCommandCenterActionTarget(
             }
         }
         is CommandCenterAction.StopTask -> {
-            val subId = src.subagentId?.trim()?.takeIf(String::isNotEmpty)
-            val procId = src.processId?.trim()?.takeIf(String::isNotEmpty)
+            if (sid == null || !action.item.isActive || src.jobId != null) return CommandCenterActionRoute.NoOp
+            val subId = src.subagentId?.takeIf { it.isNotBlank() && it == it.trim() }
+            val procId = src.processId?.takeIf { it.isNotBlank() && it == it.trim() }
             when {
-                isPrimary && subId != null && sid != null ->
-                    CommandCenterActionRoute.StopPrimarySubagent(targetProfile, sid, subId)
-                isPrimary && procId != null && sid != null ->
-                    CommandCenterActionRoute.StopPrimaryProcess(targetProfile, sid, procId)
-                isPrimary ->
-                    CommandCenterActionRoute.StopPrimaryActiveTurn
-                subId != null && sid != null ->
-                    CommandCenterActionRoute.StopPeerSubagent(src.serverId, targetProfile, sid, subId)
-                procId != null && sid != null ->
-                    CommandCenterActionRoute.StopPeerProcess(src.serverId, targetProfile, sid, procId)
-                else ->
-                    CommandCenterActionRoute.SwitchPeerBeforeStop(src.serverId, label)
+                action.item.category == CommandCenterCategory.SUBAGENT && subId != null && src.processId == null ->
+                    if (isPrimary) CommandCenterActionRoute.StopPrimarySubagent(targetProfile, sid, subId)
+                    else CommandCenterActionRoute.StopPeerSubagent(src.serverId, targetProfile, sid, subId)
+                action.item.category == CommandCenterCategory.BACKGROUND_PROCESS && procId != null && src.subagentId == null ->
+                    if (isPrimary) CommandCenterActionRoute.StopPrimaryProcess(targetProfile, sid, procId)
+                    else CommandCenterActionRoute.StopPeerProcess(src.serverId, targetProfile, sid, procId)
+                action.item.category == CommandCenterCategory.ACTIVE_RUN && src.subagentId == null && src.processId == null ->
+                    if (isPrimary) CommandCenterActionRoute.StopPrimaryTurn(action.item)
+                    else CommandCenterActionRoute.SwitchPeerBeforeStop(src.serverId, label)
+                else -> CommandCenterActionRoute.NoOp
             }
         }
         is CommandCenterAction.OpenArtifacts -> CommandCenterActionRoute.OpenArtifacts
@@ -1115,7 +1134,10 @@ private fun readDocumentBytesBounded(
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0)?.trim()?.takeIf(String::isNotEmpty) else null
             }
-        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf(String::isNotEmpty) ?: "document.bin"
+        }.getOrNull() ?: uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.trim()
+            ?.takeIf(String::isNotEmpty) ?: "document.bin"
     val bytes =
         context.contentResolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
@@ -1392,6 +1414,9 @@ internal fun ParityRoutinesInboxSplitPane(
 @Composable
 internal fun ParityRouteHost(
     route: ParityRoute,
+    routeFocus: RouteFocus?,
+    capabilitySnapshot: ProfileCapabilitySnapshot,
+    reloadCapabilities: () -> Unit,
     api: Api,
     accountKey: String,
     dashboardAccount: DashboardAccount?,
@@ -1402,15 +1427,19 @@ internal fun ParityRouteHost(
     session: SessionState,
     profiles: BotProfileStore,
     templates: TaskTemplateStore,
+    templateRouting: TemplateRouting,
     attachments: ComposerAttachmentStore,
     sprint: SprintWorkspaceController,
     wave2: Wave2WorkspaceController,
     capabilityClient: CapabilityManagementClient,
     memoryClient: MemoryEditorClient,
     localeManager: AppLocaleManager,
-    themeV2Store: ThemeV2Store,
+    themeLibrary: ThemeLibrary,
     themePreferences: HermesThemePreferences,
     onboardingStore: OnboardingStore,
+    helpState: androidx.compose.runtime.saveable.SaveableStateHolder,
+    onUseExample: (ExampleDestination, String) -> String?,
+    onManageBot: (String) -> Unit,
     mobileGrantStore: MobileGrantStore,
     mobileCoordinator: MobileExecutionCoordinator,
     commandCenterSnapshot: CommandCenterSnapshot,
@@ -1419,10 +1448,13 @@ internal fun ParityRouteHost(
     online: Boolean,
     onDismiss: () -> Unit,
     onNavigateRoute: (ParityRoute) -> Unit,
-    onInsertDraft: (String) -> Unit,
-    onSendSlashCommand: (String) -> Unit,
+    onSelectBot: (String) -> Unit,
+    onInsertDraft: (String) -> Boolean,
+    onSendSlashCommand: (String) -> Boolean,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
-    onRequestStop: () -> Unit,
+    onRequestStop: (CommandCenterItem) -> Unit,
+    taskAccess: TaskAccess,
+    onReview: (CommandCenterAction) -> Unit,
     onContinueRoutineInChat: (profile: String, sessionId: String, reply: String) -> Unit,
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
@@ -1442,8 +1474,42 @@ internal fun ParityRouteHost(
         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
     }
 
-    WorkspaceDialog(onClose = onDismiss) {
+    val fileBack = remember(route, routeFocus) { WorkspaceFileBack() }
+    WorkspaceDialog(onClose = { fileBack.dispatch?.invoke() ?: onDismiss() }) {
         when (route) {
+            is ParityRoute.BotDistribution -> {
+                val owner = remember(route, activeProfile) { taskAccess.owner(activeProfile) }
+                val client = remember(api, owner) {
+                    if (owner == null) null else runCatching {
+                        api.nativeGateway.agentDistributionClient().guarded {
+                            taskAccess.retains(owner) && profiles.canStartChat(owner.profile)
+                        }
+                    }.getOrNull()
+                }
+                if (client == null || owner == null || !taskAccess.retains(owner)) {
+                    ParityOriginNoticeScreen("导入与导出 Bot", onDismiss)
+                } else {
+                    AgentDistributionScreen(
+                        client = client,
+                        existingProfiles = authorizedProfileSet,
+                        initialExportProfile = owner.profile,
+                        initialImport = route.importing,
+                        authorized = { taskAccess.retains(owner) && profiles.canStartChat(owner.profile) },
+                        onBack = onDismiss,
+                        onImported = { name ->
+                            scope.launch {
+                                try {
+                                    if (taskAccess.retains(owner)) profiles.refresh(name)
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "已导入。请手动刷新 Bot 列表。", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             ParityRoute.AccountPlan ->
                 ParityAccountPlanRoute(
                     api = api,
@@ -1464,83 +1530,64 @@ internal fun ParityRouteHost(
                     onSwitchServer = onSwitchServer,
                     onUnauthorized = onUnauthorized,
                 )
-            ParityRoute.Providers -> {
-                val client =
-                    remember(api, activeProfile) {
-                        runCatching {
-                            ProviderManagementClient(api.origin, api.authenticatedHttpClient) { activeProfile }
-                        }.getOrNull()
+            ParityRoute.Providers, ParityRoute.ModelAdvanced, ParityRoute.LocalModels -> {
+                val grant = profiles.avatarGrant(activeProfile)
+                androidx.compose.runtime.key(route, accountKey, uiAuth, api, activeProfile, grant) {
+                    val access = rememberModelWorkspaceAccess(sprint, profiles, activeProfile, uiAuth, onUnauthorized)
+                    when (route) {
+                        ParityRoute.Providers -> {
+                            val client = remember(access) {
+                                runCatching {
+                                    ProviderManagementClient(api.origin, api.authenticatedHttpClient, access) { activeProfile }
+                                }.getOrNull()
+                            }
+                            if (client != null) {
+                                ProviderManagementScreen(
+                                    client = client, profile = activeProfile,
+                                    initialProvider = (routeFocus as? RouteFocus.Provider)?.slug,
+                                    onBack = onDismiss, onOpenVerificationUrl = { openExternalUrlWithCustomTabs(context, it) },
+                                )
+                            } else ParityOriginNoticeScreen("模型服务商", onDismiss)
+                        }
+                        ParityRoute.ModelAdvanced -> {
+                            val client = remember(access) {
+                                runCatching {
+                                    ModelAdvancedClient(api.origin, api.authenticatedHttpClient, access) { activeProfile }
+                                }.getOrNull()
+                            }
+                            if (client != null) {
+                                ModelAdvancedSettingsScreen(
+                                    client = client, preferencesStore = sprint.modelDefaults(activeProfile),
+                                    initialTab = (routeFocus as? RouteFocus.ModelTab)?.tab ?: ModelAdvancedTab.PREFERENCES,
+                                    profile = activeProfile, onBack = onDismiss,
+                                )
+                            } else ParityOriginNoticeScreen("模型与路由", onDismiss)
+                        }
+                        else -> {
+                            val client = remember(access) {
+                                runCatching {
+                                    LocalModelsClient(api.origin, api.authenticatedHttpClient, activeProfile, access)
+                                }.getOrNull()
+                            }
+                            if (client != null) LocalModelsScreen(client = client, onBack = onDismiss)
+                            else ParityOriginNoticeScreen("实例上的模型", onDismiss)
+                        }
                     }
-                if (client != null) {
-                    ProviderManagementScreen(
-                        client = client,
-                        profile = activeProfile,
-                        onBack = onDismiss,
-                        onOpenVerificationUrl = openExternalUrl,
-                    )
-                } else {
-                    ParityOriginNoticeScreen("模型供应商管理", onDismiss)
-                }
-            }
-            ParityRoute.ModelAdvanced -> {
-                val client =
-                    remember(api, activeProfile) {
-                        runCatching {
-                            ModelAdvancedClient(api.origin, api.authenticatedHttpClient) { activeProfile }
-                        }.getOrNull()
-                    }
-                val prefsStore =
-                    remember(accountKey) {
-                        ModelPreferencesStore(
-                            SharedPrefsModelBacking(context.accountPreferences("model_advanced_prefs", accountKey)),
-                        )
-                    }
-                if (client != null) {
-                    ModelAdvancedSettingsScreen(
-                        client = client,
-                        preferencesStore = prefsStore,
-                        profile = activeProfile,
-                        onBack = onDismiss,
-                    )
-                } else {
-                    ParityOriginNoticeScreen("高级模型设置", onDismiss)
-                }
-            }
-            ParityRoute.LocalModels -> {
-                val client =
-                    remember(api, activeProfile) {
-                        runCatching {
-                            LocalModelsClient(api.origin, api.authenticatedHttpClient, activeProfile)
-                        }.getOrNull()
-                    }
-                if (client != null) {
-                    LocalModelsScreen(client = client, onBack = onDismiss)
-                } else {
-                    ParityOriginNoticeScreen("本机模型管理", onDismiss)
                 }
             }
             ParityRoute.CommandCenter ->
                 ParityCommandCenterRoute(
                     api = api,
                     accountKey = accountKey,
-                    serverLabel = serverLabel,
                     activeProfile = activeProfile,
+                    onlyOwner = (routeFocus as? RouteFocus.BotTasks)?.owner,
                     authorizedBots = authorizedBots,
-                    session = session,
                     sprint = sprint,
-                    directorySessions = directorySessions,
                     baseSnapshot = commandCenterSnapshot,
                     uiAuth = uiAuth,
-                    onOpenSession = { prof, sid ->
-                        onDismiss()
-                        onOpenSession(prof, sid)
-                    },
-                    onOpenArtifacts = { onNavigateRoute(ParityRoute.WorkspaceFiles()) },
-                    onRequestStop = {
-                        onDismiss()
-                        onRequestStop()
-                    },
-                    onSwitchServer = onSwitchServer,
+                    access = taskAccess,
+                    onRequestStop = onRequestStop,
+                    onReview = onReview,
                     onUnauthorized = onUnauthorized,
                     onBack = onDismiss,
                 )
@@ -1552,8 +1599,7 @@ internal fun ParityRouteHost(
                     isSplitSecondary = false,
                     onBack = onDismiss,
                     onQuoteToChat = { quote ->
-                        onInsertDraft(quote)
-                        onDismiss()
+                        if (onInsertDraft(quote)) onDismiss()
                     },
                     onUnauthorized = onUnauthorized,
                 )
@@ -1584,13 +1630,40 @@ internal fun ParityRouteHost(
                     accountKey = accountKey,
                     authorizedBots = authorizedBots,
                 )
-            ParityRoute.Plugins ->
-                PluginCenterScreen(
-                    profile = activeProfile,
-                    client = capabilityClient,
-                    embedded = false,
-                    onBack = onDismiss,
-                )
+            ParityRoute.Plugins -> {
+                val mcp = (routeFocus as? RouteFocus.Tool)?.takeIf { it.server == "MCP" && it.name.startsWith("mcp:") }
+                when {
+                    routeFocus is RouteFocus.InstallSkill -> SkillHubBrowseSheet(
+                        profile = activeProfile,
+                        client = capabilityClient,
+                        initial = routeFocus.value,
+                        onInstalled = reloadCapabilities,
+                        onDismiss = onDismiss,
+                    )
+                    routeFocus is RouteFocus.Skill || routeFocus == RouteFocus.Skills || routeFocus == RouteFocus.Mcp || mcp != null ->
+                        BotProfileCapabilities(
+                            profile = activeProfile,
+                            label = activeProfileLabel,
+                            snapshot = capabilitySnapshot,
+                            store = profiles,
+                            onRefresh = reloadCapabilities,
+                            onSkillsChanged = reloadCapabilities,
+                            onBack = onDismiss,
+                            capabilityClient = capabilityClient,
+                            memoryClient = memoryClient,
+                            initialSkill = (routeFocus as? RouteFocus.Skill)?.id,
+                            initialMcp = mcp?.name?.removePrefix("mcp:"),
+                            startOnMcp = mcp != null || routeFocus == RouteFocus.Mcp,
+                        )
+                    else -> PluginCenterScreen(
+                        profile = activeProfile,
+                        client = capabilityClient,
+                        embedded = false,
+                        focus = routeFocus,
+                        onBack = onDismiss,
+                    )
+                }
+            }
             ParityRoute.SkillCurator -> {
                 var skills by remember(activeProfile) { mutableStateOf<List<ManagedSkillItem>>(emptyList()) }
                 LaunchedEffect(activeProfile) {
@@ -1607,8 +1680,7 @@ internal fun ParityRouteHost(
                         }
                     },
                     onSendSlashCommand = { cmd ->
-                        onSendSlashCommand(cmd)
-                        onDismiss()
+                        if (onSendSlashCommand(cmd)) onDismiss()
                     },
                     onDismiss = onDismiss,
                 )
@@ -1620,8 +1692,7 @@ internal fun ParityRouteHost(
                     embedded = false,
                     onOpenStarMap = { onNavigateRoute(ParityRoute.StarMap) },
                     onSendSlashCommand = { cmd ->
-                        onSendSlashCommand(cmd)
-                        onDismiss()
+                        if (onSendSlashCommand(cmd)) onDismiss()
                     },
                     onBack = onDismiss,
                 )
@@ -1685,20 +1756,19 @@ internal fun ParityRouteHost(
                 }
             }
             is ParityRoute.WorkspaceFiles ->
-                ParityWorkspaceFilesRoute(
+                WorkspaceFilesRoute(
                     api = api,
-                    accountKey = accountKey,
+                    owner = remember { taskAccess.owner(activeProfile) },
+                    session = session,
+                    access = taskAccess,
+                    sprint = sprint,
+                    tracker = artifactTracker,
+                    profileLabel = activeProfileLabel,
                     serverLabel = serverLabel,
-                    profile = activeProfile,
-                    sessionId = session.sessionId,
                     initialPath = route.initialPath,
-                    initialHistoryArtifactSlug = route.initialHistoryArtifactSlug,
-                    sharedArtifactTracker = artifactTracker,
-                    onOpenExternalUrl = openExternalUrl,
-                    onAttachToChat = { entry ->
-                        onInsertDraft("@file:${entry.path}")
-                        onDismiss()
-                    },
+                    focus = routeFocus as? RouteFocus.File,
+                    back = fileBack,
+                    onInsertDraft = onInsertDraft,
                     onBack = onDismiss,
                 )
             ParityRoute.LiveVoice ->
@@ -1707,7 +1777,9 @@ internal fun ParityRouteHost(
                     accountKey = accountKey,
                     serverLabel = serverLabel,
                     profile = activeProfile,
-                    sessionId = session.sessionId,
+                    sessionId = session.sessionId?.takeIf {
+                        session.botProfile == activeProfile && taskAccess.locate(session) != null
+                    },
                     onBack = onDismiss,
                 )
             ParityRoute.MobileGrants ->
@@ -1716,14 +1788,17 @@ internal fun ParityRouteHost(
                     dashboardAccount = dashboardAccount,
                     activeProfile = activeProfile,
                     activeProfileLabel = activeProfileLabel,
-                    sessionId = session.sessionId,
+                    sessionId = session.sessionId?.takeIf {
+                        session.botProfile == activeProfile && taskAccess.locate(session) != null
+                    },
                     mobileGrantStore = mobileGrantStore,
                     mobileCoordinator = mobileCoordinator,
                     onBack = onDismiss,
                 )
             ParityRoute.ThemeGallery ->
                 ParityThemeGalleryRoute(
-                    themeV2Store = themeV2Store,
+                    transfer = routeFocus as? RouteFocus.ThemeTransfer,
+                    themeLibrary = themeLibrary,
                     themePreferences = themePreferences,
                     onCopyText = copyText,
                     onBack = onDismiss,
@@ -1741,33 +1816,47 @@ internal fun ParityRouteHost(
                 )
             }
             ParityRoute.AutoArchive -> {
-                val controller =
-                    remember(accountKey, activeProfile, api) {
-                        val store =
-                            AutoArchivePolicyStore(
-                                SharedPrefsAutoArchiveStorage(context.accountPreferences("auto_archive", accountKey)),
-                            )
-                        val gateway =
-                            runCatching {
-                                AutoArchiveConfigClient(
-                                    base = api.origin,
-                                    client = api.authenticatedHttpClient,
-                                    identity = { api.identity },
-                                    generation = { api.nativeGateway.authenticationGeneration },
-                                )
-                            }.getOrNull()
-                        AutoArchivePolicyController(store, gateway, activeProfile)
+                val original = remember { taskAccess.owner(activeProfile) }
+                if (original == null || original.profile != activeProfile || !taskAccess.retains(original)) {
+                    ProfileSettingsLayout("自动归档", onDismiss) {
+                        Text("Bot 或访问权限已变化。请重新打开自动归档。")
                     }
-                LaunchedEffect(controller) { controller.refresh() }
-                AutoArchiveSettingsSheet(
-                    uiState = controller.state,
-                    onUpdate = { enabled, days ->
-                        scope.launch { controller.update(enabled, days) }
-                    },
-                    onDismiss = onDismiss,
-                    previewSessions = directorySessions,
-                    onRetryRefresh = { scope.launch { controller.refresh() } },
-                )
+                } else {
+                    val editing = rememberCoroutineScope()
+                    fun current() = editing.isActive && taskAccess.retains(original)
+                    val controller = remember(original, api) {
+                        val store = AutoArchivePolicyStore(
+                            SharedPrefsAutoArchiveStorage(context.accountPreferences("auto_archive", accountKey)),
+                        )
+                        val service = api.services.rest("/api/config", profile = original.profile)
+                        val writeService = api.services.rest("/api/config", "PUT", profile = original.profile)
+                        val gateway = AutoArchiveConfigClient(
+                            base = api.origin,
+                            client = api.authenticatedHttpClient,
+                            identity = { api.identity },
+                            generation = { api.nativeGateway.authenticationGeneration },
+                            authorize = { profile, writing ->
+                                if (original.profile != profile || !current()) throw CancellationException("访问权限已变化")
+                                api.services.requireRead(if (writing) writeService else service, manual = true)
+                            },
+                            epoch = { api.services.epochFor(service) },
+                        )
+                        AutoArchivePolicyController(
+                            store, gateway, original.profile, current = ::current,
+                            epoch = { api.services.epochFor(service) },
+                            unauthorized = { onUnauthorized(original.login) },
+                        )
+                    }
+                    LaunchedEffect(controller) { controller.refresh() }
+                    AutoArchiveSettingsSheet(
+                        uiState = controller.state,
+                        targetLabel = "$serverLabel · ${original.profile}",
+                        onUpdate = { enabled, days -> editing.launch { controller.update(enabled, days) } },
+                        onDismiss = onDismiss,
+                        previewSessions = directorySessions.autoArchiveFor(original.profile) { taskAccess.retains(original, it) },
+                        onRetryRefresh = { editing.launch { controller.refresh() } },
+                    )
+                }
             }
             ParityRoute.GitReview ->
                 ParityGitReviewRoute(
@@ -1785,17 +1874,17 @@ internal fun ParityRouteHost(
                     profile = activeProfile,
                     onCopyText = copyText,
                     onSendSelectionToAgent = { draft ->
-                        onInsertDraft(draft)
-                        onDismiss()
+                        if (onInsertDraft(draft)) onDismiss()
                     },
                     onBack = onDismiss,
                 )
             ParityRoute.BotScreen -> {
                 val client =
-                    remember(api, activeProfile) {
+                    remember(api, api.services, activeProfile) {
                         runCatching {
                             val rpc = buildGatewayRpcCaller(api, activeProfile)
                             BotScreenClient(
+                                services = api.services,
                                 origin = api.origin,
                                 authenticatedClient = api.authenticatedHttpClient,
                                 rpc = BotScreenRpcCaller { method, params, beforeSend -> rpc.call(method, params, beforeSend) },
@@ -1819,6 +1908,7 @@ internal fun ParityRouteHost(
                 )
             ParityRoute.SystemDiagnostics ->
                 ParitySystemDiagnosticsRoute(
+                    firstSection = (routeFocus as? RouteFocus.Diagnostics)?.section ?: DiagnosticSection.Overview,
                     api = api,
                     serverLabel = serverLabel,
                     profile = activeProfile,
@@ -1833,8 +1923,7 @@ internal fun ParityRouteHost(
                     directorySessions = directorySessions,
                     onCopyText = copyText,
                     onAnalyzeWithAi = { draft ->
-                        onInsertDraft(draft)
-                        onDismiss()
+                        if (onInsertDraft(draft)) onDismiss()
                     },
                     onOpenSession = { prof, sid ->
                         onDismiss()
@@ -1844,101 +1933,135 @@ internal fun ParityRouteHost(
                     onBack = onDismiss,
                 )
             ParityRoute.ForeignSessionImport ->
-                ProfileSettingsLayout("外部会话导入", onDismiss) {
-                    LaunchedEffect(activeProfile, uiAuth) {
-                        wave2.loadForeignSessions(
-                            profile = activeProfile,
-                            source = null,
-                            authGen = uiAuth,
-                            onUnauthorized = onUnauthorized,
-                        )
+                ProfileSettingsLayout("导入外部对话", onDismiss) {
+                    val owner = remember { taskAccess.owner(activeProfile) }
+                    if (owner == null || owner.profile != activeProfile || !taskAccess.retains(owner)) {
+                        Text("Bot 或访问权限已变化。请重新打开导入页面。")
+                    } else {
+                        val reading = rememberCoroutineScope()
+                        val reader = remember(owner) {
+                            ForeignSessionReader(api, sprint.sessionControl, taskAccess, owner, reading, onUnauthorized)
+                        }
+                        ForeignSessionImportInlinePanel(reader, "$serverLabel · ${owner.profile}") { sid ->
+                            if (reader.current && taskAccess.retains(owner, sid)) {
+                                onDismiss()
+                                onOpenSession(owner.profile, sid)
+                            }
+                        }
                     }
-                    ForeignSessionImportInlinePanel(
-                        items = wave2.foreignSessions,
-                        loading = wave2.foreignSessionsLoading,
-                        error = wave2.foreignSessionsError,
-                        onLoad = { src ->
-                            wave2.loadForeignSessions(
-                                profile = activeProfile,
-                                source = src,
-                                authGen = uiAuth,
-                                onUnauthorized = onUnauthorized,
-                            )
+                }
+            ParityRoute.TaskTemplates -> androidx.compose.runtime.key(templates, taskAccess) {
+                val source = remember { taskAccess.locate(session) }
+                val original = source?.takeIf { it.owner.profile == activeProfile && taskAccess.resolve(it) === session }
+                if (original == null) {
+                    ProfileSettingsLayout("任务模板", onDismiss) {
+                        SettingsNoticeCard(text = CHANGED_ROUTE_OWNER, tone = HermesBadgeTone.Neutral)
+                    }
+                } else {
+                    TaskTemplateDialog(
+                        initialText = null,
+                        currentDraft = session.input,
+                        sourceProfile = activeProfile,
+                        sourceRoom = session.hostedRoomKey,
+                        sourceSession = original.historySessionId?.let { profileSessionKey(activeProfile, it) },
+                        store = templates,
+                        profiles = profiles,
+                        attachments = attachments,
+                        routing = templateRouting,
+                        canRead = { template ->
+                            taskAccess.resolve(original) === session &&
+                                canReadTaskTemplate(template, profiles.directory?.profiles.orEmpty().toSet()) &&
+                                templateRouting.source(template)?.invoke() == true
                         },
-                        onPreview = { id ->
-                            wave2.previewForeignSession(
-                                profile = activeProfile,
-                                foreignId = id,
-                                authGen = uiAuth,
-                                onUnauthorized = onUnauthorized,
-                            )
-                        },
-                        onImport = { id ->
-                            wave2
-                                .importForeignSession(
-                                    profile = activeProfile,
-                                    foreignId = id,
-                                    authGen = uiAuth,
-                                    onUnauthorized = onUnauthorized,
-                                ).onSuccess { newSid ->
-                                    onDismiss()
-                                    onOpenSession(activeProfile, newSid)
-                                }
-                        },
+                        onDismiss = onDismiss,
                     )
                 }
-            ParityRoute.TaskTemplates ->
-                TaskTemplateDialog(
-                    initialText = null,
-                    currentDraft = session.input,
-                    sourceProfile = activeProfile,
-                    sourceRoom = session.hostedRoomKey,
-                    sourceSession = session.sessionId,
-                    store = templates,
-                    profiles = profiles,
-                    attachments = attachments,
-                    canRead = { template -> canReadTaskTemplate(template, authorizedProfileSet) },
-                    onPlace = { _, text, _ ->
-                        onInsertDraft(text)
-                        true
-                    },
-                    onDismiss = onDismiss,
-                )
-            ParityRoute.OnboardingReplay -> {
-                val snap by onboardingStore.state.collectAsState()
+            }
+            ParityRoute.OnboardingReplay -> helpState.SaveableStateProvider("usage-help") {
+                // A Bot without an available chat model can still have editable provider settings.
+                val grant =
+                    if (profiles.directoryVerified && activeProfile in authorizedProfileSet) {
+                        profiles.avatarGrant(activeProfile)
+                    } else {
+                        null
+                    }
+                val allowed = grant != null
+                fun stillAuthorized() = grant != null && profiles.directoryVerified && profiles.avatarGrant(activeProfile) == grant
+                val destination = remember(onboardingStore, allowed) { ExampleDestination(session, uiAuth, activeProfile, grant) }
+                val bots = authorizedBots.filter { profiles.canStartChat(it.first) }
+                val botGrants = bots.associate { it.first to profiles.profileGrant(it.first) }
+                val readProgress: (suspend () -> String)? =
+                    if (activeProfile == "default" && allowed) {
+                        {
+                            val caller = buildGatewayRpcCaller(api, activeProfile)
+                            val client =
+                                OnboardingRpcClient { method, params ->
+                                    caller.call(method, params) { check(stillAuthorized()) }
+                                }
+                            // A sessionless read retires the upstream's active first-chat sessions.
+                            val progress =
+                                try {
+                                    client.fetchState()
+                                } catch (error: ApiException) {
+                                    if (error.httpCode == 401) onUnauthorized(uiAuth)
+                                    throw error
+                                }
+                            check(stillAuthorized())
+                            when {
+                                progress.skipped -> "已跳过桌面端引导。"
+                                progress.activeRunId != null -> "桌面端引导进行中。"
+                                progress.completed -> "桌面端没有待完成的引导。"
+                                else -> "请在 Hermes 桌面端查看引导。"
+                            }
+                        }
+                    } else {
+                        null
+                    }
                 OnboardingFlowScreen(
-                    snapshot = snap,
-                    onSelectConnection = { onboardingStore.selectConnection(it) },
-                    onOpenProviderSetup = { onNavigateRoute(ParityRoute.Providers) },
-                    onUpdateAgentName = { onboardingStore.updateAgentName(it) },
-                    onRequestPermission = { onNavigateRoute(ParityRoute.MobileGrants) },
-                    onSelectTheme = { presetId, accent ->
-                        onboardingStore.updateThemeChoice(presetId, accent)
-                        val preset = ThemePresetCatalog.byId(presetId) ?: ThemePresetCatalog.windowLight
-                        themeV2Store.select(
-                            ThemePackV2(
-                                id = preset.id,
-                                name = preset.name,
-                                presetId = preset.id,
-                                accent = accent,
-                            ),
-                        )
+                    store = onboardingStore,
+                    services = api.services,
+                    activeBot = activeProfileLabel.takeIf { allowed },
+                    availableBots = bots,
+                    exampleIssue = destination.rejection(session, uiAuth, activeProfile, grant, profiles.canStartChat(activeProfile)),
+                    onUseExample = { prompt ->
+                        val issue = onUseExample(destination, prompt)
+                        if (issue == null) onDismiss()
+                        issue
                     },
-                    onSelectStarterIdea = { idea ->
-                        onInsertDraft(idea.prompt)
-                        onboardingStore.completeOnboarding()
+                    onSelectBot = { profile ->
+                        val expected = botGrants[profile]
+                        val usable = expected != null && profiles.canStartChat(profile) && profiles.canReceiveChat(profile, expected)
+                        if (usable) {
+                            onDismiss()
+                            onSelectBot(profile)
+                        }
+                        usable
+                    },
+                    onManageBot = {
+                        if (stillAuthorized()) {
+                            onDismiss()
+                            onManageBot(activeProfile)
+                        }
+                    },
+                    onOpen = { target ->
+                        if (target == ParityRoute.ThemeGallery || stillAuthorized()) {
+                            onNavigateRoute(target)
+                        }
+                    },
+                    onSwitchServer = {
                         onDismiss()
+                        onSwitchServer()
                     },
-                    onAdvance = { onboardingStore.advanceStep() },
-                    onPrevious = { onboardingStore.previousStep() },
-                    onSkip = {
-                        onboardingStore.skipOnboarding()
-                        onDismiss()
+                    onRefreshBots = {
+                        try {
+                            profiles.refreshDirectory()
+                        } catch (error: ApiException) {
+                            if (error.httpCode == 401) onUnauthorized(uiAuth)
+                            throw error
+                        }
                     },
-                    onComplete = {
-                        onboardingStore.completeOnboarding()
-                        onDismiss()
-                    },
+                    onReadProgress = readProgress,
+                    onClose = onDismiss,
                 )
             }
         }
@@ -1992,6 +2115,7 @@ private fun ParityAccountPlanRoute(
             ),
         )
     }
+
     suspend fun refreshOverview(): Result<Unit> {
         uiState = uiState.copy(loading = true, notice = null)
         return runCatching {
@@ -2069,8 +2193,7 @@ private fun ParityAccountPlanRoute(
                 override suspend fun requestStepUp() =
                     runCatching { client.requestBillingStepUp() }.onSuccess { uiState = uiState.copy(activeStepUp = it) }
 
-                override suspend fun provisionOrClaimFreeTier() =
-                    runCatching { client.provisionFreeTier() }.also { refreshOverview() }
+                override suspend fun provisionOrClaimFreeTier() = runCatching { client.provisionFreeTier() }.also { refreshOverview() }
             }
         }
     AccountPlanScreen(state = uiState, actions = actions, onBack = onBack)
@@ -2103,6 +2226,7 @@ private fun ParityGatewayConnectionsRoute(
             ),
         )
     }
+
     suspend fun loadAll(): Result<Unit> {
         uiState = uiState.copy(loading = true, error = null)
         return runCatching {
@@ -2265,367 +2389,6 @@ private fun ParityGatewayConnectionsRoute(
 }
 
 @Composable
-private fun ParityWorkspaceFilesRoute(
-    api: Api,
-    accountKey: String,
-    serverLabel: String,
-    profile: String,
-    sessionId: String?,
-    initialPath: String?,
-    initialHistoryArtifactSlug: String?,
-    sharedArtifactTracker: ArtifactDiscoveryTracker?,
-    onOpenExternalUrl: (String) -> Unit,
-    onAttachToChat: (WorkspaceFileEntry) -> Unit,
-    onBack: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val client =
-        remember(api, serverLabel) {
-            runCatching { WorkspaceFileClient(api.origin, api.authenticatedHttpClient, serverLabel) }.getOrNull()
-        }
-    if (client == null) {
-        ParityOriginNoticeScreen("工作区文件浏览器", onBack)
-        return
-    }
-    val tracker = sharedArtifactTracker ?: remember(accountKey) { ArtifactDiscoveryTracker(context, accountKey) }
-    fun readTrackedArtifacts(): List<TrackedArtifact> =
-        if (!sessionId.isNullOrBlank()) {
-            tracker.artifactsForSession(sessionId)
-        } else {
-            tracker.allTrackedArtifacts()
-        }
-    var uiState by remember(client, profile, sessionId, tracker) {
-        mutableStateOf(
-            WorkspaceFileBrowserUiState(
-                serverLabel = serverLabel,
-                serverOrigin = api.origin.toString().trimEnd('/'),
-                profile = profile,
-                sessionId = sessionId,
-                trackedArtifacts = readTrackedArtifacts(),
-                loading = true,
-            ),
-        )
-    }
-    var pendingDownloadEntry by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
-    var pendingUploadDir by remember { mutableStateOf<String?>(null) }
-    var inspectedHistoryArtifact by remember(initialHistoryArtifactSlug, sessionId, tracker) {
-        mutableStateOf(
-            initialHistoryArtifactSlug?.let { slug ->
-                sessionId?.let { tracker.get(it, slug) }
-                    ?: tracker.allTrackedArtifacts().firstOrNull { it.slug == slug }
-            },
-        )
-    }
-
-    fun loadDir(path: String?) {
-        scope.launch {
-            uiState = uiState.copy(loading = true, error = null)
-            runCatching {
-                val target = path ?: runCatching { client.getDefaultCwd(profile) }.getOrDefault("")
-                client.listFiles(profile = profile, path = target, sessionId = sessionId)
-            }.onSuccess { listing ->
-                uiState = uiState.copy(listing = listing, loading = false, trackedArtifacts = readTrackedArtifacts())
-            }.onFailure { err ->
-                uiState = uiState.copy(loading = false, error = err.message ?: "无法读取目录")
-            }
-        }
-    }
-
-    val downloadLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-            val target = pendingDownloadEntry
-            pendingDownloadEntry = null
-            if (uri == null || target == null) return@rememberLauncherForActivityResult
-            scope.launch {
-                uiState = uiState.copy(loading = true, error = null)
-                runCatching {
-                    val download = client.downloadFile(profile = profile, path = target.path, sessionId = sessionId)
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(download.bytes)
-                            out.flush()
-                        } ?: throw IllegalStateException("无法写入目标文件")
-                    }
-                    download.bytes.size.toLong()
-                }.onSuccess { savedBytes ->
-                    uiState =
-                        uiState.copy(
-                            loading = false,
-                            notice = "已下载 ${target.name}（${formatArtifactSize(savedBytes)}）",
-                        )
-                }.onFailure { err ->
-                    uiState = uiState.copy(loading = false, error = err.message ?: "下载文件失败")
-                }
-            }
-        }
-
-    val uploadLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            val targetDir = pendingUploadDir
-            pendingUploadDir = null
-            if (uri == null || targetDir == null) return@rememberLauncherForActivityResult
-            scope.launch {
-                uiState = uiState.copy(loading = true, error = null)
-                runCatching {
-                    val (rawName, bytes) =
-                        withContext(Dispatchers.IO) {
-                            readDocumentBytesBounded(context, uri, MAX_WORKSPACE_UPLOAD_BYTES)
-                        }
-                    val safeName =
-                        rawName
-                            .replace('/', '_')
-                            .replace('\\', '_')
-                            .trim()
-                            .takeIf(::isSafeWorkspaceLeafName)
-                            ?: "upload-${System.currentTimeMillis()}.bin"
-                    val mime = context.contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
-                    client.uploadFile(
-                        profile = profile,
-                        directoryPath = targetDir,
-                        fileName = safeName,
-                        bytes = bytes,
-                        mimeType = mime,
-                    )
-                }.onSuccess { uploaded ->
-                    uiState = uiState.copy(loading = false, notice = "已上传 ${uploaded.name}")
-                    loadDir(targetDir)
-                }.onFailure { err ->
-                    uiState = uiState.copy(loading = false, error = err.message ?: "上传文件失败")
-                }
-            }
-        }
-
-    fun openTextPath(path: String) {
-        scope.launch {
-            uiState = uiState.copy(loading = true, error = null)
-            runCatching { client.readText(profile, path) }
-                .onSuccess { doc ->
-                    if (doc.binary) {
-                        uiState = uiState.copy(loading = false, notice = "该文件为二进制格式，已定位到所在目录供下载查看")
-                        loadDir(workspaceParentPath(path))
-                    } else {
-                        uiState = uiState.copy(openedTextFile = doc, loading = false)
-                    }
-                }.onFailure { err ->
-                    uiState = uiState.copy(loading = false, error = err.message ?: "无法读取文件")
-                }
-        }
-    }
-
-    fun openArtifact(artifact: TrackedArtifact) {
-        when (val action = resolveArtifactOpenAction(artifact)) {
-            is ArtifactOpenAction.OpenTextFile -> openTextPath(action.path)
-            is ArtifactOpenAction.OpenDirectory -> {
-                uiState = uiState.copy(openedTextFile = null, notice = "已定位至 ${artifact.title} 所在目录")
-                loadDir(action.path)
-            }
-            is ArtifactOpenAction.OpenExternalUrl -> {
-                if (!openExternalUrlWithCustomTabs(context, action.url)) {
-                    onOpenExternalUrl(action.url)
-                }
-            }
-            is ArtifactOpenAction.Unavailable -> {
-                uiState = uiState.copy(error = action.reason)
-            }
-        }
-    }
-
-    LaunchedEffect(client, profile, initialPath) {
-        loadDir(initialPath)
-        val preflight = runCatching { client.preflightReportExport(profile) }.getOrNull()
-        if (preflight != null) {
-            uiState = uiState.copy(reportPreflight = preflight)
-        }
-    }
-    WorkspaceFileBrowserScreen(
-        state = uiState,
-        onRefresh = { loadDir(uiState.listing?.path) },
-        onOpenDirectory = { dir -> loadDir(dir) },
-        onNavigateUp = {
-            val parent = uiState.listing?.path?.let { workspaceParentPath(it) }
-            loadDir(parent)
-        },
-        onOpenFile = { entry -> openTextPath(entry.path) },
-        onCloseEditor = { uiState = uiState.copy(openedTextFile = null) },
-        onSaveTextFile = { path, text ->
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null)
-                runCatching { client.writeText(profile, path, text) }
-                    .onSuccess { uiState = uiState.copy(saving = false, notice = "已保存") }
-                    .onFailure { err -> uiState = uiState.copy(saving = false, error = err.message ?: "保存失败") }
-            }
-        },
-        onCreateFolder = { parentPath, name ->
-            scope.launch {
-                runCatching { client.makeDirectory(profile, parentPath, name) }
-                    .onSuccess { loadDir(parentPath) }
-                    .onFailure { err -> uiState = uiState.copy(error = err.message ?: "新建目录失败") }
-            }
-        },
-        onRenameEntry = { fromPath, newName ->
-            scope.launch {
-                val parent = workspaceParentPath(fromPath).orEmpty()
-                runCatching { client.rename(profile, fromPath, workspaceJoinPath(parent, newName)) }
-                    .onSuccess { loadDir(uiState.listing?.path) }
-                    .onFailure { err -> uiState = uiState.copy(error = err.message ?: "重命名失败") }
-            }
-        },
-        onDeleteEntries = { paths ->
-            scope.launch {
-                runCatching { client.deleteBatch(profile, paths) }
-                    .onSuccess { loadDir(uiState.listing?.path) }
-                    .onFailure { err -> uiState = uiState.copy(error = err.message ?: "删除失败") }
-            }
-        },
-        onDownloadEntry = { entry ->
-            pendingDownloadEntry = entry
-            safeLaunchActivityContract(
-                onLaunch = { downloadLauncher.launch(entry.name.ifBlank { workspaceFileBasename(entry.path) }) },
-                onUnavailable = {
-                    pendingDownloadEntry = null
-                    uiState = uiState.copy(error = "当前设备无法打开系统文件保存选择器")
-                },
-            )
-        },
-        onTriggerUpload = { dirPath ->
-            pendingUploadDir = dirPath
-            safeLaunchActivityContract(
-                onLaunch = { uploadLauncher.launch(arrayOf("*/*")) },
-                onUnavailable = {
-                    pendingUploadDir = null
-                    uiState = uiState.copy(error = "当前设备无法打开系统文件选择器")
-                },
-            )
-        },
-        onExportReport = { sourcePath, format ->
-            val currentDoc = uiState.openedTextFile
-            scope.launch {
-                uiState = uiState.copy(saving = true, error = null)
-                runCatching {
-                    val content =
-                        if (currentDoc != null && currentDoc.path == sourcePath) {
-                            currentDoc.text
-                        } else {
-                            client.readText(profile, sourcePath).text
-                        }
-                    client.exportMarkdownReport(
-                        profile = profile,
-                        sessionId = sessionId.orEmpty().ifBlank { "workspace" },
-                        sourcePath = sourcePath,
-                        markdownContent = content,
-                        format = format,
-                    )
-                }.onSuccess { result ->
-                    val sid = sessionId
-                    if (!sid.isNullOrBlank() && result.outputPath.isNotBlank()) {
-                        val slug =
-                            result.outputName
-                                .lowercase(Locale.ROOT)
-                                .replace(Regex("[^a-z0-9._-]+"), "-")
-                                .trim('-')
-                                .ifBlank { "report-$format" }
-                        tracker.recordCandidates(
-                            serverOrigin = api.origin.toString().trimEnd('/'),
-                            serverLabel = serverLabel,
-                            profile = profile,
-                            sessionId = sid,
-                            candidates =
-                                listOf(
-                                    DiscoveredArtifactCandidate(
-                                        slug = slug,
-                                        title = result.outputName.ifBlank { workspaceFileBasename(result.outputPath) },
-                                        kind = ArtifactFilterKind.FILE,
-                                        sourceKind = ArtifactSourceKind.TOOL_OUTPUT,
-                                        path = result.outputPath,
-                                        mimeType =
-                                            when (format.lowercase(Locale.ROOT)) {
-                                                "pdf" -> "application/pdf"
-                                                "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                                else -> "text/markdown"
-                                            },
-                                        contentHash =
-                                            result.digest
-                                                ?: phoneTextDigest("${result.outputPath}:${System.currentTimeMillis()}"),
-                                        summary = "导出 ${format.uppercase(Locale.ROOT)} 报告",
-                                    ),
-                                ),
-                        )
-                    }
-                    uiState =
-                        uiState.copy(
-                            saving = false,
-                            notice = "已导出 ${result.outputName.ifBlank { format.uppercase(Locale.ROOT) }}",
-                            trackedArtifacts = readTrackedArtifacts(),
-                        )
-                    loadDir(workspaceParentPath(result.outputPath) ?: uiState.listing?.path)
-                }.onFailure { err ->
-                    uiState = uiState.copy(saving = false, error = err.message ?: "导出报告失败")
-                }
-            }
-        },
-        onAttachToChat = onAttachToChat,
-        onDismissArtifact = { sid, slug ->
-            tracker.dismiss(sid, slug)
-            uiState = uiState.copy(trackedArtifacts = readTrackedArtifacts())
-        },
-        onOpenArtifact = ::openArtifact,
-        onBack = onBack,
-    )
-
-    inspectedHistoryArtifact?.let { artifact ->
-        ParityArtifactVersionHistoryDialog(
-            artifact = artifact,
-            onOpen = {
-                inspectedHistoryArtifact = null
-                openArtifact(artifact)
-            },
-            onDismiss = { inspectedHistoryArtifact = null },
-        )
-    }
-}
-
-@Composable
-private fun ParityArtifactVersionHistoryDialog(
-    artifact: TrackedArtifact,
-    onOpen: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val formatter = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("${artifact.title} · 版本历史 (${artifact.versions.size}/$MAX_VERSIONS_PER_ARTIFACT)") },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "来源: ${artifact.provenanceSummary}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider()
-                artifact.versions.asReversed().forEach { v ->
-                    val time = formatter.format(Instant.ofEpochMilli(v.timestampMs))
-                    val size = v.sizeBytes?.let { " · ${formatArtifactSize(it)}" }.orEmpty()
-                    Text(
-                        text = "v${v.versionNumber} · $time$size · ${v.summary.ifBlank { v.sourceKind.wireValue }}",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onOpen) { Text("打开最新版本") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
-}
-
-@Composable
 private fun ParityLiveVoiceRoute(
     api: Api,
     accountKey: String,
@@ -2650,8 +2413,9 @@ private fun ParityLiveVoiceRoute(
         }
     var chainedSessionId by remember(client, profile, sessionId) { mutableStateOf(sessionId) }
     val mediaSession =
-        remember(api, context, profile) {
+        remember(api, api.services, context, profile) {
             LiveVoiceMediaSession(
+                services = api.services,
                 context = context.applicationContext,
                 origin = api.origin,
                 authenticatedClient = api.authenticatedHttpClient,
@@ -2900,6 +2664,7 @@ private fun ParityGitReviewRoute(
     var uiState by remember(client, profile) {
         mutableStateOf(GitReviewUiState(serverLabel = serverLabel, loading = true))
     }
+
     fun refresh(targetPath: String? = null) {
         scope.launch {
             uiState = uiState.copy(loading = true, error = null)
@@ -3038,9 +2803,10 @@ private fun ParityTerminalRoute(
 ) {
     val context = LocalContext.current
     val client =
-        remember(api, accountKey, serverLabel) {
+        remember(api, api.services, accountKey, serverLabel) {
             runCatching {
                 TerminalClient(
+                    services = api.services,
                     origin = api.origin,
                     httpClient = api.authenticatedHttpClient,
                     serverLabel = serverLabel,
@@ -3109,6 +2875,7 @@ private fun ParityVaultAndConfigRoute(
             ),
         )
     }
+
     fun refresh() {
         scope.launch {
             uiState = uiState.copy(loading = true, error = null)
@@ -3188,375 +2955,6 @@ private fun ParityVaultAndConfigRoute(
 }
 
 @Composable
-private fun ParityCommandCenterRoute(
-    api: Api,
-    accountKey: String,
-    serverLabel: String,
-    activeProfile: String,
-    authorizedBots: List<Pair<String, String>>,
-    session: SessionState,
-    sprint: SprintWorkspaceController,
-    directorySessions: List<DirectorySession>,
-    baseSnapshot: CommandCenterSnapshot,
-    uiAuth: Int,
-    onOpenSession: (profile: String, sessionId: String) -> Unit,
-    onOpenArtifacts: () -> Unit,
-    onRequestStop: () -> Unit,
-    onSwitchServer: () -> Unit,
-    onUnauthorized: (Int) -> Unit,
-    onBack: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val readStateStore =
-        remember(accountKey) {
-            CommandCenterReadStateStore(context.accountPreferences("command_center_read_state", accountKey))
-        }
-    var markedReadIds by remember(readStateStore) { mutableStateOf(readStateStore.markedReadIds()) }
-    var markedUnreadIds by remember(readStateStore) { mutableStateOf(readStateStore.markedUnreadIds()) }
-    var lastSlices by remember(api.origin, accountKey) { mutableStateOf<List<CommandCenterServerSlice>>(emptyList()) }
-    var snapshot by remember(baseSnapshot) { mutableStateOf(baseSnapshot) }
-    var refreshing by remember { mutableStateOf(false) }
-
-    val primaryServerId = remember(api.origin) { api.origin.toString().trimEnd('/') }
-    val allowedProfiles = remember(authorizedBots, activeProfile) {
-        authorizedBots.mapTo(mutableSetOf()) { it.first }.ifEmpty { setOf(activeProfile) }
-    }
-    val agentLabels = remember(authorizedBots) { authorizedBots.toMap() }
-
-    fun buildLocalPrimaryTarget(): CommandCenterServerTarget {
-        val localRuns =
-            buildList {
-                if (session.live != null && session.live?.finished == false) {
-                    add(
-                        CommandCenterRunInput(
-                            runId = session.live?.startedAt?.toString() ?: session.key,
-                            profile = session.botProfile ?: activeProfile,
-                            agentLabel = agentLabels[session.botProfile ?: activeProfile].orEmpty(),
-                            sessionId = session.sessionId ?: session.key,
-                            sessionTitle = session.displayTitle.ifBlank { "当前会话" },
-                            stage = CommandCenterStage.STREAMING,
-                            title = session.displayTitle.ifBlank { "当前会话" },
-                            updatedAtEpochMs = session.live?.startedAt ?: System.currentTimeMillis(),
-                            canContinue = true,
-                        ),
-                    )
-                }
-                directorySessions
-                    .filter { it.running && it.sessionId != session.sessionId }
-                    .take(12)
-                    .forEach { entry ->
-                        val prof = entry.sessionId.sessionProfile() ?: activeProfile
-                        add(
-                            CommandCenterRunInput(
-                                runId = "dir:${entry.sessionId}",
-                                profile = prof,
-                                agentLabel = agentLabels[prof].orEmpty(),
-                                sessionId = entry.sessionId,
-                                sessionTitle = entry.title.ifBlank { entry.sessionId },
-                                stage = CommandCenterStage.STREAMING,
-                                title = entry.title.ifBlank { entry.sessionId },
-                                updatedAtEpochMs = entry.startedAt * 1000L,
-                            ),
-                        )
-                    }
-            }
-        val activeSessionsByProfile =
-            buildMap<String, List<String>> {
-                allowedProfiles.forEach { prof ->
-                    val sids =
-                        buildList {
-                            if (prof == (session.botProfile ?: activeProfile)) {
-                                session.sessionId?.takeIf(String::isNotBlank)?.let(::add)
-                            }
-                            directorySessions
-                                .filter { it.running && (it.sessionId.sessionProfile() ?: activeProfile) == prof }
-                                .mapTo(this) { it.sessionId }
-                        }.distinct().take(8)
-                    if (sids.isNotEmpty()) put(prof, sids)
-                }
-            }
-        val localScheduled =
-            sprint.routinesSnapshots
-                .filterKeys { it in allowedProfiles }
-                .values
-                .flatMap { it.items }
-        return CommandCenterServerTarget(
-            serverId = primaryServerId,
-            serverLabel = serverLabel,
-            allowedProfiles = allowedProfiles,
-            activeSessionIdsByProfile = activeSessionsByProfile,
-            agentLabels = agentLabels,
-            localRuns = localRuns,
-            localScheduledResults = localScheduled,
-        )
-    }
-
-    fun refreshCommandCenter() {
-        scope.launch {
-            refreshing = true
-            try {
-                val primaryTarget = buildLocalPrimaryTarget()
-                val primaryLoader =
-                    CommandCenterGatewayLoader(
-                        rpc = { _, prof, method, params ->
-                            dispatchCommandCenterLoaderRpc(
-                                profile = prof,
-                                method = method,
-                                params = params,
-                                callProfile = { p, m, args -> api.nativeGateway.callProfile(p, m, args) },
-                                callParityTool = { p, m, args -> api.nativeGateway.callParityTool(p, m, args) },
-                            )
-                        },
-                        authGeneration = { api.nativeGateway.authenticationGeneration },
-                    )
-                val primaryRemote =
-                    runCatching {
-                        primaryLoader.loadServerSlice(
-                            serverId = primaryTarget.serverId,
-                            serverLabel = primaryTarget.serverLabel,
-                            allowedProfiles = primaryTarget.allowedProfiles,
-                            activeSessionIdsByProfile = primaryTarget.activeSessionIdsByProfile,
-                            agentLabels = primaryTarget.agentLabels,
-                        )
-                    }.getOrElse { err ->
-                        CommandCenterServerSlice(
-                            serverId = primaryTarget.serverId,
-                            serverLabel = primaryTarget.serverLabel,
-                            allowedProfiles = primaryTarget.allowedProfiles,
-                            agentLabels = primaryTarget.agentLabels,
-                            serverError = err.message ?: "无法读取当前服务器状态",
-                        )
-                    }
-                val mergedPrimary =
-                    primaryRemote.copy(
-                        runs = (primaryTarget.localRuns + primaryRemote.runs).distinctBy { "${it.profile}:${it.sessionId}:${it.runId}" },
-                        scheduledResults =
-                            (primaryRemote.scheduledResults + primaryTarget.localScheduledResults)
-                                .distinctBy { "${it.profile}:${it.sessionId}" },
-                    )
-
-                val peerSlices = mutableListOf<CommandCenterServerSlice>()
-                val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
-                if (dashboard != null) {
-                    val peers =
-                        dashboard.servers
-                            .filter { it.origin != api.origin && dashboard.savedServerCredentialUserId(it) != null }
-                            .take(4)
-                    for (peer in peers) {
-                        val peerLabel = dashboard.label(peer)?.takeIf(String::isNotBlank) ?: peer.origin.host
-                        val peerSlice =
-                            runCatching {
-                                dashboard.withSavedPeerApi(peer.originKey) { peerApi ->
-                                    val peerDirectory =
-                                        runCatching { peerApi.nativeGateway.profileDirectory().profiles.toSet() }
-                                            .getOrDefault(setOf("default"))
-                                    val peerLoader =
-                                        CommandCenterGatewayLoader(
-                                            rpc = { _, prof, method, params ->
-                                                dispatchCommandCenterLoaderRpc(
-                                                    profile = prof,
-                                                    method = method,
-                                                    params = params,
-                                                    callProfile = { p, m, args -> peerApi.nativeGateway.callProfile(p, m, args) },
-                                                    callParityTool = { p, m, args -> peerApi.nativeGateway.callParityTool(p, m, args) },
-                                                )
-                                            },
-                                            authGeneration = { peerApi.nativeGateway.authenticationGeneration },
-                                        )
-                                    peerLoader.loadServerSlice(
-                                        serverId = peer.originKey,
-                                        serverLabel = peerLabel,
-                                        allowedProfiles = peerDirectory,
-                                    )
-                                }
-                            }.getOrElse { err ->
-                                CommandCenterServerSlice(
-                                    serverId = peer.originKey,
-                                    serverLabel = peerLabel,
-                                    allowedProfiles = emptySet(),
-                                    serverError = err.message ?: "远端服务器暂不可达",
-                                )
-                            }
-                        peerSlices.add(peerSlice)
-                    }
-                }
-
-                val allSlices = listOf(mergedPrimary) + peerSlices
-                lastSlices = allSlices
-                snapshot =
-                    CommandCenterAggregator.aggregate(
-                        slices = allSlices,
-                        markedReadIds = markedReadIds,
-                        markedUnreadIds = markedUnreadIds,
-                    )
-            } finally {
-                refreshing = false
-            }
-        }
-    }
-
-    LaunchedEffect(api, activeProfile, authorizedBots) { refreshCommandCenter() }
-
-    CommandCenterScreen(
-        snapshot = snapshot,
-        refreshing = refreshing,
-        onRefresh = ::refreshCommandCenter,
-        onBack = onBack,
-        onAction = { action ->
-            when (val target = resolveCommandCenterActionTarget(action, primaryServerId, activeProfile)) {
-                is CommandCenterActionRoute.OpenPrimarySession -> {
-                    onOpenSession(target.profile, target.sessionId)
-                }
-                is CommandCenterActionRoute.SwitchPeerServer -> {
-                    scope.launch {
-                        val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
-                        val peer =
-                            dashboard?.servers?.firstOrNull {
-                                it.originKey.equals(target.serverOriginKey, ignoreCase = true) ||
-                                    it.display.equals(target.serverOriginKey.trimEnd('/'), ignoreCase = true)
-                            }
-                        if (dashboard == null || peer == null) {
-                            Toast.makeText(context, "请先切换到目标服务器「${target.serverLabel}」", Toast.LENGTH_SHORT).show()
-                            onSwitchServer()
-                            return@launch
-                        }
-                        val err = dashboard.switchTo(peer)
-                        when {
-                            err == null -> {
-                                Toast.makeText(context, "已切换到「${target.serverLabel}」", Toast.LENGTH_SHORT).show()
-                                onBack()
-                            }
-                            "请先登录" in err || "登录已失效" in err -> {
-                                Toast.makeText(context, "请完成「${target.serverLabel}」登录后查看", Toast.LENGTH_SHORT).show()
-                                onSwitchServer()
-                            }
-                            else -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-                is CommandCenterActionRoute.StopPrimarySubagent -> {
-                    val controlClient =
-                        SubagentControlClient { prof, method, params ->
-                            api.nativeGateway.callParityTool(profile = prof, method = method, params = params)
-                        }
-                    scope.launch {
-                        runCatching { controlClient.interruptSubagent(target.profile, target.sessionId, target.subagentId) }
-                            .onSuccess { refreshCommandCenter() }
-                            .onFailure { Toast.makeText(context, it.message ?: "中断子代理失败", Toast.LENGTH_SHORT).show() }
-                    }
-                }
-                is CommandCenterActionRoute.StopPrimaryProcess -> {
-                    val controlClient =
-                        SubagentControlClient { prof, method, params ->
-                            api.nativeGateway.callParityTool(profile = prof, method = method, params = params)
-                        }
-                    scope.launch {
-                        runCatching { controlClient.killProcess(target.profile, target.sessionId, target.processId) }
-                            .onSuccess { refreshCommandCenter() }
-                            .onFailure { Toast.makeText(context, it.message ?: "停止后台进程失败", Toast.LENGTH_SHORT).show() }
-                    }
-                }
-                CommandCenterActionRoute.StopPrimaryActiveTurn -> onRequestStop()
-                is CommandCenterActionRoute.StopPeerSubagent -> {
-                    scope.launch {
-                        val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
-                        if (dashboard == null) {
-                            Toast.makeText(context, "无法连接远端服务器", Toast.LENGTH_SHORT).show()
-                            return@launch
-                        }
-                        runCatching {
-                            dashboard.withSavedPeerApi(target.serverOriginKey) { peerApi ->
-                                val peerControl =
-                                    SubagentControlClient { prof, method, params ->
-                                        peerApi.nativeGateway.callParityTool(profile = prof, method = method, params = params)
-                                    }
-                                peerControl.interruptSubagent(target.profile, target.sessionId, target.subagentId)
-                            }
-                        }.onSuccess { refreshCommandCenter() }
-                            .onFailure { Toast.makeText(context, it.message ?: "中断远端子代理失败", Toast.LENGTH_SHORT).show() }
-                    }
-                }
-                is CommandCenterActionRoute.StopPeerProcess -> {
-                    scope.launch {
-                        val dashboard = runCatching { DashboardSessions.get(context) }.getOrNull()
-                        if (dashboard == null) {
-                            Toast.makeText(context, "无法连接远端服务器", Toast.LENGTH_SHORT).show()
-                            return@launch
-                        }
-                        runCatching {
-                            dashboard.withSavedPeerApi(target.serverOriginKey) { peerApi ->
-                                val peerControl =
-                                    SubagentControlClient { prof, method, params ->
-                                        peerApi.nativeGateway.callParityTool(profile = prof, method = method, params = params)
-                                    }
-                                peerControl.killProcess(target.profile, target.sessionId, target.processId)
-                            }
-                        }.onSuccess { refreshCommandCenter() }
-                            .onFailure { Toast.makeText(context, it.message ?: "停止远端进程失败", Toast.LENGTH_SHORT).show() }
-                    }
-                }
-                is CommandCenterActionRoute.SwitchPeerBeforeStop -> {
-                    Toast.makeText(context, "请先切换到「${target.serverLabel}」后再停止该会话任务", Toast.LENGTH_SHORT).show()
-                }
-                CommandCenterActionRoute.OpenArtifacts -> onOpenArtifacts()
-                is CommandCenterActionRoute.MarkRead -> {
-                    val (nextRead, nextUnread) = readStateStore.setRead(target.item.id, target.read)
-                    markedReadIds = nextRead
-                    markedUnreadIds = nextUnread
-                    if (lastSlices.isNotEmpty()) {
-                        snapshot =
-                            CommandCenterAggregator.aggregate(
-                                slices = lastSlices,
-                                markedReadIds = nextRead,
-                                markedUnreadIds = nextUnread,
-                            )
-                    } else {
-                        snapshot =
-                            snapshot.copy(
-                                items =
-                                    snapshot.items.map { existing ->
-                                        if (existing.id == target.item.id) existing.copy(unread = !target.read) else existing
-                                    },
-                            )
-                    }
-                    val sid = target.item.source.sessionId?.trim()?.takeIf(String::isNotEmpty)
-                    val targetProfile = target.item.source.profile.ifBlank { activeProfile }
-                    if (target.item.category == CommandCenterCategory.SCHEDULED_RESULT && sid != null) {
-                        scope.launch {
-                            val matchingRoutine =
-                                sprint.routinesSnapshots[targetProfile]?.items?.firstOrNull { it.sessionId == sid }
-                            runCatching {
-                                syncCommandCenterScheduledRead(
-                                    isPrimaryServer = target.isPrimaryServer,
-                                    read = target.read,
-                                    hasLocalRoutine = matchingRoutine != null,
-                                    markLocalRoutineRead = {
-                                        if (matchingRoutine != null) {
-                                            sprint.markRoutineRead(matchingRoutine, uiAuth, onUnauthorized)
-                                        }
-                                    },
-                                    callPrimaryInboxRead = { isRead ->
-                                        api.nativeGateway.callInboxRead(profile = targetProfile, sessionId = sid, read = isRead)
-                                    },
-                                    callPeerInboxRead = { isRead ->
-                                        val dashboard = DashboardSessions.get(context)
-                                        dashboard.withSavedPeerApi(target.item.source.serverId) { peerApi ->
-                                            peerApi.nativeGateway.callInboxRead(profile = targetProfile, sessionId = sid, read = isRead)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                CommandCenterActionRoute.NoOp -> Unit
-            }
-        },
-    )
-}
-
-@Composable
 private fun ParityMobileGrantsRoute(
     api: Api,
     dashboardAccount: DashboardAccount?,
@@ -3620,71 +3018,94 @@ private fun ParityMobileGrantsRoute(
 
 @Composable
 private fun ParityThemeGalleryRoute(
-    themeV2Store: ThemeV2Store,
+    transfer: RouteFocus.ThemeTransfer?,
+    themeLibrary: ThemeLibrary,
     themePreferences: HermesThemePreferences,
     onCopyText: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activePack by themeV2Store.active.collectAsState()
-    val installed by themeV2Store.installed.collectAsState()
+    val activePack = themePreferences.config
+    val installed by themeLibrary.installed.collectAsState()
+    var importing by remember { mutableStateOf<HermesThemePackSpec?>(null) }
+    var preview by remember { mutableStateOf<ThemeImport?>(null) }
 
-    fun applyThemePack(pack: ThemePackV2) {
-        themeV2Store.select(pack)
-        themePreferences.update(
-            colorSource = if (pack.useDynamicColor) HermesColorSource.DYNAMIC else HermesColorSource.INDIGO,
-            themeMode = pack.themeMode,
-            reduceMotion = pack.reduceMotion,
-        )
+    fun notice(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+
+    fun install(packs: List<HermesThemePackSpec>): Boolean {
+        if (!themeLibrary.install(packs)) return false
+        notice("已导入并应用主题：${packs.first().displayName}")
+        return true
     }
 
     val themeImportLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
+            val snapshot = importing
+            if (uri == null || snapshot == null) {
+                importing = null
+                return@rememberLauncherForActivityResult
+            }
             scope.launch {
-                runCatching {
-                    val (fileName, bytes) =
+                try {
+                    val candidate =
                         withContext(Dispatchers.IO) {
-                            readDocumentBytesBounded(context, uri, VSIX_MAX_ARCHIVE_BYTES)
+                            require(uri.scheme == "content")
+                            val (fileName, bytes) = readDocumentBytesBounded(context, uri, VSIX_MAX_ARCHIVE_BYTES)
+                            context.prepareThemeImport(importThemePackFromBytes(fileName, bytes, snapshot), snapshot)
                         }
-                    importThemePackFromBytes(fileName, bytes)
-                }.onSuccess { importedPacks ->
-                    if (importedPacks.isEmpty()) {
-                        Toast.makeText(context, "未在所选文件中找到可用主题", Toast.LENGTH_SHORT).show()
+                    if (themePreferences.config == snapshot) {
+                        preview = candidate
                     } else {
-                        importedPacks.forEach { pack -> themeV2Store.installOrUpdate(pack) }
-                        val first = importedPacks.first()
-                        applyThemePack(first)
-                        Toast.makeText(context, "已导入并应用主题：${first.name}", Toast.LENGTH_SHORT).show()
+                        notice("当前外观已变化，请重新导入")
                     }
-                }.onFailure { err ->
-                    Toast.makeText(context, "主题导入失败：${err.message ?: "格式不受支持"}", Toast.LENGTH_LONG).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val unsupported = HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
+                    notice(if (error.message == unsupported) unsupported else "无法导入主题，请检查文件格式及壁纸内容")
+                } finally {
+                    importing = null
                 }
             }
         }
 
     ThemeGalleryScreen(
+        transfer = transfer,
         activePack = activePack,
         installedPacks = installed,
-        onApplyPack = ::applyThemePack,
-        onInstallPack = { pack -> themeV2Store.installOrUpdate(pack) },
-        onRemoveInstalled = { id -> themeV2Store.removeInstalled(id) },
+        onApplyPack = { pack -> if (!themeLibrary.select(pack)) notice("未能保存主题，已保留当前外观") },
+        onInstallPacks = { packs -> if (!install(packs)) notice("未能安装主题，已保留当前外观") },
+        onRemoveInstalled = { id -> if (!themeLibrary.removeInstalled(id)) notice("未能移除主题") },
         onBack = onBack,
-        onExportThemePack = { pack ->
-            onCopyText(pack.toManifestJson().toString(2))
-        },
+        onExportThemePack = { pack -> onCopyText(pack.toManifestJson().toString(2)) },
         onImportThemePackFile = {
-            safeLaunchActivityContract(
-                onLaunch = { themeImportLauncher.launch(arrayOf("*/*")) },
-                onUnavailable = { Toast.makeText(context, "当前设备无法打开系统文件选择器", Toast.LENGTH_SHORT).show() },
-            )
+            if (importing == null && preview == null) {
+                importing = themePreferences.config
+                safeLaunchActivityContract(
+                    onLaunch = { themeImportLauncher.launch(arrayOf("*/*")) },
+                    onUnavailable = {
+                        importing = null
+                        notice("当前设备无法打开系统文件选择器")
+                    },
+                )
+            }
         },
     )
+    preview?.let { candidate ->
+        ThemeImportDialog(
+            candidate = candidate,
+            active = themePreferences.config,
+            onApply = { it.snapshot == themePreferences.config && install(it.packs) },
+            onDismiss = { preview = null },
+            onNotice = ::notice,
+        )
+    }
 }
 
 @Composable
 private fun ParitySystemDiagnosticsRoute(
+    firstSection: DiagnosticSection,
     api: Api,
     serverLabel: String,
     profile: String,
@@ -3798,6 +3219,7 @@ private fun ParitySystemDiagnosticsRoute(
 
     LaunchedEffect(client, profile) { refresh() }
     SystemDiagnosticsScreen(
+        firstSection = firstSection,
         state = uiState,
         onRefresh = ::refresh,
         onStartGateway = {

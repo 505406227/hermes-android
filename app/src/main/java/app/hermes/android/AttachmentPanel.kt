@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,7 +41,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +48,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -142,21 +143,9 @@ private fun PhotoAlbumHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Icon(
-                    painterResource(R.drawable.ic_arrow_down),
-                    null,
-                    Modifier.size(17.dp),
-                    tint = colors.onSurfaceVariant,
-                )
+                HermesIconGlyph(HermesIcon.ChevronDown, null, size = 18.dp, tint = colors.onSurfaceVariant)
             }
             DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
-                DropdownMenuItem(
-                    text = { Text("从系统相册选择") },
-                    onClick = {
-                        choose = false
-                        intake.openPhotos(session)
-                    },
-                )
                 for (album in listOf(null) + albums) {
                     DropdownMenuItem(
                         text = { Text(album ?: "最近照片", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -180,26 +169,26 @@ private fun PhotoAlbumHeader(
 
 @Composable
 internal fun SourceTile(
-    p: Palette,
     label: String,
-    icon: Int,
-    modifier: Modifier,
+    icon: HermesIcon,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(16.dp)
+    val shape = MaterialTheme.shapes.medium
     Column(
         modifier
             .clip(shape)
-            .background(p.field, shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 52.dp)
+            .background(scheme.surfaceContainerHigh, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 64.dp)
             .padding(horizontal = 4.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(painterResource(icon), null, Modifier.size(20.dp), tint = scheme.onSecondaryContainer)
-        Text(label, color = p.ink, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        HermesIconGlyph(icon, null, size = 22.dp, tint = scheme.primary, enabled = enabled)
+        Text(label, color = scheme.onSurface, style = MaterialTheme.typography.labelMedium)
     }
 }
 

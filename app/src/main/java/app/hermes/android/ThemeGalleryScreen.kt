@@ -24,16 +24,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,41 +45,47 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Portrait-first Theme Engine v2 Gallery & Customization Screen.
+ * Portrait-first theme gallery and customization screen.
  *
  * Uses horizontal peeking cards (never a persistent traditional scrollbar), live OKLCH preview,
- * bubble/density/layout/typography presets, VS Code Marketplace `.vsix` search/install, raw JSON
- * paste, and unified ThemePack v2 export/import hooks.
+ * bubble shape, reading size, density and typography, VS Code Marketplace `.vsix` search/install, raw JSON
+ * paste, and unified Hermes 主题包 export/import hooks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThemeGalleryScreen(
-    activePack: ThemePackV2,
-    installedPacks: List<ThemePackV2>,
-    onApplyPack: (ThemePackV2) -> Unit,
-    onInstallPack: (ThemePackV2) -> Unit,
+    activePack: HermesThemePackSpec,
+    installedPacks: List<HermesThemePackSpec>,
+    onApplyPack: (HermesThemePackSpec) -> Unit,
+    onInstallPacks: (List<HermesThemePackSpec>) -> Unit,
     onRemoveInstalled: (String) -> Unit,
     onBack: () -> Unit,
-    onExportThemePack: ((ThemePackV2) -> Unit)? = null,
+    onExportThemePack: ((HermesThemePackSpec) -> Unit)? = null,
     onImportThemePackFile: (() -> Unit)? = null,
     marketplaceClient: VsCodeMarketplaceClient = VsCodeMarketplaceClient.shared,
+    transfer: RouteFocus.ThemeTransfer? = null,
 ) {
     val systemDark = isSystemInDarkTheme()
     val effectiveDark = activePack.themeMode.resolveDark(systemDark)
-    val previewTokens = remember(activePack, effectiveDark) { activePack.resolveTokens(effectiveDark) }
+    val context = LocalContext.current
+    val previewTokens = remember(context, activePack, effectiveDark) { activePack.resolveTokens(effectiveDark, context) }
 
     var showMarketplaceSheet by rememberSaveable { mutableStateOf(false) }
     var customHexInput by rememberSaveable(activePack.accent) {
@@ -104,74 +107,67 @@ internal fun ThemeGalleryScreen(
             }
         },
     ) {
-        // 1. Live Chat & OKLCH Tinting Preview
-        ThemeV2LivePreviewCard(pack = activePack, tokens = previewTokens)
-
-        // 2. Brightness Mode
-        SettingsControlSection("明暗模式") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (mode in HermesThemeMode.entries) {
-                    FilterChip(
-                        selected = activePack.themeMode == mode,
-                        onClick = { onApplyPack(activePack.copy(themeMode = mode)) },
-                        label = { Text(mode.label) },
-                        modifier = Modifier.weight(1f),
-                    )
+        if (transfer != null) {
+            SettingsControlSection(activePack.displayName) {
+                if (transfer.export) {
+                    ThemeTransferMenu(activePack)
+                } else if (onImportThemePackFile != null) {
+                    OutlinedButton(onClick = onImportThemePackFile, modifier = Modifier.fillMaxWidth()) {
+                        Text("选择主题包或 .vsix")
+                    }
+                    Text("先预览，再决定是否应用。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
+        AppearanceChatPreview(
+            appearance = activePack,
+            title = activePack.displayName,
+            modifier = Modifier.testTag("theme-preview"),
+            codeSample = previewTokens,
+        )
 
-        // 3. Curated Presets (14 themes: Window Light, Forest + all 11 upstream + Classic)
-        // Horizontal LazyRow with end content padding creates a peeking next-card cue without scrollbars.
-        SettingsSectionHeader("精选主题（${ThemePresetCatalog.all.size} 套）")
+        ThemeModeControls(activePack, onApplyPack)
+
+        SettingsSectionHeader("内置主题")
         LazyRow(
-            modifier = Modifier.fillMaxWidth().testTag("theme-v2-preset-row"),
+            modifier = Modifier.fillMaxWidth().testTag("theme-preset-row"),
             contentPadding = PaddingValues(end = 28.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(ThemePresetCatalog.all, key = { it.id }) { preset ->
-                val isSelected = activePack.presetId == preset.id && activePack.customLight == null && activePack.customDark == null
-                val cardTokens = remember(preset, isSelected, effectiveDark, activePack.accent, activePack.tintBackground) {
-                    val base = if (effectiveDark) preset.dark else preset.light
-                    if (isSelected) retintTheme(base, activePack.accent, effectiveDark, activePack.tintBackground) else base
-                }
+            items(HermesThemePack.entries, key = { it.tokenKey }) { preset ->
+                val selected = activePack.isBuiltin(preset)
+                val card =
+                    remember(preset, activePack) {
+                        if (selected) activePack else activePack.withThemePack(preset)
+                    }
+                val tokens = remember(card, context, effectiveDark) { card.resolveTokens(effectiveDark, context) }
                 ThemePresetPeekCard(
-                    name = preset.name,
-                    subtitle = preset.subtitle,
-                    tokens = cardTokens,
-                    selected = isSelected,
-                    onClick = {
-                        onApplyPack(
-                            activePack.copy(
-                                id = preset.id,
-                                name = preset.name,
-                                presetId = preset.id,
-                                customLight = null,
-                                customDark = null,
-                                source = "builtin",
-                            ),
-                        )
-                    },
+                    name = preset.label,
+                    subtitle = preset.description,
+                    tokens = tokens,
+                    selected = selected,
+                    onClick = { onApplyPack(activePack.withThemePack(preset)) },
                 )
             }
         }
 
-        // 4. Installed Custom / VS Code / Canonical Skin Themes
         if (installedPacks.isNotEmpty()) {
             SettingsSectionHeader("已安装与同步主题（${installedPacks.size}）")
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val repeatedNames = remember(installedPacks) { installedPacks.groupingBy { it.displayName }.eachCount() }
                 for (installed in installedPacks) {
-                    val isCurrent = activePack.id == installed.id
-                    val tokens = remember(installed, effectiveDark) { installed.resolveTokens(effectiveDark) }
+                    val key = installed.installedKey ?: continue
+                    val isCurrent = activePack.installedKey == key
+                    val dark = installed.themeMode.resolveDark(systemDark)
+                    val tokens = remember(installed, dark, context) { installed.resolveTokens(dark, context) }
                     Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
                                 .hermesSegmentedCard(index = 0, count = 1)
-                                .clickable { onApplyPack(installed.copy(themeMode = activePack.themeMode)) }
+                                .testTag("theme-installed-$key")
+                                .semantics { selected = isCurrent }
+                                .clickable { onApplyPack(installed) }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -179,7 +175,12 @@ internal fun ThemeGalleryScreen(
                         ThemeSwatchMiniBadge(tokens = tokens)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = installed.name,
+                                text =
+                                    if (repeatedNames.getValue(installed.displayName) > 1) {
+                                        installed.displayName + " · " + installed.themeMode.label + " · " + key.take(6)
+                                    } else {
+                                        installed.displayName
+                                    },
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
@@ -191,7 +192,7 @@ internal fun ThemeGalleryScreen(
                                         "vscode-marketplace" -> "VS Code Marketplace"
                                         "vscode-json" -> "VS Code JSON"
                                         "canonical-skin" -> "同步皮肤 ${installed.skinEtag.orEmpty()}".trim()
-                                        else -> "ThemePack v2"
+                                        else -> "Hermes 主题包"
                                     },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -204,7 +205,7 @@ internal fun ThemeGalleryScreen(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                         }
-                        TextButton(onClick = { onRemoveInstalled(installed.id) }) {
+                        TextButton(onClick = { onRemoveInstalled(key) }) {
                             Text("移除")
                         }
                     }
@@ -212,7 +213,6 @@ internal fun ThemeGalleryScreen(
             }
         }
 
-        // 5. Upstream 8 Accent Swatches + Custom #RRGGBB + OKLCH Tinting
         SettingsControlSection("强调色与 OKLCH 背景润色") {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -292,104 +292,13 @@ internal fun ThemeGalleryScreen(
                     onCheckedChange = { onApplyPack(activePack.copy(tintBackground = it)) },
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("跟随 Android 系统动态配色", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Android 14+ 根据系统壁纸自动派生 Material You 调色板",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = activePack.useDynamicColor,
-                    onCheckedChange = { onApplyPack(activePack.copy(useDynamicColor = it)) },
-                )
-            }
         }
 
-        // 6. Bubble Shape, Density, Layout & Typography
-        SettingsControlSection("气泡、密度与排版") {
-            Text("气泡形状", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (shape in BubbleShapePreset.entries) {
-                    FilterChip(
-                        selected = activePack.bubbleShape == shape,
-                        onClick = { onApplyPack(activePack.copy(bubbleShape = shape)) },
-                        label = { Text(shape.label) },
-                    )
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text("内容密度", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (density in DensityPreset.entries) {
-                    FilterChip(
-                        selected = activePack.density == density,
-                        onClick = { onApplyPack(activePack.copy(density = density)) },
-                        label = { Text(density.label) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text("界面布局预设", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (layout in LayoutPreset.entries) {
-                    FilterChip(
-                        selected = activePack.layout == layout,
-                        onClick = { onApplyPack(activePack.copy(layout = layout)) },
-                        label = { Text(layout.label) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text("字体与字号", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (family in FontFamilyPreset.entries) {
-                    FilterChip(
-                        selected = activePack.fontFamily == family,
-                        onClick = { onApplyPack(activePack.copy(fontFamily = family)) },
-                        label = { Text(family.label) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (scale in FontScalePreset.entries) {
-                    FilterChip(
-                        selected = activePack.fontScale == scale,
-                        onClick = { onApplyPack(activePack.copy(fontScale = scale)) },
-                        label = { Text(scale.label) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
+        ThemeReadingControls(activePack, onApplyPack)
 
-        // 7. ThemePack v2 Import/Export & VS Code Marketplace
-        SettingsControlSection("主题生态与 ThemePack v2") {
+        SettingsControlSection("主题导入与分享") {
             Text(
-                "支持纯 ZIP 解析 VS Code Marketplace 主题（不执行任何脚本），以及统一 ThemePack v2 导出分享。",
+                "导入 VS Code 主题时只读取配色，不执行脚本。复制的配置不含图片，可在外观设置中导出带壁纸的主题包。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -408,16 +317,16 @@ internal fun ThemeGalleryScreen(
                         onClick = { onExportThemePack(activePack) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("导出主题包 v2")
+                        Text("复制主题配置")
                     }
                 }
             }
-            if (onImportThemePackFile != null) {
+            if (onImportThemePackFile != null && transfer?.export != false) {
                 OutlinedButton(
                     onClick = onImportThemePackFile,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("从本地导入 ThemePack v2 / .vsix")
+                    Text("从本地导入主题包或 .vsix")
                 }
             }
         }
@@ -426,151 +335,13 @@ internal fun ThemeGalleryScreen(
     if (showMarketplaceSheet) {
         VsCodeMarketplaceSheet(
             client = marketplaceClient,
+            activePack = activePack,
             onDismiss = { showMarketplaceSheet = false },
             onImported = { packs ->
-                packs.forEach(onInstallPack)
-                packs.firstOrNull()?.let { first ->
-                    onApplyPack(first.copy(themeMode = activePack.themeMode))
-                }
+                onInstallPacks(packs)
                 showMarketplaceSheet = false
             },
         )
-    }
-}
-
-@Composable
-private fun ThemeV2LivePreviewCard(
-    pack: ThemePackV2,
-    tokens: ThemeColorTokens,
-) {
-    val fontFamily =
-        when (pack.fontFamily) {
-            FontFamilyPreset.SYSTEM -> FontFamily.SansSerif
-            FontFamilyPreset.SERIF -> FontFamily.Serif
-            FontFamilyPreset.MONO -> FontFamily.Monospace
-        }
-    val bubbleShape =
-        RoundedCornerShape(
-            topStart = pack.bubbleShape.cornerRadius,
-            topEnd = pack.bubbleShape.cornerRadius,
-            bottomStart = pack.bubbleShape.cornerRadius,
-            bottomEnd = pack.bubbleShape.tailCornerRadius,
-        )
-    val assistantShape = RoundedCornerShape(pack.bubbleShape.cornerRadius)
-
-    Surface(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .border(1.dp, tokens.borderDefault.toComposeColor(), RoundedCornerShape(20.dp))
-                .testTag("theme-v2-preview"),
-        shape = RoundedCornerShape(20.dp),
-        color = tokens.bgPrimary.toComposeColor(),
-    ) {
-        Column(
-            modifier = Modifier.padding(pack.density.horizontalPadding),
-            verticalArrangement = Arrangement.spacedBy(pack.density.messageSpacing),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = pack.name,
-                    color = tokens.textPrimary.toComposeColor(),
-                    fontFamily = fontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = (15f * pack.fontScale.multiplier).sp,
-                )
-                Box(
-                    modifier =
-                        Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(tokens.accentSoft.toComposeColor())
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = pack.layout.label,
-                        color = tokens.accentPrimary.toComposeColor(),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Box(
-                    modifier =
-                        Modifier
-                            .clip(bubbleShape)
-                            .background(tokens.bgUserBubble.toComposeColor())
-                            .padding(horizontal = 14.dp, vertical = pack.density.bubbleVerticalPadding),
-                ) {
-                    Text(
-                        text = "帮我总结本周代码评审要点",
-                        color = tokens.textPrimary.toComposeColor(),
-                        fontFamily = fontFamily,
-                        fontSize = (13.5f * pack.fontScale.multiplier).sp,
-                    )
-                }
-            }
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(assistantShape)
-                        .background(tokens.bgAssistantBubble.toComposeColor())
-                        .border(1.dp, tokens.borderSubtle.toComposeColor(), assistantShape)
-                        .padding(horizontal = 14.dp, vertical = pack.density.bubbleVerticalPadding),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "已定位 3 处关键变更，OKLCH 表面对比度达标。",
-                        color = tokens.textPrimary.toComposeColor(),
-                        fontFamily = fontFamily,
-                        fontSize = (13.5f * pack.fontScale.multiplier).sp,
-                    )
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(tokens.bgCode.toComposeColor())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = "val theme = retintTheme(base, accent)",
-                            color = tokens.syntaxKeyword.toComposeColor(),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = (12f * pack.fontScale.multiplier).sp,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {},
-                            enabled = false,
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    disabledContainerColor = tokens.accentPrimary.toComposeColor(),
-                                    disabledContentColor = tokens.accentOnPrimary.toComposeColor(),
-                                ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        ) {
-                            Text("主按钮", fontSize = 12.sp)
-                        }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(tokens.statusSuccessBg.toComposeColor())
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            Text("已同步", color = tokens.statusSuccess.toComposeColor(), fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -594,8 +365,7 @@ private fun ThemePresetPeekCard(
                 .semantics {
                     this.selected = selected
                     contentDescription = "$name：$subtitle"
-                }
-                .clickable(role = Role.RadioButton, onClick = onClick)
+                }.clickable(role = Role.RadioButton, onClick = onClick)
                 .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -646,9 +416,10 @@ private fun ThemeSwatchMiniBadge(tokens: ThemeColorTokens) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VsCodeMarketplaceSheet(
+    activePack: HermesThemePackSpec,
     client: VsCodeMarketplaceClient,
     onDismiss: () -> Unit,
-    onImported: (List<ThemePackV2>) -> Unit,
+    onImported: (List<HermesThemePackSpec>) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -762,7 +533,7 @@ private fun VsCodeMarketplaceSheet(
                                 errorText = null
                                 scope.launch {
                                     runCatching { client.downloadAndImport(item) }
-                                        .onSuccess { imported -> onImported(imported.foldedPacks) }
+                                        .onSuccess { imported -> onImported(imported.foldedPacks.map { it.colorsOn(activePack) }) }
                                         .onFailure { errorText = it.message ?: "导入失败" }
                                     installingId = null
                                 }
@@ -776,18 +547,32 @@ private fun VsCodeMarketplaceSheet(
                 OutlinedTextField(
                     value = rawJson,
                     onValueChange = { rawJson = it },
-                    label = { Text("粘贴 VS Code colorTheme JSON / JSONC") },
+                    label = { Text("粘贴 Hermes 或 VS Code 主题 JSON") },
                     minLines = 6,
                     maxLines = 10,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("theme-paste-json"),
                 )
                 Button(
-                    enabled = rawJson.isNotBlank(),
+                    enabled = rawJson.isNotBlank() && installingId == null,
                     onClick = {
+                        val text = rawJson
+                        installingId = "paste"
                         errorText = null
-                        runCatching { importRawVsCodeThemeJson(rawJson) }
-                            .onSuccess { pack -> onImported(listOf(pack)) }
-                            .onFailure { errorText = it.message ?: "主题 JSON 解析失败" }
+                        scope.launch {
+                            try {
+                                val specs =
+                                    withContext(Dispatchers.Default) {
+                                        importThemePackFromBytes("theme.json", text.encodeToByteArray(), activePack).map { it.pack }
+                                    }
+                                onImported(specs)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
+                                errorText = error.message ?: HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
+                            } finally {
+                                installingId = null
+                            }
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {

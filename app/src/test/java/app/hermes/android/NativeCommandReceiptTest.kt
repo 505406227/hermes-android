@@ -83,6 +83,13 @@ class NativeCommandReceiptTest {
                         7,
                     ),
                     send().put("ref", JSONObject().put("session_id", "another")),
+                    send().put("ref", JSONObject().put("accepted", false)),
+                    send().put("ref", JSONObject().put("message", "other")),
+                    send().put("ref", JSONObject().put("type", "exec")),
+                    send().put("ref", JSONObject().put("replay_epoch", "other")),
+                    exec().put("ref", JSONObject().put("outcome", "failed")),
+                    exec().put("ref", JSONObject().put("delivered", false)),
+                    exec().put("ref", JSONObject().put("ref", JSONObject().put("ok", false))),
                 )) {
                     assertEquals(SafeWorkflowDispatchResult.Unconfirmed, perform(bad))
                     assertEquals(before.copy(attempted = true), WorkflowReview.decode(pending))
@@ -166,12 +173,32 @@ class NativeCommandReceiptTest {
                     JSONObject().put("task_id", target.prefix.drop(1) + "_abcdef")
                 }
             assertEquals(true, request.acknowledged(valid()))
+            assertEquals(true, request.acknowledged(valid().put("ref", valid().put("success", true))))
+            for (identity in listOf(
+                JSONObject().put("replay_epoch", "other"),
+                JSONObject().put("profile_name", "other"),
+                JSONObject().put("bot_profile", "other"),
+                JSONObject().put("profile_id", "other"),
+            )) {
+                val changed = valid().put("ref", identity)
+                assertTrue(runCatching { changed.requireSideOwner("a", owner, "epoch") }.isFailure)
+                assertNull(SideTaskReceipt.accepted(owner, snapshot, "a".repeat(32), request, changed))
+            }
             for (bad in listOf(
                 valid().put("ok", false),
                 valid().put("error", true),
                 valid().put("ok", "true"),
                 valid().put("accepted", false),
                 valid().put("outcome", "failed"),
+                valid().put("ref", JSONObject().put("outcome", "denied")),
+                valid().put("ref", JSONObject().put("status", "unknown")),
+                valid().put("ref", JSONObject().put("delivered", false)),
+                valid().put("ref", JSONObject().put("accepted", false)),
+                valid().put("ref", JSONObject().put("accepted", "true")),
+                valid().put("ref", JSONObject().put("task_id", "btw_000001")),
+                valid().put("ref", JSONObject().put("type", "send")),
+                valid().put("ref", JSONObject().put("attachments_used", false)),
+                valid().put("ref", JSONObject().put("ref", JSONObject().put("accepted", false))),
             )) {
                 assertNull(request.acknowledged(bad))
                 assertNull(SideTaskReceipt.accepted(owner, snapshot, "a".repeat(32), request, bad))
@@ -220,6 +247,7 @@ class NativeCommandReceiptTest {
                         { ByteArray(4) },
                         null,
                         { true },
+                        allowUpload = { true },
                     )
                 }
             assertTrue(failed.exceptionOrNull() is NativeSubmissionUnconfirmed)

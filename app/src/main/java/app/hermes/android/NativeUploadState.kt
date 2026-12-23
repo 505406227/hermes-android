@@ -20,7 +20,7 @@ internal data class NativeUploadReceipt(
     fun matches(item: ComposerAttachment): Boolean {
         if (localId != item.id || reference.isBlank()) return false
         return when {
-            item.isImage -> imageMime in composerImageMimes
+            item.isImage -> imageMime in composerImageMimes && validPromptAttachmentPath(reference)
             item.isMediaAttachment ->
                 (imageMime != null && matchesSideClip(reference, imageMime)) ||
                     (imageMime == null && reference.startsWith("@file:") && reference.length > "@file:".length)

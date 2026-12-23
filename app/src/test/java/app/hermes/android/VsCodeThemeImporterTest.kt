@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import app.hermes.android.designsystem.HermesThemeMode
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -97,7 +98,7 @@ class VsCodeThemeImporterTest {
         assertEquals(1, imported.foldedPacks.size)
 
         val folded = imported.foldedPacks.single()
-        assertEquals(HermesThemeMode.SYSTEM, folded.themeMode)
+        assertEquals(HermesThemeMode.System, folded.themeMode)
         assertNotNull(folded.customLight)
         assertNotNull(folded.customDark)
         assertEquals("#FAFAFA", formatHexRgb(folded.resolveTokens(isDark = false).bgPrimary))
@@ -199,7 +200,15 @@ class VsCodeThemeImporterTest {
             )
         val imported = importVsixArchive(jsoncVsix)
         assertEquals(1, imported.foldedPacks.size)
-        assertEquals("#181A1F", formatHexRgb(imported.foldedPacks.single().resolveTokens(isDark = true).bgPrimary))
+        assertEquals(
+            "#181A1F",
+            formatHexRgb(
+                imported.foldedPacks
+                    .single()
+                    .resolveTokens(isDark = true)
+                    .bgPrimary,
+            ),
+        )
 
         val bombEntries = Array(VSIX_MAX_ENTRIES + 1) { i -> "extension/junk/$i.txt" to "x" }
         val tooManyEntriesZip = buildZip(*bombEntries)
@@ -222,7 +231,7 @@ class VsCodeThemeImporterTest {
             """.trimIndent()
         val pack = importRawVsCodeThemeJson(darkJson)
         assertEquals("Nord Night", pack.name)
-        assertEquals(HermesThemeMode.DARK, pack.themeMode)
+        assertEquals(HermesThemeMode.Dark, pack.themeMode)
         assertNotNull(pack.customDark)
         assertEquals("#2E3440", formatHexRgb(pack.resolveTokens(isDark = true).bgPrimary))
     }
@@ -251,8 +260,7 @@ class VsCodeThemeImporterTest {
                                             JSONArray()
                                                 .put(JSONObject().put("statisticName", "install").put("value", 2500000))
                                                 .put(JSONObject().put("statisticName", "averagerating").put("value", 4.9)),
-                                        )
-                                        .put(
+                                        ).put(
                                             "versions",
                                             JSONArray().put(
                                                 JSONObject()
@@ -310,8 +318,30 @@ class VsCodeThemeImporterTest {
 
                 val imported = client.downloadAndImport(items.single())
                 assertEquals(1, imported.foldedPacks.size)
-                assertEquals("#1E1E2E", formatHexRgb(imported.foldedPacks.single().resolveTokens(isDark = true).bgPrimary))
-                assertFalse(imported.foldedPacks.single().id.isBlank())
+                assertEquals(
+                    "#1E1E2E",
+                    formatHexRgb(
+                        imported.foldedPacks
+                            .single()
+                            .resolveTokens(isDark = true)
+                            .bgPrimary,
+                    ),
+                )
+                assertFalse(
+                    imported.foldedPacks
+                        .single()
+                        .displayName
+                        .isBlank(),
+                )
+                assertEquals(HermesThemeMode.Dark, imported.foldedPacks.single().themeMode)
+                assertEquals(
+                    64,
+                    imported.foldedPacks
+                        .single()
+                        .forInstallation()
+                        .installedKey
+                        ?.length,
+                )
             } finally {
                 server.shutdown()
             }

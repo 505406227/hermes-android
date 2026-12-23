@@ -1,7 +1,13 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.MultipartBody
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -306,7 +312,10 @@ internal data class AgentImportPreview(
 
     val canImport: Boolean
         get() =
-            !reservedNameRejected &&
+            !nameConflict &&
+                !reservedNameRejected &&
+                includedEntries.isNotEmpty() &&
+                scrubbedOrBlockedEntries.isEmpty() &&
                 !symlinkRejected &&
                 !multiRootRejected &&
                 unsafePathsRejected.isEmpty() &&
@@ -347,7 +356,7 @@ internal object AgentExportScrubber {
         if (parts.isEmpty()) return true
         val first = parts.first()
         val firstLower = first.lowercase()
-        if (first in DEFAULT_EXPORT_EXCLUDE_ROOT_NAMES || firstLower == "config.yaml.lock") return true
+        if (firstLower in DEFAULT_EXPORT_EXCLUDE_ROOT_NAMES || privateProfilePath(parts)) return true
         if (gatewayConnectionStoreRegex.matches(first) || stateDbRegex.matches(first)) return true
         // Never allow auth.json or .env at any nested depth.
         for (segment in parts) {
@@ -373,6 +382,7 @@ internal object AgentExportScrubber {
         if (isMandatorySecretOrRuntimePath(parts)) return false
         val first = parts.first()
         val rel = parts.joinToString("/")
+        if (first != first.lowercase() && first.lowercase() in PERSONAL_DATA_ROOT_NAMES) return false
         return when {
             first == "SOUL.md" -> selection.includePersona
             first == "config.yaml" -> selection.includeConfig
@@ -422,7 +432,15 @@ internal object AgentExportScrubber {
                     } else {
                         val out = JSONObject()
                         for (key in keys) {
-                            out.put(key, walk(node.opt(key)))
+                            val item = node.opt(key)
+                            if (item is String && sensitiveProfileField(key) && item.isNotBlank() &&
+                                item != "***" && !item.startsWith("$") && !item.startsWith("<")
+                            ) {
+                                count++
+                                out.put(key, "***")
+                            } else {
+                                out.put(key, walk(item))
+                            }
                         }
                         out
                     }
@@ -512,12 +530,27 @@ internal object TarGzCodec {
         GZIPInputStream(ByteArrayInputStream(gzipBytes)).use { gzip ->
             val header = ByteArray(TAR_BLOCK_SIZE)
             var nextPathOverride: String? = null
+            var headerCount = 0
             while (true) {
-                val read = readFully(gzip, header)
-                if (read == 0) break
-                if (read < TAR_BLOCK_SIZE) throw IOException("Truncated tar header")
-                if (header.all { it == 0.toByte() }) break
-                val name = readCString(header, 0, 100)
+                if (readFully(gzip, header) < TAR_BLOCK_SIZE) throw IOException("Incomplete archive")
+                if (header.all { it == 0.toByte() }) {
+                    if (nextPathOverride != null) throw IOException("Dangling archive path")
+                    var trailing = 0
+                    while (true) {
+                        val read = readFully(gzip, header)
+                        if (read == 0) break
+                        if (read != TAR_BLOCK_SIZE || header.any { it != 0.toByte() }) throw IOException("Invalid archive tail")
+                        trailing++
+                        if (trailing > 2048) throw IOException("Excessive archive padding")
+                    }
+                    if (trailing == 0) throw IOException("Incomplete archive footer")
+                    break
+                }
+                if (++headerCount > maxEntries * 3) throw IOException("Excessive archive metadata")
+                val checksum = parseOctalLong(header, 148, 8)
+                val actual = header.indices.sumOf { if (it in 148..155) 32L else (header[it].toInt() and 255).toLong() }
+                if (checksum != actual) throw IOException("Invalid archive checksum")
+                val name = if (nextPathOverride == null) readCString(header, 0, 100) else ""
                 val prefix = readCString(header, 345, 155)
                 val rawPath =
                     nextPathOverride ?: if (prefix.isNotEmpty()) "$prefix/$name" else name
@@ -538,16 +571,15 @@ internal object TarGzCodec {
                 val pad = ((TAR_BLOCK_SIZE - (size % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE).toInt()
                 if (pad > 0) {
                     val skipBuf = ByteArray(pad)
-                    readFully(gzip, skipBuf)
+                    if (readFully(gzip, skipBuf) < pad) throw IOException("Incomplete archive padding")
                 }
                 when (typeFlag) {
                     TYPE_GNU_LONGNAME -> {
-                        nextPathOverride = payload.decodeToString().trimEnd('\u0000')
+                        if (size !in 2..4097 || payload.last() != 0.toByte()) throw IOException("Invalid archive path")
+                        nextPathOverride = payload.decodeToString(0, payload.lastIndex, throwOnInvalidSequence = true)
                     }
-                    TYPE_PAX_EXT -> {
-                        nextPathOverride = parsePaxPath(payload.decodeToString())
-                    }
-                    TYPE_PAX_GLOBAL -> Unit
+                    TYPE_PAX_EXT -> nextPathOverride = parsePaxPath(payload)
+                    TYPE_PAX_GLOBAL -> throw IOException("Unsupported global metadata")
                     else -> {
                         if (entries.size >= maxEntries) {
                             throw IOException("Tar archive exceeds entry count limit ($maxEntries)")
@@ -658,7 +690,7 @@ internal object TarGzCodec {
         var end = offset
         val limit = minOf(offset + length, buf.size)
         while (end < limit && buf[end] != 0.toByte()) end++
-        return buf.decodeToString(offset, end)
+        return buf.decodeToString(offset, end, throwOnInvalidSequence = true)
     }
 
     private fun parseOctalLong(
@@ -671,16 +703,28 @@ internal object TarGzCodec {
         return text.toLongOrNull(8) ?: throw IOException("Invalid tar octal field")
     }
 
-    private fun parsePaxPath(paxText: String): String? {
-        for (line in paxText.lineSequence()) {
-            val space = line.indexOf(' ')
-            if (space <= 0) continue
-            val kv = line.substring(space + 1)
-            if (kv.startsWith("path=")) {
-                return kv.removePrefix("path=")
+    private fun parsePaxPath(bytes: ByteArray): String? {
+        if (bytes.size !in 1..65536) throw IOException("Invalid metadata")
+        var position = 0
+        var path: String? = null
+        while (position < bytes.size) {
+            val space = (position until minOf(position + 8, bytes.size)).firstOrNull { bytes[it] == ' '.code.toByte() }
+                ?: throw IOException("Invalid metadata length")
+            val length = bytes.decodeToString(position, space).toIntOrNull() ?: throw IOException("Invalid metadata length")
+            val end = position + length
+            if (end <= space + 2 || end > bytes.size || bytes[end - 1] != '\n'.code.toByte()) throw IOException("Invalid metadata length")
+            val row = bytes.decodeToString(space + 1, end - 1, throwOnInvalidSequence = true)
+            when (row.substringBefore('=')) {
+                "path" -> {
+                    if (path != null || '=' !in row) throw IOException("Duplicate metadata path")
+                    path = row.substringAfter('=')
+                }
+                "mtime", "atime", "ctime", "uid", "gid", "uname", "gname" -> Unit
+                else -> throw IOException("Unsupported archive metadata")
             }
+            position = end
         }
-        return null
+        return path
     }
 }
 
@@ -744,147 +788,8 @@ internal fun checkHermesVersionRequirement(
 }
 
 /** Parses upstream `distribution.yaml` (`hermes_cli/profile_distribution.py::DistributionManifest`). */
-internal fun parseDistributionYaml(yamlText: String): DistributionManifest {
-    var name = ""
-    var version = "0.1.0"
-    var description = ""
-    var hermesRequires = ""
-    var author = ""
-    var license = ""
-    var source = ""
-    var installedAt = ""
-    val envRequires = mutableListOf<DistributionEnvRequirement>()
-    val distOwned = mutableListOf<String>()
-
-    var section: String? = null
-    var pendingEnvName: String? = null
-    var pendingEnvDesc = ""
-    var pendingEnvReq = true
-    var pendingEnvDefault: String? = null
-
-    fun flushEnv() {
-        val envName = pendingEnvName?.trim().orEmpty()
-        if (envName.isNotEmpty()) {
-            envRequires.add(
-                DistributionEnvRequirement(
-                    name = envName,
-                    description = pendingEnvDesc,
-                    required = pendingEnvReq,
-                    defaultValue = pendingEnvDefault,
-                ),
-            )
-        }
-        pendingEnvName = null
-        pendingEnvDesc = ""
-        pendingEnvReq = true
-        pendingEnvDefault = null
-    }
-
-    fun unquoteYamlScalar(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('\'') && trimmed.endsWith('\'')))) {
-            return trimmed.substring(1, trimmed.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
-        }
-        return trimmed
-    }
-
-    for (rawLine in yamlText.removePrefix("\uFEFF").lineSequence()) {
-        val stripped = rawLine.trim()
-        if (stripped.isEmpty() || stripped.startsWith("#")) continue
-        val indent = rawLine.indexOfFirst { it != ' ' && it != '\t' }.coerceAtLeast(0)
-        if (indent == 0 && !stripped.startsWith("-")) {
-            flushEnv()
-            val colon = stripped.indexOf(':')
-            if (colon <= 0) continue
-            val key = stripped.substring(0, colon).trim()
-            val value = unquoteYamlScalar(stripped.substring(colon + 1))
-            when (key) {
-                "name" -> {
-                    name = value
-                    section = null
-                }
-                "version" -> {
-                    version = value.ifBlank { "0.1.0" }
-                    section = null
-                }
-                "description" -> {
-                    description = value
-                    section = null
-                }
-                "hermes_requires" -> {
-                    hermesRequires = value
-                    section = null
-                }
-                "author" -> {
-                    author = value
-                    section = null
-                }
-                "license" -> {
-                    license = value
-                    section = null
-                }
-                "source" -> {
-                    source = value
-                    section = null
-                }
-                "installed_at" -> {
-                    installedAt = value
-                    section = null
-                }
-                "env_requires" -> section = "env_requires"
-                "distribution_owned" -> section = "distribution_owned"
-                else -> section = null
-            }
-        } else if (section == "distribution_owned" && stripped.startsWith("-")) {
-            val item = unquoteYamlScalar(stripped.removePrefix("-")).trim().trim('/')
-            if (item.isNotEmpty()) distOwned.add(item)
-        } else if (section == "env_requires") {
-            if (stripped.startsWith("-")) {
-                flushEnv()
-                val rest = stripped.removePrefix("-").trim()
-                val colon = rest.indexOf(':')
-                if (colon > 0) {
-                    val key = rest.substring(0, colon).trim()
-                    val value = unquoteYamlScalar(rest.substring(colon + 1))
-                    when (key) {
-                        "name" -> pendingEnvName = value
-                        "description" -> pendingEnvDesc = value
-                        "required" -> pendingEnvReq = value.lowercase() != "false"
-                        "default" -> pendingEnvDefault = value
-                    }
-                }
-            } else {
-                val colon = stripped.indexOf(':')
-                if (colon > 0) {
-                    val key = stripped.substring(0, colon).trim()
-                    val value = unquoteYamlScalar(stripped.substring(colon + 1))
-                    when (key) {
-                        "name" -> pendingEnvName = value
-                        "description" -> pendingEnvDesc = value
-                        "required" -> pendingEnvReq = value.lowercase() != "false"
-                        "default" -> pendingEnvDefault = value
-                    }
-                }
-            }
-        }
-    }
-    flushEnv()
-    require(name.isNotBlank()) { "$DISTRIBUTION_MANIFEST_FILENAME 缺少必填字段 name" }
-    return DistributionManifest(
-        name = name,
-        version = version,
-        description = description,
-        hermesRequires = hermesRequires,
-        author = author,
-        license = license,
-        envRequires = envRequires,
-        distributionOwned = distOwned.ifEmpty { DEFAULT_DISTRIBUTION_OWNED_PATHS },
-        source = source,
-        installedAt = installedAt,
-    )
-}
-
 internal fun renderDistributionYaml(manifest: DistributionManifest): String {
+    manifest.validateMobileManifest()
     fun quote(value: String): String {
         val needsQuote =
             value.isEmpty() ||
@@ -993,7 +898,7 @@ internal fun scrubProfileArchive(
             excluded.add(entry.path)
             continue
         }
-        if (TarGzCodec.isLink(entry.typeFlag)) {
+        if (!TarGzCodec.isRegularFile(entry.typeFlag) && !TarGzCodec.isDirectory(entry.typeFlag)) {
             excluded.add(clean)
             continue
         }
@@ -1028,7 +933,10 @@ internal fun scrubProfileArchive(
                 } catch (_: CharacterCodingException) {
                     null
                 }
-            if (decoded != null) {
+            if (decoded == null) {
+                excluded.add(relPath)
+                continue
+            } else {
                 val (cleanText, count) = AgentExportScrubber.redactSecretsText(decoded)
                 if (count > 0 || cleanText != decoded) {
                     finalBytes = cleanText.encodeToByteArray()
@@ -1066,7 +974,7 @@ internal fun inspectTarGzForImport(
     tarGzBytes: ByteArray,
     existingProfiles: Set<String>,
     targetNameOverride: String? = null,
-    currentHermesVersion: String = BuildConfig.VERSION_NAME,
+    currentHermesVersion: String = "",
     availableEnvKeys: Set<String> = emptySet(),
 ): AgentImportPreview {
     val entries = TarGzCodec.readTarGz(tarGzBytes)
@@ -1075,6 +983,9 @@ internal fun inspectTarGzForImport(
     val containerRoots = LinkedHashSet<String>()
     var hasFlatRootFiles = false
     val parsedEntries = mutableListOf<Pair<List<String>, TarArchiveEntry>>()
+    val normalizedPaths = mutableSetOf<String>()
+    val regularFiles = mutableSetOf<String>()
+    val parents = mutableSetOf<String>()
 
     for (entry in entries) {
         if (TarGzCodec.isLink(entry.typeFlag)) {
@@ -1082,12 +993,18 @@ internal fun inspectTarGzForImport(
             continue
         }
         val normalized = normalizeTarPath(entry.path)
-        if (normalized == null) {
+        if (normalized == null || !normalizedPaths.add(normalized.lowercase()) ||
+            (!TarGzCodec.isRegularFile(entry.typeFlag) && !TarGzCodec.isDirectory(entry.typeFlag)) ||
+            (TarGzCodec.isDirectory(entry.typeFlag) && entry.bytes.isNotEmpty())
+        ) {
             unsafePaths.add(entry.path)
             continue
         }
         val parts = normalized.split('/').filter(String::isNotEmpty)
         if (parts.isEmpty()) continue
+        val folded = normalized.lowercase()
+        for (index in 1 until parts.size) parents.add(parts.take(index).joinToString("/").lowercase())
+        if (TarGzCodec.isRegularFile(entry.typeFlag)) regularFiles.add(folded)
         if (parts.size == 1 && !TarGzCodec.isDirectory(entry.typeFlag)) {
             hasFlatRootFiles = true
         } else {
@@ -1097,7 +1014,8 @@ internal fun inspectTarGzForImport(
     }
 
     val singleContainerRoot = !hasFlatRootFiles && containerRoots.size == 1
-    val multiRootRejected = containerRoots.size > 1 || (hasFlatRootFiles && containerRoots.isNotEmpty())
+    unsafePaths.addAll(regularFiles.intersect(parents))
+    val multiRootRejected = !singleContainerRoot
     val included = mutableListOf<String>()
     val blocked = mutableListOf<String>()
     if (symlinkFound) {
@@ -1127,7 +1045,7 @@ internal fun inspectTarGzForImport(
         if (TarGzCodec.isDirectory(entry.typeFlag)) continue
         included.add(relPath)
         when {
-            relPath == DISTRIBUTION_MANIFEST_FILENAME -> manifestText = entry.bytes.decodeToString()
+            relPath == DISTRIBUTION_MANIFEST_FILENAME -> manifestText = entry.bytes.decodeToString(throwOnInvalidSequence = true)
             relPath == DESKTOP_OVERLAY_FILENAME -> desktopText = entry.bytes.decodeToString()
             relPath.equals("memories/MEMORY.md", ignoreCase = true) || relPath == "MEMORY.md" -> hasPersonalMemory = true
             relPath.equals("memories/USER.md", ignoreCase = true) || relPath == "USER.md" -> hasUserProfile = true
@@ -1136,7 +1054,7 @@ internal fun inspectTarGzForImport(
         }
     }
 
-    val manifest = manifestText?.let { runCatching { parseDistributionYaml(it) }.getOrNull() }
+    val manifest = manifestText?.let(::parseDistributionYaml)
     val desktopOverlay =
         desktopText?.let { raw ->
             runCatching { parseDesktopOverlayJson(StrictJsonReader(raw).read() as? JSONObject) }.getOrNull()
@@ -1157,9 +1075,9 @@ internal fun inspectTarGzForImport(
             if (symlinkFound) add("检测到符号链接或硬链接，已按安全策略拒绝导入")
             if (unsafePaths.isNotEmpty()) add("检测到不安全路径（绝对路径或路径穿越），已拒绝导入")
             if (reservedRejected) add("不能导入为保留或无效名称「$targetName」（禁止覆盖 default）")
-            if (targetName in existingProfiles) add("已存在同名 Agent「$targetName」，请更换导入名称或先删除旧 Agent")
+            if (targetName in existingProfiles) add("同名 Bot 已存在。请更换导入名称。")
             if (blocked.isNotEmpty()) add("已自动拦截 ${blocked.size} 项敏感或运行态文件（如 auth.json / .env / 数据库）")
-            if (hasCron) add("包含定时任务（cron/jobs.json），导入后将默认保持暂停，需核对后启用")
+            if (hasCron) add("包含定时任务。导入后可能运行，请先核对内容。")
             if (hasPersonalMemory || hasUserProfile || hasSessions) add("该归档包含个人数据（记忆/画像/会话），导入前请确认来源可信")
             if (!versionCheck.compatible) versionCheck.message?.let(::add)
         }
@@ -1191,7 +1109,7 @@ internal fun inspectDistributionYamlForImport(
     bundledFiles: Map<String, String> = emptyMap(),
     existingProfiles: Set<String>,
     targetNameOverride: String? = null,
-    currentHermesVersion: String = BuildConfig.VERSION_NAME,
+    currentHermesVersion: String = "",
     availableEnvKeys: Set<String> = emptySet(),
 ): AgentImportPreview {
     val manifest = parseDistributionYaml(yamlText)
@@ -1227,10 +1145,10 @@ internal fun inspectDistributionYamlForImport(
     val warnings =
         buildList {
             if (reservedRejected) add("不能导入为保留或无效名称「$targetName」（禁止覆盖 default）")
-            if (targetName in existingProfiles) add("已存在同名 Agent「$targetName」，导入将更新分发包文件或请指定新名称")
+            if (targetName in existingProfiles) add("此名称已被使用。请选择其他 Bot ID。")
             if (unsafePaths.isNotEmpty()) add("检测到不安全路径，已拒绝导入")
             if (blocked.isNotEmpty()) add("分发包规范已拦截 ${blocked.size} 项私密或个人目录文件")
-            if (hasCron) add("包含定时任务（cron/jobs.json），导入后默认暂停")
+            if (hasCron) add("包含定时任务。导入后可能运行，请先核对内容。")
             if (!versionCheck.compatible) versionCheck.message?.let(::add)
         }
     return AgentImportPreview(
@@ -1255,20 +1173,29 @@ internal fun inspectDistributionYamlForImport(
     )
 }
 
-private fun normalizeTarPath(raw: String): String? {
-    val trimmed = raw.trim().replace('\\', '/')
-    if (trimmed.isEmpty() || trimmed.startsWith('/') || trimmed.contains('\u0000')) return null
+internal fun normalizeTarPath(raw: String): String? {
+    if (raw.length !in 1..4096 || raw.count { it == '/' } > 64 ||
+        raw.any { it.isISOControl() || it.category == CharCategory.FORMAT } || '\\' in raw
+    ) return null
+    val trimmed = raw.trimEnd('/')
+    if (trimmed.isEmpty() || trimmed.startsWith('/') || trimmed != trimmed.trim()) return null
     if (Regex("^[A-Za-z]:").containsMatchIn(trimmed)) return null
     val parts = trimmed.split('/')
     val clean = mutableListOf<String>()
     for (part in parts) {
         when (part) {
-            "", "." -> continue
-            ".." -> return null
-            else -> clean.add(part)
+            "", ".", ".." -> return null
+            else -> {
+                if (part.endsWith('.') || part != part.trim() || ':' in part) return null
+                clean.add(part)
+            }
         }
     }
     return clean.joinToString("/").takeIf(String::isNotEmpty)
+}
+
+internal fun interface AgentRosterReader {
+    suspend fun read(fetch: suspend () -> AgentProfileListSnapshot, verify: () -> Unit): AgentProfileListSnapshot
 }
 
 /**
@@ -1278,6 +1205,7 @@ private fun normalizeTarPath(raw: String): String? {
 internal class AgentDistributionClient(
     private val origin: HttpUrl,
     client: OkHttpClient,
+    private val rosterReader: AgentRosterReader? = null,
     private val beforeWrite: () -> Unit = {},
 ) {
     init {
@@ -1295,6 +1223,22 @@ internal class AgentDistributionClient(
             .retryOnConnectionFailure(false)
             .callTimeout(60, TimeUnit.SECONDS)
             .build()
+
+    val serverLabel: String get() = origin.toString().trimEnd('/')
+
+    /** Reuse the authenticated transport, including service observations, for one original profile grant. */
+    fun guarded(allowed: DeliveryPermission): AgentDistributionClient =
+        AgentDistributionClient(origin, http, rosterReader) {
+            beforeWrite()
+            if (!allowed()) throw AgentArchiveProblem(CHANGED_ROUTE_OWNER)
+        }
+
+    internal fun observing(reader: AgentRosterReader) = AgentDistributionClient(origin, http, reader, beforeWrite)
+
+    private suspend fun checkOwner() {
+        currentCoroutineContext().ensureActive()
+        beforeWrite()
+    }
 
     private fun requireProfileName(name: String): String {
         val clean = name.trim()
@@ -1319,15 +1263,22 @@ internal class AgentDistributionClient(
         return builder.build()
     }
 
-    suspend fun listProfiles(): AgentProfileListSnapshot {
+    suspend fun listProfiles(): AgentProfileListSnapshot =
+        rosterReader?.read(::fetchProfiles, beforeWrite) ?: fetchProfiles().also { checkOwner() }
+
+    private suspend fun fetchProfiles(): AgentProfileListSnapshot {
         val url = requireNotNull(origin.resolve("/api/profiles"))
-        val json = executeJson(url, method = "GET") as? JSONObject ?: throw ApiException("Agent 列表格式无效", 502)
-        val rows = json.optJSONArray("profiles") ?: JSONArray()
+        // The account must see an authoritative removal even if this page lost its
+        // own grant while waiting. The reader rechecks the caller before returning.
+        val json = executeJson(url, method = "GET", roster = true) as? JSONObject
+            ?: throw ApiException("Agent 列表格式无效", 502)
+        val rows = json.optJSONArray("profiles") ?: throw ApiException("无法核对 Bot 列表", 502)
         val profiles =
             buildList {
                 for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val name = (row.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
+                    val row = rows.optJSONObject(i) ?: throw ApiException("无法核对 Bot 列表", 502)
+                    val name = (row.opt("name") as? String)?.takeIf(nativeProfileName::matches)
+                        ?: throw ApiException("无法核对 Bot 身份", 502)
                     val uiMeta = row.optJSONObject("ui_meta")
                     val botsMeta = uiMeta?.optJSONObject("hermes-bots")?.toString()
                     val displayName = (row.opt("display_name") as? String).orEmpty()
@@ -1354,6 +1305,7 @@ internal class AgentDistributionClient(
                     )
                 }
             }
+        if (profiles.distinctBy { it.name }.size != profiles.size) throw ApiException("Bot 列表不明确", 502)
         val unfinishedArr = json.optJSONArray("unfinished_deletes") ?: JSONArray()
         val unfinished =
             buildList {
@@ -1386,11 +1338,14 @@ internal class AgentDistributionClient(
     suspend fun renameProfile(
         name: String,
         newName: String,
+        submission: BotIdentitySubmission? = null,
     ): ProfileRenameResult {
         val cleanName = requireProfileName(name)
         val cleanNew = newName.trim()
         if (cleanNew.isEmpty()) throw ApiException("请输入新的名称", 400)
-        if (cleanName != "default" && !nativeProfileName.matches(cleanNew.lowercase())) {
+        if (cleanName != "default" && (!nativeProfileName.matches(cleanNew.lowercase()) ||
+                cleanNew.lowercase() in setOf("default", "all", "current", cleanName))
+        ) {
             throw ApiException("新 ID 需为 1-64 位小写字母、数字、连字符或下划线，以字母或数字开头", 400)
         }
         val json =
@@ -1398,22 +1353,28 @@ internal class AgentDistributionClient(
                 profileUrl(cleanName),
                 method = "PATCH",
                 body = JSONObject().put("new_name", cleanNew),
+                submission = submission,
             ) as? JSONObject ?: throw ApiException("重命名回执无效", 502)
-        if (json.opt("ok") != true) throw ApiException("未能完成重命名", 502)
+        val expected = if (cleanName == "default") "default" else cleanNew.lowercase()
+        if (json.opt("ok") != true || json.opt("name") != expected ||
+            cleanName == "default" && json.opt("display_name") != cleanNew
+        ) throw ApiException("重命名结果未确认", 502, maybeAccepted = true)
         return ProfileRenameResult(
-            name = (json.opt("name") as? String)?.takeIf(String::isNotBlank) ?: cleanNew.lowercase(),
+            name = expected,
             displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
         )
     }
 
-    suspend fun deleteProfile(name: String): ProfileDeleteResult {
+    suspend fun deleteProfile(name: String, submission: BotIdentitySubmission? = null): ProfileDeleteResult {
         val clean = requireProfileName(name)
         if (clean == "default") throw ApiException("默认 Agent（default）不可删除", 400)
-        val json = executeJson(profileUrl(clean), method = "DELETE") as? JSONObject ?: throw ApiException("删除回执无效", 502)
+        val json = executeJson(profileUrl(clean), method = "DELETE", submission = submission) as? JSONObject
+            ?: throw ApiException("删除回执无效", 502)
+        if (json.opt("ok") != true) throw ApiException("删除结果未确认", 502, maybeAccepted = true)
         return ProfileDeleteResult(
-            ok = json.opt("ok") == true,
+            ok = true,
             identitySettled = json.opt("identity_settled") != false,
-            settlementPending = json.optBoolean("settlement_pending", false),
+            settlementPending = json.opt("identity_settled") == false || json.opt("settlement_pending") == true,
             retryCommand = (json.opt("retry_command") as? String)?.takeIf(String::isNotBlank),
         )
     }
@@ -1544,8 +1505,12 @@ internal class AgentDistributionClient(
             requestExtras.forEach { (k, v) -> extrasObj.put(k, v) }
             body.put("extra_files", extrasObj)
         }
-        val rawBytes = executeBinaryPost(profileUrl(name, "export", "download"), body)
-        return scrubProfileArchive(rawBytes, selection, extraRootFiles = requestExtras, fallbackRootName = name)
+        val rawBytes = executeBinary(profileUrl(name, "export", "download"), body)
+        val result = withContext(Dispatchers.Default) {
+            scrubProfileArchive(rawBytes, selection, extraRootFiles = requestExtras, fallbackRootName = name)
+        }
+        checkOwner()
+        return result
     }
 
     /**
@@ -1585,6 +1550,62 @@ internal class AgentDistributionClient(
         )
     }
 
+    suspend fun hermesVersion(): String {
+        val response = executeJson(requireNotNull(origin.resolve("/api/health")), "GET") as? JSONObject
+        return (response?.opt("version") as? String)?.takeIf { parseSemverTriple(it) != null }.orEmpty()
+    }
+
+    suspend fun readAgentFile(profile: String, path: String): ByteArray {
+        val clean = path.trim()
+        if (clean.isBlank() || clean.any(Char::isISOControl) || clean.length > 4096 ||
+            !(clean.endsWith(".tar.gz", true) || clean.endsWith(".tgz", true) || clean.endsWith(".yaml", true))
+        ) throw AgentArchiveProblem("请输入可访问的 .tar.gz 或 YAML 文件路径。")
+        val url = requireNotNull(origin.resolve("/api/fs/download")).newBuilder()
+            .addQueryParameter("profile", requireProfileName(profile)).addQueryParameter("path", clean).build()
+        return executeBinary(url, null)
+    }
+
+    suspend fun importReviewed(
+        profile: String,
+        plan: ReviewedAgentArchive,
+        personal: Boolean,
+        actions: Boolean,
+        onUploaded: () -> Unit = {},
+        onImporting: () -> Unit = {},
+    ): PostImportVerification {
+        val preview = plan.preview
+        val name = preview.targetName
+        checkOwner()
+        if (!plan.ready || profile != plan.profile || !nativeProfileName.matches(name)) throw AgentArchiveProblem("请重新检查归档。")
+        val fresh = listProfiles()
+        if (fresh.profiles.none { it.name == profile } || fresh.profiles.any { it.name == name } ||
+            fresh.unfinishedDeletes.any { it.name == name }
+        ) throw AgentArchiveProblem("此名称不可用或来源 Bot 已变化。请刷新列表并更换名称。")
+        val spec = preview.manifest?.hermesRequires.orEmpty()
+        if (spec.isNotEmpty() && !checkHermesVersionRequirement(spec, hermesVersion()).compatible) {
+            throw AgentArchiveProblem("当前 Hermes 版本与清单要求不符。请重新检查。")
+        }
+        val contents = plan.consume(profile, personal, actions)
+        val fileName = "bot-$name.tar.gz"
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", fileName, OneShotRequestBody(contents, "application/gzip".toMediaType())).build()
+        val url = requireNotNull(origin.resolve("/api/chat/file-upload")).newBuilder()
+            .addQueryParameter("profile", requireProfileName(profile)).build()
+        val uploaded = executeJson(url, "POST", multipart = body) as? JSONObject
+            ?: throw AgentArchiveProblem("未能确认上传。请检查服务器上的文件。")
+        val path = acceptedAgentUpload(uploaded, profile, fileName, contents.size)
+        checkOwner()
+        onUploaded()
+        checkOwner()
+        onImporting()
+        return importAndVerifyProfile(
+            archivePath = path,
+            overrideName = name,
+            expectSoul = "SOUL.md" in preview.includedEntries,
+            requiredEnvVars = preview.manifest?.envRequires.orEmpty(),
+        )
+    }
+
     suspend fun importProfileArchive(
         archivePath: String,
         overrideName: String? = null,
@@ -1606,6 +1627,9 @@ internal class AgentDistributionClient(
         val json = executeJson(url, method = "POST", body = body) as? JSONObject ?: throw ApiException("导入回执格式无效", 502)
         if (json.opt("ok") != true) throw ApiException("导入 Agent 失败", 502)
         val importedName = (json.opt("name") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: throw ApiException("导入结果缺少 Agent 名称", 502)
+        if (!nativeProfileName.matches(importedName) || cleanOverride != null && importedName != cleanOverride.lowercase()) {
+            throw ApiException("导入回执与选择不符", 502, maybeAccepted = true)
+        }
         return ProfileImportOutcome(
             name = importedName,
             desktopOverlay = parseDesktopOverlayJson(json.optJSONObject("desktop")),
@@ -1621,24 +1645,34 @@ internal class AgentDistributionClient(
     ): PostImportVerification {
         val clean = requireProfileName(name)
         val issues = mutableListOf<String>()
-        val listed = runCatching { listProfiles() }.getOrNull()
+        suspend fun <T> optionalRead(block: suspend () -> T): T? = try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            checkOwner()
+            if (failure is ApiException && failure.httpCode in setOf(401, 403)) throw failure
+            null
+        }
+        val listed = optionalRead { listProfiles() }
         val entry = listed?.profiles?.firstOrNull { it.name == clean }
         val profilePresent = entry != null
         if (!profilePresent) issues.add("Agent「$clean」未出现在服务器名单中")
 
-        val soulResult = runCatching { getSoul(clean) }.getOrNull()
+        val soulResult = if (profilePresent) optionalRead { getSoul(clean) } else null
         val soulReadable = soulResult != null && (!expectSoul || soulResult.exists)
         if (!soulReadable) {
             issues.add(if (expectSoul) "未能读取导入的 SOUL.md 角色设定" else "无法访问该 Agent 的配置目录")
         }
 
-        val overlay = runCatching { getDesktopOverlay(clean) }.getOrNull()
+        val overlay = if (profilePresent) optionalRead { getDesktopOverlay(clean) } else null
+        checkOwner()
         val missingEnv =
             requiredEnvVars
                 .filter { it.required && it.name !in availableEnvKeys && it.defaultValue == null }
                 .map { it.name }
         if (missingEnv.isNotEmpty()) {
-            issues.add("仍缺少必需环境变量：${missingEnv.joinToString(", ")}")
+            issues.add("请在目标实例核对所需变量 · ${missingEnv.joinToString(", ")}")
         }
         return PostImportVerification(
             profileName = clean,
@@ -1671,9 +1705,12 @@ internal class AgentDistributionClient(
         url: HttpUrl,
         method: String,
         body: JSONObject? = null,
+        multipart: MultipartBody? = null,
+        submission: BotIdentitySubmission? = null,
+        roster: Boolean = false,
     ): Any {
         val write = method != "GET"
-        val requestBody =
+        val requestBody = multipart ?:
             if (write && (body != null || method in setOf("POST", "PUT", "PATCH"))) {
                 OneShotRequestBody((body?.toString() ?: "{}").encodeToByteArray(), "application/json".toMediaType())
             } else {
@@ -1686,12 +1723,20 @@ internal class AgentDistributionClient(
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .method(method, requestBody)
-                .apply { if (write) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite)) }
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite))
                 .build()
-        if (write) beforeWrite()
-        return suspendCancellableCoroutine { cont ->
-            val call = http.newCall(request)
+        checkOwner()
+        val reply = suspendCancellableCoroutine<Any> { cont ->
+            val transport = if (submission == null) http else http.newBuilder()
+                .addNetworkInterceptor { chain ->
+                    // Downstream of the native send guards. A second guard failure
+                    // cannot undo a previous attempt on this same call.
+                    submission.reachedNetwork = true
+                    chain.proceed(chain.request())
+                }.build()
+            val call = transport.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
+            submission?.outcome = BotIdentityOutcome.Awaiting
             call.enqueue(
                 object : Callback {
                     override fun onFailure(
@@ -1699,6 +1744,9 @@ internal class AgentDistributionClient(
                         e: IOException,
                     ) {
                         if (e is NativeWriteGuardAbortedException) {
+                            if (submission != null && !submission.reachedNetwork) {
+                                submission.outcome = BotIdentityOutcome.NotSent
+                            }
                             cont.resumeWith(Result.failure(e.originalCause))
                             return
                         }
@@ -1713,12 +1761,23 @@ internal class AgentDistributionClient(
                             runCatching {
                                 response.use { res ->
                                     if (!res.isSuccessful) {
-                                        val detail = extractErrorDetail(res)
+                                        if (submission != null && method == "PATCH" && res.code == 400) {
+                                            val error = runCatching {
+                                                val bytes = res.peekBody(2049L).bytes()
+                                                require(bytes.size <= 2048)
+                                                StrictJsonReader(bytes.decodeToString(throwOnInvalidSequence = true)).read() as? JSONObject
+                                            }.getOrNull()
+                                            val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
+                                            if (detail != null && submission.refusedMove(detail)) {
+                                                submission.outcome = BotIdentityOutcome.Rejected
+                                            }
+                                        }
                                         throw ApiException(
-                                            detail ?: httpMessage(res.code),
+                                            httpMessage(res.code),
                                             httpCode = res.code,
                                             retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
-                                            maybeAccepted = write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                                            maybeAccepted = submission?.outcome == BotIdentityOutcome.Awaiting ||
+                                                write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
                                         )
                                     }
                                     val source = res.body.source()
@@ -1738,24 +1797,26 @@ internal class AgentDistributionClient(
                 },
             )
         }
+        if (!roster) checkOwner()
+        return reply
     }
 
-    private suspend fun executeBinaryPost(
+    private suspend fun executeBinary(
         url: HttpUrl,
-        body: JSONObject,
+        body: JSONObject?,
     ): ByteArray {
-        val requestBody = OneShotRequestBody(body.toString().encodeToByteArray(), "application/json".toMediaType())
+        val requestBody = body?.let { OneShotRequestBody(it.toString().encodeToByteArray(), "application/json".toMediaType()) }
         val request =
             Request
                 .Builder()
                 .url(url)
                 .header("Accept", "application/gzip, application/octet-stream")
                 .header("Cache-Control", "no-store")
-                .post(requestBody)
+                .apply { if (requestBody == null) get() else post(requestBody) }
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite))
                 .build()
-        beforeWrite()
-        return suspendCancellableCoroutine { cont ->
+        checkOwner()
+        val bytes = suspendCancellableCoroutine<ByteArray> { cont ->
             val call = http.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
@@ -1779,8 +1840,7 @@ internal class AgentDistributionClient(
                             runCatching {
                                 response.use { res ->
                                     if (!res.isSuccessful) {
-                                        val detail = extractErrorDetail(res)
-                                        throw ApiException(detail ?: httpMessage(res.code), httpCode = res.code)
+                                        throw ApiException(httpMessage(res.code), httpCode = res.code)
                                     }
                                     val source = res.body.source()
                                     if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
@@ -1796,22 +1856,7 @@ internal class AgentDistributionClient(
                 },
             )
         }
-    }
-
-    private fun extractErrorDetail(response: Response): String? {
-        val raw =
-            runCatching {
-                val src = response.body.source()
-                src.request(16_384)
-                src.buffer.clone().readByteArray().decodeToString()
-            }.getOrNull() ?: return null
-        val json = runCatching { StrictJsonReader(raw).read() as? JSONObject }.getOrNull() ?: return null
-        val detail =
-            when (val d = json.opt("detail")) {
-                is String -> d
-                is JSONObject -> (d.opt("message") as? String) ?: (d.opt("code") as? String)
-                else -> (json.opt("error") as? String) ?: (json.opt("message") as? String)
-            }?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        return sanitizeFreeTextHostPaths(detail).take(300)
+        checkOwner()
+        return bytes
     }
 }

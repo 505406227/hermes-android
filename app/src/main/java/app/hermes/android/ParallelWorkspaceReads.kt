@@ -137,24 +137,18 @@ internal suspend fun readParallelComparison(
     lane: ParallelLane?,
     cache: WorkspaceReadCache?,
     force: Boolean,
-    confirmForkSnapshot: (String, JSONObject) -> Long?,
+    manual: Boolean = false,
 ): ParallelComparisonRead {
     require(id.isNotBlank())
-
+    // An unconfirmed copy requires the original signed-in branch opening. A comparison,
+    // including a pull to refresh, must never mount the session or infer a copied prefix.
+    if (lane != null && lane.watermark == null) {
+        throw ParallelFailure("进入方案确认分支起点后，即可查看回复。")
+    }
     suspend fun snapshot(): ParallelComparisonRead =
         withContext(Dispatchers.IO) {
-            val data = backend.snapshot(id)
-            if (lane != null && data.nativeText("session_id") != id) throw ParallelFailure("方案会话身份已变化。", sessionIdentityChanged = true)
-            val ready =
-                if (lane != null &&
-                    lane.watermark == null
-                ) {
-                    lane.copy(watermark = checkNotNull(confirmForkSnapshot(id, data)))
-                } else {
-                    lane
-                }
-            val rows = backend.comparisonRows(data, ready?.watermark ?: anchor.rowId)
-            answerFromRows(anchor, ready, rows, data.optBoolean("running"))
+            val history = backend.comparisonRows(id, lane?.watermark ?: anchor.rowId, manual)
+            answerFromRows(anchor, lane, history.rows, history.observedRunning)
         }
     if (cache == null) return snapshot()
     val key = comparisonKey(id, anchor, lane)
@@ -166,7 +160,7 @@ internal suspend fun readParallelComparison(
     return comparison(raw)
 }
 
-/** Refresh only the most recent plan (at most two branches and one original), with read-only session attachments. */
+/** Refresh only saved histories. session.resume would bind a real session even without a message. */
 internal suspend fun prewarmParallelComparisons(
     store: ParallelStore,
     backend: ParallelBackend,
@@ -179,10 +173,11 @@ internal suspend fun prewarmParallelComparisons(
         lane: ParallelLane?,
     ) {
         try {
-            readParallelComparison(backend, id, plan.anchor, lane, cache, false, store::confirmForkSnapshot)
+            readParallelComparison(backend, id, plan.anchor, lane, cache, force = false)
         } catch (failure: Exception) {
             if (failure is ApiException && failure.httpCode == 401) throw failure
-            if (!comparisonDenied(failure) && failure !is ParallelFailure) throw failure
+            // Failure on one physical history must not suppress an independent sibling.
+            if (failure !is ApiException && failure !is ParallelFailure) throw failure
         }
     }
     for (lane in plan.lanes.take(2)) {

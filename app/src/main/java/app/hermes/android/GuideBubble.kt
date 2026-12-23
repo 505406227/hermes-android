@@ -1,101 +1,238 @@
 package app.hermes.android
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesBubbleBoundsSpec
+import app.hermes.android.designsystem.HermesBubbleState
+import app.hermes.android.designsystem.HermesMotionTokens.BubbleTimers
+import app.hermes.android.designsystem.HermesMotionTokens.Durations
+import app.hermes.android.designsystem.HermesMotionTokens.TypewriterCadence
+import app.hermes.android.designsystem.HermesThemePackSpec
+import kotlin.math.roundToInt
 
-/** The answer is the button. There is no passive reader, timer, or gesture on the underlying app. */
+internal data class BubblePresentation(
+    val text: String,
+    val state: HermesBubbleState,
+    val appearance: HermesThemePackSpec,
+)
+
+/** Secure, non-focusing answer. Typing, dictation and explicit send stay in SessionReplyActivity. */
 internal class GuideBubble(
-    context: Context,
+    private val context: Context,
     close: () -> Unit,
     write: () -> Unit,
+    appearance: HermesThemePackSpec,
 ) {
-    private val window = AssistOverlayWindow(context, initialTop = true, unavailable = close)
+    private val spec = HermesBubbleBoundsSpec.Default
+    private val window = AssistOverlayWindow(context, initialTop = true, unavailable = close, bubble = spec)
     private val root = window.root
-    private val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val ink = if (night) Color.rgb(236, 239, 253) else Color.rgb(30, 38, 66)
-    private val tint = if (night) Color.rgb(169, 191, 255) else Color.rgb(54, 76, 158)
-    private val paper = if (night) Color.rgb(33, 41, 64) else Color.rgb(251, 251, 246)
-    private val status = TextView(context)
-    private var waiting = false
-    private val message = LinearLayout(context)
-    private val corner = object : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val triangle = Path()
-        override fun onDraw(canvas: Canvas) {
-            val unit = resources.displayMetrics.density
-            canvas.save()
-            canvas.translate(width / 2f, height / 2f)
-            canvas.scale(unit, unit)
-            paint.color = if (waiting) tint else Color.argb(132, 115, 133, 193)
-            triangle.rewind()
-            triangle.moveTo(-5f, -5f)
-            triangle.lineTo(6f, -3f)
-            triangle.lineTo(-1f, 5f)
-            triangle.close()
-            canvas.drawPath(triangle, paint)
-            paint.color = Color.argb(128, 125, 151, 224)
-            triangle.rewind()
-            triangle.moveTo(-1f, 5f)
-            triangle.lineTo(6f, -3f)
-            triangle.lineTo(5f, 6f)
-            triangle.close()
-            canvas.drawPath(triangle, paint)
-            canvas.restore()
+    private val message = TextView(context)
+    private val background = GradientDrawable()
+    private val accessibility = context.getSystemService(AccessibilityManager::class.java)
+    private var snapshot = BubblePresentation("处理中", HermesBubbleState.Working, appearance)
+    private var touching = false
+    private var tucked = false
+    private var shown = 0
+    private val reduceMotion get() =
+        snapshot.appearance.reduceMotion || accessibility.isTouchExplorationEnabled || !ValueAnimator.areAnimatorsEnabled()
+
+    private val tuck = Runnable { if (!reduceMotion && !touching) displayHandle(true) }
+    private val dim =
+        Runnable {
+            if (!reduceMotion && !touching) {
+                root
+                    .animate()
+                    .alpha(BubbleTimers.DimmedAlpha)
+                    .setDuration(Durations.BubbleDimFadeMs.toLong())
+                    .start()
+            }
         }
-    }
+    private val reveal = Runnable { revealMore() }
+    private val explorationListener =
+        AccessibilityManager.TouchExplorationStateChangeListener {
+            displayHandle(false)
+            revealMore()
+        }
 
     init {
         root.orientation = LinearLayout.VERTICAL
-        root.gravity = Gravity.CENTER_HORIZONTAL
-        root.setPadding(dp(6), 0, dp(6), 0)
-        root.background = GradientDrawable().apply {
-            setColor(paper)
-            setStroke(dp(1), Color.argb(55, 97, 118, 174))
-            cornerRadius = dp(23).toFloat()
-        }
+        root.background = background
         root.elevation = dp(5).toFloat()
-        message.gravity = Gravity.CENTER_VERTICAL
-        message.setPadding(dp(7),0,dp(5),0)
-        message.addView(corner, dp(20), dp(28))
-        status.apply {
-            setTextColor(ink)
+        root.filterTouchesWhenObscured = true
+        message.apply {
             textSize = 15f
             maxLines = 3
             breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED
-            maxWidth = minOf((context.resources.displayMetrics.widthPixels - dp(80)).coerceAtLeast(dp(104)), dp(268))
-            minHeight = dp(48)
-            setPadding(dp(4),dp(9),dp(9),dp(9))
             gravity = Gravity.CENTER_VERTICAL
             ellipsize = TextUtils.TruncateAt.END
+            filterTouchesWhenObscured = true
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener { if (tucked) displayHandle(false) else write() }
+            accessibilityDelegate =
+                object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: AccessibilityNodeInfo,
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, "关闭气泡"))
+                    }
+
+                    override fun performAccessibilityAction(
+                        host: View,
+                        action: Int,
+                        args: Bundle?,
+                    ): Boolean {
+                        if (action != AccessibilityNodeInfo.ACTION_DISMISS) return super.performAccessibilityAction(host, action, args)
+                        close()
+                        return true
+                    }
+                }
         }
-        message.addView(status)
-        message.filterTouchesWhenObscured = true
-        message.setOnClickListener { write() }
-        window.handle(message)
+        window.handle(
+            message,
+            onPress = {
+                touching = true
+                cancelStandby()
+            },
+            onRelease = { flicked ->
+                touching = false
+                if (flicked && !accessibility.isTouchExplorationEnabled) displayHandle(true) else scheduleStandby()
+            },
+        )
         root.addView(message)
+        window.onResize = ::layout
+        layout()
     }
 
     private fun dp(v: Int) = window.dp(v)
-    fun show() = window.attach()
-    fun update(text: String, busy: Boolean) {
-        if (status.text.toString() != text) status.text = text
-        message.contentDescription = "回复会话，$text"
-        if (waiting != busy) {
-            waiting = busy
-            corner.invalidate()
+
+    private fun layout() {
+        val metrics = context.resources.displayMetrics
+        val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val appearance = snapshot.appearance
+        val scheme = appearance.resolveColorScheme(appearance.themeMode.resolveDark(night), context)
+        window.setDismissColors(scheme)
+        val state = if (tucked) HermesBubbleState.Standby else snapshot.state
+        val width = (metrics.widthPixels / metrics.density).dp
+        val height = (metrics.heightPixels / metrics.density).dp
+        val bounds = spec.resolveBounds(state, width, height, (root.height / metrics.density).dp, shown)
+        val cue = state == HermesBubbleState.Approval || state == HermesBubbleState.Clarify
+        background.setColor(
+            when {
+                tucked -> scheme.primary.toArgb()
+                cue -> scheme.secondaryContainer.toArgb()
+                else -> scheme.surfaceContainerLow.toArgb()
+            },
+        )
+        background.setStroke(dp(1), scheme.outlineVariant.toArgb())
+        background.cornerRadius = (if (tucked) spec.standbyCornerRadius else spec.cornerRadius).value * metrics.density
+        message.setTextColor((if (cue) scheme.onSecondaryContainer else scheme.onSurface).toArgb())
+        resizeWidth(state)
+        val handleHeight = (spec.gestureConfig.standbyHandleHeight.value * metrics.density).roundToInt()
+        message.minHeight = if (tucked) handleHeight else dp(48)
+        message.maxHeight =
+            if (tucked) {
+                handleHeight
+            } else {
+                (bounds.maxHeight.value * metrics.density).roundToInt().coerceAtMost(metrics.heightPixels * 2 / 3)
+            }
+        val inset = if (tucked) 0 else dp(14)
+        message.setPadding(inset, dp(8), inset, dp(8))
+        message.contentDescription =
+            if (tucked) {
+                "展开会话气泡"
+            } else if (cue) {
+                snapshot.text
+            } else {
+                "回复会话，" + snapshot.text
+            }
+    }
+
+    private fun resizeWidth(state: HermesBubbleState) {
+        val metrics = context.resources.displayMetrics
+        val width = (metrics.widthPixels / metrics.density).dp
+        val target = spec.targetWidth(state, width, shown)
+        val pixels = (target.value * metrics.density).roundToInt().coerceAtMost(metrics.widthPixels * 2 / 3)
+        if (message.maxWidth != pixels) message.setWidth(pixels)
+    }
+
+    fun show(): Boolean {
+        if (!window.attach()) return false
+        accessibility.addTouchExplorationStateChangeListener(explorationListener)
+        return true
+    }
+
+    fun update(next: BubblePresentation) {
+        cancelStandby()
+        root.removeCallbacks(reveal)
+        if (tucked && (snapshot.text != next.text || snapshot.state != next.state)) displayHandle(false)
+        val extending = snapshot.state == HermesBubbleState.Streaming && next.text.startsWith(snapshot.text)
+        if (!extending) shown = 0
+        snapshot = next
+        layout()
+        revealMore()
+    }
+
+    private fun revealMore() {
+        root.removeCallbacks(reveal)
+        if (tucked) return
+        val text = snapshot.text
+        shown =
+            if (reduceMotion || snapshot.state != HermesBubbleState.Streaming) {
+                text.length
+            } else {
+                val step = TypewriterCadence.bubbleCharsPerTick(text.length - shown)
+                val end = minOf(shown + step, text.length)
+                if (end < text.length && text[end].isLowSurrogate()) end + 1 else end
+            }
+        resizeWidth(snapshot.state)
+        message.text = text.take(shown)
+        if (shown < text.length) {
+            root.postDelayed(reveal, TypewriterCadence.BubbleTickMs)
+        } else {
+            scheduleStandby()
         }
+    }
+
+    private fun displayHandle(value: Boolean) {
+        cancelStandby()
+        tucked = value
+        root.alpha = if (value) BubbleTimers.StandbyHandleAlpha else 1f
+        window.dock(value)
+        message.text = if (value) "" else snapshot.text
+        shown = snapshot.text.length
+        layout()
+        if (!value) scheduleStandby()
+    }
+
+    private fun cancelStandby() {
+        root.removeCallbacks(tuck)
+        root.removeCallbacks(dim)
+        root.animate().cancel()
+        root.alpha = if (tucked) BubbleTimers.StandbyHandleAlpha else 1f
+    }
+
+    private fun scheduleStandby() {
+        cancelStandby()
+        if (reduceMotion || tucked || touching) return
+        val timeout = spec.standbyDurationMillis(snapshot.state, snapshot.text.length)
+        if (timeout <= 0L) return
+        root.postDelayed(dim, timeout - BubbleTimers.DimLeadMs)
+        root.postDelayed(tuck, timeout)
     }
 
     fun covers(bounds: Rect): Boolean {
@@ -104,5 +241,11 @@ internal class GuideBubble(
         root.getLocationOnScreen(at)
         return Rect.intersects(bounds, Rect(at[0], at[1], at[0] + root.width, at[1] + root.height))
     }
-    fun close() = window.close()
+
+    fun close() {
+        accessibility.removeTouchExplorationStateChangeListener(explorationListener)
+        cancelStandby()
+        root.removeCallbacks(reveal)
+        window.close()
+    }
 }

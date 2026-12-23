@@ -169,7 +169,11 @@ internal suspend fun recheckConversations(
     val gateway = api.nativeGateway
     val login = gateway.authenticationGeneration
 
-    fun signedIn() = state.logged && auth == state.authGeneration && login == gateway.authenticationGeneration
+    val directory = api.services
+    val service = directory.rest("/api/sessions")
+    val route = directory.epochFor(service)
+    fun signedIn() = state.logged && auth == state.authGeneration && login == gateway.authenticationGeneration &&
+        api.services === directory && directory.epochFor(service) == route
     if (!signedIn()) return emptyList()
     val requested = held.mapNotNull { it.atTap(state) }
     if (requested.isEmpty()) return emptyList()
@@ -191,7 +195,10 @@ internal suspend fun recheckConversations(
                     listed()
             if (!authorized()) continue
             val snapshots = requests.associateWith { it.candidates(state.directory.sessions()) }
-            val response = api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE)
+            val response = api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE) {
+                if (!authorized()) throw ApiException("授权已变化。请重新核对。", 412)
+                directory.requireRead(directory.rest("/api/sessions", profile = bot), manual = true)
+            }
             if (!authorized()) continue
             val rows =
                 response.page.getOrElse { error ->
@@ -209,7 +216,12 @@ internal suspend fun recheckConversations(
                             rows.none { row -> row.allKnownKeys().any(request.keys::contains) }
                         }?.let { id ->
                             try {
-                                api.emptySessionForRecheck(bot, id)
+                                api.emptySessionForRecheck(bot, id) {
+                                    if (!authorized() || !stillOwned() || !request.current(state)) {
+                                        throw ApiException("会话已变化。请重新核对。", 412)
+                                    }
+                                    directory.requireRead(directory.rest("/api/sessions/$id", profile = bot), manual = true)
+                                }
                             } catch (failure: ApiException) {
                                 if (failure.httpCode == 401) throw failure
                                 if (authorized() && stillOwned() && request.current(state) && failure.httpCode in setOf(403, 404)) {
@@ -232,7 +244,10 @@ internal suspend fun recheckConversations(
                         { sprint.isPhysicalSessionDenied(bot, it) },
                         ::valid,
                     ) { id, limit ->
-                        val result = api.getSessionMessagesOutcome(id, bot, limit)
+                        val result = api.getSessionMessagesOutcome(id, bot, limit) {
+                            if (!valid()) throw ApiException("会话已变化。请重新核对。", 412)
+                            directory.requireRead(directory.rest("/api/sessions/$id/messages", profile = bot), manual = true)
+                        }
                         if (valid() && result is SessionMessagesOutcome.Failure && result.httpCode in setOf(403, 404)) {
                             unavailable(profileSessionKey(bot, id))
                         }
@@ -243,7 +258,7 @@ internal suspend fun recheckConversations(
             }
         }
     } catch (cancel: CancellationException) {
-        throw cancel
+        currentCoroutineContext().ensureActive()
     } catch (error: Exception) {
         if (signedIn() && error is ApiException && error.httpCode == 401) unauthorized(auth)
     }

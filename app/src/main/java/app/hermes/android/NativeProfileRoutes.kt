@@ -247,6 +247,12 @@ internal sealed interface NativeWorkspaceAccess {
         val resumeId: String?,
     ) : NativeWorkspaceAccess
 
+    class StoredReceipt(
+        val profile: String,
+        val sessionId: String,
+        val admissionId: String,
+    ) : NativeWorkspaceAccess
+
     data class InboxRead(
         val profile: String,
         val sessionId: String,
@@ -337,15 +343,10 @@ private val parityToolAllowedMethods: Set<String> =
         "subagent.steer",
         "subagent.interrupt",
         "subagent.tail",
+        "subagent.list",
         "process.list",
-        "process.stop",
         "process.kill",
         "approval.pending",
-        "prompt.resume_queue",
-        "prompt.cancel",
-        "prompt.resolve_unknown",
-        "prompt.steer_queued",
-        "prompt.replace_queued",
     )
 
 private val parityToolOptionalSessionMethods: Set<String> =
@@ -364,15 +365,10 @@ private val parityToolOptionalSessionMethods: Set<String> =
         "subagent.steer",
         "subagent.interrupt",
         "subagent.tail",
+        "subagent.list",
         "process.list",
-        "process.stop",
         "process.kill",
         "approval.pending",
-        "prompt.resume_queue",
-        "prompt.cancel",
-        "prompt.resolve_unknown",
-        "prompt.steer_queued",
-        "prompt.replace_queued",
     )
 
 private fun parityToolCallAllowed(
@@ -386,6 +382,21 @@ private fun parityToolCallAllowed(
         if (method !in parityToolOptionalSessionMethods) return false
         val sid = params.opt("session_id") as? String ?: return false
         if (sid.isBlank() || sid.any(Char::isISOControl)) return false
+    }
+    if (method in setOf("process.list", "subagent.list", "approval.pending", "session.control.read")) {
+        return params.keysAre("session_id", "profile") && params.strictNonBlankString("session_id")
+    }
+    if (method == "process.kill") {
+        return params.keysAre("session_id", "process_id", "profile") &&
+            params.strictNonBlankString("session_id") && params.strictNonBlankString("process_id")
+    }
+    if (method == "subagent.interrupt" || method == "subagent.steer" || method == "subagent.tail") {
+        return params.strictNonBlankString("session_id") && params.strictNonBlankString("subagent_id", 128) &&
+            when (method) {
+                "subagent.steer" -> params.keysAre("session_id", "subagent_id", "profile", "text") && params.strictNonBlankString("text")
+                "subagent.tail" -> params.keysAre("session_id", "subagent_id", "profile", "tail_bytes")
+                else -> params.keysAre("session_id", "subagent_id", "profile")
+            }
     }
     if (method == "session.mutate") {
         val op = params.opt("operation") as? String ?: return false
@@ -406,6 +417,12 @@ internal fun NativeWorkspaceAccess.allows(
     method: String,
     params: JSONObject,
 ): Boolean {
+    if (this is NativeWorkspaceAccess.StoredReceipt) {
+        return nativeProfileName.matches(profile) && profile !in setOf("all", "current") &&
+            validatePhysicalSessionIdForMutation(sessionId) == null && admissionId.isNotBlank() &&
+            method == "prompt.receipt" && params.length() == 3 && params.opt("session_id") == sessionId &&
+            params.opt("admission_id") == admissionId && params.opt("include_result") == true
+    }
     if (this is NativeWorkspaceAccess.InboxRead) {
         return inboxReadCallAllowed(sessionId, method, params)
     }
@@ -645,13 +662,15 @@ internal fun chatCallAllowed(
             }
         "approval.respond" ->
             params.opt("choice") in setOf("once", "session", "always", "deny") &&
-                (!params.has("reason") || params.isNull("reason") || params.strictString("reason", 500)) &&
                 if (authority) {
-                    session("prompt_id", "execution_generation", "choice", "reason") &&
+                    // The router strips profile, then session_controls.respond requires exactly four fields.
+                    session("prompt_id", "execution_generation", "choice") &&
                         text("prompt_id") &&
                         number("execution_generation")
                 } else {
-                    session("request_id", "choice", "reason") && text("request_id")
+                    session("request_id", "choice", "reason") && text("request_id") &&
+                        (!params.has("reason") || params.opt("choice") == "deny" &&
+                            (params.opt("reason") as? String)?.let { it.denialReasonIssue() == null } == true)
                 }
         "session.active_list" -> authority && params.length() == 0
         "session.list" ->
@@ -660,6 +679,9 @@ internal fun chatCallAllowed(
                 (!params.has("scope") || params.strictNonBlankString("scope")) &&
                 (!params.has("limit") || params.strictIntIn("limit", 1..200))
         "session.events.since" -> authority && session("last_sequence", "replay_epoch") && number("last_sequence") && text("replay_epoch")
+        "prompt.cancel" -> authority && session("admission_id") && text("admission_id")
+        "prompt.resolve_unknown" ->
+            authority && session("admission_id", "execution_generation") && text("admission_id") && number("execution_generation")
         "prompt.recheck_detached_hold" ->
             authority && session("admission_id", "execution_generation") && text("admission_id") && number("execution_generation")
         "prompt.replace_queued" ->
@@ -903,6 +925,21 @@ private fun uploadBytes(
     }
 }
 
+internal fun allowsBotAvatarEdit(params: JSONObject): Boolean {
+    if (params.opt("asset") != "avatar") return false
+    if (params.has("clear")) return params.keysAre("name", "asset", "clear") && params.opt("clear") == true
+    if (!params.keysAre("name", "asset", "data")) return false
+    val data = params.opt("data") as? String ?: return false
+    if (data.length !in 12..((BOT_AVATAR_MAX_BYTES + 2) / 3 * 4) || data.length % 4 != 0) return false
+    val bytes = try {
+        java.util.Base64.getDecoder().decode(data)
+    } catch (_: IllegalArgumentException) {
+        return false
+    }
+    return bytes.size in 8..BOT_AVATAR_MAX_BYTES &&
+        bytes.copyOf(8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
+}
+
 private fun profileCallAllowed(
     name: String,
     method: String,
@@ -926,7 +963,7 @@ private fun profileCallAllowed(
     if (method == "inbox.list") return params.keysAre("limit") && params.strictIntIn("limit", 1..200)
     if (method == "session.foreign.list") return foreignListParamsAllowed(params)
     if (method == "session.foreign.preview" || method == "session.foreign.import") return foreignIdParamsAllowed(params)
-    if (method == "subagent.roster" || method == "bot_delivery.list") return params.length() == 0
+    if (method == "subagent.roster" || method == "bot_delivery.list" || method == "session.active_list") return params.length() == 0
     if (method == "config.get") return params.keysAre("key") && params.opt("key") in setOf("approvals.mode", "reasoning")
     if (method == "config.set") {
         return params.keysAre("key", "value") &&
@@ -937,6 +974,7 @@ private fun profileCallAllowed(
     return when (method) {
         "profiles.describe" -> params.keysAre("name")
         "profiles.get_asset" -> params.keysAre("name", "asset") && params.opt("asset") == "avatar"
+        "profiles.set_asset" -> allowsBotAvatarEdit(params)
         "profiles.configure" ->
             when {
                 params.has("model") ->
@@ -970,6 +1008,7 @@ private fun groupCallAllowed(
             (!params.has("offset") || params.strictNonNegInt("offset")) &&
             (!params.has("include_disbanded") || params.strictBool("include_disbanded"))
     }
+    if (method == "groups.peer.revoke") return params.keysAre("grant") && params.strictNonBlankString("grant", 4096)
     if (!params.strictNonBlankString("room_id")) return false
     return when (method) {
         "groups.create" ->
@@ -1022,7 +1061,7 @@ private fun groupCallAllowed(
             params.keysAre("room_id", "event_id", "expected_revision", "members") &&
                 params.strictNonBlankString("event_id") &&
                 params.strictNonNegInt("expected_revision") &&
-                params.validGroupMembers("members")
+                params.validGroupMembers("members", retainOriginal = true)
         "groups.context" ->
             params.keysAre("room_id", "event_id", "purpose", "notes", "routing", "lead_member_id") &&
                 params.strictNonBlankString("event_id") &&
@@ -1036,31 +1075,24 @@ private fun groupCallAllowed(
             params.keysAre("room_id", "discussion_event_id") &&
                 params.strictNonBlankString("discussion_event_id", 200)
         "groups.peer.invite" ->
-            params.keysAre("room_id", "member_id", "target_profile", "handle", "display_name", "expires_in_seconds") &&
-                (!params.has("member_id") || params.strictNonBlankString("member_id", 128)) &&
-                (!params.has("target_profile") || (params.opt("target_profile") as? String)?.let(nativeProfileName::matches) == true) &&
-                (!params.has("handle") || params.strictNonBlankString("handle", 128)) &&
-                (!params.has("display_name") || params.strictNonBlankString("display_name", 200)) &&
-                (!params.has("expires_in_seconds") || params.strictIntIn("expires_in_seconds", 10..3600))
+            params.keysAre("room_id", "member_id", "home_install_id", "authority_gateway_id", "authority_epoch", "ttl_seconds") &&
+                params.strictNonBlankString("member_id", 128) &&
+                params.peerInstallation() != null &&
+                params.opt("home_install_id") == params.opt("authority_gateway_id") &&
+                params.strictPosInt("authority_epoch") &&
+                params.strictIntIn("ttl_seconds", 60..86400)
         "groups.peer.register" ->
-            params.keysAre("room_id", "target_url", "grant", "member_id", "profile", "handle", "display_name") &&
-                (params.opt("target_url") as? String)?.let(::isSafePeerHttpsTargetUrl) == true &&
+            params.keysAre("room_id", "member_id", "target_url", "target_profile", "catalog", "grant") &&
+                params.strictNonBlankString("member_id", 128) &&
                 params.strictNonBlankString("grant", 4096) &&
-                (!params.has("member_id") || params.strictNonBlankString("member_id", 128)) &&
-                (!params.has("profile") || (params.opt("profile") as? String)?.let(nativeProfileName::matches) == true) &&
-                (!params.has("handle") || params.strictNonBlankString("handle", 128)) &&
-                (!params.has("display_name") || params.strictNonBlankString("display_name", 200))
-        "groups.peer.revoke" ->
-            params.keysAre("room_id", "member_id", "grant_id", "peer_id") &&
-                (params.has("member_id") || params.has("grant_id") || params.has("peer_id")) &&
-                (!params.has("member_id") || params.strictNonBlankString("member_id", 128)) &&
-                (!params.has("grant_id") || params.strictNonBlankString("grant_id", 128)) &&
-                (!params.has("peer_id") || params.strictNonBlankString("peer_id", 128))
+                params.optJSONObject("catalog")?.let {
+                    groupPeerCatalog(it, groupText(params, "target_profile"))?.endpoint
+                }?.let { it == params.opt("target_url") } == true
         else -> false
     }
 }
 
-private fun JSONObject.validGroupMembers(key: String): Boolean {
+private fun JSONObject.validGroupMembers(key: String, retainOriginal: Boolean = false): Boolean {
     val array = optJSONArray(key) ?: return false
     if (array.length() !in 2..6) return false
     val profiles = HashSet<String>(array.length())
@@ -1072,11 +1104,23 @@ private fun JSONObject.validGroupMembers(key: String): Boolean {
         val memberId = (row.opt("member_id") as? String)?.takeIf(String::isNotBlank) ?: return false
         val profile = (row.opt("profile") as? String)?.takeIf(nativeProfileName::matches) ?: return false
         val handle = (row.opt("handle") as? String)?.takeIf(String::isNotBlank) ?: return false
-        if (!row.strictNonBlankString("display_name", 200)) return false
+        if ((!retainOriginal || row.has("display_name")) && !row.strictNonBlankString("display_name", 200)) return false
         val target = row.optJSONObject("target") ?: return false
-        if (!target.keysAre("kind", "profile")) return false
-        if (target.opt("kind") != "local" || target.opt("profile") != profile) return false
-        if (!profiles.add(profile) || !memberIds.add(memberId) || !handles.add(handle.lowercase())) return false
+        val installation =
+            when (target.opt("kind")) {
+                "local" -> {
+                    if (!target.keysAre("kind", "profile") || target.opt("profile") != profile) return false
+                    ""
+                }
+                "peer" -> {
+                    if (!target.keysAre("kind", "peer_id", "installation_id", "profile", "capability_digest")) return false
+                    groupPeerPin(target, profile)?.installation ?: return false
+                }
+                else -> return false
+            }
+        if (!profiles.add("$installation/${profile.lowercase()}") ||
+            !memberIds.add(memberId.lowercase()) || !handles.add(handle.lowercase()) || handle.lowercase() in setOf("all", "everyone")
+        ) return false
     }
     return true
 }

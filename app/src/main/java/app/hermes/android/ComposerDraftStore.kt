@@ -385,7 +385,7 @@ internal class ComposerDraftStore(
                     }
                 }
             }
-            queue to editor.commit()
+            queue to runCatching { editor.commit() }.getOrDefault(false)
         }
 
     private fun slotProfile(slot: String): String? =

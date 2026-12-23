@@ -13,6 +13,8 @@ internal fun buildConversationActions(
     onViewGroup: () -> Unit,
     onOpenGroupManage: () -> Unit = {},
     onReference: (() -> Unit)? = null,
+    onReview: (() -> Unit)? = null,
+    onDelegate: (() -> Unit)? = null,
 ): List<ConversationAction> =
     buildList {
         if (transcriptAvailable) {
@@ -42,6 +44,14 @@ internal fun buildConversationActions(
                     onClick = onOpenBranches,
                 ),
             )
+        }
+        if (!canViewGroup && editable) {
+            onDelegate?.let {
+                add(ConversationAction(ConversationActionId.Delegate, "请求委派", "交给子 Agent，先填写草稿", onClick = it))
+            }
+            onReview?.let {
+                add(ConversationAction(ConversationActionId.IndependentReview, "独立评审", "让两位 Bot 分别给出意见", onClick = it))
+            }
         }
         if (canViewGroup) {
             add(

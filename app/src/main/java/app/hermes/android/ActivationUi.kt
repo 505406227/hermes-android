@@ -1,0 +1,55 @@
+package app.hermes.android
+
+import android.view.Window
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import java.util.WeakHashMap
+import kotlinx.coroutines.delay
+
+/** Multiple account forms can overlap briefly during an animated transition. */
+private class SecureUsers(
+    val installed: Boolean,
+    var readers: Int = 0,
+)
+
+private val windows = WeakHashMap<Window, SecureUsers>()
+
+@Composable
+internal fun ProtectSetupSecrets(active: Boolean) {
+    val window = LocalActivity.current?.window
+    if (!active || window == null) return
+    DisposableEffect(window) {
+        val flag = WindowManager.LayoutParams.FLAG_SECURE
+        val users = windows.getOrPut(window) { SecureUsers(window.attributes.flags and flag == 0) }
+        if (users.readers++ == 0 && users.installed) window.addFlags(flag)
+        onDispose {
+            if (--users.readers == 0) {
+                windows.remove(window)
+                if (users.installed) window.clearFlags(flag)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberServerRetryHint(retryAtMs: Long?): String? {
+    var hint by remember(retryAtMs) { mutableStateOf(serverRetryHint(retryAtMs)) }
+    LaunchedEffect(retryAtMs) {
+        if (retryAtMs == null) return@LaunchedEffect
+        while (true) {
+            val now = System.nanoTime() / 1_000_000L
+            hint = serverRetryHint(retryAtMs, now) ?: break
+            val remaining = retryAtMs - now
+            delay(minOf(remaining, if (remaining < 60_000L) 1_000L else 60_000L))
+        }
+        hint = null
+    }
+    return hint
+}

@@ -247,8 +247,53 @@ internal fun isValidHfRepoId(repo: String): Boolean {
                 part != "." &&
                 part != ".." &&
                 part.none(Char::isISOControl) &&
-                part.none(Char::isWhitespace)
+                part.none(Char::isWhitespace) &&
+                part.all { it.isLetterOrDigit() || it in "._-" }
         }
+}
+
+private val numberedGguf = Regex("""-([0-9]{5})-of-([0-9]{5})\.gguf$""", RegexOption.IGNORE_CASE)
+
+private fun safeModelPaths(paths: List<String>): Boolean {
+    if (paths.isEmpty() || paths.map { it.substringAfterLast('/').lowercase() }.distinct().size != paths.size) return false
+    return paths.all { path ->
+        path == path.trim() && path.endsWith(".gguf", true) && path.none(Char::isISOControl) &&
+            '\\' !in path && path.split('/').none { it.isBlank() || it == "." || it == ".." }
+    }
+}
+
+/** Match the host's GGUF grouping. A truncated tree can contain only the
+ * first few shards. Keep it visible for diagnosis but never submit a subset. */
+internal fun validModelParts(paths: List<String>): Boolean {
+    if (!safeModelPaths(paths)) return false
+    val matches = paths.map { numberedGguf.find(it) }
+    if (matches.all { it == null }) return true
+    val first = matches.first() ?: return false
+    val base = paths.first().substring(0, first.range.first)
+    return matches.indices.all { index ->
+        val part = matches[index] ?: return@all false
+        paths[index].substring(0, part.range.first) == base &&
+            part.groupValues[1].toInt() == index + 1 && part.groupValues[2].toInt() == paths.size
+    }
+}
+
+private fun invalidLocalList(): Nothing = throw ApiException("实例返回的模型列表不完整。请刷新。", 502)
+private fun missingLocalReceipt(): Nothing =
+    throw ApiException("未收到有效回执。请先核对任务。", 502, maybeAccepted = true)
+
+private fun JSONObject.jobReceipt(): String {
+    if (has("ok") && opt("ok") != true) missingLocalReceipt()
+    return (opt("job_id") as? String)?.takeIf(::isValidLocalJobId) ?: missingLocalReceipt()
+}
+
+private fun JSONObject.downloadReceipt(): LocalModelDownloadReceipt {
+    if (has("ok") && opt("ok") != true || has("already_downloaded") && opt("already_downloaded") !is Boolean) {
+        missingLocalReceipt()
+    }
+    val selected = (opt("model_id") as? String)?.takeIf(::isValidLocalModelId) ?: missingLocalReceipt()
+    val present = opt("already_downloaded") == true
+    if (present && !isNull("job_id")) missingLocalReceipt()
+    return LocalModelDownloadReceipt(if (present) null else jobReceipt(), selected, present)
 }
 
 internal fun formatTransferRate(bytesPerSec: Double?): String? {
@@ -292,11 +337,18 @@ internal class LocalModelsClient(
     private val origin: HttpUrl,
     authenticatedClient: OkHttpClient,
     private val profile: String? = null,
+    internal val access: ModelWorkspaceAccess? = null,
 ) {
     init {
         val loopback = origin.host in setOf("127.0.0.1", "localhost", "::1", "[::1]")
         require((origin.isHttps || loopback) && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
         require(origin.username.isEmpty() && origin.password.isEmpty())
+        require(profile == null || nativeProfileName.matches(profile))
+        require(access == null || profile == access.profile)
+    }
+
+    private class SingleDispatch {
+        val sent = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
     private val http =
@@ -306,13 +358,36 @@ internal class LocalModelsClient(
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
+            // OkHttp can follow a 503 + Retry-After: 0 independently of
+            // connection retries. DELETE and GET /status have no one-shot body.
+            .addNetworkInterceptor { chain ->
+                val once = chain.call().request().tag(SingleDispatch::class.java)
+                if (once != null && !once.sent.compareAndSet(false, true)) {
+                    throw IOException("Model operation needs a fresh confirmation")
+                }
+                chain.proceed(chain.request())
+            }
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
 
-    suspend fun fetchStatus(beforeSend: () -> Unit = {}): LocalModelsStatus {
+    // Upstream web_routers/local_models.py calls bootstrap.adopt_legacy_models
+    // during GET /status. It can rename GGUFs from profile folders into the
+    // shared machine directory. This must never be used as a passive probe.
+    suspend fun readStatusAndAdoptLegacyModels(beforeSend: () -> Unit = {}): LocalModelsStatus {
         val raw = getJsonOrNullIfUnsupported("/api/local-models/status", beforeSend = beforeSend)
             ?: return LocalModelsStatus(supported = false)
-        return parseLocalModelsStatus(raw)
+        if (raw.opt("runtime_installed") !is Boolean || raw.opt("server_running") !is Boolean ||
+            raw.optJSONArray("models") == null
+        ) invalidLocalList()
+        val parsed = parseLocalModelsStatus(raw)
+        if (parsed.models.withIndex().any { (index, item) ->
+                raw.getJSONArray("models").optJSONObject(index)?.opt("id") != item.id
+            }
+        ) invalidLocalList()
+        if (parsed.models.any { !isValidLocalModelId(it.id) } ||
+            parsed.models.distinctBy { it.id }.size != raw.getJSONArray("models").length()
+        ) invalidLocalList()
+        return parsed
     }
 
     suspend fun fetchHardware(beforeSend: () -> Unit = {}): LocalModelsHardware {
@@ -322,11 +397,12 @@ internal class LocalModelsClient(
 
     suspend fun fetchCatalog(beforeSend: () -> Unit = {}): List<LocalCatalogModel> {
         val raw = getJson("/api/local-models/catalog", beforeSend = beforeSend)
-        val array = raw.optJSONArray("models") ?: return emptyList()
-        return buildList(array.length()) {
-            for (index in 0 until array.length()) {
-                array.optJSONObject(index)?.let { add(parseLocalCatalogModel(it)) }
-            }
+        val array = raw.optJSONArray("models") ?: invalidLocalList()
+        val seen = mutableSetOf<String>()
+        return List(array.length()) { index ->
+            val item = parseLocalCatalogModel(array.optJSONObject(index) ?: invalidLocalList())
+            if (!isValidLocalModelId(item.id) || !seen.add(item.id)) invalidLocalList()
+            item
         }
     }
 
@@ -346,7 +422,7 @@ internal class LocalModelsClient(
                 beforeSend = beforeSend,
             )
         return RuntimeInstallReceipt(
-            jobId = raw.requireNonBlankString("job_id"),
+            jobId = raw.jobReceipt(),
             backend = raw.optString("backend").trim(),
             tag = raw.optString("tag").trim(),
         )
@@ -364,11 +440,7 @@ internal class LocalModelsClient(
                 body = JSONObject().put("model_id", trimmed),
                 beforeSend = beforeSend,
             )
-        return LocalModelDownloadReceipt(
-            jobId = raw.optStringOrNull("job_id"),
-            modelId = raw.optString("model_id").ifBlank { trimmed },
-            alreadyDownloaded = raw.optBoolean("already_downloaded", false),
-        )
+        return raw.downloadReceipt()
     }
 
     suspend fun pauseDownload(
@@ -383,7 +455,8 @@ internal class LocalModelsClient(
                 body = JSONObject().put("job_id", trimmed),
                 beforeSend = beforeSend,
             )
-        return raw.optBoolean("paused", false)
+        if (raw.opt("ok") != true) missingLocalReceipt()
+        return raw.opt("paused") as? Boolean ?: missingLocalReceipt()
     }
 
     suspend fun resumeDownload(
@@ -398,7 +471,8 @@ internal class LocalModelsClient(
                 body = JSONObject().put("job_id", trimmed),
                 beforeSend = beforeSend,
             )
-        return raw.optBoolean("resumed", false)
+        if (raw.opt("ok") != true) missingLocalReceipt()
+        return raw.opt("resumed") as? Boolean ?: missingLocalReceipt()
     }
 
     suspend fun deleteModel(
@@ -414,7 +488,7 @@ internal class LocalModelsClient(
                 .addPathSegment(trimmed)
                 .build()
         val raw = executeJson(method = "DELETE", url = url, body = null, beforeSend = beforeSend)
-        return raw.optBoolean("ok", true)
+        return raw.opt("ok") as? Boolean ?: missingLocalReceipt()
     }
 
     suspend fun startQuickstart(
@@ -434,9 +508,11 @@ internal class LocalModelsClient(
                 includeProfile = true,
                 beforeSend = beforeSend,
             )
+        val selected = raw.opt("model_id")
+        if (selected !is String || !isValidLocalModelId(selected) || cleanId != null && selected != cleanId) missingLocalReceipt()
         return LocalModelsQuickstartReceipt(
-            jobId = raw.requireNonBlankString("job_id"),
-            modelId = raw.optString("model_id").ifBlank { cleanId.orEmpty() },
+            jobId = raw.jobReceipt(),
+            modelId = selected,
             displayName = raw.optString("display_name"),
             needsRuntime = raw.optBoolean("needs_runtime", false),
             needsDownload = raw.optBoolean("needs_download", false),
@@ -454,7 +530,8 @@ internal class LocalModelsClient(
                 body = JSONObject().put("action", action.wireValue),
                 beforeSend = beforeSend,
             )
-        return raw.optBoolean("ok", false)
+        if (raw.opt("action") != action.wireValue) missingLocalReceipt()
+        return raw.opt("ok") as? Boolean ?: missingLocalReceipt()
     }
 
     suspend fun ejectModel(
@@ -469,7 +546,7 @@ internal class LocalModelsClient(
                 body = JSONObject().put("model_id", trimmed),
                 beforeSend = beforeSend,
             )
-        return raw.optBoolean("ok", false)
+        return raw.opt("ok") as? Boolean ?: missingLocalReceipt()
     }
 
     suspend fun activateModel(
@@ -485,16 +562,24 @@ internal class LocalModelsClient(
                 includeProfile = true,
                 beforeSend = beforeSend,
             )
-        return raw.requireNonBlankString("job_id")
+        return raw.jobReceipt()
+    }
+
+    suspend fun awaitJobRead() {
+        val owner = access ?: return
+        owner.verify()
+        owner.services.awaitRead(owner.services.rest("/api/local-models/jobs"))
+        owner.verify()
     }
 
     suspend fun fetchJobs(beforeSend: () -> Unit = {}): List<LocalModelJob> {
         val raw = getJson("/api/local-models/jobs", beforeSend = beforeSend)
-        val array = raw.optJSONArray("jobs") ?: return emptyList()
-        return buildList(array.length()) {
-            for (index in 0 until array.length()) {
-                array.optJSONObject(index)?.let { add(parseLocalModelJob(it)) }
-            }
+        val array = raw.optJSONArray("jobs") ?: invalidLocalList()
+        val seen = mutableSetOf<String>()
+        return List(array.length()) { index ->
+            val job = parseLocalModelJob(array.optJSONObject(index) ?: invalidLocalList())
+            if (!isValidLocalJobId(job.jobId) || !seen.add(job.jobId) || job.status.isBlank()) invalidLocalList()
+            job
         }
     }
 
@@ -510,7 +595,9 @@ internal class LocalModelsClient(
                 .addPathSegments("api/local-models/jobs")
                 .addPathSegment(trimmed)
                 .build()
-        return parseLocalModelJob(executeJson(method = "GET", url = url, body = null, beforeSend = beforeSend))
+        val row = parseLocalModelJob(executeJson(method = "GET", url = url, body = null, beforeSend = beforeSend))
+        if (row.jobId != trimmed || row.status.isBlank()) invalidLocalList()
+        return row
     }
 
     suspend fun searchHuggingFace(
@@ -528,12 +615,15 @@ internal class LocalModelsClient(
                 .addQueryParameter("limit", limit.coerceIn(1, 50).toString())
                 .build()
         val raw = executeJson(method = "GET", url = url, body = null, beforeSend = beforeSend)
-        val array = raw.optJSONArray("hits") ?: return emptyList()
+        // Hermes caches HF search/file responses for five minutes. A list is useful
+        // content, never direct evidence that HF or the eventual download is online.
+        val array = raw.optJSONArray("hits") ?: throw ApiException("模型搜索结果格式无效", 502)
+        val seen = mutableSetOf<String>()
         return buildList(array.length()) {
             for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val repo = item.optString("repo").trim()
-                if (repo.isEmpty()) continue
+                val item = array.optJSONObject(index) ?: invalidLocalList()
+                val repo = item.nativeText("repo").trim()
+                if (!isValidHfRepoId(repo) || !seen.add(repo)) invalidLocalList()
                 add(
                     HfModelSearchHit(
                         repo = repo,
@@ -560,18 +650,18 @@ internal class LocalModelsClient(
                 .addQueryParameter("repo", trimmed)
                 .build()
         val raw = executeJson(method = "GET", url = url, body = null, beforeSend = beforeSend)
-        val array = raw.optJSONArray("files") ?: return emptyList()
+        val array = raw.optJSONArray("files") ?: throw ApiException("模型文件列表格式无效", 502)
         return buildList(array.length()) {
             for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val pathsArray = item.optJSONArray("paths") ?: continue
-                val paths =
-                    buildList(pathsArray.length()) {
-                        for (i in 0 until pathsArray.length()) {
-                            pathsArray.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
-                        }
-                    }
-                if (paths.isEmpty()) continue
+                val item = array.optJSONObject(index) ?: invalidLocalList()
+                val pathsArray = item.optJSONArray("paths") ?: invalidLocalList()
+                val paths = mutableListOf<String>()
+                for (i in 0 until pathsArray.length()) {
+                    val path = pathsArray.opt(i)
+                    if (path !is String) invalidLocalList()
+                    paths.add(path)
+                }
+                if (!safeModelPaths(paths)) invalidLocalList()
                 add(
                     HfRepoFileGroup(
                         label = item.optString("label").ifBlank { paths.first() },
@@ -591,26 +681,22 @@ internal class LocalModelsClient(
     ): LocalModelDownloadReceipt {
         val trimmedRepo = repo.trim()
         require(isValidHfRepoId(trimmedRepo)) { "Hugging Face 仓库格式无效" }
-        val ggufPaths =
-            paths
-                .map(String::trim)
-                .filter { it.lowercase().endsWith(".gguf") && !it.startsWith("/") && ".." !in it.split('/') }
-        require(ggufPaths.isNotEmpty()) { "至少选择一个 .gguf 模型文件" }
+        require(validModelParts(paths)) { "请核对全部 GGUF 分片。不能只下载部分文件。" }
         val body =
             JSONObject()
                 .put("repo", trimmedRepo)
-                .put("paths", JSONArray(ggufPaths))
+                .put("paths", JSONArray(paths))
         val raw =
             postJson(
                 path = "/api/local-models/download-browsed",
                 body = body,
                 beforeSend = beforeSend,
             )
-        return LocalModelDownloadReceipt(
-            jobId = raw.optStringOrNull("job_id"),
-            modelId = raw.optString("model_id"),
-            alreadyDownloaded = raw.optBoolean("already_downloaded", false),
-        )
+        val receipt = raw.downloadReceipt()
+        val name = paths.first().substringAfterLast('/')
+        val expected = numberedGguf.find(name)?.range?.first?.let { name.substring(0, it) } ?: name.dropLast(5)
+        if (receipt.modelId != expected) missingLocalReceipt()
+        return receipt
     }
 
     suspend fun sideloadModel(
@@ -627,18 +713,21 @@ internal class LocalModelsClient(
                 body = JSONObject().put("path", trimmed),
                 beforeSend = beforeSend,
             )
+        if (raw.opt("ok") != true) missingLocalReceipt()
+        val modelId = raw.opt("model_id")
+        val expected = trimmed.substringAfterLast('/').substringAfterLast('\\').dropLast(5)
+        if (modelId !is String || !isValidLocalModelId(modelId) || modelId != expected) missingLocalReceipt()
         val companionsArray = raw.optJSONArray("companions")
-        val companions =
-            buildList {
-                if (companionsArray != null) {
-                    for (index in 0 until companionsArray.length()) {
-                        companionsArray.optString(index).trim().takeIf { it.isNotEmpty() }?.let(::add)
-                    }
-                }
+        val companions = mutableListOf<String>()
+        if (companionsArray != null) {
+            for (index in 0 until companionsArray.length()) {
+                val companion = companionsArray.optString(index).trim()
+                if (companion.isNotEmpty()) companions.add(companion)
             }
+        }
         return LocalModelSideloadResult(
-            ok = raw.optBoolean("ok", true),
-            modelId = raw.optString("model_id"),
+            ok = true,
+            modelId = modelId,
             alreadyPresent = raw.optBoolean("already_present", false),
             companions = companions,
         )
@@ -690,6 +779,7 @@ internal class LocalModelsClient(
         body: JSONObject?,
         beforeSend: () -> Unit,
     ): JSONObject {
+        val readOnly = method == "GET" && url.encodedPath != "/api/local-models/status"
         val requestBody = body?.let { OneShotRequestBody(it.toString().encodeToByteArray(), LOCAL_MODELS_JSON_MEDIA_TYPE) }
         val request =
             Request
@@ -698,70 +788,81 @@ internal class LocalModelsClient(
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .method(method, requestBody)
-                .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
+                .apply { if (!readOnly) tag(SingleDispatch::class.java, SingleDispatch()) }
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard {
+                    access?.verify()
+                    beforeSend()
+                })
                 .build()
+        access?.beforeRequest(request)
         beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException(
-                                    message = "无法连接本地模型服务",
-                                    retryable = method == "GET",
-                                    maybeAccepted = method != "GET",
-                                ),
-                            ),
-                        )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { res ->
-                                    val rawText = readBoundedUtf8(res)
-                                    if (!res.isSuccessful) {
-                                        val detail = extractLocalModelsErrorDetail(rawText)
-                                        throw ApiException(
-                                            message = detail ?: localModelsHttpErrorMessage(res.code),
-                                            httpCode = res.code,
-                                            retryable = res.code == 429 || res.code in 500..599,
-                                        )
-                                    }
-                                    if (res.code == 204 || (method == "DELETE" && rawText.isBlank())) {
-                                        return@use JSONObject().put("ok", true)
-                                    }
-                                    StrictJsonReader(rawText, skipKeys = localModelsSkippedKeys).read() as? JSONObject
-                                        ?: throw ApiException("本地模型响应格式无效", 502)
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("本地模型响应格式无效", 502)
-                                    is IOException -> throw ApiException("读取本地模型响应失败", 503, retryable = method == "GET")
-                                    else -> throw error
-                                }
+        return access.withAccess {
+            suspendCancellableCoroutine { continuation ->
+                val call = http.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (e is NativeWriteGuardAbortedException) {
+                                continuation.resumeWith(Result.failure(e.originalCause))
+                                return
                             }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                            continuation.resumeWith(
+                                Result.failure(
+                                    ApiException(
+                                        message = "无法连接本地模型服务",
+                                        retryable = readOnly,
+                                        maybeAccepted = !readOnly,
+                                    ),
+                                ),
+                            )
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            val result =
+                                runCatching {
+                                    response.use { res ->
+                                        val rawText = readBoundedUtf8(res)
+                                        if (!res.isSuccessful) {
+                                            val detail = extractLocalModelsErrorDetail(rawText)
+                                            throw ApiException(
+                                                message = detail ?: localModelsHttpErrorMessage(res.code),
+                                                httpCode = res.code,
+                                                retryable = readOnly && (res.code == 429 || res.code in 500..599),
+                                                maybeAccepted = !readOnly && (res.code == 408 || res.code in 500..599),
+                                                retryAfterHeader = res.header("Retry-After"),
+                                            )
+                                        }
+                                        if (res.code == 204 && method == "DELETE") {
+                                            return@use JSONObject().put("ok", true)
+                                        }
+                                        StrictJsonReader(rawText, skipKeys = localModelsSkippedKeys).read() as? JSONObject
+                                            ?: throw ApiException("本地模型响应格式无效", 502)
+                                    }
+                                }.recoverCatching { error ->
+                                    when (error) {
+                                        is ApiException -> if (method != "GET" && error.httpCode >= 500) {
+                                            missingLocalReceipt()
+                                        } else throw error
+                                        is JSONException,
+                                        is IllegalArgumentException,
+                                        is CharacterCodingException,
+                                        -> throw ApiException("本地模型响应格式无效", 502, maybeAccepted = !readOnly)
+                                        is IOException -> throw ApiException("读取本地模型响应失败", 503, retryable = readOnly, maybeAccepted = !readOnly)
+                                        else -> throw error
+                                    }
+                                }
+                            continuation.resumeWith(result)
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -950,13 +1051,13 @@ internal fun parseLocalModelJob(json: JSONObject): LocalModelJob =
         kind = json.optString("kind"),
         target = json.optString("target"),
         modelId = json.optStringOrNull("model_id"),
-        status = json.optString("status", "running"),
+        status = json.nativeText("status"),
         phase = json.optString("phase"),
-        detail = json.optString("detail"),
+        detail = sanitizeLocalModelsErrorText(json.nativeText("detail")),
         totalBytes = json.optLongOrNull("total_bytes"),
         doneBytes = json.optLong("done_bytes", 0L).coerceAtLeast(0L),
         startedAt = json.optDouble("started_at", 0.0).takeIf(Double::isFinite) ?: 0.0,
-        error = json.optStringOrNull("error"),
+        error = json.optStringOrNull("error")?.let(::sanitizeLocalModelsErrorText),
         pauseRequested = json.optBoolean("pause_requested", false),
         canPause = json.optBoolean("can_pause", false),
         canResume = json.optBoolean("can_resume", false),
@@ -969,9 +1070,6 @@ private fun JSONObject.optStringOrNull(key: String): String? {
     if (isNull(key)) return null
     return optString(key).trim().takeIf { it.isNotEmpty() }
 }
-
-private fun JSONObject.requireNonBlankString(key: String): String =
-    optStringOrNull(key) ?: throw ApiException("响应缺少字段 $key", 502)
 
 private fun JSONObject.optIntOrNull(key: String): Int? =
     if (isNull(key) || !has(key)) null else opt(key)?.let { (it as? Number)?.toInt() }

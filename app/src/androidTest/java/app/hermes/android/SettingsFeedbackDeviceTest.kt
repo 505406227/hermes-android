@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.CompletableDeferred
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Rule
@@ -53,19 +54,20 @@ class SettingsFeedbackDeviceTest {
     @Test
     fun scheduledTaskShowsActionsOnlyWhenAllowedWithoutAdministrativeBanners() {
         val writable = mutableStateOf(false)
-        val job = ScheduledTask(
-            id = "112233445566",
-            name = "每周计划",
-            prompt = "生成一份周报",
-            schedule = TaskSchedule("cron", "0 12 * * 5", "每周五"),
-            enabled = true,
-            state = "scheduled",
-            next = "",
-            last = "",
-            lastStatus = "",
-            lastError = "",
-            deliveryError = "",
-        )
+        val job =
+            ScheduledTask(
+                id = "112233445566",
+                name = "每周计划",
+                prompt = "生成一份周报",
+                schedule = TaskSchedule("cron", "0 12 * * 5", "每周五"),
+                enabled = true,
+                state = "scheduled",
+                next = "",
+                last = "",
+                lastStatus = "",
+                lastError = "",
+                deliveryError = "",
+            )
         ui.setContent {
             HermesTheme {
                 ScheduledTaskDetail(

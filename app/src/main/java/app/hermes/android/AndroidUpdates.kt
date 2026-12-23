@@ -75,7 +75,8 @@ internal object AndroidUpdates {
         abi: ReleaseAbi,
     ): AppUpdates {
         val settings = app.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
-        val transport by lazy { GitHubUpdates(abi = abi) }
+        val services = ServiceAvailability()
+        val transport by lazy { GitHubUpdates(abi = abi, services = services) }
         val store = AppUpdateStore(File(app.cacheDir, "client-update"), { item, offset, operation -> transport.download(item, offset, operation) }) { file, target ->
             accepts(app, file, target)
         }
@@ -96,6 +97,7 @@ internal object AndroidUpdates {
             persistAutomatic = { settings.edit().putBoolean(Preference, it).apply() },
             cancelDownloadJob = { cancelLegacyJob(app) },
             journal = journal(app),
+            services = services,
         )
     }
 
@@ -187,11 +189,13 @@ class AppUpdateService : JobService() {
         workers.remove(id)?.cancel()
         workers[id] = scope.launch {
             val retry = try {
-                if (id == AndroidUpdates.Hourly) {
-                    updates.check(automatic = true).await()
-                    false
-                } else {
-                    !updates.backgroundDownload()
+                DeviceNetwork.duringWork(applicationContext) {
+                    if (id == AndroidUpdates.Hourly) {
+                        updates.check(automatic = true).await()
+                        false
+                    } else {
+                        !updates.backgroundDownload()
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

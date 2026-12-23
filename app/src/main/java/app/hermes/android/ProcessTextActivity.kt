@@ -9,10 +9,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,16 +23,21 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 
@@ -68,8 +73,7 @@ internal enum class ExternalHandoffSource(
     ;
 
     companion object {
-        fun fromWire(raw: String?): ExternalHandoffSource? =
-            entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() }
+        fun fromWire(raw: String?): ExternalHandoffSource? = entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() }
     }
 }
 
@@ -77,7 +81,7 @@ internal enum class ProcessTextPreset(
     val label: String,
     val prefix: String,
 ) {
-    ASK_DIRECTLY("直接发给 Agent", ""),
+    ASK_DIRECTLY("保留原文", ""),
     EXPLAIN("解释说明", "请简明解释以下内容：\n\n"),
     SUMMARIZE("提炼总结", "请提炼以下内容的核心要点：\n\n"),
     TRANSLATE("翻译", "请将以下内容自然流畅地翻译为中文（若已是中文则译为英文）：\n\n"),
@@ -88,14 +92,19 @@ internal data class ExternalHandoffRequest(
     val source: ExternalHandoffSource,
     val text: String,
     val readOnly: Boolean,
-)
+    val truncated: Boolean = false,
+) {
+    override fun toString() = "ExternalHandoffRequest(source=$source, text=redacted)"
+}
 
 internal data class ParsedExternalHandoff(
     val source: ExternalHandoffSource,
     val profile: String,
     val prompt: String,
     val accountHash: String?,
-)
+) {
+    override fun toString(): String = "ExternalHandoff(source=$source, profile=$profile, prompt=redacted)"
+}
 
 internal fun sanitizeCapturedExternalText(raw: CharSequence?): String {
     if (raw == null) return ""
@@ -108,34 +117,76 @@ internal fun sanitizeCapturedExternalText(raw: CharSequence?): String {
                 }
             }
         }
-    return filtered.trim()
+    return filtered.dropLastWhile { it.isHighSurrogate() }.trim()
+}
+
+/** Android text extras and the editor use UTF-16 offsets. Never split a scalar at the boundary. */
+internal fun completeUtf16PrefixLength(text: CharSequence, limit: Int): Int {
+    val end = minOf(text.length, limit)
+    var index = 0
+    while (index < end) {
+        val c = text[index]
+        when {
+            c.isLowSurrogate() -> break
+            !c.isHighSurrogate() -> index++
+            index + 1 < end && text[index + 1].isLowSurrogate() -> index += 2
+            else -> break
+        }
+    }
+    return index
 }
 
 internal fun parseProcessTextOrAssistIntent(intent: Intent?): ExternalHandoffRequest? {
-    val action = intent?.action ?: return null
-    return when (action) {
-        Intent.ACTION_PROCESS_TEXT -> {
-            val selected = sanitizeCapturedExternalText(intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT))
-            val readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
-            ExternalHandoffRequest(
-                source = ExternalHandoffSource.PROCESS_TEXT,
-                text = selected,
-                readOnly = readOnly,
-            )
+    val source = when (intent?.action ?: return null) {
+        Intent.ACTION_PROCESS_TEXT -> ExternalHandoffSource.PROCESS_TEXT
+        Intent.ACTION_ASSIST -> ExternalHandoffSource.ASSIST
+        else -> return null
+    }
+    val selection = source == ExternalHandoffSource.PROCESS_TEXT
+    val raw = if (selection) intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+        else intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+    val original = raw ?: ""
+    val end = completeUtf16PrefixLength(original, MAX_PROCESS_TEXT_CHARS)
+    return ExternalHandoffRequest(
+        source = source,
+        text = original.subSequence(0, end).toString(),
+        readOnly = !selection || intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true),
+        truncated = end < original.length,
+    )
+}
+
+/** Reject an invalid change as a whole. Neither button may act on stale text after a rejected edit. */
+internal class HandoffField(initial: String, rejected: String = "") {
+    var text by mutableStateOf(initial)
+        private set
+    var error by mutableStateOf(rejected)
+        private set
+
+    fun edit(proposed: String) {
+        error = when {
+            proposed.length > MAX_PROCESS_TEXT_CHARS -> "文字过长，内容未改。请分段粘贴。"
+            !complete(proposed) -> "有字符不完整，内容未改。请重新粘贴。"
+            else -> {
+                text = proposed
+                ""
+            }
         }
-        Intent.ACTION_ASSIST -> {
-            val captured =
-                sanitizeCapturedExternalText(
-                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
-                        ?: intent.getStringExtra(Intent.EXTRA_SUBJECT),
-                )
-            ExternalHandoffRequest(
-                source = ExternalHandoffSource.ASSIST,
-                text = captured,
-                readOnly = true,
-            )
-        }
-        else -> null
+    }
+
+    private fun complete(value: String) = completeUtf16PrefixLength(value, MAX_PROCESS_TEXT_CHARS) == value.length
+
+    fun accepted(): String? = text.takeIf { error.isEmpty() && complete(it) }
+
+    fun replacementFor(request: ExternalHandoffRequest): String? {
+        if (request.source != ExternalHandoffSource.PROCESS_TEXT || request.readOnly || request.truncated) return null
+        return accepted()?.takeIf { it.isNotEmpty() }
+    }
+
+    companion object {
+        val Saver = listSaver<HandoffField, String>(
+            save = { listOf(it.text, it.error) },
+            restore = { HandoffField(it[0], it[1]) },
+        )
     }
 }
 
@@ -144,14 +195,14 @@ internal fun buildHandoffPrompt(
     capturedText: String,
     customInstruction: String = "",
 ): String {
-    val cleanInstruction = customInstruction.trim()
-    val cleanText = capturedText.trim()
+    val cleanInstruction = sanitizeCapturedExternalText(customInstruction)
+    val cleanText = sanitizeCapturedExternalText(capturedText)
     return when {
         cleanInstruction.isNotEmpty() && cleanText.isNotEmpty() -> "$cleanInstruction\n\n$cleanText"
         cleanInstruction.isNotEmpty() -> cleanInstruction
         cleanText.isNotEmpty() -> preset.prefix + cleanText
         else -> ""
-    }.take(MAX_PROCESS_TEXT_CHARS)
+    }
 }
 
 internal fun parseExternalHandoffParams(
@@ -171,6 +222,7 @@ internal fun parseExternalHandoffParams(
             ?.trim()
             ?.takeIf { nativeProfileName.matches(it) && it !in setOf("all", "current") }
             ?: return null
+    if (promptRaw == null || completeUtf16PrefixLength(promptRaw, MAX_PROCESS_TEXT_CHARS) != promptRaw.length) return null
     val prompt = sanitizeCapturedExternalText(promptRaw)
     if (prompt.isEmpty()) return null
     return ParsedExternalHandoff(
@@ -209,6 +261,7 @@ internal fun parseExternalHandoffIntentForIdentity(
  * (digital assistant trigger), allowing the user to pick the target authorized Agent
  * and action preset before handing off cleanly to `MainActivity`.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 class ProcessTextActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -223,43 +276,51 @@ class ProcessTextActivity : ComponentActivity() {
         val dashboard = DashboardSessions.get(applicationContext)
         setContent {
             BackHandler { finish() }
-            HermesTheme {
-                val account = dashboard.account
-                var profiles by remember { mutableStateOf(emptyList<String>()) }
-                var selectedProfile by rememberSaveable { mutableStateOf("") }
-                var selectedPreset by rememberSaveable { mutableStateOf(ProcessTextPreset.ASK_DIRECTLY) }
-                var capturedText by rememberSaveable { mutableStateOf(request.text) }
-                var customInstruction by rememberSaveable { mutableStateOf("") }
-                var loadError by remember { mutableStateOf<String?>(null) }
-
-                LaunchedEffect(account) {
-                    if (account == null || !account.api.hasSession()) {
-                        profiles = emptyList()
-                        selectedProfile = ""
-                        loadError = "请先在 Hermes 中登录或连接到服务器后再使用。"
-                        return@LaunchedEffect
-                    }
-                    val known = account.api.nativeGateway.knownDirectory
-                    if (known != null && known.profiles.isNotEmpty()) {
-                        profiles = known.profiles
-                        if (selectedProfile !in profiles) selectedProfile = known.defaultProfile
-                    }
-                    runCatching { account.api.nativeGateway.profileDirectory() }
-                        .onSuccess { dir ->
-                            profiles = dir.profiles
-                            if (selectedProfile !in profiles) selectedProfile = dir.defaultProfile
-                            loadError = null
-                        }.onFailure { err ->
-                            if (err is CancellationException) throw err
-                            if (profiles.isEmpty()) {
-                                loadError = "暂时无法获取可用 Agent 列表，请打开主应用重试。"
-                            }
-                        }
-                }
-
-                val finalPrompt = buildHandoffPrompt(selectedPreset, capturedText, customInstruction)
+            HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
+                val account = remember { dashboard.account }
                 val accountHash = account?.storage?.identity?.let(::externalHandoffAccountHash)
-
+                val expectedHash = rememberSaveable { accountHash.orEmpty() }
+                val gateway = account?.api?.nativeGateway
+                val authentication = rememberSaveable { mutableStateOf(gateway?.authenticationGeneration) }.value
+                fun sameAccount() = dashboard.account === account && accountHash.orEmpty() == expectedHash &&
+                    gateway?.authenticationGeneration == authentication
+                if (!sameAccount()) {
+                    LaunchedEffect(Unit) { finish() }
+                    return@HermesAppTheme
+                }
+                var profiles by remember { mutableStateOf(gateway?.knownDirectory?.profiles.orEmpty()) }
+                var selectedProfile by remember { mutableStateOf("") }
+                var selectedAccess by remember { mutableStateOf<PhoneProfileAccess?>(null) }
+                var selectedPreset by rememberSaveable { mutableStateOf(ProcessTextPreset.ASK_DIRECTLY) }
+                val signedIn = account != null && account.api.hasSession()
+                var loadError by remember { mutableStateOf(if (signedIn) null else "请先在 Hermes 中连接服务器。") }
+                var refresh by remember { mutableStateOf(0) }
+                var loading by remember { mutableStateOf(false) }
+                LaunchedEffect(refresh) {
+                    if (refresh == 0 || gateway == null || !signedIn || !sameAccount()) return@LaunchedEffect
+                    try {
+                        val directory = gateway.profileDirectory()
+                        if (!sameAccount()) return@LaunchedEffect
+                        profiles = directory.profiles
+                        loadError = if (profiles.isEmpty()) "没有可用的 Bot。请检查连接。" else null
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (_: Exception) {
+                        loadError = "无法刷新 Bot 列表。检查连接后重试。"
+                    } finally {
+                        loading = false
+                    }
+                }
+                LaunchedEffect(selectedAccess) {
+                    val original = selectedAccess ?: return@LaunchedEffect
+                    original.awaitRevocation()
+                    if (selectedAccess === original) {
+                        profiles = profiles - selectedProfile
+                        selectedAccess = null
+                        selectedProfile = ""
+                        loadError = "原 Bot 已不可用。请重新选择。"
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -277,8 +338,6 @@ class ProcessTextActivity : ComponentActivity() {
                                 text = "交给 Hermes · ${request.source.label}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = { finish() }) { Text("取消") }
@@ -292,8 +351,14 @@ class ProcessTextActivity : ComponentActivity() {
                             )
                         }
 
+                        if (signedIn) {
+                            TextButton(
+                                enabled = !loading,
+                                onClick = { if (!loading) { loading = true; refresh++ } },
+                            ) { Text(if (loading) "正在获取 Bot…" else if (profiles.isEmpty()) "获取 Bot 列表" else "刷新 Bot 列表") }
+                        }
                         if (profiles.isNotEmpty()) {
-                            Text("选择目标 Agent", style = MaterialTheme.typography.labelLarge)
+                            Text("选择接收草稿的 Bot", style = MaterialTheme.typography.labelLarge)
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -302,7 +367,13 @@ class ProcessTextActivity : ComponentActivity() {
                                     HermesFilterChip(
                                         label = profile,
                                         selected = selectedProfile == profile,
-                                        onClick = { selectedProfile = profile },
+                                        onClick = {
+                                            val access = gateway?.phoneProfileAccess(profile)
+                                            if (sameAccount() && access?.current == true) {
+                                                selectedProfile = profile
+                                                selectedAccess = access
+                                            } else loadError = "原 Bot 已不可用。请刷新列表。"
+                                        },
                                     )
                                 }
                             }
@@ -322,60 +393,116 @@ class ProcessTextActivity : ComponentActivity() {
                             }
                         }
 
-                        OutlinedTextField(
-                            value = customInstruction,
-                            onValueChange = { customInstruction = it },
-                            label = { Text("自定义要求（可选）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        OutlinedTextField(
-                            value = capturedText,
-                            onValueChange = { capturedText = it.take(MAX_PROCESS_TEXT_CHARS) },
-                            label = { Text(if (request.source == ExternalHandoffSource.ASSIST) "输入问题或上下文" else "已捕获文本") },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp, max = 180.dp),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        ) {
-                            if (!request.readOnly && capturedText.isNotBlank()) {
-                                TextButton(
-                                    onClick = {
-                                        setResult(
-                                            Activity.RESULT_OK,
-                                            Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, capturedText),
+                        ProcessTextFields(
+                            request = request,
+                            preset = selectedPreset,
+                            ready = signedIn && !loading && selectedProfile in profiles && selectedAccess?.current == true,
+                            onReplace = { exactText ->
+                                setResult(Activity.RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, exactText))
+                                finish()
+                            },
+                            onReview = { prompt ->
+                                if (loading || !sameAccount() || account?.api?.hasSession() != true ||
+                                    selectedAccess?.current != true || selectedProfile !in profiles ||
+                                    gateway?.phoneProfileAccess(selectedProfile) !== selectedAccess
+                                ) {
+                                    loadError = "连接或权限已变化。请重新选择。"
+                                } else {
+                                    val launch = Intent(this@ProcessTextActivity, MainActivity::class.java)
+                                        .setAction(HERMES_ACTION_EXTERNAL_HANDOFF)
+                                        .putExtra(EXTRA_HANDOFF_SOURCE, request.source.wireValue)
+                                        .putExtra(EXTRA_HANDOFF_PROFILE, selectedProfile)
+                                        .putExtra(EXTRA_HANDOFF_PROMPT, prompt)
+                                        .putExtra(EXTRA_HANDOFF_ACCOUNT_HASH, accountHash)
+                                        .addFlags(
+                                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                                Intent.FLAG_ACTIVITY_SINGLE_TOP,
                                         )
-                                        finish()
-                                    },
-                                ) { Text("回填文本") }
-                            }
-                            Button(
-                                enabled = selectedProfile.isNotBlank() && finalPrompt.isNotBlank(),
-                                onClick = {
-                                    val launch =
-                                        Intent(this@ProcessTextActivity, MainActivity::class.java)
-                                            .setAction(HERMES_ACTION_EXTERNAL_HANDOFF)
-                                            .putExtra(EXTRA_HANDOFF_SOURCE, request.source.wireValue)
-                                            .putExtra(EXTRA_HANDOFF_PROFILE, selectedProfile)
-                                            .putExtra(EXTRA_HANDOFF_PROMPT, finalPrompt)
-                                            .apply {
-                                                accountHash?.let { putExtra(EXTRA_HANDOFF_ACCOUNT_HASH, it) }
-                                            }.addFlags(
-                                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                                            )
                                     startActivity(launch)
                                     finish()
-                                },
-                            ) { Text("发送到 Agent") }
-                        }
+                                }
+                            },
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HandoffError(message: String) {
+    if (message.isNotEmpty()) {
+        Text(
+            message,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun ProcessTextFields(
+    request: ExternalHandoffRequest,
+    preset: ProcessTextPreset,
+    ready: Boolean,
+    onReplace: (String) -> Unit,
+    onReview: (String) -> Unit,
+) {
+    val source = rememberSaveable(request, saver = HandoffField.Saver) { HandoffField(request.text) }
+    val instruction = rememberSaveable(request, saver = HandoffField.Saver) { HandoffField("") }
+    fun currentPrompt(): String {
+        val text = source.accepted() ?: return ""
+        val custom = instruction.accepted() ?: return ""
+        return buildHandoffPrompt(preset, text, custom)
+    }
+    val prompt = currentPrompt()
+    OutlinedTextField(
+        value = instruction.text,
+        onValueChange = instruction::edit,
+        label = { Text("自定义要求（可选）") },
+        singleLine = true,
+        isError = instruction.error.isNotEmpty(),
+        modifier = Modifier.fillMaxWidth().testTag("handoff-instruction"),
+    )
+    HandoffError(instruction.error)
+    OutlinedTextField(
+        value = source.text,
+        onValueChange = source::edit,
+        label = { Text(if (request.source == ExternalHandoffSource.ASSIST) "输入问题或上下文" else "选中文字") },
+        isError = source.error.isNotEmpty(),
+        minLines = 2,
+        maxLines = 6,
+        modifier = Modifier.fillMaxWidth().testTag("handoff-selection"),
+    )
+    HandoffError(source.error)
+    if (request.truncated) {
+        Text(
+            if (request.readOnly) "只导入了前一部分。请分段选择。"
+            else "只导入了前一部分，无法回填。请返回原应用分段选择。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (prompt.length > MAX_PROCESS_TEXT_CHARS) HandoffError("文字和指令合起来过长。请缩短后再试。")
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+    ) {
+        if (request.source == ExternalHandoffSource.PROCESS_TEXT && !request.readOnly && !request.truncated) {
+            TextButton(
+                enabled = source.replacementFor(request) != null,
+                onClick = { source.replacementFor(request)?.let(onReplace) },
+            ) { Text("回填文本") }
+        }
+        Button(
+            enabled = ready && prompt.isNotBlank() && prompt.length <= MAX_PROCESS_TEXT_CHARS,
+            onClick = {
+                val latest = currentPrompt()
+                if (ready && latest.isNotBlank() && latest.length <= MAX_PROCESS_TEXT_CHARS) onReview(latest)
+            },
+        ) { Text("检查草稿") }
     }
 }

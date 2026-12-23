@@ -29,6 +29,14 @@ internal data class DirectorySession(
     val archived: Boolean = false,
     val source: String = "cli",
     val projectId: String? = null,
+    val unread: Boolean? = null,
+    val branchedFrom: String? = null,
+    val resetFrom: String? = null,
+    val forkAfterRowId: Long? = null,
+    val firstBranchMessage: String? = null,
+    // The listing can carry intermediate compression segments absent from a tip detail GET.
+    // Keep them out of history routing: they are only part of the destructive review scope.
+    val deletionLineage: Set<String> = emptySet(),
 ) {
     val isExternalChannel: Boolean
         get() = source.isNotBlank() && source.trim().lowercase() !in directDirectorySources
@@ -58,6 +66,25 @@ internal fun DirectorySession.findLocal(sessions: Collection<SessionState>): Ses
 
 internal fun DirectorySession.activityIn(states: Map<String, NativeSessionActivity>): NativeSessionActivity? =
     states[sessionId] ?: states[storedSessionId] ?: aliases.mapNotNull(states::get).singleOrNull()
+
+/** Directory activity may warm authorized transcripts, never resume a session or create a local turn. */
+internal fun SessionDirectory.previewCandidates(
+    visible: List<DirectorySession>,
+    permitted: (DirectorySession) -> Boolean,
+): List<DirectorySession> {
+    val ids = visible.mapTo(mutableSetOf()) { it.storedSessionId }
+    val rows = sessions().filter(permitted)
+    val first = if (ids.isEmpty()) rows.take(6) else rows.filter { it.storedSessionId in ids }
+    val active = rows.filter { row ->
+        !row.isExternalChannel && !row.isUnknownSource && row.activityIn(activities)?.let { it != NativeSessionActivity.Idle } == true
+    }
+    return (first + active).distinctBy { it.storedSessionId }
+}
+
+internal fun SessionState.canReviewInterruptedSession(): Boolean =
+    sessionId != null && (directoryNeedsAttach || observedNative != null) && !directoryOpening &&
+        !directoryViewOnly && !placeholderSid && !previewUnavailable && !stale && live == null &&
+        nativePending == null && historyError == null && !historyRetrying
 
 internal const val RUNNING_LABEL = "运行中"
 
@@ -298,6 +325,7 @@ internal fun JSONObject.directorySession(
     return DirectorySession(
         sessionId = id,
         aliases = setOf(id, compressionRoot),
+        deletionLineage = directoryDeletionLineage(profile, rawId),
         title = title,
         startedAt = startedAt,
         running = false,
@@ -307,10 +335,36 @@ internal fun JSONObject.directorySession(
         messageCount = messageCount,
         pinned = isPinned,
         archived = isArchived,
+        unread = sessionFlag("unread"),
+        branchedFrom = nativeText("_branched_from").takeIf { validatePhysicalSessionIdForMutation(it) == null },
+        resetFrom = nativeText("_reset_from").takeIf(String::isNotBlank),
+        forkAfterRowId = nativeInteger("_fork_after_row_id")?.takeIf { it > 0L },
+        firstBranchMessage = (opt("first_branch_message") as? String)?.let(::imageCaption)?.take(120),
         source = source,
         projectId = (opt("project_id") as? String)?.takeIf { it.isEmpty() || ProjectMembership.validId(it) },
     )
 }
+
+private fun JSONObject.directoryDeletionLineage(profile: String, representative: String): Set<String> {
+    val entries = optJSONArray("_lineage_ids") ?: return emptySet()
+    if (opt("profile") != profile || opt("id") != representative) return emptySet()
+    val ids = mutableSetOf<String>()
+    for (index in 0 until entries.length()) {
+        val id = entries.opt(index) as? String ?: return emptySet()
+        if (validatePhysicalSessionIdForMutation(id) != null || !ids.add(id)) return emptySet()
+    }
+    if (representative !in ids) return emptySet()
+    if (!isNull("_lineage_root_id") && (opt("_lineage_root_id") as? String) !in ids) return emptySet()
+    return ids.mapTo(mutableSetOf()) { profileSessionKey(profile, it) }
+}
+
+internal fun JSONObject.sessionFlag(key: String): Boolean? =
+    when (val value = opt(key)) {
+        is Boolean -> value
+        1, 1L -> true
+        0, 0L -> false
+        else -> null
+    }
 
 internal fun JSONObject.directoryFlag(key: String): Boolean = optBoolean(key) || optInt(key, 0) == 1
 

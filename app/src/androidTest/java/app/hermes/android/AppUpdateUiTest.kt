@@ -4,21 +4,24 @@ import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import okhttp3.Protocol
 import okhttp3.Request
@@ -42,23 +45,43 @@ class AppUpdateUiTest {
     private val root = File(app.cacheDir, "check-update-" + UUID.randomUUID())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val data = "only test content".encodeToByteArray()
-    private val offered = ClientRelease(
-        requireNotNull(StableBuild.from("v1.0.4-36")), data.size.toLong(),
-        data.toByteString().sha256().hex(), "更新可在后台准备。\n支持断点续传。",
-    )
+    // Synthetic feed, APK, and routes share a single fixture. Never depend on the AVD's previous radio state.
+    private val wifi = NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true, metered = false)
+    private val mobile = NetworkEnvironment(RouteKind.MOBILE, internet = true, validated = true, metered = true)
+    private val routes = MutableStateFlow(wifi)
+    private val services = ServiceAvailability(routes = routes)
+
+    private fun unmetered() = routes.value.mayHaveInternet && routes.value.metered == false
+
+    private val offered =
+        ClientRelease(
+            requireNotNull(StableBuild.from("v1.0.4-36")),
+            data.size.toLong(),
+            data.toByteString().sha256().hex(),
+            "更新可在后台准备。\n支持断点续传。",
+        )
 
     @After fun close() {
         scope.cancel()
+        services.retire()
         root.deleteRecursively()
     }
 
     @Test fun onlyAnAvailableReleaseAddsAQuietShortcutAndItOpensOnDemand() {
         var latest: ClientRelease? = null
-        val store = AppUpdateStore(root, { target, _, _ ->
-            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
-                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
-        }) { _, _ -> true }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> latest }, store, { false }, {}, initialAutomatic = true)
+        val store =
+            AppUpdateStore(root, { target, _, _ ->
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(target.apkUrl).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(data.toResponseBody())
+                    .build()
+            }) { _, _ -> true }
+        routes.value = mobile
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> latest }, store, ::unmetered, {}, initialAutomatic = true, services = services)
         ui.setContent {
             HermesTheme {
                 Column {
@@ -87,11 +110,18 @@ class AppUpdateUiTest {
     }
 
     @Test fun invalidPackageHasOneClearRecoveryActionAndAnExportShortcut() {
-        val store = AppUpdateStore(root, { target, _, _ ->
-            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
-                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(ByteArray(data.size).toResponseBody()).build()
-        }) { _, _ -> error("corrupt package") }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, { true }, {})
+        val store =
+            AppUpdateStore(root, { target, _, _ ->
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(target.apkUrl).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(ByteArray(data.size).toResponseBody())
+                    .build()
+            }) { _, _ -> error("corrupt package") }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, ::unmetered, {}, services = services)
         ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
         ui.onNodeWithText("应用更新").performClick()
         ui.onNodeWithText("检查更新").performClick()
@@ -105,11 +135,18 @@ class AppUpdateUiTest {
     }
 
     @Test fun aDifferentSignerOffersNeitherInstallNorAPointlessLocalRecheck() {
-        val store = AppUpdateStore(root, { target, _, _ ->
-            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
-                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
-        }) { _, _ -> false }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, { true }, {})
+        val store =
+            AppUpdateStore(root, { target, _, _ ->
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(target.apkUrl).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(data.toResponseBody())
+                    .build()
+            }) { _, _ -> false }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, ::unmetered, {}, services = services)
         ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
         ui.onNodeWithText("应用更新").performClick()
         ui.onNodeWithText("检查更新").performClick()
@@ -124,11 +161,12 @@ class AppUpdateUiTest {
 
     @Test fun manualCheckReportsCurrentOnlyAfterARealCheck() {
         val store = AppUpdateStore(root, { _, _, _ -> error("no download") }) { _, _ -> false }
-        val updates = AppUpdates(scope, 36, ReleaseLookup { _, _, _ -> null }, store, { false }, {})
+        routes.value = mobile
+        val updates = AppUpdates(scope, 36, ReleaseLookup { _, _, _ -> null }, store, ::unmetered, {}, services = services)
         ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
         ui.onNodeWithText("已是最新版本").assertDoesNotExist()
         ui.onNodeWithText("应用更新").performClick()
-        ui.onNode(isToggleable() and hasText("自动更新")).assertIsOff()
+        ui.onNode(isToggleable() and hasText("自动下载更新")).assertIsOff()
         ui.onNodeWithText("检查更新").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("已是最新版本").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("已是最新版本").assertIsDisplayed()
@@ -136,9 +174,22 @@ class AppUpdateUiTest {
     }
 
     @Test fun openingAboutDoesNotPollAndTheSwitchNeverHidesTheOffer() {
+        routes.value = mobile
         val lookups = AtomicInteger()
         val store = AppUpdateStore(root, { _, _, _ -> error("Unexpected download") }) { _, _ -> false }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> lookups.incrementAndGet(); offered }, store, { false }, {})
+        val updates =
+            AppUpdates(
+                scope,
+                35,
+                ReleaseLookup { _, _, _ ->
+                    lookups.incrementAndGet()
+                    offered
+                },
+                store,
+                ::unmetered,
+                {},
+                services = services,
+            )
         ui.setContent {
             HermesTheme {
                 Column {
@@ -150,9 +201,11 @@ class AppUpdateUiTest {
         }
         ui.onNodeWithTag("update-dot").assertDoesNotExist()
         ui.onNodeWithText("应用更新").performClick()
-        val toggle = ui.onNode(isToggleable() and hasText("自动更新"))
+        val toggle = ui.onNode(isToggleable() and hasText("自动下载更新"))
         toggle.assertIsOff()
         ui.onNodeWithText("开启后每小时", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("仅在非计费网络自动下载，安装前由你确认。关闭「自动下载更新」后仍会向 GitHub 检查新版本。")
+            .assertExists()
         ui.runOnIdle { check(lookups.get() == 0) }
         ui.onNodeWithText("检查更新").performClick()
         ui.waitUntil(5000) { updates.state.value.release == offered }
@@ -169,12 +222,19 @@ class AppUpdateUiTest {
 
     @Test fun aForegroundCheckShowsTheShortcutWithDownloadsOffAndWaitsForATap() {
         val downloads = AtomicInteger()
-        val store = AppUpdateStore(root, { target, _, _ ->
-            downloads.incrementAndGet()
-            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
-                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
-        }) { _, _ -> true }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, { true }, {})
+        val store =
+            AppUpdateStore(root, { target, _, _ ->
+                downloads.incrementAndGet()
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(target.apkUrl).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(data.toResponseBody())
+                    .build()
+            }) { _, _ -> true }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, ::unmetered, {}, services = services)
         ui.setContent {
             HermesTheme {
                 Column {
@@ -190,7 +250,7 @@ class AppUpdateUiTest {
         ui.onNodeWithTag("update-dot").assertIsDisplayed()
         ui.onNodeWithTag("update-sheet").assertDoesNotExist()
         ui.onNodeWithText("有新版本").performClick()
-        ui.onNode(isToggleable() and hasText("自动更新")).assertIsOff()
+        ui.onNode(isToggleable() and hasText("自动下载更新")).assertIsOff()
         ui.runOnIdle { check(downloads.get() == 0) }
         ui.onNodeWithTag("update-install").performScrollTo().performClick()
         ui.waitUntil(5000) { updates.state.value.stage == UpdateStage.Ready }
@@ -198,17 +258,75 @@ class AppUpdateUiTest {
         ui.runOnIdle { check(downloads.get() == 1) }
     }
 
+    @Test fun cachedOfferWaitsForAnExplicitDownloadAfterOfflineAndRestrictedRoutes() {
+        val downloads = AtomicInteger()
+        val store =
+            AppUpdateStore(root, { target, _, _ ->
+                downloads.incrementAndGet()
+                Response.Builder()
+                    .request(Request.Builder().url(target.apkUrl).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(data.toResponseBody())
+                    .build()
+            }) { _, _ -> true }
+        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> offered }, store, ::unmetered, {}, services = services)
+        assertTrue(runBlocking { updates.check().await() })
+        val offline = NetworkEnvironment(RouteKind.NONE)
+        routes.value = wifi.transition(offline, changedRoute = true)
+        ui.setContent { HermesTheme { AppUpdateEntry(updates, home = false) } }
+        ui.onNodeWithText("应用更新").performClick()
+        val install = ui.onNodeWithTag("update-install")
+        ui.onNodeWithText("手机离线。联网后重试。").performScrollTo().assertIsDisplayed()
+        install.performScrollTo().assertIsNotEnabled()
+        ui.runOnIdle { check(downloads.get() == 0) }
+
+        routes.value = routes.value.transition(mobile.copy(blocked = true), changedRoute = true)
+        ui.onNodeWithText("此应用联网受限。请检查系统联网设置。").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("手机离线。联网后重试。").assertDoesNotExist()
+        install.performScrollTo().assertIsNotEnabled()
+        ui.runOnIdle { check(downloads.get() == 0) }
+
+        routes.value = routes.value.transition(mobile, changedRoute = false)
+        ui.onNodeWithText("用流量下载", substring = true).performScrollTo().assertIsDisplayed()
+        install.assertIsEnabled()
+        ui.runOnIdle { check(downloads.get() == 0) }
+        install.performClick()
+        ui.waitUntil(5000) { updates.state.value.stage == UpdateStage.Ready }
+        routes.value = routes.value.transition(offline, changedRoute = true)
+        ui.onNodeWithText("立即安装").performScrollTo().assertIsDisplayed()
+        install.assertIsEnabled()
+        ui.runOnIdle { check(downloads.get() == 1) }
+    }
+
     @Test fun aSlowWakeDoesNotDisableLocalInstallationOrCreateASecondLookup() {
         val calls = AtomicInteger()
         val finish = CountDownLatch(1)
-        val store = AppUpdateStore(root, { target, _, _ ->
-            Response.Builder().request(Request.Builder().url(target.apkUrl).build())
-                .protocol(Protocol.HTTP_1_1).code(200).message("ok").body(data.toResponseBody()).build()
-        }) { _, _ -> true }
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ ->
-            if (calls.incrementAndGet() > 1) check(finish.await(30, TimeUnit.SECONDS))
-            offered
-        }, store, { true }, {})
+        val store =
+            AppUpdateStore(root, { target, _, _ ->
+                Response
+                    .Builder()
+                    .request(Request.Builder().url(target.apkUrl).build())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("ok")
+                    .body(data.toResponseBody())
+                    .build()
+            }) { _, _ -> true }
+        val updates =
+            AppUpdates(
+                scope,
+                35,
+                ReleaseLookup { _, _, _ ->
+                    if (calls.incrementAndGet() > 1) check(finish.await(30, TimeUnit.SECONDS))
+                    offered
+                },
+                store,
+                ::unmetered,
+                {},
+                services = services,
+            )
         assertTrue(runBlocking { updates.check().await() && updates.request(offered, false).await() })
         ui.setContent { HermesTheme { AppUpdateEntry(updates, home = true) } }
         try {

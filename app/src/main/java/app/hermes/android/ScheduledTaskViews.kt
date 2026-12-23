@@ -29,14 +29,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.tabular
 
 internal val ScheduledTask.scheduleEnabled: Boolean get() = enabled && !paused && !terminal
 
@@ -87,9 +88,13 @@ private fun ScheduledTask.badgeTone(): HermesBadgeTone =
 @Composable
 internal fun ScheduledBotHeading(label: String) {
     Text(
-        label, Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 5.dp).semantics { heading() },
-        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        label,
+        Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 5.dp).semantics { heading() },
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -113,8 +118,10 @@ internal fun ScheduledTaskList(
             }
         }
         for ((ownerProfile, group) in rows.groupBy { it.ownerProfile }) {
-            if (ownerProfile != null) item(key = "bot:$ownerProfile") {
-                ScheduledBotHeading(group.first().ownerLabel?.takeIf(String::isNotBlank) ?: ownerProfile)
+            if (ownerProfile != null) {
+                item(key = "bot:$ownerProfile") {
+                    ScheduledBotHeading(group.first().ownerLabel?.takeIf(String::isNotBlank) ?: ownerProfile)
+                }
             }
             itemsIndexed(group, key = { _, row -> row.compositeKey }) { index, row ->
                 val job = row.task

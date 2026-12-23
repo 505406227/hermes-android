@@ -15,7 +15,7 @@ internal fun LibraryTransferContent.share(
     val intent = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_SUBJECT, name.take(128))
     val bytes =
         if (text == null) {
-            requireNotNull(original).also { require(it.size.toLong() == size) }
+            requireNotNull(original).also { verifiedSize(it) }
         } else {
             text.encodeToByteArray()
         }
@@ -42,11 +42,12 @@ internal suspend fun shareLibraryEntry(
     item: SafeLibraryArtifact,
     content: LibraryTransferContent,
     actions: LibraryActions,
-    show: (Intent) -> Unit = { context.startActivity(Intent.createChooser(it, "分享产物")) },
+    authorized: DeliveryPermission,
+    show: (Intent) -> Unit = { context.startActivity(Intent.createChooser(it, "分享成果")) },
 ) {
     var staged: StagedShare? = null
     try {
-        fun accessible() = actions.canRead(item) && (content.text != null || actions.downloadable(item))
+        fun accessible() = authorized() && actions.canRead(item) && (content.text != null || actions.downloadable(item))
         check(accessible() && item.transferContent() == content)
         val original = if (content.text == null) actions.download(item) else null
         check(accessible())

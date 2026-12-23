@@ -111,7 +111,7 @@ internal enum class CommandPaletteSystemAction(
         "创建系统备份",
         "Create Backup",
         CommandPaletteExecutionSafety.CONFIRM_REQUIRED,
-        "将生成不包含密钥的系统配置备份，确认开始创建吗？",
+        "备份可能包含个人数据。请在备份页核对选项后再创建。",
     ),
     RESTORE_BACKUP(
         "从备份恢复",
@@ -129,14 +129,14 @@ internal enum class CommandPaletteSystemAction(
         "重启 Hermes 服务",
         "Restart Hermes",
         CommandPaletteExecutionSafety.CONFIRM_REQUIRED,
-        "重启服务可能中断正在进行的任务，确认现在重启吗？",
+        "重启可能中断正在运行的任务。请在服务控制中核对后再重启。",
     ),
     RECONNECT_SERVER("重新连接服务器", "Reconnect Server", CommandPaletteExecutionSafety.DIRECT_SAFE),
     SWITCH_SERVER("切换服务器", "Switch Server", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     OPEN_MODEL_PICKER("切换当前模型", "Switch Current Model", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     OPEN_PLAN_AND_QUOTA("查看余额与套餐额度", "Open Plan & Quota", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     OPEN_USAGE_STATS("查看模型用量与费用", "Open Usage & Cost", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
-    OPEN_INBOX("打开统一收件箱", "Open Inbox", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
+    OPEN_INBOX("打开定时收件箱", "Open Routines Inbox", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     OPEN_COMMAND_CENTER("打开多代理指挥中心", "Open Command Center", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     OPEN_ARTIFACTS_LIBRARY("打开成果库", "Open Artifacts Library", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     OPEN_SCHEDULED_TASKS("打开定时任务", "Open Scheduled Tasks", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
@@ -150,19 +150,18 @@ internal enum class CommandPaletteActiveRunAction(
     val confirmationMessage: String? = null,
 ) {
     STOP_CURRENT_TURN(
-        "停止当前回合",
+        "停止本轮回复",
         "Stop Current Turn",
         CommandPaletteExecutionSafety.CONFIRM_REQUIRED,
-        "将中止当前正在生成的回复，已执行的工具副作用不会自动撤销。",
+        "手机将暂停后续发送。已执行的操作不会撤销。",
     ),
     STOP_ENTIRE_TASK(
-        "停止整个任务与子代理",
-        "Stop Entire Task",
-        CommandPaletteExecutionSafety.CONFIRM_REQUIRED,
-        "将停止主任务、后台进程和相关子代理，确认继续吗？",
+        "选择停止范围",
+        "Choose What to Stop",
+        CommandPaletteExecutionSafety.NAVIGATE_ONLY,
     ),
     OPEN_QUEUE("管理发送队列", "Open Send Queue", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
-    STEER_ACTIVE_RUN("向运行中任务插话", "Steer Active Run", CommandPaletteExecutionSafety.DIRECT_SAFE),
+    STEER_ACTIVE_RUN("向本轮插话", "Steer Active Run", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     INSPECT_SUBAGENTS("查看运行中子代理", "Inspect Subagents", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     REVIEW_PENDING_APPROVAL("处理待审批请求", "Review Pending Approval", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
     REVIEW_PENDING_CLARIFICATION("回答待澄清问题", "Answer Clarification", CommandPaletteExecutionSafety.NAVIGATE_ONLY),
@@ -273,6 +272,9 @@ internal sealed interface CommandPaletteTarget {
         val action: CommandPaletteActiveRunAction,
         val runId: String? = null,
         val sessionId: String? = null,
+        val location: TaskLocation? = null,
+        val reviewed: CommandCenterSource? = null,
+        val recovery: RecoveryTicket? = null,
     ) : CommandPaletteTarget
 }
 
@@ -282,6 +284,8 @@ internal data class CommandPaletteScope(
     val accountId: String = "",
     val profileId: String? = null,
     val sessionId: String? = null,
+    val modelOwner: SessionModelOwner? = null,
+    val audience: PaletteAudience? = null,
 ) {
     val normalizedServerOrigin: String
         get() = serverOrigin.trim().trimEnd('/')
@@ -331,6 +335,7 @@ internal data class CommandPaletteItem(
     val updatedAtMs: Long = 0L,
     val basePriority: Int = category.defaultPriority,
     val pinned: Boolean = false,
+    val proof: PaletteProof? = null,
 ) {
     val isAvailable: Boolean
         get() = availability is CommandPaletteAvailability.Available
@@ -372,6 +377,7 @@ internal data class CommandPaletteSessionEntry(
     val updatedAtMs: Long = 0L,
     val pinned: Boolean = false,
     val archived: Boolean = false,
+    val proof: PaletteProof.Session? = null,
 )
 
 @Immutable
@@ -383,6 +389,7 @@ internal data class CommandPaletteMessageEntry(
     val role: String = "assistant",
     val profileId: String? = null,
     val sentAtMs: Long = 0L,
+    val proof: PaletteProof.Message? = null,
 )
 
 @Immutable
@@ -400,6 +407,7 @@ internal data class CommandPaletteWorkgroupEntry(
     val name: String,
     val membersSummary: String = "",
     val updatedAtMs: Long = 0L,
+    val proof: PaletteProof.Group? = null,
 )
 
 @Immutable
@@ -408,6 +416,7 @@ internal data class CommandPaletteProjectEntry(
     val name: String,
     val pathOrSummary: String = "",
     val sharedBotCount: Int = 0,
+    val proof: PaletteProof.Project? = null,
 )
 
 @Immutable
@@ -417,6 +426,7 @@ internal data class CommandPaletteArtifactEntry(
     val kindLabel: String = "",
     val profileId: String? = null,
     val updatedAtMs: Long = 0L,
+    val proof: PaletteProof? = null,
 )
 
 @Immutable
@@ -427,6 +437,7 @@ internal data class CommandPaletteFileEntry(
     val projectId: String? = null,
     val sessionId: String? = null,
     val profileId: String? = null,
+    val proof: PaletteProof.Tracked? = null,
 )
 
 @Immutable
@@ -476,6 +487,8 @@ internal data class CommandPaletteProviderEntry(
     val authenticated: Boolean = false,
     val quotaSummary: String = "",
     val modelCount: Int = 0,
+    val configurationKnown: Boolean = true,
+    val searchTerms: List<String> = emptyList(),
 )
 
 @Immutable
@@ -485,11 +498,13 @@ internal data class CommandPaletteScheduledTaskEntry(
     val scheduleSummary: String = "",
     val ownerProfileId: String? = null,
     val paused: Boolean = false,
+    val proof: PaletteProof.Schedule? = null,
 )
 
 @Immutable
 internal data class CommandPaletteActiveRunSnapshot(
     val isRunning: Boolean = false,
+    val location: TaskLocation? = null,
     val runId: String? = null,
     val sessionId: String? = null,
     val queuedCount: Int = 0,
@@ -498,6 +513,13 @@ internal data class CommandPaletteActiveRunSnapshot(
     val pendingClarificationCount: Int = 0,
     val hasActiveError: Boolean = false,
     val statusSummary: String = "",
+    val stopUnavailable: String? = null,
+    val stopImpact: String = "",
+    val steerUnavailable: String? = null,
+    val childRun: CommandCenterSource? = null,
+    val approval: CommandCenterSource? = null,
+    val clarification: CommandCenterSource? = null,
+    val recovery: RecoveryTicket? = null,
 )
 
 /**
@@ -510,6 +532,8 @@ internal data class CommandPaletteDataSourceSnapshot(
     val scope: CommandPaletteScope = CommandPaletteScope(),
     val connected: Boolean = true,
     val currentModelLabel: String? = null,
+    val modelIssue: String? = null,
+    val modelScopeLabel: String = "当前对话",
     val defaultModelLabel: String? = null,
     val subagentModelLabel: String? = null,
     val auxiliaryModelLabel: String? = null,
@@ -532,4 +556,5 @@ internal data class CommandPaletteDataSourceSnapshot(
     val scheduledTasks: List<CommandPaletteScheduledTaskEntry> = emptyList(),
     val activeRun: CommandPaletteActiveRunSnapshot = CommandPaletteActiveRunSnapshot(),
     val slashCapabilities: SlashCommandCapabilities = SlashCommandCapabilities(sessionAuthority = true),
+    val commandIssue: String? = null,
 )

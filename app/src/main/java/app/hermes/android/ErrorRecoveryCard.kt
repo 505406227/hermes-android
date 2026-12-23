@@ -3,17 +3,17 @@ package app.hermes.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,28 +28,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlinx.coroutines.delay
 import java.time.ZoneId
-
-/**
- * Callback interface exposed by Section H [ErrorRecoveryCard] for clean follow-up wiring into
- * `ChatScreen.kt` and `MainActivity.kt`.
- */
-internal interface ErrorRecoveryActionHandler {
-    fun onAction(
-        action: ErrorRecoveryAction,
-        report: StructuredErrorReport,
-        armedTask: ArmedRetryTask?,
-    )
-}
 
 /**
  * Stateful controller pairing [ErrorRecoveryClassifier] and [RetryAfterScheduler] for a session.
@@ -59,6 +48,22 @@ internal class ErrorRecoveryController(
     val scheduler: RetryAfterScheduler,
     private val nowProvider: () -> Long = System::currentTimeMillis,
 ) {
+    val recoveries = TaskRecoveries()
+    var visibleCard by mutableStateOf<Pair<RecoveryTicket, BringIntoViewRequester>?>(null)
+    private val armedReports = mutableMapOf<String, StructuredErrorReport>()
+
+    private var restored = false
+
+    fun invalidateUnwitnessedJobs() {
+        if (restored) return
+        restored = true
+        scheduler.restoreAfterProcessRestart(RetryContextSnapshot("", "", revoked = true))
+    }
+
+    fun acknowledge(task: ArmedRetryTask) {
+        if (armedReports.remove(task.taskId) === activeReport) dismissError()
+    }
+
     var activeReport by mutableStateOf<StructuredErrorReport?>(null)
         private set
 
@@ -95,7 +100,7 @@ internal class ErrorRecoveryController(
             payloadText = payloadText,
             allowBackgroundExecution = allowBackgroundExecution,
             nowMs = nowProvider(),
-        )
+        ).also { if (it is ArmRetryOutcome.Armed) armedReports[it.task.taskId] = report }
     }
 
     fun cancelArmedRetry(taskId: String): Boolean = scheduler.cancelByUser(taskId)
@@ -137,6 +142,7 @@ private fun errorBadgeTone(category: ErrorRecoveryCategory): HermesBadgeTone =
  * - Arm "恢复后重试一次" & cancel controls when eligible
  * - Contextual recovery actions (never offering blind retry for deterministic non-retryable failures)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ErrorRecoveryCard(
     report: StructuredErrorReport,
@@ -156,8 +162,9 @@ internal fun ErrorRecoveryCard(
     val toneColors = hermesToneColors(tone)
     var detailsExpanded by remember(report.occurredAtMs, report.errorCode) { mutableStateOf(false) }
 
-    val retryTargetEpochMs = armedTask?.takeIf { it.status == ArmedRetryStatus.ARMED }?.retryAtEpochMs
-        ?: report.retryAfter?.retryAtEpochMs
+    val retryTargetEpochMs =
+        armedTask?.takeIf { it.status == ArmedRetryStatus.ARMED }?.retryAtEpochMs
+            ?: report.retryAfter?.retryAtEpochMs
 
     var tickNowMs by remember(retryTargetEpochMs) { mutableLongStateOf(nowProvider()) }
     LaunchedEffect(retryTargetEpochMs) {
@@ -192,19 +199,28 @@ internal fun ErrorRecoveryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            HermesTonalBadge(
-                text = report.category.labelZh,
-                tone = tone,
-                tabular = false,
-            )
-            Text(
-                text = report.attribution.summaryLabel(),
-                color = scheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            if (report.interruptedDuringModelWait) {
+                Text(
+                    text = report.title,
+                    color = scheme.onSurface,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    HermesTonalBadge(text = report.category.labelZh, tone = tone, tabular = false)
+                    Text(
+                        text = report.attribution.summaryLabel(),
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
             if (onDismiss != null) {
                 HermesIconButton(
                     icon = AppIconName.Close,
@@ -218,12 +234,14 @@ internal fun ErrorRecoveryCard(
 
         // Title & concrete cause
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = report.title,
-                color = scheme.onSurface,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
+            if (!report.interruptedDuringModelWait) {
+                Text(
+                    text = report.title,
+                    color = scheme.onSurface,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Text(
                 text = report.cause,
                 color = scheme.onSurfaceVariant,
@@ -253,7 +271,7 @@ internal fun ErrorRecoveryCard(
                         if (report.partialState.executedToolCount > 0) {
                             "已有 ${report.partialState.executedToolCount} 项工具调用可能生效，重试前请先核对部分结果。"
                         } else {
-                            "部分操作可能已送达或生效，已禁止自动重试，请先核对当前结果。"
+                            "部分操作可能已生效。请先核对记录。"
                         },
                     color = semantic.onWarningContainer,
                     style = MaterialTheme.typography.labelSmall,
@@ -264,7 +282,7 @@ internal fun ErrorRecoveryCard(
 
         if (report.partialState.draftPreserved) {
             Text(
-                text = "草稿与附件已安全保留，不会在返回页面时自动重发。",
+                text = "原稿已保留。返回页面不会重发。",
                 color = scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -301,29 +319,37 @@ internal fun ErrorRecoveryCard(
         val actionItems =
             remember(report.actions, countdown != null, armedTask?.status) {
                 report.actions.filterNot { action ->
-                    countdown != null && action.kind == ErrorRecoveryActionKind.ARM_RETRY_AFTER
+                    countdown != null && action.kind == ErrorRecoveryActionKind.ARM_RETRY_AFTER ||
+                        armedTask?.isActive == true && action.kind == ErrorRecoveryActionKind.RETRY_IN_PLACE
                 }
             }
 
         if (actionItems.isNotEmpty()) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                actionItems.forEach { action ->
-                    HermesButton(
-                        text = action.label,
-                        onClick = { onAction(action) },
-                        style = if (action.primary) HermesButtonStyle.Primary else HermesButtonStyle.Tonal,
-                        leadingIcon = action.kind.icon,
-                        modifier = Modifier.testTag("error-action:${action.kind.name}"),
-                    )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale >= 1.3f
+                val buttons: @Composable () -> Unit = {
+                    actionItems.forEach { action ->
+                        HermesButton(
+                            text = action.label,
+                            onClick = { onAction(action) },
+                            style = if (action.primary) HermesButtonStyle.Primary else HermesButtonStyle.Tonal,
+                            leadingIcon = action.kind.icon,
+                            maxLines = Int.MAX_VALUE,
+                            centerWrappedLabel = stacked,
+                            modifier = (if (stacked) Modifier.fillMaxWidth() else Modifier)
+                                .testTag("error-action:${action.kind.name}"),
+                        )
+                    }
                 }
-                Spacer(Modifier.width(4.dp))
+                if (stacked) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { buttons() }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { buttons() }
+                }
             }
         }
 
@@ -339,7 +365,7 @@ internal fun ErrorRecoveryCard(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = HandTarget)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(role = Role.Button) { detailsExpanded = !detailsExpanded }
                             .semantics { contentDescription = "展开或收起技术诊断信息" }
@@ -349,6 +375,7 @@ internal fun ErrorRecoveryCard(
                 ) {
                     Text(
                         text = if (detailsExpanded) "收起诊断详情" else "查看诊断详情",
+                        modifier = Modifier.weight(1f, fill = false),
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
@@ -447,13 +474,14 @@ private fun RetryAfterCountdownSection(
         when {
             isArmed -> {
                 Text(
-                    text = "已预约恢复后重试一次（支持后台触发；新输入、切账号、撤权或已有副作用时自动失效）",
+                    text = "已预约一次。修改原稿、切换网络或账号、撤权或重启应用后失效。",
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                 )
                 if (onCancel != null) {
                     HermesButton(
                         text = "取消自动重试",
+                        maxLines = Int.MAX_VALUE,
                         onClick = { onCancel(armedTask.taskId) },
                         style = HermesButtonStyle.Tonal,
                         leadingIcon = AppIconName.Close,
@@ -463,14 +491,14 @@ private fun RetryAfterCountdownSection(
             }
             isExecuting -> {
                 HermesTonalBadge(
-                    text = "正在执行恢复后的单次重试…",
+                    text = "正在核对重试回执…",
                     tone = HermesBadgeTone.Primary,
                     tabular = false,
                 )
             }
             isCompleted -> {
                 HermesTonalBadge(
-                    text = "已执行恢复后的单次重试",
+                    text = "Hermes 已接收重试消息",
                     tone = HermesBadgeTone.Success,
                     tabular = false,
                 )
@@ -482,9 +510,13 @@ private fun RetryAfterCountdownSection(
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+            armedTask?.status == ArmedRetryStatus.FAILED_EXECUTION -> {
+                Text("未确认送达。请核对记录。", style = MaterialTheme.typography.labelSmall)
+            }
             canArm && onArm != null && !countdown.isReady -> {
                 HermesButton(
                     text = "恢复后重试一次",
+                    maxLines = Int.MAX_VALUE,
                     onClick = onArm,
                     style = HermesButtonStyle.Primary,
                     leadingIcon = AppIconName.Cron,
@@ -510,47 +542,12 @@ internal fun resolveErrorTaskForReport(
             it.scope.normalizedServerOrigin == scope.normalizedServerOrigin &&
                 it.scope.accountId == scope.accountId &&
                 it.scope.botProfile == scope.botProfile &&
-                it.scope.sessionId == scope.sessionId
+                it.scope.sessionId == scope.sessionId && it.scope.authEpoch == scope.authEpoch &&
+                it.scope.grantRevision == scope.grantRevision && it.scope.sessionTurnEpoch == scope.sessionTurnEpoch &&
+                it.armedAtEpochMs >= report.occurredAtMs
         }
     scoped.firstOrNull { it.isActive }?.let { return it }
     return scoped
         .filter { it.armedAtEpochMs >= report.occurredAtMs }
         .maxByOrNull { it.armedAtEpochMs }
-}
-
-/**
- * Convenience composable connecting [ErrorRecoveryController] directly to [ErrorRecoveryCard] so
- * screen wiring only supplies the active [RetryExecutionScope] and action router.
- */
-@Composable
-internal fun ErrorRecoveryHost(
-    controller: ErrorRecoveryController,
-    scope: RetryExecutionScope,
-    turnOrRequestId: String,
-    payloadText: String,
-    actionHandler: ErrorRecoveryActionHandler,
-    modifier: Modifier = Modifier,
-) {
-    val report = controller.activeReport ?: return
-    val tasks by controller.scheduler.tasks.collectAsState()
-    val armedTask =
-        remember(tasks, scope, report.occurredAtMs) {
-            resolveErrorTaskForReport(tasks, scope, report)
-        }
-
-    ErrorRecoveryCard(
-        report = report,
-        armedTask = armedTask,
-        onAction = { action -> actionHandler.onAction(action, report, armedTask) },
-        onArmRetryAfter = {
-            controller.armRetryOnce(
-                scope = scope,
-                turnOrRequestId = turnOrRequestId,
-                payloadText = payloadText,
-            )
-        },
-        onCancelArmedRetry = { taskId -> controller.cancelArmedRetry(taskId) },
-        onDismiss = controller::dismissError,
-        modifier = modifier,
-    )
 }

@@ -5,24 +5,70 @@ import hashlib
 import json
 import urllib.request
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SOURCES = HERE / "component-sources.json"
 
 
-def package(cache, output, offline=False):
+def local_sources():
+    """Public files distributed alongside the locked upstream archives."""
+    for name in ("component-sources.json", "sources.json", "prepare.py", "rootfs.py",
+                 "boot.py", "cli.py", "phone_accounts.py", "runtime_payload.py", "verify_abi.py", "source_archive.py",
+                 "phone_documents/__init__.py", "phone_documents/plugin.yaml",
+                 "phone_documents/office.py", "phone_documents/feeds.py",
+                 "phone_documents/folder.py", "phone_documents/attachments.py"):
+        yield "gateway/runtime/" + name, HERE / name
+    for name in ("prepare.py", "worker.js"):
+        yield "gateway/phone-shell/" + name, HERE.parent / "phone-shell" / name
+    for notice in sorted((HERE.parent / "notices").glob("*.txt")):
+        yield "gateway/notices/" + notice.name, notice
+    for name in ("docs/local-gateway.md", "THIRD_PARTY_NOTICES.md"):
+        yield name, HERE.parents[1] / name
+
+
+def check_source(name, spec, data):
+    if len(data) != spec["length"] or hashlib.sha256(data).hexdigest() != spec["sha256"]:
+        raise ValueError("source digest mismatch for " + name)
+
+
+def verify(archive):
+    entries = json.loads(SOURCES.read_text(encoding="utf-8"))
+    local = dict(local_sources())
+    with zipfile.ZipFile(archive) as z:
+        if len(z.infolist()) != len(entries) + len(local) or set(z.namelist()) != entries.keys() | local.keys():
+            raise ValueError("unexpected, duplicate or missing source ZIP entries")
+        for name, spec in entries.items():
+            with z.open(name) as stream:
+                check_source(name, spec, stream.read(spec["length"] + 1))
+        for name, path in local.items():
+            with z.open(name) as stream:
+                if stream.read(path.stat().st_size + 1) != path.read_bytes():
+                    raise ValueError("stale local source: " + name)
+
+
+def package(cache, output, offline=False, previous=None):
     entries = json.loads(SOURCES.read_text(encoding="utf-8"))
     cache = cache.resolve()
     if output.exists():
         raise FileExistsError(output)
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_STORED) as dest:
+    previous_zip = zipfile.ZipFile(previous) if previous else nullcontext()
+    with previous_zip as prior, zipfile.ZipFile(output, "x") as dest:
+        available = set(prior.namelist()) if prior else set()
+        if prior and len(prior.infolist()) != len(available):
+            raise ValueError("duplicate entry in previous source ZIP")
         for name, spec in entries.items():
             file = (cache / name).resolve()
             if not file.is_relative_to(cache) or file.relative_to(cache).as_posix() != name:
                 raise ValueError("invalid source path")
+            downloaded = False
             if file.is_file():
                 data = file.read_bytes()
+            elif name in available:
+                # Only reuse individual upstream inputs that match today's lock.
+                with prior.open(name) as stream:
+                    data = stream.read(spec["length"] + 1)
             elif offline:
                 raise FileNotFoundError(name)
             else:
@@ -33,24 +79,14 @@ def package(cache, output, offline=False):
                     if not response.url.startswith("https://"):
                         raise ValueError(name)
                     data = response.read(spec["length"] + 1)
-            if len(data) != spec["length"] or hashlib.sha256(data).hexdigest() != spec["sha256"]:
-                raise ValueError("source digest mismatch for " + name)
-            if not file.exists():
+                downloaded = True
+            check_source(name, spec, data)
+            if downloaded:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(data)
-            dest.writestr(name, data)
-        for name in ("component-sources.json", "sources.json", "prepare.py", "rootfs.py",
-                     "boot.py", "cli.py", "phone_accounts.py", "runtime_payload.py", "verify_abi.py", "source_archive.py",
-                     "phone_documents/__init__.py", "phone_documents/plugin.yaml",
-                     "phone_documents/office.py", "phone_documents/feeds.py",
-                     "phone_documents/folder.py", "phone_documents/attachments.py"):
-            dest.write(HERE / name, "gateway/runtime/" + name)
-        for name in ("prepare.py", "worker.js"):
-            dest.write(HERE.parent / "phone-shell" / name, "gateway/phone-shell/" + name)
-        for notice in sorted((HERE.parent / "notices").glob("*.txt")):
-            dest.write(notice, "gateway/notices/" + notice.name)
-        dest.write(HERE.parents[1] / "docs" / "local-gateway.md", "docs/local-gateway.md")
-        dest.write(HERE.parents[1] / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")
+            dest.writestr(zipfile.ZipInfo(name), data)
+        for name, path in local_sources():
+            dest.writestr(zipfile.ZipInfo(name), path.read_bytes())
     print(f"Verified {len(entries)} source files. Wrote {output.name}.")
 
 
@@ -59,5 +95,6 @@ if __name__ == "__main__":
     parser.add_argument("--cache", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--previous-sources", type=Path, help="Reuse locked components from a previous source ZIP")
     args = parser.parse_args()
-    package(args.cache, args.out, args.offline)
+    package(args.cache, args.out, args.offline, args.previous_sources)

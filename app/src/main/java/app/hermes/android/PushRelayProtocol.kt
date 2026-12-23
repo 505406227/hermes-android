@@ -187,7 +187,18 @@ internal class PushRelay(
     private val credential: String,
     private val guard: () -> Unit,
     private val http: OkHttpClient = isolatedHttp,
+    private val services: ServiceAvailability = ServiceAvailability(),
 ) {
+    private fun target(operation: String, event: String?): ServiceTarget =
+        ServiceTarget(
+            ServiceId.RELAY_CONTROL,
+            ServiceAction.POST,
+            ServicePath.PHONE,
+            ServiceScope.of(registration.target.url.host, registration.revision.toString(), event),
+            ServiceScope.of(registration.profile),
+            ServiceScope.of(operation),
+        )
+
     private fun identity(): JSONObject =
         JSONObject()
             .put("v", 1)
@@ -202,11 +213,23 @@ internal class PushRelay(
         operation: String,
         expected: Int,
         token: String = credential,
+        omittingRejectedKey: Boolean = false,
         fields: JSONObject.() -> Unit = {},
     ): JSONObject {
         guard()
         require(relayCode.matches(token))
         val request = identity().apply(fields)
+        val action = if (operation == "result") "result." + request.nativeText("action") else operation
+        val target = target(action, request.opt("event") as? String)
+        // Sync also communicates the current flags. This only skips a pass that would violate
+        // server backoff, never schedules, joins, or automatically replays any relay operation.
+        if (operation == "sync" && !services.mayRead(target)) {
+            // The first shape was explicitly rejected without effect. Only that 400 can be
+            // replaced by the documented field-free read. Never override a new access or rate limit.
+            if (!omittingRejectedKey || services.state(target).issue != ServiceIssue.REJECTED) {
+                throw IOException("通知同步暂不可用")
+            }
+        }
         val payload = request.toString().encodeToByteArray()
         val url =
             registration.target.url
@@ -229,7 +252,7 @@ internal class PushRelay(
                         .post(OneShotRequestBody(payload, "application/json".toMediaType()))
                         .tag(NativeWriteGuard::class.java, permission)
                         .build()
-                val task = http.newCall(outbound)
+                val task = http.observing(services, target).newCall(outbound)
                 continuation.invokeOnCancellation { task.cancel() }
                 task.enqueue(
                     object : Callback {
@@ -280,8 +303,8 @@ internal class PushRelay(
 
     private var requestAssociations = true
 
-    private suspend fun syncPage(after: Long) =
-        call("sync", 3) {
+    private suspend fun syncPage(after: Long, omittingRejectedKey: Boolean = false) =
+        call("sync", 3, omittingRejectedKey = omittingRejectedKey) {
             withFlags()
             put("fid", registration.fid ?: JSONObject.NULL)
             put("after", after)
@@ -297,7 +320,7 @@ internal class PushRelay(
                 // Retry the original read only after that explicit rejection.
                 if (!requestAssociations || failure.status != 400 || failure.reason != "invalid") throw failure
                 requestAssociations = false
-                syncPage(after)
+                syncPage(after, omittingRejectedKey = true)
             }
         val now = requireNotNull(response.nativeInteger("now"))
         require(requireNotNull(response.nativeInteger("expires")) - now in 1..2_592_000L)

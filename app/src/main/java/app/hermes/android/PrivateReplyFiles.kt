@@ -11,6 +11,7 @@ internal class PrivateFileSource(
     val actions: LibraryActions,
     val profile: String,
     val sessions: Set<String>,
+    val current: DeliveryPermission,
 )
 
 internal class PrivateReplyFiles(
@@ -156,8 +157,22 @@ internal fun rememberPrivateReplyFiles(
     ) {
         return emptyMap()
     }
-    val source = PrivateFileSource(account, actions, profile, sessions)
     val historyId = session.historySessionId
+    val sid = session.sessionId
+    val epoch = session.historyEpoch
+    val revision = session.accessRevision
+    val current = remember(account, actions.accessId, profile, session, sid, historyId, epoch, revision) {
+        val grants = sessions.map { actions.capture(profile, it) }
+        val check: DeliveryPermission = {
+            session.botProfile == profile && session.historyEpoch == epoch && session.accessRevision == revision &&
+                session.historySessionId == historyId && session.sessionId == sid &&
+                !session.directoryLegacy && !session.showingPreview && !session.previewUnavailable &&
+                session.hostedRoomKey == null && grants.all { it?.invoke() == true }
+        }
+        check
+    }
+    if (!current()) return emptyMap()
+    val source = PrivateFileSource(account, actions, profile, sessions, current)
     val rows =
         remember(account, profile, historyId, history, finished, actions.deliveries) {
             derivedStateOf {

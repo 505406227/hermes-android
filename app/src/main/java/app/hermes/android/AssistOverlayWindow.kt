@@ -5,10 +5,13 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
+import androidx.compose.material3.ColorScheme
+import app.hermes.android.designsystem.HermesBubbleBoundsSpec
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -17,6 +20,7 @@ internal class AssistOverlayWindow(
     private val context: Context,
     initialTop: Boolean,
     private val unavailable: () -> Unit,
+    private val bubble: HermesBubbleBoundsSpec? = null,
 ) {
     private val manager = context.getSystemService(WindowManager::class.java)
     private val params =
@@ -24,8 +28,11 @@ internal class AssistOverlayWindow(
             .LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
-                if (context is android.accessibilityservice.AccessibilityService) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                if (context is android.accessibilityservice.AccessibilityService) {
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                } else {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                },
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT,
             ).apply {
@@ -34,6 +41,22 @@ internal class AssistOverlayWindow(
             }
     private var anchor = CapsuleAnchor(1f, if (initialTop) 0f else 0.5f, CapsuleDock.Right)
     private var open = false
+    private var standby = false
+    private var tracker: VelocityTracker? = null
+    private val dismissZone = bubble?.let { BubbleDismissZone(context, manager, params.type, it.gestureConfig) }
+    var onResize: (() -> Unit)? = null
+
+    fun dock(asHandle: Boolean) {
+        standby = asHandle
+        val side = if (anchor.x < 0.5f) CapsuleDock.Left else CapsuleDock.Right
+        anchor = anchor.copy(dock = side)
+        position()
+    }
+
+    fun setDismissColors(scheme: ColorScheme) {
+        dismissZone?.setColors(scheme)
+    }
+
     private var activeHandle: View? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var dragging = false
@@ -47,6 +70,7 @@ internal class AssistOverlayWindow(
         object : LinearLayout(context) {
             override fun onConfigurationChanged(newConfig: Configuration) {
                 super.onConfigurationChanged(newConfig)
+                if (open) onResize?.invoke()
                 post { if (open) position() }
             }
 
@@ -67,7 +91,17 @@ internal class AssistOverlayWindow(
 
     private fun area(): CapsuleArea {
         val screen = context.resources.displayMetrics
-        return CapsuleArea(screen.widthPixels.coerceAtLeast(1), screen.heightPixels.coerceAtLeast(1), dp(8), dp(46))
+        val gap =
+            when {
+                standby -> 0
+                bubble != null ->
+                    dp(
+                        bubble.gestureConfig.horizontalEdgeMargin.value
+                            .roundToInt(),
+                    )
+                else -> dp(8)
+            }
+        return CapsuleArea(screen.widthPixels.coerceAtLeast(1), screen.heightPixels.coerceAtLeast(1), gap, dp(46))
     }
 
     /** Let Android preserve the anchor during a resize, before a layout callback can arrive. */
@@ -134,12 +168,22 @@ internal class AssistOverlayWindow(
 
     /** A drag or a second pointer cancels the tap. Never send a click after moving. */
     @android.annotation.SuppressLint("ClickableViewAccessibility")
-    fun handle(view: View) {
+    fun handle(
+        view: View,
+        onPress: (() -> Unit)? = null,
+        onRelease: ((tuck: Boolean) -> Unit)? = null,
+    ) {
         view.setOnTouchListener { target, event ->
             if (!attached) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    onPress?.invoke()
                     activeHandle = target
+                    if (bubble != null) {
+                        tracker?.recycle()
+                        tracker = VelocityTracker.obtain()
+                        trackPointer(event)
+                    }
                     originX = event.rawX
                     originY = event.rawY
                     val at = area().position(anchor, root.width, root.height)
@@ -149,27 +193,65 @@ internal class AssistOverlayWindow(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (activeHandle !== target) return@setOnTouchListener true
+                    trackPointer(event)
                     val dx = event.rawX - originX
                     val dy = event.rawY - originY
                     if (!dragging && abs(dx) <= touchSlop && abs(dy) <= touchSlop) return@setOnTouchListener true
                     dragging = true
                     anchor = area().anchor(startX + dx.roundToInt(), startY + dy.roundToInt())
                     position()
+                    dismissZone?.update(event, root)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                     if (activeHandle !== target) return@setOnTouchListener true
                     activeHandle = null
-                    val click = !dragging && event.actionMasked == MotionEvent.ACTION_UP
+                    val released = event.actionMasked == MotionEvent.ACTION_UP
+                    val click = !dragging && released
+                    val dismiss = dragging && released && dismissZone?.update(event, root) == true
+                    val tuck = dragging && released && !dismiss && flicked(event)
                     dragging = false
-                    if (click && target.isShown) target.performClick()
+                    resetDrag()
+                    if (dismiss) {
+                        unavailable()
+                    } else {
+                        if (!click && bubble != null) dock(standby || tuck)
+                        onRelease?.invoke(tuck)
+                        if (click && target.isShown) target.performClick()
+                    }
                 }
             }
             true
         }
     }
 
+    // This window follows the pointer. Local coordinates would lose most of a fling's velocity.
+    private fun trackPointer(event: MotionEvent) {
+        val velocity = tracker ?: return
+        val raw = MotionEvent.obtainNoHistory(event)
+        raw.setLocation(event.rawX, event.rawY)
+        velocity.addMovement(raw)
+        raw.recycle()
+    }
+
+    private fun flicked(event: MotionEvent): Boolean {
+        val config = bubble?.gestureConfig ?: return false
+        val velocity = tracker ?: return false
+        trackPointer(event)
+        velocity.computeCurrentVelocity(1_000)
+        val screen = context.resources.displayMetrics
+        val side = config.resolveSnapSide(anchor.x * screen.widthPixels, screen.widthPixels.toFloat())
+        return config.shouldFlickTuck(side, velocity.xVelocity / screen.density, (event.rawX - originX) / screen.density)
+    }
+
+    private fun resetDrag() {
+        tracker?.recycle()
+        tracker = null
+        dismissZone?.hide()
+    }
+
     fun close() {
         open = false
+        resetDrag()
         root.removeCallbacks(reposition)
         activeHandle = null
         if (root.parent != null) manager.removeViewImmediate(root)

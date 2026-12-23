@@ -118,6 +118,11 @@ internal fun ProfileSettingsAvatar(
         }
     }
 
+    var serverPage by remember(store, profile, grant) { mutableStateOf(false) }
+    if (serverPage && permitted()) {
+        ServerAvatarEditor(store, profile, grant) { serverPage = false }
+        return
+    }
     val enabled = !writing && pickingMotion == null && permitted()
     ProfileSettingsLayout("头像设置", onBack) {
         Column(
@@ -134,6 +139,7 @@ internal fun ProfileSettingsAvatar(
             Text("当前头像", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         failure?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
+        SettingsSectionHeader("仅本机")
         SettingsSegmentedGroup {
             AvatarSourceRow(
                 book = book,
@@ -178,6 +184,157 @@ internal fun ProfileSettingsAvatar(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             Text("恢复默认头像")
+        }
+        SettingsSectionHeader("服务器")
+        HermesListRow(
+            title = "服务器头像",
+            subtitle = "在使用 @$profile 的设备上共享一张静态图片。",
+            icon = AppIconName.Server,
+            enabled = enabled,
+            modifier = Modifier.hermesSegmentedCard(0, 1),
+            trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp) },
+            onClick = { serverPage = true },
+        )
+    }
+}
+
+private class RemoteAvatarPreview(
+    val current: ByteArray?,
+    val image: android.graphics.Bitmap?,
+)
+
+@Composable
+private fun ServerAvatarEditor(
+    store: BotProfileStore,
+    profile: String,
+    grant: Long,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var source by remember(store, profile, grant) { mutableStateOf<RemoteAvatarPreview?>(null) }
+    var draft by remember(store, profile, grant) { mutableStateOf<RemoteAvatarPreview?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var success by remember { mutableStateOf<String?>(null) }
+    var needsRead by remember { mutableStateOf(false) }
+    fun permitted() = store.avatarGrant(profile) == grant
+
+    suspend fun preview(bytes: ByteArray?) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            RemoteAvatarPreview(bytes, bytes?.let(::botAvatarPreview))
+        }
+
+    fun run(writing: Boolean, action: suspend () -> Unit) {
+        if (!permitted() || busy) return
+        error = null
+        success = null
+        busy = true
+        scope.launch {
+            try {
+                action()
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                error = botProfileFeedback(failure, writing)
+                if (writing) needsRead = true
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun read() = run(false) {
+        val result = preview(store.serverAvatar(profile, grant))
+        if (permitted()) {
+            source = result
+            needsRead = false
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        val expected = picking
+        picking = false
+        if (uri != null && expected && permitted()) {
+            run(false) {
+                val next = preview(pickedBotAvatar(context, uri))
+                if (permitted()) draft = next
+            }
+        }
+    }
+    LaunchedEffect(store, profile, grant) { read() }
+    ProfileSettingsLayout(
+        "服务器头像", onBack = onBack, backEnabled = !busy,
+        onRefresh = if (busy || picking) null else ::read,
+    ) {
+        Text("@$profile", style = MaterialTheme.typography.headlineSmall)
+        store.serverLabel?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        if (!permitted()) {
+            SettingsNoticeCard(CHANGED_ROUTE_OWNER)
+            return@ProfileSettingsLayout
+        }
+        if (busy) SettingsProgress()
+        error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
+        success?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
+        val baseline = source
+        val next = draft
+        val ready = !busy && !picking && !needsRead
+        if (!busy && (baseline == null || needsRead)) {
+            HermesButton("刷新并核对", onClick = ::read, enabled = !picking)
+        }
+        if (baseline == null) return@ProfileSettingsLayout
+        val old = baseline.image ?: store.avatars[profile]?.takeIf { baseline.current != null }
+        if (old != null) {
+            Image(
+                old.asImageBitmap(), "当前服务器头像",
+                modifier = Modifier.size(88.dp).clip(CircleShape), contentScale = ContentScale.Crop,
+            )
+        } else Text("尚未设置头像")
+        Text("其他设备也会看到更改。本机静态和动态头像仍优先显示。")
+        if (next == null) {
+            HermesButton(
+                "选择图片", enabled = ready, leadingIcon = AppIconName.Photo,
+                onClick = {
+                    picking = true
+                    try {
+                        picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                    } catch (_: RuntimeException) {
+                        picking = false
+                        error = "此设备无法打开系统图库"
+                    }
+                },
+            )
+            if (baseline.current != null) {
+                HermesButton(
+                    "移除服务器头像", onClick = { draft = RemoteAvatarPreview(null, null) },
+                    style = HermesButtonStyle.Text, destructive = true, enabled = ready, maxLines = 2,
+                )
+            }
+        } else {
+            if (next.image == null) {
+                SettingsNoticeCard("将移除 @$profile 的服务器头像。", tone = HermesBadgeTone.Warning)
+            } else {
+                SettingsSectionHeader("将上传这张静态图片")
+                Image(
+                    next.image.asImageBitmap(), "新服务器头像",
+                    modifier = Modifier.size(116.dp).clip(CircleShape), contentScale = ContentScale.Crop,
+                )
+            }
+            HermesButton(
+                if (next.current == null) "确认移除" else "上传并保存",
+                enabled = ready, style = if (next.current == null) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
+                onClick = {
+                    run(true) {
+                        store.saveServerAvatar(profile, grant, baseline.current, next.current)
+                        if (permitted()) {
+                            source = next
+                            draft = null
+                            success = if (next.current == null) "已移除服务器头像" else "已保存服务器头像"
+                        }
+                    }
+                },
+            )
+            HermesButton("取消", onClick = { draft = null }, style = HermesButtonStyle.Text, enabled = !busy)
         }
     }
 }

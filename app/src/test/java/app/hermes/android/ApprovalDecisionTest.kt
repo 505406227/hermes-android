@@ -1,0 +1,125 @@
+package app.hermes.android
+
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Both native contracts go through the same gateway and retained card code as the application. */
+class ApprovalDecisionTest {
+    private val card = Part.Approval("request", "连接", "测试", listOf("once", "deny"), kind = "network")
+    private fun identity() = JSONObject().put("session_id", "a").put("profile", "default")
+    private fun canonical() = JSONObject().put("prompt_id", "request").put("status", "resolved")
+
+    @Test fun desktopCountsAndOwnerStatusesAcceptAbsentEchoesAndConsistentRef() = runTest {
+        for (authority in listOf(false, true)) {
+            var receipt = if (authority) canonical() else JSONObject().put("resolved", 1)
+            val wire = AuthoritySocketFixture { method, _ ->
+                assertEquals("approval.respond", method)
+                receipt
+            }
+            val connection = wire.attach(sessionAuthority = authority)
+            val generation = if (authority) 4L else null
+            try {
+                suspend fun submit() = connection.respondNativeApproval("a", generation, card, "deny")
+                assertEquals(NativePromptStatus.Resolved, submit())
+                receipt.put("ref", identity().put("choice", "deny").put("status", "resolved").put("resolved", true))
+                assertEquals(NativePromptStatus.Resolved, submit())
+                receipt = if (authority) canonical().put("status", "already_resolved") else JSONObject().put("resolved", 0)
+                assertEquals(if (authority) NativePromptStatus.AlreadyResolved else NativePromptStatus.Expired, submit())
+            } finally {
+                connection.close()
+            }
+        }
+    }
+
+    @Test fun oppositeChoiceOrContradictorySettlementCannotCloseTheCardOrReportTheChosenDecision() = runTest {
+        for (authority in listOf(false, true)) {
+            var receipt = JSONObject()
+            val wire = AuthoritySocketFixture { _, _ -> receipt }
+            val connection = wire.attach(sessionAuthority = authority)
+            try {
+                val stream = NativeTurnStream(NativeCheckpoint("epoch", 0, "turn", maybeAccepted = true))
+                stream.bind("turn", if (authority) 4L else null)
+                stream.connection = connection
+                val turn = LiveTurn().apply {
+                    native = stream
+                    parts = listOf(card)
+                    waitingApproval = true
+                }
+                val chat = SessionState("session").apply { sessionId = "a"; botProfile = "default"; live = turn }
+                var submitted = 0
+                for (ref in listOf(
+                    identity().put("resolved", false), identity().put("resolved", 0),
+                    identity().put("status", "expired"), identity().put("status", "already_resolved"),
+                    identity().put("choice", "once"), identity().put("choice", JSONObject.NULL),
+                    identity().put("answer", "其他"), identity().put("acknowledged", false),
+                    identity().put("ref", identity().put("choice", "once")),
+                )) {
+                    receipt = (if (authority) canonical() else JSONObject().put("resolved", true)).put("ref", ref)
+                    answerNativeApproval(this, chat, turn, card, "deny") { true }
+                    testScheduler.runCurrent()
+                    assertEquals(++submitted, wire.methods.count { it == "approval.respond" })
+                    assertSame(card, turn.parts.single())
+                    assertTrue(turn.waitingApproval)
+                    assertEquals("决定未确认。请先核对原请求。", turn.promptFeedback["request"])
+                    assertNull(chat.approvalBusy)
+                }
+                receipt = (if (authority) canonical() else JSONObject().put("resolved", true)).put("choice", "once")
+                val badChoice = runCatching { connection.respondNativeApproval("a", stream.generation, card, "deny") }
+                assertTrue((badChoice.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+                receipt = if (authority) canonical().put("resolved", false) else JSONObject().put("resolved", 1).put("status", "expired")
+                val badState = runCatching { connection.respondNativeApproval("a", stream.generation, card, "deny") }
+                assertTrue((badState.exceptionOrNull() as? ApiException)?.maybeAccepted == true)
+            } finally {
+                connection.close()
+            }
+        }
+    }
+
+    @Test fun visibleCardAckCannotSimultaneouslyClaimAContraryResolution() = runTest {
+        for (ref in listOf(
+            identity().put("status", "expired"), identity().put("resolved", true),
+            identity().put("choice", "once"), identity().put("prompt_id", "other"),
+        )) {
+            val turn = LiveTurn()
+            var sent = 0
+            repeat(2) {
+                turn.sendDesktopApprovalReceipt("request", "default", "a", { true }) { _, _, beforeSend ->
+                    beforeSend()
+                    sent++
+                    JSONObject().put("acknowledged", true).put("ref", ref)
+                }
+            }
+            assertEquals(1, sent)
+            assertNotNull(turn.promptFeedback["request"])
+        }
+    }
+
+    @Test fun bothDenialsKeepWholeUnicodeAndRejectOversizeOrUnpairedTextBeforeWriting() = runTest {
+        val expected = "字".repeat(499) + "📱"
+        val wire = AuthoritySocketFixture { method, params ->
+            assertEquals("approval.respond", method)
+            assertEquals(expected, params.getString("reason"))
+            JSONObject().put("resolved", 1)
+        }
+        val connection = wire.attach(sessionAuthority = false)
+        try {
+            assertNull(expected.denialReasonIssue())
+            assertEquals(expected, ServerRequestReply.connectionDecision(false, expected).payload.getString("reason"))
+            assertEquals(NativePromptStatus.Resolved, connection.respondNativeApproval("a", null, card, "deny", expected))
+            assertFalse(ServerRequestReply.connectionDecision(true, expected).payload.has("reason"))
+            for (invalid in listOf(expected + "字", "字\uD83D", "\uDC00", "📱".repeat(501))) {
+                assertNotNull(invalid.denialReasonIssue())
+                assertTrue(runCatching { ServerRequestReply.connectionDecision(false, invalid) }.isFailure)
+                assertTrue(runCatching { connection.respondNativeApproval("a", null, card, "deny", invalid) }.isFailure)
+                val params = JSONObject().put("request_id", "request").put("session_id", "a")
+                    .put("choice", "deny").put("reason", invalid)
+                assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "approval.respond", params))
+            }
+            assertEquals(listOf("session.resume", "approval.respond"), wire.methods)
+        } finally {
+            connection.close()
+        }
+    }
+}

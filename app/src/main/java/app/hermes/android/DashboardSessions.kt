@@ -16,7 +16,7 @@ import okhttp3.OkHttpClient
 
 internal const val LOGIN_EXPIRED_MESSAGE = "登录已过期，请重新登录。"
 
-internal fun serverRemovalExplanation(site: String) = "移除「$site」的地址、登录和文件夹授权。保留草稿和会话。其他设备的登记仍需在原站撤销。"
+internal fun serverRemovalExplanation(site: String) = "移除「$site」的地址和登录，并停用此账号的手机、后台和文件夹授权。保留草稿和会话。远端设备登记仍需在原站撤销。"
 
 internal class DashboardAccount(
     val api: Api,
@@ -24,6 +24,8 @@ internal class DashboardAccount(
     userId: String,
 ) {
     val reminderOwner = ResultReminderOwner(storage.key, api.origin.toString(), userId)
+    // In-memory handoff only. The new account must independently revalidate access.
+    var taskDestination: TaskDestination? = null
 
     init {
         api.nativeGateway.bindStorage(storage)
@@ -37,6 +39,7 @@ internal class DashboardAccount(
     }
 
     fun lockViews() {
+        taskDestination = null
         val attached = views.toList()
         views.clear()
         attached.forEach { it() }
@@ -44,12 +47,22 @@ internal class DashboardAccount(
 }
 
 /** Activity, accessibility and the reminder service share one revocable connection in this process. */
+internal fun resumePhoneSetup(
+    hasAccount: Boolean,
+    resumeHome: String?,
+    rememberedMode: Boolean?,
+    noSites: Boolean,
+): Boolean = !hasAccount && (resumeHome != null || (rememberedMode ?: noSites))
+
 internal class DashboardSessions(
     private val context: Context,
     private val discoveryTransport: OkHttpClient = OkHttpClient(),
     private val createApi: (Context, HttpUrl) -> Api = ::Api,
 ) {
     private val store = DashboardServerStore(context)
+    private var loginRequests = LoginRequests(discoveryTransport)
+    internal var lostPhone = false
+        private set
     private val phonePrefs = context.getSharedPreferences("phone_entry", Context.MODE_PRIVATE)
     internal var phoneSheet by mutableStateOf(false)
         private set
@@ -75,31 +88,50 @@ internal class DashboardSessions(
         private set
 
     init {
-        selected?.let(::select)
-        if (selected == null) {
-            resumeHome = phonePrefs.getString("active", null)
-            phoneSheet = resumeHome != null || servers.isEmpty()
+        selected?.let { site ->
+            if (site.isCleartextHttp) {
+                // An older address selection could mark a site active before constructing its TLS account.
+                store.deselect()
+                selected = null
+            } else {
+                select(site)
+            }
+        }
+        if (account == null && legacyOffer == null) {
+            resumeHome = if (selected == null) phonePrefs.getString("active", null) else null
+            val mode = if (phonePrefs.contains("setup_local")) phonePrefs.getBoolean("setup_local", false) else null
+            phoneSheet = resumePhoneSetup(false, resumeHome, mode, selected == null && servers.isEmpty())
         }
         ResultReminders.cancelLegacyJob(context)
     }
 
-    fun showPhone() {
-        if (switching != null) return
+    private fun setupMode(local: Boolean) {
+        if (account == null && legacyOffer == null) {
+            phonePrefs.edit {
+                remove("active")
+                putBoolean("setup_local", local)
+            }
+        }
         resumeHome = null
-        phoneSheet = true
+        lostPhone = false
+        phoneSheet = local
     }
 
-    fun dismissPhone() {
-        if (account?.api?.phone == null) phonePrefs.edit { remove("active") }
-        resumeHome = null
-        phoneSheet = false
+    fun showPhone() {
+        if (switching != null) return
+        setupMode(true)
+    }
+
+    fun dismissPhone() = setupMode(false)
+
+    fun cancelPhoneResume() {
+        if (account == null && phoneSheet) setupMode(true)
     }
 
     fun leavePhone(edit: Boolean) {
         if (account?.api?.phone == null) return
         chooseAnother()
-        resumeHome = null
-        phoneSheet = edit
+        setupMode(edit)
     }
 
     /** Keep the previous account intact until the private service and its actual Bot directory answer. */
@@ -125,8 +157,9 @@ internal class DashboardSessions(
             access.binding.onLost = {
                 if (api === target) {
                     chooseAnother()
-                    resumeHome = identity.userId
-                    phoneSheet = true
+                    // A lost service is an interrupted operation, not consent to start a new one.
+                    setupMode(true)
+                    lostPhone = true
                 }
             }
             phoneSheet = false
@@ -137,6 +170,10 @@ internal class DashboardSessions(
     }
 
     private fun connect(server: DashboardServer): Api? {
+        if (server.isCleartextHttp) {
+            error = HTTPS_LOGIN_REQUIRED
+            return null
+        }
         error = null
         if (server == selected) api?.let { return it }
         if (account != null || legacyOffer != null) {
@@ -162,21 +199,31 @@ internal class DashboardSessions(
     }
 
     // A switch is committed on the UI dispatcher only after both the remote identity and its local space are usable.
-    suspend fun switchTo(server: DashboardServer): String? {
+    suspend fun switchTo(server: DashboardServer): String? = switchToTask(server, null) { true }
+
+    suspend fun switchToTask(
+        server: DashboardServer,
+        destination: TaskDestination?,
+        retained: () -> Boolean,
+    ): String? {
         val source = account ?: return "原登录已结束。"
-        if (server == selected) return null
+        if (server == selected) return if (destination == null) null else SWITCH_CANCELLED
         if (server !in servers) return "目标服务器已移除。"
         if (server in secondary) return "正在核对此服务器，请稍候。"
         val request = ++switchSequence
         switching = server
         var candidate: Api? = null
 
-        fun stillCurrent() = request == switchSequence && account === source && server in servers
+        fun stillCurrent() = request == switchSequence && account === source && server in servers && retained()
 
         try {
             val target = borrow(server)
             candidate = target
             val identity = target.identity ?: return "请先登录目标服务器。"
+            if (destination != null &&
+                (!stillCurrent() || destination.owner.server != server.originKey ||
+                    !destination.owner.matches(target, credentialRevision) || destination.sessionId.isBlank())
+            ) return SWITCH_CANCELLED
             val verified = target.capabilities.accountInfo()
             currentCoroutineContext().ensureActive()
             if (!stillCurrent()) return SWITCH_CANCELLED
@@ -185,6 +232,12 @@ internal class DashboardSessions(
             }
             val storage = migration.open(server.origin, identity, target.upgradeOwner)
             val next = DashboardAccount(target, storage, identity.userId)
+            if (destination != null) {
+                if (destination.owner.account != storage.key || destination.owner.profile !in target.nativeGateway.profileDirectory().profiles ||
+                    !destination.owner.matches(target, credentialRevision)
+                ) return "原 Bot 或账号权限已变化。请重新选择。"
+                next.taskDestination = destination
+            }
             val offer = shouldOffer(storage)
             if (!stillCurrent() || target.identity != identity) return SWITCH_CANCELLED
             store.select(server)
@@ -253,9 +306,15 @@ internal class DashboardSessions(
         error = null
     }
 
+    fun confirmPrivateServer(server: DashboardServer) {
+        require(server.isCleartextHttp)
+        store.add(server, confirmPrivateHttp = true)
+        servers = store.servers
+    }
+
     // Public discovery must never borrow or invalidate another request's rotating native session.
     suspend fun fetchAuthProviders(server: DashboardServer): List<DashboardAuthProviderOption> =
-        HermesLoginProtocol(server.origin, discoveryTransport).fetchAuthProviders()
+        loginRequests.discover(server)
 
     suspend fun signInWithPassword(
         server: DashboardServer,
@@ -275,7 +334,13 @@ internal class DashboardSessions(
             return error
         }
         if (!target.hasSession()) {
-            target.signInWithPassword(provider, username, password)?.let { return it }
+            try {
+                loginRequests.signIn(server) { report ->
+                    target.signInWithPassword(provider, username, password, report)
+                }?.let { return it }
+            } finally {
+                password.fill('\u0000')
+            }
         } else {
             password.fill('\u0000')
         }
@@ -290,7 +355,9 @@ internal class DashboardSessions(
         password: CharArray,
     ): String? =
         try {
-            signInSecondary(server) { it.signInWithPassword(provider, username, password) }
+            signInSecondary(server) { target ->
+                loginRequests.signIn(server) { report -> target.signInWithPassword(provider, username, password, report) }
+            }
         } finally {
             password.fill('\u0000')
         }
@@ -298,18 +365,24 @@ internal class DashboardSessions(
     suspend fun signInSecondaryWithNous(
         server: DashboardServer,
         browser: LoginBrowser,
-    ): String? = signInSecondary(server) { it.signInWithNous(browser) }
+    ): String? =
+        signInSecondary(server) { target ->
+            loginRequests.signIn(server) { report -> target.signInWithNous(browser, report) }
+        }
 
     private suspend fun signInSecondary(
         server: DashboardServer,
         login: suspend (Api) -> String?,
     ): String? {
+        if (server.isCleartextHttp) return HTTPS_LOGIN_REQUIRED
         if (server == selected && api?.hasSession() == true) return null
+        val owner = account ?: return SWITCH_CANCELLED
         var ephemeral: Api? = null
         return try {
             val target = borrow(server).also { ephemeral = it }
             val failure = if (target.hasSession()) null else login(target)
-            if (secondary[server] !== target || server !in servers) return SWITCH_CANCELLED
+            currentCoroutineContext().ensureActive()
+            if (account !== owner || secondary[server] !== target || server !in servers) return SWITCH_CANCELLED
             if (failure == null) {
                 target.identity?.let { store.recordProvider(server, it.provider) }
                 credentialRevision++
@@ -362,7 +435,9 @@ internal class DashboardSessions(
         browser: LoginBrowser,
     ): String? {
         val target = connect(server) ?: return error
-        if (!target.hasSession()) target.signInWithNous(browser)?.let { return it }
+        if (!target.hasSession()) {
+            loginRequests.signIn(server) { report -> target.signInWithNous(browser, report) }?.let { return it }
+        }
         if (target !== api) return "服务器已切换，请重新选择。"
         return null
     }
@@ -408,6 +483,9 @@ internal class DashboardSessions(
         legacyOffer = null
         error = null
         account = next
+        phonePrefs.edit { remove("setup_local") }
+        loginRequests.close()
+        loginRequests = LoginRequests(discoveryTransport)
         next.api.nativeGateway.activatePhoneAccess(true)
         if (next.api.phone == null) {
             phonePrefs.edit { remove("active") }
@@ -481,6 +559,21 @@ internal class DashboardSessions(
         removeAddress: Boolean,
     ) {
         if (server !in servers) return
+        loginRequests.forget(server)
+        if (server.isCleartextHttp) {
+            // A confirmed private HTTP entry can supply public status but has no TLS Api to deactivate.
+            try {
+                KeystoreNativeCredentialStore(context, server.originKey).write(null)
+                PhoneFolders(context).forgetSite(server.originKey)
+                if (removeAddress) store.remove(server)
+                error = null
+            } catch (_: Exception) {
+                error = "无法移除本机记录。请重试。"
+            }
+            servers = store.servers
+            credentialRevision++
+            return
+        }
         val current = server == selected
         val target =
             try {
@@ -489,6 +582,7 @@ internal class DashboardSessions(
                 error = "无法读取此站的登录状态，已保留地址。"
                 return
             }
+        val signingOut = account?.takeIf { it.api === target }?.storage?.identity ?: target.photoAccount
         if (switching == server) {
             switchSequence++
             switching = null
@@ -499,13 +593,12 @@ internal class DashboardSessions(
             api = null
         }
         try {
-            target.clearSession()
-            PhoneFolders(context).forgetSite(server.origin.toString())
+            clearLoginAndPhoneAccess(target, signingOut)
             if (removeAddress) store.remove(server)
             error = null
         } catch (_: Exception) {
             if (current) store.deselect()
-            error = if (removeAddress) "未能确认清除本机登录和地址，请稍后重新移除。" else "未能确认清除此站本机登录，请重试。"
+            error = if (removeAddress) "未能确认清除本机登录、手机授权和地址，请核对后重试。" else "未能确认清除此站本机登录和手机授权，请核对后重试。"
         } finally {
             target.deactivate()
             selected = store.active
@@ -519,19 +612,34 @@ internal class DashboardSessions(
         message: String?,
     ) {
         if (api !== from) return
+        val signingOut = account?.takeIf { it.api === from }?.storage?.identity ?: from.photoAccount
         suspendAccount()
         legacyOffer = null
         try {
-            from.clearSession()
-            PhoneFolders(context).forgetSite(from.origin.toString())
+            clearLoginAndPhoneAccess(from, signingOut)
             error = message
         } catch (_: Exception) {
             store.deselect()
             selected = store.active
-            error = "未能确认清除本机凭据。已关闭此站连接，请在手机存储恢复后重新选择该站并退出。"
+            error = "未能确认清除本机凭据和手机授权。已关闭此站连接，请在手机存储恢复后重新选择该站并退出。"
         } finally {
             from.deactivate()
             api = null
+        }
+    }
+
+    private fun clearLoginAndPhoneAccess(target: Api, owner: String?) {
+        // A site can have other offline accounts. Never widen one sign-out to every user there.
+        try {
+            if (owner != null) {
+                try {
+                    context.retireMobileProfiles(MobileProfileExit(target.origin.toString(), owner) { true })
+                } finally {
+                    PhoneFolders(context).retainProfiles(owner, emptyList())
+                }
+            }
+        } finally {
+            target.clearSession()
         }
     }
 
@@ -543,6 +651,8 @@ internal class DashboardSessions(
         secondary.clear()
         retired.forEach { it.deactivate() }
         val previous = account ?: return
+        loginRequests.close()
+        loginRequests = LoginRequests(discoveryTransport)
         previous.api.nativeGateway.activatePhoneAccess(false)
         previous.lockViews()
         ComposerDraftStore(context, previous.storage).pauseUnauthorizedQueues(emptySet())

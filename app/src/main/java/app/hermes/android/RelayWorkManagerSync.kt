@@ -358,7 +358,7 @@ class AppUpdateCheckWorker(
     override suspend fun doWork(): Result {
         val updates = AndroidUpdates.get(applicationContext) ?: return Result.success()
         return try {
-            updates.check(automatic = true).await()
+            DeviceNetwork.duringWork(applicationContext) { updates.check(automatic = true).await() }
             Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -377,7 +377,7 @@ class AppUpdateFetchWorker(
         if (!updates.automatic.value) return Result.success()
         val downloaded =
             try {
-                updates.backgroundDownload()
+                DeviceNetwork.duringWork(applicationContext) { updates.backgroundDownload() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

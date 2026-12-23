@@ -33,14 +33,6 @@ internal fun NativeCheckpoint.verifyUploads(sessionId: String) {
 
 private fun uploadNotConfirmed(item: ComposerAttachment) = NativeSubmissionUnconfirmed("「${item.name}」未能确认上传，请重试。消息尚未发出")
 
-internal suspend fun NativeCheckpoint.stageAttachments(
-    sessionId: String,
-    rpc: suspend (String, JSONObject) -> JSONObject,
-    read: (ComposerAttachment) -> ByteArray,
-    retry: NativeSubmissionRetry?,
-    save: (NativeCheckpoint) -> Boolean,
-): NativeCheckpoint = stageAttachments(sessionId, rpc, read, retry, save) { true }
-
 internal fun attachmentUploadMethod(item: ComposerAttachment): String =
     when {
         item.isImage -> "image.attach_bytes"
@@ -74,6 +66,7 @@ internal suspend fun NativeCheckpoint.stageAttachments(
         ensureAllowed()
         val uploading = current.uploads.copy(sessionId = sessionId, inFlight = item.id)
         if (!save(current.copy(uploads = uploading))) throw ApiException("附件上传记录未能保存")
+        ensureAllowed()
         if (uncertain) checkNotNull(retry).consume()
         var effectiveMethod = primaryMethod
         val response =
@@ -86,6 +79,7 @@ internal suspend fun NativeCheckpoint.stageAttachments(
                             (e.code == -32601 || e.reason in setOf("method_not_found", "unknown_method")) &&
                             fallbackFileParams != null
                     if (canFallbackToFile) {
+                        ensureAllowed()
                         effectiveMethod = "file.attach"
                         withContext(Dispatchers.IO) { rpc("file.attach", fallbackFileParams) }
                     } else {
@@ -114,6 +108,9 @@ internal suspend fun NativeCheckpoint.stageAttachments(
         ) {
             throw NativeAttachmentInvalid("请为当前会话重新选择附件")
         }
+        if (!response.actionSignalsAgree() || response.opt("attached") != true ||
+            response.optJSONObject("ref")?.let { it.has("attached") && it.opt("attached") != true } == true
+        ) throw uploadNotConfirmed(item)
         val receipt =
             when (effectiveMethod) {
                 "image.attach_bytes" ->
@@ -131,12 +128,18 @@ internal suspend fun NativeCheckpoint.stageAttachments(
                 }
                 "pdf.attach" -> {
                     val pages = response.optJSONArray("pages")
+                    if (response.has("pages") && pages == null ||
+                        response.has("pages_attached") &&
+                            response.nativeInteger("pages_attached") != (pages?.length() ?: 0).toLong()
+                    ) throw uploadNotConfirmed(item)
                     val pagePaths =
                         buildList {
                             if (pages != null) {
                                 for (i in 0 until pages.length()) {
-                                    val p = pages.optJSONObject(i)?.nativeText("path").orEmpty()
-                                    if (p.isNotBlank() && validPromptAttachmentPath(p)) add(p)
+                                    val page = pages.optJSONObject(i) ?: throw uploadNotConfirmed(item)
+                                    val path = page.nativeText("path")
+                                    if (!page.actionSignalsAgree() || !validPromptAttachmentPath(path)) throw uploadNotConfirmed(item)
+                                    add(path)
                                 }
                             }
                         }
@@ -158,7 +161,7 @@ internal suspend fun NativeCheckpoint.stageAttachments(
                 }
                 else -> NativeUploadReceipt(item.id, response.nativeText("ref_text"))
             }
-        if (response.hasReceiptError() || response.opt("attached") != true || !receipt.matches(item)) throw uploadNotConfirmed(item)
+        if (!receipt.matches(item)) throw uploadNotConfirmed(item)
         current = current.copy(uploads = uploading.copy(receipts = uploading.receipts + receipt, inFlight = ""))
         if (!save(current)) throw ApiException("附件上传回执未能保存")
     }

@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,13 +21,13 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,9 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -89,13 +90,6 @@ internal fun foreignSourceLabel(source: String): String =
         "codex" -> "Codex"
         else -> "外部对话"
     }
-
-internal fun shouldApplyForeignPreviewResult(
-    currentPreviewId: String?,
-    requestItemId: String,
-    currentSeq: Int,
-    requestSeq: Int,
-): Boolean = currentPreviewId == requestItemId && currentSeq == requestSeq
 
 @Immutable
 internal data class BulkDeleteItemEligibility(
@@ -183,74 +177,6 @@ internal fun selectAllBulkDeleteKeys(
     return result
 }
 
-@Composable
-internal fun SessionBulkDeleteConfirmDialog(
-    selectedItems: List<SessionSidebarItem>,
-    busy: Boolean = false,
-    errorText: String? = null,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
-    val draftCount = remember(selectedItems) { selectedItems.count { it.hasLocalDraft } }
-
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = scheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(28.dp),
-        title = {
-            Text(
-                text = "删除选中的 ${selectedItems.size} 条会话？",
-                style = MaterialTheme.typography.titleMedium.tabular(),
-                fontWeight = FontWeight.SemiBold,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text =
-                        buildString {
-                            append("将从服务器永久删除所选会话及其对话记录（可能连带清除已压缩历史链），且无法一键恢复。")
-                            if (draftCount > 0) {
-                                append("\n其中 $draftCount 条有本机草稿。只清理已确认删除的会话。")
-                            }
-                        },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-                if (!errorText.isNullOrBlank()) {
-                    SettingsNoticeCard(text = errorText, tone = HermesBadgeTone.Danger)
-                }
-            }
-        },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "取消",
-                    onClick = onDismiss,
-                    style = HermesButtonStyle.Tonal,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                )
-                HermesButton(
-                    text = if (busy) "删除中…" else "确认删除",
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onConfirm()
-                    },
-                    style = HermesButtonStyle.Danger,
-                    enabled = !busy && selectedItems.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        },
-    )
-}
-
 @Immutable
 internal data class EmptySessionTarget(
     val profile: String,
@@ -258,36 +184,53 @@ internal data class EmptySessionTarget(
     val authGen: Int,
     val grant: Long = 0L,
     val epoch: Long = 0L,
+    val route: Long = 0L,
 )
 
 internal sealed interface EmptyCleanupStep {
     data object Waiting : EmptyCleanupStep
+
     data object Counting : EmptyCleanupStep
-    data class Reviewed(val count: Int) : EmptyCleanupStep
+
+    data class Reviewed(
+        val count: Int,
+    ) : EmptyCleanupStep
+
     data object Deleting : EmptyCleanupStep
+
     data object Complete : EmptyCleanupStep
-    data class Failed(val message: String, val canCount: Boolean = true) : EmptyCleanupStep
+
+    data class Failed(
+        val message: String,
+        val canCount: Boolean = true,
+    ) : EmptyCleanupStep
 }
 
 /** A review is consumed on the first tap. A failed or interrupted delete never reinstates it. */
-internal class EmptySessionsCleanup(private val target: EmptySessionTarget) {
+internal class EmptySessionsCleanup(
+    private val target: EmptySessionTarget,
+) {
     var step by mutableStateOf<EmptyCleanupStep>(EmptyCleanupStep.Waiting)
         private set
 
     private suspend fun request(run: suspend () -> Result<Int>): Result<Int> {
-        val result: Result<Int> = try {
-            run()
-        } catch (cancelled: CancellationException) {
-            currentCoroutineContext().ensureActive()
-            Result.failure(cancelled)
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
+        val result: Result<Int> =
+            try {
+                run()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                Result.failure(cancelled)
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
         currentCoroutineContext().ensureActive()
         return result
     }
 
-    private fun failure(result: Result<Int>, fallback: String): EmptyCleanupStep.Failed {
+    private fun failure(
+        result: Result<Int>,
+        fallback: String,
+    ): EmptyCleanupStep.Failed {
         val error = result.exceptionOrNull() as? ApiException
         return when (error?.httpCode) {
             401 -> EmptyCleanupStep.Failed("请重新登录", canCount = false)
@@ -302,8 +245,12 @@ internal class EmptySessionsCleanup(private val target: EmptySessionTarget) {
         step = EmptyCleanupStep.Counting
         val result = request { load(target) }
         val count = result.getOrNull()
-        step = if (count != null && count >= 0) EmptyCleanupStep.Reviewed(count)
-        else failure(result, "暂时无法统计空会话")
+        step =
+            if (count != null && count >= 0) {
+                EmptyCleanupStep.Reviewed(count)
+            } else {
+                failure(result, "暂时无法统计空会话")
+            }
     }
 
     suspend fun confirm(remove: suspend (EmptySessionTarget, Int) -> Result<Int>): Boolean {
@@ -351,11 +298,16 @@ internal fun EmptySessionsCleanupDialog(
                     EmptyCleanupStep.Waiting, EmptyCleanupStep.Counting -> ResponseWaitingDots(LocalPalette.current, "统计空会话")
                     EmptyCleanupStep.Deleting, EmptyCleanupStep.Complete -> ResponseWaitingDots(LocalPalette.current, "清理空会话")
                     is EmptyCleanupStep.Failed -> Text(step.message)
-                    is EmptyCleanupStep.Reviewed -> Text(
-                        if (step.count == 0) "没有可清理的空会话"
-                        else "将永久删除 ${step.count} 条空会话。运行中和已归档的会话会保留。",
-                        style = MaterialTheme.typography.bodyMedium.tabular(),
-                    )
+                    is EmptyCleanupStep.Reviewed ->
+                        Text(
+                            if (step.count == 0) {
+                                "没有可清理的空会话"
+                            } else {
+                                "此 Bot 当前有 ${step.count} 条可清理的空会话。确认后将永久删除执行时符合条件的全部会话。" +
+                                "运行中、置顶、已归档和纯语音会话会保留。"
+                            },
+                            style = MaterialTheme.typography.bodyMedium.tabular(),
+                        )
                 }
             },
             confirmButton = {
@@ -396,300 +348,134 @@ internal fun EmptySessionsCleanupDialog(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ForeignSessionImportInlinePanel(
-    items: List<ForeignSessionItem>,
-    loading: Boolean,
-    error: String?,
-    onLoad: ((source: String?) -> Unit)?,
-    onPreview: (suspend (String) -> Result<ForeignSessionPreviewData>)?,
-    onImport: (suspend (String) -> Result<String>)?,
-    modifier: Modifier = Modifier,
+    reader: ForeignSessionReader,
+    target: String,
+    onOpen: (String) -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var selectedSource by remember { mutableStateOf<String?>(null) }
-    var previewItem by remember { mutableStateOf<ForeignSessionItem?>(null) }
-    var previewRequestSeq by remember { mutableIntStateOf(0) }
-    var previewData by remember { mutableStateOf<ForeignSessionPreviewData?>(null) }
-    var previewLoading by remember { mutableStateOf(false) }
-    var previewError by remember { mutableStateOf<String?>(null) }
-    var importingId by remember { mutableStateOf<String?>(null) }
-    var importedIds by remember { mutableStateOf(emptySet<String>()) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
-
-    fun dismissPreview() {
-        previewRequestSeq++
-        previewItem = null
-        previewData = null
-        previewLoading = false
-        previewError = null
-    }
-
-    val sanitizedItems =
-        remember(items, selectedSource) {
-            items
-                .map(::sanitizeForeignSessionItemForUi)
-                .filter { selectedSource == null || it.source.equals(selectedSource, ignoreCase = true) }
-        }
-
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
-                .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                HermesFilterChip(
-                    label = "全部",
-                    selected = selectedSource == null,
-                    onClick = {
-                        selectedSource = null
-                        onLoad?.invoke(null)
-                    },
-                )
-                HermesFilterChip(
-                    label = "Claude Code",
-                    selected = selectedSource == "claude",
-                    onClick = {
-                        selectedSource = "claude"
-                        onLoad?.invoke("claude")
-                    },
-                )
-                HermesFilterChip(
-                    label = "Codex",
-                    selected = selectedSource == "codex",
-                    onClick = {
-                        selectedSource = "codex"
-                        onLoad?.invoke("codex")
-                    },
-                )
-            }
-            if (onLoad != null) {
-                HermesIconButton(
-                    icon = AppIconName.Refresh,
-                    contentDescription = "刷新外部对话列表",
-                    enabled = !loading,
-                    onClick = { onLoad(selectedSource) },
-                )
-            }
-        }
-
+    val scheme = MaterialTheme.colorScheme
+    val page = reader.page
+    val busy = reader.busy
+    val selected = reader.selected
+    LaunchedEffect(reader) { reader.load(null) }
+    if (!reader.current) return
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(target, style = MaterialTheme.typography.titleMedium)
         Text(
-            text = "仅导入脱敏后的对话文本，不展示也不上传宿主机路径。",
-            fontSize = 11.sp,
-            lineHeight = 15.sp,
-            color = scheme.onSurfaceVariant,
+            "浏览运行 Hermes 的设备上的对话记录。点按一条对话可先预览。",
+            color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
         )
-
-        if (!statusNotice.isNullOrBlank()) {
-            SettingsNoticeCard(text = statusNotice.orEmpty(), tone = HermesBadgeTone.Success)
-        }
-        if (!error.isNullOrBlank()) {
-            SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
-        }
-
-        when {
-            loading && sanitizedItems.isEmpty() -> {
-                ResponseWaitingDots(LocalPalette.current, "查找对话")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(null, "claude", "codex").forEach { filter ->
+                HermesFilterChip(
+                    label = if (filter == null) "全部" else foreignSourceLabel(filter),
+                    selected = reader.source == filter,
+                    enabled = busy == null,
+                    onClick = { scope.launch { reader.load(filter) } },
+                )
             }
-            sanitizedItems.isEmpty() -> {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EmptyStateArt(size = 88.dp)
-                    Text(
-                        text = "暂无可导入的 Claude Code / Codex 对话",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariant,
+            HermesIconButton(
+                icon = AppIconName.Refresh,
+                contentDescription = "刷新外部对话列表",
+                enabled = busy == null,
+                onClick = { scope.launch { reader.load(reader.source) } },
+            )
+        }
+        if (selected == null) reader.error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+        if (busy == ForeignSessionAction.ListPage) ResponseWaitingDots(LocalPalette.current, "查找对话")
+        if (page != null) {
+            if (page.unreadable > 0) {
+                Text("本页有 ${page.unreadable} 条记录无法读取。", style = MaterialTheme.typography.bodySmall)
+            }
+            if (page.items.isEmpty() && busy == null && reader.error == null) {
+                HermesEmptyStateArt(size = 88.dp)
+                Text(if (page.nextOffset == null && reader.offset == 0) "暂无可导入的对话。" else "本页没有可导入的对话。")
+            }
+            page.items.forEach { row ->
+                key(row.id) {
+                    val item = remember(row) { sanitizeForeignSessionItemForUi(row) }
+                    val meta = listOf(
+                        foreignSourceLabel(item.source), "${item.turnCount} 条消息",
+                        formatMaintenanceEpochSec(item.mtimeEpochSec),
+                    ).filter(String::isNotBlank).joinToString(" · ")
+                    HermesListRow(
+                        title = item.title,
+                        subtitle = if (item.excerpt.isBlank()) meta else "$meta\n${item.excerpt}",
+                        icon = AppIconName.Doc,
+                        trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant) },
+                        onClick = { if (busy == null) scope.launch { reader.inspect(row) } },
                     )
                 }
             }
-            else -> {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    sanitizedItems.take(20).forEach { item ->
-                        val isImported = item.alreadyImported || item.id in importedIds
-                        val timeText = formatMaintenanceEpochSec(item.mtimeEpochSec)
-                        val meta =
-                            listOfNotNull(
-                                foreignSourceLabel(item.source),
-                                "${item.turnCount} 轮",
-                                timeText.takeIf(String::isNotBlank),
-                            ).joinToString(" · ")
-                        HermesListRow(
-                            title = item.title,
-                            subtitle = if (item.excerpt.isNotBlank()) "$meta\n${item.excerpt}" else meta,
-                            icon = AppIconName.Doc,
-                            trailingContent = {
-                                if (isImported) {
-                                    HermesTonalBadge(text = "已导入", tone = HermesBadgeTone.Success, tabular = false)
-                                } else {
-                                    AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
-                                }
-                            },
-                            onClick = {
-                                val reqSeq = ++previewRequestSeq
-                                previewItem = item
-                                previewData = null
-                                previewError = null
-                                if (onPreview != null) {
-                                    previewLoading = true
-                                    scope.launch {
-                                        val res = onPreview(item.id)
-                                        if (!shouldApplyForeignPreviewResult(previewItem?.id, item.id, previewRequestSeq, reqSeq)) {
-                                            return@launch
-                                        }
-                                        previewLoading = false
-                                        res
-                                            .onSuccess { raw -> previewData = sanitizeForeignPreviewForUi(raw) }
-                                            .onFailure { err ->
-                                                previewError = "暂时无法打开预览"
-                                            }
-                                    }
-                                } else {
-                                    previewLoading = false
-                                }
-                            },
-                        )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                reader.previous.lastOrNull()?.let { previous ->
+                    TextButton(onClick = { scope.launch { reader.load(reader.source, previous) } }, enabled = busy == null) {
+                        Text("上一页")
+                    }
+                }
+                page.nextOffset?.let { next ->
+                    TextButton(onClick = { scope.launch { reader.load(reader.source, next) } }, enabled = busy == null) {
+                        Text("下一页")
                     }
                 }
             }
         }
     }
-
-    val activeItem = previewItem
-    if (activeItem != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val alreadyImported = activeItem.alreadyImported || previewData?.alreadyImported == true || activeItem.id in importedIds
-        val busy = importingId == activeItem.id
-        ModalBottomSheet(
-            onDismissRequest = { if (!busy) dismissPreview() },
-            sheetState = sheetState,
-            containerColor = scheme.surfaceContainer,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = { HermesBottomSheetHandle() },
+    if (selected == null) return
+    val choice = remember(selected) { sanitizeForeignSessionItemForUi(selected) }
+    val preview = remember(reader.preview) { reader.preview?.let(::sanitizeForeignPreviewForUi) }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = reader::dismissPreview,
+        sheetState = sheet,
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            item {
+                Text(choice.title, style = MaterialTheme.typography.titleLarge)
                 Text(
-                    text = activeItem.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    "${foreignSourceLabel(choice.source)} · ${choice.turnCount} 条消息",
+                    style = MaterialTheme.typography.labelMedium.tabular(), color = scheme.onSurfaceVariant,
                 )
-                Text(
-                    text = "${foreignSourceLabel(activeItem.source)} · ${activeItem.turnCount} 轮",
-                    style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = scheme.onSurfaceVariant,
-                )
-                if (!previewError.isNullOrBlank()) {
-                    SettingsNoticeCard(text = previewError.orEmpty(), tone = HermesBadgeTone.Danger)
+            }
+            item {
+                if (preview?.existingSessionId != null) {
+                    Text("已导入 $target。打开已有对话即可。")
+                } else {
+                    Text("将完整消息和工作目录信息保存在 $target。预览会隐藏部分路径，原文可能包含隐私信息。")
+                    if (preview?.truncated == true) Text("仅预览末尾部分。导入包含前面的消息。")
                 }
-                when {
-                    previewLoading -> {
-                        ResponseWaitingDots(LocalPalette.current, "读取预览")
-                    }
-                    previewData != null -> {
-                        val messages = previewData!!.messages
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(messages) { (role, text) ->
-                                Column(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(scheme.surfaceContainerLow, RoundedCornerShape(12.dp))
-                                            .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = if (role.equals("user", ignoreCase = true)) "你" else "助手",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.primary,
-                                    )
-                                    Text(
-                                        text = text,
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                        color = scheme.onSurface,
-                                        maxLines = 5,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    activeItem.excerpt.isNotBlank() -> {
-                        Text(
-                            text = activeItem.excerpt,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = scheme.onSurfaceVariant,
+                reader.error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+                if (busy == ForeignSessionAction.Preview) ResponseWaitingDots(LocalPalette.current, "读取预览")
+            }
+            item {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = reader::dismissPreview, enabled = busy != ForeignSessionAction.Import) { Text("取消") }
+                    when {
+                        busy == ForeignSessionAction.Import -> ResponseWaitingDots(LocalPalette.current, "正在核对并导入")
+                        preview != null -> HermesButton(
+                            text = if (preview.existingSessionId != null) "打开已有对话" else "导入并打开",
+                            style = HermesButtonStyle.Primary,
+                            enabled = busy == null,
+                            onClick = { scope.launch { reader.importOrOpen(onOpen) } },
                         )
+                        busy == null -> TextButton(onClick = { scope.launch { reader.inspect(selected) } }) { Text("重新预览") }
                     }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "取消",
-                        onClick = { dismissPreview() },
-                        style = HermesButtonStyle.Tonal,
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text =
-                            when {
-                                alreadyImported -> "已导入"
-                                busy -> "导入中…"
-                                else -> "确认导入"
-                            },
-                        onClick = {
-                            val importer = onImport ?: return@HermesButton
-                            importingId = activeItem.id
-                            previewError = null
-                            scope.launch {
-                                val res = importer(activeItem.id)
-                                importingId = null
-                                res
-                                    .onSuccess {
-                                        importedIds = importedIds + activeItem.id
-                                        statusNotice = "已导入「${activeItem.title}」"
-                                        dismissPreview()
-                                    }.onFailure { err ->
-                                        previewError = "请先查看会话列表，确认是否已导入"
-                                    }
-                            }
-                        },
-                        style = HermesButtonStyle.Primary,
-                        enabled = !alreadyImported && !busy && onImport != null,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
+            items(preview?.messages.orEmpty()) { (role, text) ->
+                Column(
+                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(scheme.surfaceContainerLow).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(if (role == "user") "用户" else "助手", color = scheme.primary, style = MaterialTheme.typography.labelMedium)
+                    Text(text, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }

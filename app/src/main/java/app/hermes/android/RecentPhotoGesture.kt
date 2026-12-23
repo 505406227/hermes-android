@@ -37,21 +37,22 @@ internal fun Modifier.recentPhotoGestures(
     enabled: Boolean,
     drag: ComposerPhotoDrag?,
     feedback: HapticFeedback,
+    rtl: Boolean,
     thumbnail: (RecentComposerPhoto) -> ImageBitmap?,
 ): Modifier =
-    pointerInput(gesture, enabled, drag) {
+    pointerInput(gesture, enabled, drag, rtl) {
         if (!enabled) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val tile = gesture.hit(down.position) ?: return@awaitEachGesture
             val index = tile.index - PHOTO_GRID_PREFIX
-            val mark = 48.dp.toPx()
-            val checking =
-                down.position.y < tile.offset.y + mark && down.position.x >= tile.offset.x + tile.size.width - mark
-            if (!checking && drag == null) return@awaitEachGesture
             val photo = gesture.photos.getOrNull(index) ?: return@awaitEachGesture
             val layout = gesture.layout?.takeIf { it.isAttached } ?: return@awaitEachGesture
             val cell = gesture.tiles[photo.uri]?.takeIf { it.isAttached } ?: return@awaitEachGesture
+            val mark = 48.dp.toPx()
+            val local = cell.localPositionOf(layout, down.position)
+            val checking = local.y < mark && if (rtl) local.x < mark else local.x >= cell.size.width - mark
+            if (!checking && drag == null) return@awaitEachGesture
             val source = Rect(cell.localToRoot(Offset.Zero), cell.size.toSize())
             val visible = cell.boundsInRoot()
             val grab = layout.localToRoot(down.position)
@@ -138,11 +139,11 @@ internal class RecentPhotoGesture(
 
     fun hit(point: Offset) =
         list.layoutInfo.visibleItemsInfo.firstOrNull { cell ->
-            cell.index >= PHOTO_GRID_PREFIX &&
-                point.x >= cell.offset.x &&
-                point.x < cell.offset.x + cell.size.width &&
-                point.y >= cell.offset.y &&
-                point.y < cell.offset.y + cell.size.height
+            val photo = photos.getOrNull(cell.index - PHOTO_GRID_PREFIX) ?: return@firstOrNull false
+            val listLayout = layout?.takeIf { it.isAttached } ?: return@firstOrNull false
+            val tile = tiles[photo.uri]?.takeIf { it.isAttached } ?: return@firstOrNull false
+            val local = tile.localPositionOf(listLayout, point)
+            local.x >= 0f && local.x < tile.size.width && local.y >= 0f && local.y < tile.size.height
         }
 
     fun beginRange(

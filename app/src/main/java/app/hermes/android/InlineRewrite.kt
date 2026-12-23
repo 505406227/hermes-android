@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 
 /** The edit buffer is isolated from the real draft, queued prompts, files and references. */
 internal class InlineRewrite(
-    original: String,
+    val original: String,
     val message: ChatMsg? = null,
     val roomEvent: HostedGroupEvent? = null,
     val revision: TranscriptFingerprint? = null,
@@ -51,6 +51,22 @@ internal class InlineRewrite(
     }
 }
 
+/** Back closes the editor, but a different unsent text belongs to its own draft slot. */
+internal fun SessionState.leaveRewrite(edit: InlineRewrite): Boolean {
+    if (rewrite !== edit || edit.submitting) return false
+    val text = edit.editor.text.toString()
+    if (text.isBlank() || text == edit.original) {
+        finishRewrite(edit, handedOff = true)
+    } else {
+        if (!saveRewrite(edit, sync = true)) {
+            queueNotice = "未能保存修改。请复制文字后再关闭。"
+            return false
+        }
+        rewrite = null
+    }
+    return true
+}
+
 internal data class GroupRewriteActions(
     val before: Long? = null,
     val edit: ((HostedGroupEvent) -> Unit)? = null,
@@ -64,6 +80,7 @@ internal fun InlineRewriteComposer(
     valid: Boolean,
     onCancel: () -> Unit,
     onFocusChanged: ((Boolean) -> Unit)?,
+    branch: ((String) -> Unit)? = null,
     submit: (String) -> Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -75,9 +92,16 @@ internal fun InlineRewriteComposer(
 
     fun send() {
         confirming = false
-        if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text.trim())
+        if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text)
     }
     Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(horizontal = 12.dp, vertical = 8.dp)) {
+        if (!draft.rewind) {
+            Text(
+                if (draft.hasFiles) "将另发文字。原消息和附件不变。" else "将作为新消息发送。原消息不变。",
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
+            )
+        }
         draft.originalReply?.let {
             Text(
                 "原消息引用 · ${it.excerpt}",
@@ -96,6 +120,15 @@ internal fun InlineRewriteComposer(
                 style = MaterialTheme.typography.labelMedium,
                 color = if (draft.submitting) scheme.onSurfaceVariant else scheme.error,
                 modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
+            )
+        }
+        if (branch != null) {
+            HermesButton(
+                "在新分支中另存修改", { branch(text) },
+                style = HermesButtonStyle.Text,
+                leadingIcon = AppIconName.Branch,
+                enabled = valid && !draft.submitting && text.isNotBlank(),
+                maxLines = 2,
             )
         }
         Box(
@@ -126,7 +159,7 @@ internal fun InlineRewriteComposer(
                 trailing = {
                     HermesIconButton(
                         AppIconName.Send,
-                        "发送修改",
+                        if (draft.rewind) "发送修改" else "作为新消息发送",
                         onClick = { if (draft.rewind) confirming = true else send() },
                         enabled = valid && !draft.submitting && text.isNotBlank(),
                     )
@@ -140,7 +173,10 @@ internal fun InlineRewriteComposer(
             title = { Text("回退并重新发送？") },
             text = {
                 val detail = if (draft.laterTurns == 0) "本轮" else "本轮和后续 ${draft.laterTurns} 轮"
-                Text("将从服务器移除${detail}的消息，再发送修改后的内容。")
+                Text(
+                    "将从服务器移除${detail}的消息，再发送修改后的内容。已执行的工具操作不会撤销。" +
+                        if (draft.hasFiles) "无法带回原附件时不会回退。" else "",
+                )
             },
             confirmButton = { TextButton(enabled = valid && text.isNotBlank(), onClick = ::send) { Text("回退并发送") } },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("继续编辑") } },

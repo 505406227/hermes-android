@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -330,7 +331,10 @@ class WebCommentModeDeviceTest {
                     host.commentStore.stateFor(scope).draft == null &&
                         host.commentStore.pinCount(scope) == countBefore + 1
                 }
-                return host.commentStore.stateFor(scope).stack.pins.last()
+                return host.commentStore
+                    .stateFor(scope)
+                    .stack.pins
+                    .last()
             }
 
             // 2. Add 3 numbered comments on <h1> (#1), .card (#2), and .icon (#3)
@@ -368,14 +372,23 @@ class WebCommentModeDeviceTest {
             ui.onNodeWithTag("web-comment-review-sheet").assertIsDisplayed()
             ui.onNodeWithContentDescription("删除批注 #2").performClick()
             ui.waitUntil(timeoutMillis = 5_000L) {
-                host.commentStore.stateFor(scope).stack.pins.map { it.number } == listOf(1, 3)
+                host.commentStore
+                    .stateFor(scope)
+                    .stack.pins
+                    .map { it.number } == listOf(1, 3)
             }
             ui.onNodeWithContentDescription("关闭批注清单").performClick()
 
             // Add comment #4 on sensitive <input type="password"> -> verify #4 numbering & strict redaction
             val pin4 = pickAndSavePin(100f, 358f, "input", "密码框增加显隐切换")
             assertEquals(4, pin4.number)
-            assertEquals(listOf(1, 3, 4), host.commentStore.stateFor(scope).stack.pins.map { it.number })
+            assertEquals(
+                listOf(1, 3, 4),
+                host.commentStore
+                    .stateFor(scope)
+                    .stack.pins
+                    .map { it.number },
+            )
             val id4 = requireNotNull(pin4.identity)
             assertEquals("#auth-section>input", id4.selector)
             assertFalse("Password value must NEVER leak in HTML", id4.html.contains(secretPassword))

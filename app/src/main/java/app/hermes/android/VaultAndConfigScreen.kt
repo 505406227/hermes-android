@@ -43,6 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 internal enum class VaultConfigTab(
     val label: String,
@@ -672,7 +675,15 @@ private fun EnvTabContent(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (plain == null) {
-                            TextButton(onClick = { onRequestReveal(item.key) }) { Text("查看明文") }
+                            TextButton(onClick = { onRequestReveal(item.key) }) {
+                                HermesIconGlyph(
+                                    HermesIcon.Eye,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(end = 6.dp),
+                                )
+                                Text("查看明文")
+                            }
                         } else {
                             TextButton(onClick = { onHide(item.key) }) { Text("隐藏") }
                         }

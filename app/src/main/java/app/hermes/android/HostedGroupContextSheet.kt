@@ -202,15 +202,23 @@ internal fun syncHostedGroupContextDraftOnExternalUpdate(
     }
 }
 
-/** Only warn about a change to a field the user is actually editing. */
+internal enum class SharedField { Purpose, Notes, Routing, Lead }
+
+/** No overlapping change may be overwritten on a one-tap save. Compatible fields still merge. */
+internal fun HostedGroupContextDraftState.changedElsewhere(
+    before: HostedGroupRoomContext,
+    now: HostedGroupRoomContext,
+): Set<SharedField> = buildSet {
+    if (purposeDirty && before.purpose != now.purpose && draft.purpose != now.purpose) add(SharedField.Purpose)
+    if (notesDirty && before.notes != now.notes && draft.notes != now.notes) add(SharedField.Notes)
+    if (routingDirty && before.routing != now.routing && draft.routing != now.routing) add(SharedField.Routing)
+    if (leadDirty && before.leadMemberId != now.leadMemberId && draft.leadMemberId != now.leadMemberId) add(SharedField.Lead)
+}
+
 internal fun HostedGroupContextDraftState.overlapsUpdate(
     before: HostedGroupRoomContext,
     now: HostedGroupRoomContext,
-): Boolean =
-    (purposeDirty && before.purpose != now.purpose && draft.purpose != now.purpose) ||
-        (notesDirty && before.notes != now.notes && draft.notes != now.notes) ||
-        (routingDirty && before.routing != now.routing && draft.routing != now.routing) ||
-        (leadDirty && before.leadMemberId != now.leadMemberId && draft.leadMemberId != now.leadMemberId)
+): Boolean = changedElsewhere(before, now).isNotEmpty()
 
 internal fun editHostedGroupContextDraft(
     current: HostedGroupContextDraftState,
@@ -272,13 +280,17 @@ internal fun HostedGroupContextSheet(
             contextLoaded = contextLoaded,
         )
 
-    var previous by remember(roomKey) { mutableStateOf(initial.takeIf { contextLoaded }) }
-    var overlaps by rememberSaveable(roomKey) { mutableStateOf(false) }
+    var originalPurpose by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.purpose) }
+    var originalNotes by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.notes) }
+    var originalRoute by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.routing) }
+    var originalLead by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.leadMemberId) }
+    val baseline = effectiveInitial.copy(
+        purpose = originalPurpose, notes = originalNotes, routing = originalRoute, leadMemberId = originalLead,
+    )
+    val conflicts = draftState.changedElsewhere(baseline, effectiveInitial)
+    var reviewed by remember(roomKey, conflicts, effectiveInitial, draftState.draft) { mutableStateOf(false) }
     LaunchedEffect(roomKey, contextLoaded, effectiveInitial) {
         if (contextLoaded) {
-            val before = previous
-            if (before != null && draftState.overlapsUpdate(before, effectiveInitial)) overlaps = true
-            previous = effectiveInitial
             val synced =
                 syncHostedGroupContextDraftOnExternalUpdate(
                     current =
@@ -303,6 +315,10 @@ internal fun HostedGroupContextSheet(
 
     fun applyDraftEdit(transform: (HostedGroupContextDraft) -> HostedGroupContextDraft) {
         val updated = editHostedGroupContextDraft(draftState, transform)
+        if (updated.purposeDirty && !purposeDirty) originalPurpose = effectiveInitial.purpose
+        if (updated.notesDirty && !notesDirty) originalNotes = effectiveInitial.notes
+        if (updated.routingDirty && !routingDirty) originalRoute = effectiveInitial.routing
+        if (updated.leadDirty && !leadDirty) originalLead = effectiveInitial.leadMemberId
         purpose = updated.draft.purpose
         notes = updated.draft.notes
         routing = updated.draft.routing
@@ -340,7 +356,7 @@ internal fun HostedGroupContextSheet(
     val allowedRoutingModes = display.allowedRoutingModes
 
     fun submit() {
-        if (isBusy || !validation.canSubmit) return
+        if (isBusy || !validation.canSubmit || conflicts.isNotEmpty() && !reviewed) return
         val submitDraft =
             syncHostedGroupContextDraftOnExternalUpdate(
                 current = draftState,
@@ -398,8 +414,39 @@ internal fun HostedGroupContextSheet(
                 }
             }
 
-            if (overlaps && validation.canSubmit) {
-                SettingsNoticeCard(text = "其他成员也修改了这一项，保存会覆盖对方的修改", tone = HermesBadgeTone.Warning)
+            if (contextLoaded && conflicts.isNotEmpty()) {
+                SettingsNoticeCard(
+                    if (reviewed) "将用草稿覆盖下列内容。保存前仍可更改。"
+                    else "其他成员也改了这些内容。请核对群里的最新版本。",
+                    tone = HermesBadgeTone.Warning,
+                )
+                for (field in conflicts) {
+                    val (title, value) = when (field) {
+                        SharedField.Purpose -> "群目标" to effectiveInitial.purpose
+                        SharedField.Notes -> "共享笔记" to effectiveInitial.notes
+                        SharedField.Routing -> "回答方式" to effectiveInitial.routing?.let(::groupRoutingModeLabel).orEmpty()
+                        SharedField.Lead -> "负责人" to members.singleOrNull { it.id == effectiveInitial.leadMemberId }
+                            ?.let { "${it.label} · @${it.handle}" }.orEmpty()
+                    }
+                    Text(title, style = typography.labelLarge, color = scheme.onSurfaceVariant)
+                    Text(value.ifBlank { "未设置" }, style = typography.bodyMedium)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HermesButton(
+                        "采用上面的内容", style = HermesButtonStyle.Tonal, enabled = editable, maxLines = 2,
+                        onClick = {
+                            if (SharedField.Purpose in conflicts) { purpose = effectiveInitial.purpose; purposeDirty = false }
+                            if (SharedField.Notes in conflicts) { notes = effectiveInitial.notes; notesDirty = false }
+                            if (SharedField.Routing in conflicts) { routing = effectiveInitial.routing; routingDirty = false }
+                            if (SharedField.Lead in conflicts) { leadMemberId = effectiveInitial.leadMemberId; leadDirty = false }
+                            localError = null
+                        },
+                    )
+                    HermesButton(
+                        "使用我的草稿", style = HermesButtonStyle.Text, enabled = editable && !reviewed, maxLines = 2,
+                        onClick = { reviewed = true; localError = null },
+                    )
+                }
             }
 
             val shownError = error?.takeIf { it.isNotBlank() } ?: localError
@@ -511,7 +558,7 @@ internal fun HostedGroupContextSheet(
                                 onClick = {
                                     applyDraftEdit { current -> current.copy(leadMemberId = member.id) }
                                 },
-                                label = { Text(member.label) },
+                                label = { Text("${member.label} · @${member.handle}") },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             )
                         }
@@ -536,11 +583,11 @@ internal fun HostedGroupContextSheet(
                     Text("取消")
                 }
                 Button(
-                    enabled = !isBusy && validation.canSubmit,
+                    enabled = !isBusy && validation.canSubmit && (conflicts.isEmpty() || reviewed),
                     onClick = ::submit,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("保存")
+                    Text(if (reviewed && conflicts.isNotEmpty()) "覆盖并保存" else "保存")
                 }
             }
         }

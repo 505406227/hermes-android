@@ -718,7 +718,8 @@ internal class MobileGrantPolicyEngine(
 ) {
     fun evaluate(request: MobileActionAccessRequest): MobileGrantDecision {
         val revoked =
-            coordinator?.isRequestRevoked(request.subject, request.requestId, request.nowWallMs) == true ||
+            store.isRetired(request.subject) ||
+                coordinator?.isRequestRevoked(request.subject, request.requestId, request.nowWallMs) == true ||
                 store.isRequestRevoked(request.subject, request.requestId, request.nowWallMs)
         if (revoked) {
             return MobileGrantDecision.Deny(
@@ -929,15 +930,37 @@ internal class MobileExecutionHandle internal constructor(
  * Revocation or policy narrowing cancels matching in-flight & queued actions immediately;
  * re-granting NEVER replays them (even across process restarts).
  */
+internal class MobileGrantRuntime private constructor() {
+    val listeners = java.util.concurrent.CopyOnWriteArrayList<(MobileGrantSubject?) -> Unit>()
+    val blocked = mutableSetOf<String>()
+    val active = ConcurrentHashMap<String, MobileExecutionHandle>()
+    val revokedRequests = ConcurrentHashMap<String, Long>()
+    val ledgerLock = Any()
+    val ledgerEntries = ArrayDeque<MobileExecutionLedgerEntry>()
+    val ledger = MutableStateFlow<List<MobileExecutionLedgerEntry>>(emptyList())
+
+    companion object {
+        // Android wrappers all point to the same application-private preferences. Tests can use
+        // multiple facades on one backend, or independent stores without cross-test interference.
+        private val android = MobileGrantRuntime()
+        private val isolated = java.util.WeakHashMap<MobileGrantStorage, MobileGrantRuntime>()
+
+        @Synchronized
+        fun forStorage(storage: MobileGrantStorage): MobileGrantRuntime =
+            if (storage is SharedPreferencesMobileGrantStorage) android
+            else isolated.getOrPut(storage) { MobileGrantRuntime() }
+    }
+}
+
 internal class MobileExecutionCoordinator(
     private val store: MobileGrantStore,
     private val clockWallMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val active = ConcurrentHashMap<String, MobileExecutionHandle>()
-    private val revokedRequests = ConcurrentHashMap<String, Long>()
-    private val ledgerLock = Any()
-    private val ledgerEntries = ArrayDeque<MobileExecutionLedgerEntry>()
-    private val _ledgerFlow = MutableStateFlow<List<MobileExecutionLedgerEntry>>(emptyList())
+    private val active = store.runtime.active
+    private val revokedRequests = store.runtime.revokedRequests
+    private val ledgerLock = store.runtime.ledgerLock
+    private val ledgerEntries = store.runtime.ledgerEntries
+    private val _ledgerFlow = store.runtime.ledger
     val ledgerFlow: StateFlow<List<MobileExecutionLedgerEntry>> = _ledgerFlow.asStateFlow()
 
     private fun requestFenceKey(
@@ -1046,7 +1069,7 @@ internal class MobileExecutionCoordinator(
         if (!isHandleValid(handle, request.nowWallMs)) {
             handle.cancelled.set(true)
             recordRevokedFence(request.subject, listOf(request.requestId), request.nowWallMs)
-            active.remove(entryId, handle)
+            val removed = active.remove(entryId, handle)
             updateEntry(entryId) {
                 it.copy(
                     status = MobileExecutionStatus.CANCELLED_BY_REVOCATION,
@@ -1054,7 +1077,7 @@ internal class MobileExecutionCoordinator(
                     error = "授权已撤销，操作未开始",
                 )
             }
-            runCatching { onCancel() }
+            if (removed) runCatching { onCancel() }
             return null
         }
         return handle
@@ -1064,7 +1087,7 @@ internal class MobileExecutionCoordinator(
         handle: MobileExecutionHandle,
         nowWallMs: Long = clockWallMs(),
     ): Boolean {
-        if (handle.cancelled.get()) return false
+        if (handle.cancelled.get() || store.isRetired(handle.subject)) return false
         if (isRequestRevoked(handle.subject, handle.requestId, nowWallMs)) return false
         if (store.subjectGenerationFor(handle.subject) != handle.capturedSubjectGeneration) return false
         if (store.capabilityGenerationFor(handle.subject, handle.capability) != handle.capturedCapabilityGeneration) {
@@ -1204,8 +1227,9 @@ internal class MobileExecutionCoordinator(
     fun updateGrant(
         grant: MobileCapabilityGrant,
         nowWallMs: Long = clockWallMs(),
+        expectedGeneration: Long? = null,
     ): Pair<MobileCapabilityGrant, Int> {
-        val saved = store.upsert(grant)
+        val saved = store.upsert(grant, expectedGeneration)
         val evaluator = MobileGrantPolicyEngine(store, this)
         val cancelled =
             cancelMatching(nowWallMs) { handle ->
@@ -1260,6 +1284,14 @@ internal class MobileExecutionCoordinator(
         return cancelMatching(nowWallMs) { handle ->
             handle.subject.matches(subject) &&
                 (handle.grantId in revokedIds || (handle.taskId != null && handle.taskId == taskId))
+        }
+    }
+
+    internal fun retireSubject(subject: MobileGrantSubject, nowWallMs: Long = clockWallMs()) {
+        try {
+            store.retire(subject, nowWallMs)
+        } finally {
+            cancelMatching(nowWallMs) { it.subject.matches(subject) }
         }
     }
 

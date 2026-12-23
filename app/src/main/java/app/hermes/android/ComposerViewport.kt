@@ -37,10 +37,14 @@ internal fun composerViewport(
     needsAnswer: Boolean,
     compact: Boolean,
     recording: Boolean,
+    modelPickerOpen: Boolean = false,
 ): ComposerViewport {
     val height = if (available == Dp.Infinity) 800.dp else available.coerceAtLeast(0.dp)
     val inline =
-        !recording && (compact || height < 290.dp || lineHeight >= 32.dp && height < 420.dp)
+        // Compact mode removes the model anchor. During a search the popup owns
+        // the IME, so removing the anchor would destroy the focused window and
+        // silently clear the query. Resume compact layout after it is dismissed.
+        !recording && !modelPickerOpen && (compact || height < 290.dp || lineHeight >= 32.dp && height < 420.dp)
     val bar = if (inline) 10.dp else 66.dp
     val line = lineHeight.coerceAtLeast(22.dp)
     val field = if (inline) maxOf(56.dp, line + bar) else maxOf(110.dp, line + bar)

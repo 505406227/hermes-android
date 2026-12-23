@@ -1,19 +1,80 @@
 package app.hermes.android
 
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.LayoutDirection
+import app.hermes.android.designsystem.WindowLightColorScheme
+import app.hermes.android.designsystem.ensureMinimumContrast
+import app.hermes.android.designsystem.resolveHermesWindowAppearance
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MobileNavigationTest {
-    private val scope = object : SaverScope {
-        override fun canBeSaved(value: Any) = true
+    @Test
+    fun linkedTaskChatReturnsToActivityRegardlessOfTheUnderlyingPageAndRecreation() {
+        for (start in listOf(HomePage.Chat, HomePage.Messages)) {
+            val saver = MobileNavigation.saver("user", 9)
+            val root = MobileNavigation(start, "user", 9)
+            root.selectTab(HomeTab.Activity, "a")
+            root.leaveDetailForChat()
+            assertTrue(root.canReturnFromChat(false))
+            assertFalse(root.canReturnFromChat(true))
+            val parcel = save(saver, root)
+            assertNull(MobileNavigation.saver("user", 10).restore(parcel))
+            for (instance in listOf(root, requireNotNull(saver.restore(parcel)))) {
+                assertEquals(HomePage.Chat, instance.page)
+                assertNull(instance.workspace)
+                assertTrue(instance.canReturnFromChat(false))
+                instance.backFromChat()
+                assertEquals(HermesWorkspace.Directory(HomeTab.Activity), instance.workspace)
+                assertEquals(start, instance.page)
+                instance.closeWorkspace()
+                assertNull(instance.workspace)
+                assertFalse(instance.canReturnFromChat(false))
+            }
+        }
     }
 
-    private fun <T : Any> save(saver: Saver<T, Any>, input: T): Any =
-        with(saver) { requireNotNull(scope.save(input)) }
+    @Test
+    fun aNewDestinationDoesNotReuseAnOldDirectoryReturnOrConfirmation() {
+        val root = MobileNavigation(HomePage.Chat)
+        val session = SessionState("open")
+        val original = root.captureOrigin(session)
+        root.selectTab(HomeTab.Resources, "a")
+        root.leaveDetailForChat()
+        assertFalse(root.isCurrentOrigin(original, session))
+        root.selectTab(HomeTab.Conversations, "a")
+        root.chat()
+        root.backFromChat()
+        assertNull(root.workspace)
+        assertEquals(HomePage.Messages, root.page)
+    }
+
+    @Test
+    fun chatFirstAppliesToEveryNewWindowAndDoesNotReplaceExplicitDestinations() {
+        assertEquals(HomePage.Chat, initialHomePage(null))
+        assertEquals(HomePage.Archived, initialHomePage(HomePage.Archived))
+        assertEquals(HomePage.Messages, initialHomePage(HomePage.Messages))
+        assertEquals(false, shouldShowTopBarSplitButton(true, true, 599f))
+        assertEquals(true, shouldShowTopBarSplitButton(true, true, 600f))
+        assertEquals(false, shouldShowTopBarSplitButton(true, false, 840f))
+        assertEquals(false, shouldShowTopBarSplitButton(false, true, 840f))
+    }
+
+    private val scope =
+        object : SaverScope {
+            override fun canBeSaved(value: Any) = true
+        }
+
+    private fun <T : Any> save(
+        saver: Saver<T, Any>,
+        input: T,
+    ): Any = with(saver) { requireNotNull(scope.save(input)) }
 
     @Test fun archiveChatAndBackTwiceRestoreSettingsAndOriginalChatSource() {
         val navigation = MobileNavigation(HomePage.Search)
@@ -55,16 +116,337 @@ class MobileNavigationTest {
         assertNull(restored.libraryReturn)
     }
 
-    @Test fun recreationRestoresOnlyTheCurrentOwnersDestination() {
-        val saver = workspaceSaver("a")
-        val destination = mutableStateOf<HermesWorkspace?>(HermesWorkspace.Settings("bot"))
-        for (screen in listOf(destination.value, HermesWorkspace.Schedule(sourceProfile = "bot"), HermesWorkspace.Library())) {
-            destination.value = screen
-            val data = save(saver, destination)
-            assertEquals(screen, saver.restore(data)?.value)
-            assertNull(workspaceSaver("b").restore(data))
+    @Test
+    fun recreationRestoresOnlyTheCurrentOwnersDestination() {
+        val saver = MobileNavigation.saver("a", 3)
+        val navigation = MobileNavigation(HomePage.Chat, "a", 3)
+        for (screen in listOf(HermesWorkspace.Settings("bot"), HermesWorkspace.Schedule(sourceProfile = "bot"), HermesWorkspace.Library())) {
+            navigation.workspace = screen
+            val data = save(saver, navigation)
+            assertEquals(screen, saver.restore(data)?.workspace)
+            assertNull(MobileNavigation.saver("b", 3).restore(data))
+            assertNull(MobileNavigation.saver("a", 4).restore(data))
         }
-        destination.value = HermesWorkspace.Schedule(prompt = "do not persist")
-        with(saver) { assertNull(scope.save(destination)) }
+        navigation.workspace = HermesWorkspace.Schedule(prompt = "do not persist")
+        val snapshot = save(saver, navigation)
+        assertFalse(snapshot.toString().contains("do not persist"))
+        assertNull(saver.restore(snapshot)?.workspace)
+    }
+
+    @Test
+    fun detailReturnsToItsActualDirectoryBeforeTheOriginalConversation() {
+        val saver = MobileNavigation.saver("account")
+        val navigation = MobileNavigation(HomePage.Chat, "account")
+        for (tab in listOf(HomeTab.Activity, HomeTab.Resources)) {
+            navigation.selectTab(tab, "bot")
+            assertTrue(navigation.atRoot)
+            navigation.showDetail(if (tab == HomeTab.Activity) HermesWorkspace.Schedule(sourceProfile = "bot") else HermesWorkspace.Library("bot"))
+            assertFalse(navigation.atRoot)
+            val restored = requireNotNull(saver.restore(save(saver, navigation)))
+            restored.closeWorkspace()
+            assertEquals(tab, restored.tab)
+            assertTrue(restored.atRoot)
+            restored.closeWorkspace()
+            assertEquals(HomePage.Chat, restored.page)
+            assertNull(restored.workspace)
+        }
+        navigation.selectTab(HomeTab.Conversations, null)
+        navigation.filter = ConversationFilter.Drafts
+        assertEquals(ConversationFilter.Drafts, saver.restore(save(saver, navigation))?.filter)
+    }
+
+    @Test
+    fun aProjectOpenedFromActivityKeepsTheParentPageAcrossChatAndRecreation() {
+        val saver = MobileNavigation.saver("account", generation = 2)
+        val original = MobileNavigation(HomePage.Chat, "account", 2)
+        original.backTo = HomePage.Search
+        original.selectTab(HomeTab.Activity, "bot")
+        original.openProjects()
+        original.leaveDetailForChat()
+        val restored = requireNotNull(saver.restore(save(saver, original)))
+        restored.backFromChat()
+        assertEquals(HomePage.Projects, restored.page)
+        restored.closeProjects()
+        assertEquals(HomeTab.Activity, restored.tab)
+        restored.closeWorkspace()
+        assertEquals(HomePage.Chat, restored.page)
+        restored.backFromChat()
+        assertEquals(HomePage.Search, restored.page)
+    }
+
+    @Test
+    fun enteringAChatFromAnArtifactDoesNotLoseTheResourcesDirectory() {
+        val saver = MobileNavigation.saver("account")
+        val navigation = MobileNavigation(HomePage.Chat, "account")
+        navigation.selectTab(HomeTab.Resources, "bot")
+        val artifact = HermesWorkspace.Library("bot", "asset")
+        navigation.showDetail(artifact)
+        navigation.leaveDetailForChat()
+        navigation.libraryReturn = artifact
+        val restored = requireNotNull(saver.restore(save(saver, navigation)))
+        val prior = requireNotNull(restored.libraryReturn)
+        restored.backFromChat()
+        restored.resumeDetail(prior)
+        assertEquals(artifact, restored.workspace)
+        restored.closeWorkspace()
+        assertEquals(HermesWorkspace.Directory(HomeTab.Resources), restored.workspace)
+    }
+
+    @Test
+    fun aPreviewMayReturnFocusOnlyToItsUntouchedSource() {
+        val navigation = MobileNavigation(HomePage.Chat, "account", generation = 7)
+        val a = SessionState("a").also { it.input = "draft to a" }
+        val origin = navigation.captureOrigin(a, "composer", TextRange(1, 3))
+        assertEquals(TextRange(1, 3), origin.selection)
+        assertTrue(navigation.isCurrentOrigin(origin, a))
+        assertFalse(navigation.isCurrentOrigin(origin, SessionState("a")))
+        assertFalse(MobileNavigation(HomePage.Chat, "other").isCurrentOrigin(origin, a))
+        navigation.overlay = NavigationOverlay.Directory
+        assertFalse(navigation.isCurrentOrigin(origin, a))
+        navigation.overlay = null
+        assertTrue(navigation.isCurrentOrigin(origin, a))
+        a.readingPosition = ChatReadingPosition(emptyList(), 23)
+        assertFalse(navigation.isCurrentOrigin(origin, a))
+        val scrolled = navigation.captureOrigin(a)
+        a.input = "edited"
+        assertFalse(navigation.isCurrentOrigin(scrolled, a))
+        val edited = navigation.captureOrigin(a)
+        a.holdForAccessLoss()
+        assertFalse(navigation.isCurrentOrigin(edited, a))
+        assertEquals("edited", a.input)
+    }
+
+    @Test
+    fun unreadDragIsSingleUseAndRequiresAllOriginalResultNoticeAndMarkerKeys() {
+        var writes = 0
+        val initial = UnreadSnapshot(setOf("a", "b"), setOf("pending"), setOf("manual"))
+        for (remaining in listOf(initial.copy(results = setOf("b")), initial.copy(notices = emptySet()), initial.copy(marks = emptySet()))) {
+            val attempt =
+                PendingRead(initial) {
+                    writes++
+                    true
+                }
+            assertFalse(attempt.finish(remaining))
+            assertFalse(attempt.finish(initial))
+        }
+        assertEquals(0, writes)
+        val current =
+            PendingRead(initial) {
+                writes++
+                true
+            }
+        assertTrue(current.finish(initial.copy(results = setOf("a", "b", "new"))))
+        assertFalse(current.finish(initial))
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun selectedConversationFiltersUseDraftPinAndRoomStateWithoutResurrectingArchivedRows() {
+        fun row(key: String) =
+            MessageFeedRow(
+                item = SessionSidebarItem(key, key, null, false, 0, {}),
+                summary = MessageSummary("", 0L, 0, MessageStatus.Idle),
+                shelf = null,
+            )
+
+        val normal = row("active")
+        val pinned = row("pinned").copy(shelf = SessionShelf.Pinned)
+        val draft = row("draft").copy(local = SessionState("draft").also { it.input = "still local" })
+        val group =
+            row("group").copy(
+                room = HostedGroupRoom("bot", "room", "name", emptyList(), true, 0L),
+                item = row("group").item.copy(cloudPinned = true, hasLocalDraft = true),
+            )
+        val archived = group.copy(shelf = SessionShelf.Archived)
+        val all = listOf(normal, pinned, draft, group, archived)
+        assertEquals(all.dropLast(1), all.filter(ConversationFilter.Recent::includes))
+        assertEquals(listOf(pinned, group), all.filter(ConversationFilter.Pinned::includes))
+        assertEquals(listOf(draft, group), all.filter(ConversationFilter.Drafts::includes))
+        assertEquals(listOf(group), all.filter(ConversationFilter.Groups::includes))
+        assertEquals("still local", draft.local?.input)
+    }
+
+    @Test
+    fun narrowDetailYieldsItsBottomBarShortWindowsAndWideScreensKeepTheirNavigationReachable() {
+        fun chrome(width: Float, height: Float, ime: Boolean = false, detail: Boolean = false, covered: Boolean = false) =
+            workspaceChrome(width, height, ime, !detail, detail, covered)
+        assertEquals(WorkspaceChrome.Bar, chrome(320f, 680f))
+        assertEquals(WorkspaceChrome.Hidden, chrome(320f, 680f, detail = true))
+        assertEquals(WorkspaceChrome.Hidden, chrome(390f, 460f, ime = true))
+        assertEquals(WorkspaceChrome.Rail, chrome(501f, 280f))
+        assertEquals(WorkspaceChrome.Rail, chrome(600f, 480f, detail = true))
+        assertEquals(WorkspaceChrome.Hidden, chrome(840f, 580f, covered = true))
+        assertFalse(supportsPersistentRecents(839, minimal = false, covered = false))
+        assertTrue(supportsPersistentRecents(840, minimal = false, covered = false))
+        assertFalse(supportsPersistentRecents(1024, minimal = true, covered = false))
+        assertFalse(supportsPersistentRecents(1024, minimal = false, covered = true))
+        assertFalse(canSplitDirectory(390f, 1f))
+        assertTrue(canSplitDirectory(508f, 1.6f))
+        assertFalse(canSplitDirectory(508f, 2f))
+        assertTrue(canSplitDirectory(748f, 2f))
+    }
+
+    @Test
+    fun activityRequiresAnAuthorizedCompleteReadBeforeAnEmptyStateIsTruthful() {
+        val complete = SessionDirectory(stored = emptyList())
+        fun problem(
+            denied: Boolean = false,
+            verified: Boolean = true,
+            configured: Boolean = true,
+            failed: Boolean = false,
+            directory: SessionDirectory = complete,
+        ) = activityReadProblem(denied, verified, configured, failed, directory, null)
+
+        assertNull(problem())
+        assertTrue(problem(denied = true, failed = true)!!.contains("无权"))
+        assertTrue(problem(verified = false)!!.contains("核对"))
+        assertTrue(problem(configured = false)!!.contains("没有可用"))
+        assertTrue(problem(failed = true)!!.contains("暂时无法"))
+        assertTrue(problem(directory = SessionDirectory())!!.contains("正在读取"))
+        assertTrue(problem(directory = complete.copy(error = "failure"))!!.contains("仍可查看"))
+        assertTrue(problem(directory = complete.copy(failedProfiles = setOf("b")))!!.contains("部分"))
+    }
+
+    @Test
+    fun catalogRoutesHaveAVisiblePlacementOutsideSearchAndEverySectionHasContent() {
+        val outsideManagement =
+            setOf(
+                ParityRoute.CommandCenter,
+                ParityRoute.Kanban,
+                ParityRoute.RoutinesInbox,
+                ParityRoute.LiveVoice,
+                ParityRoute.WorkspaceFiles(),
+                ParityRoute.GitReview,
+                ParityRoute.Terminal,
+                ParityRoute.BotScreen,
+                ParityRoute.ForeignSessionImport,
+                ParityRoute.TaskTemplates,
+                ParityRoute.OnboardingReplay,
+            )
+        val routes = PARITY_ROUTE_CATALOG.map { it.route }
+        assertEquals(routes.size, routes.toSet().size)
+        assertEquals(outsideManagement, routes.filter { it.placement().group == null }.toSet())
+        assertTrue(routes.map { it.placement().title }.all { it.isNotBlank() })
+        assertEquals(ManagementGroup.entries.toSet(), routes.mapNotNull { it.placement().group }.toSet())
+    }
+
+    @Test
+    fun onlyTheUnchangedManagementObjectOrFilterCanResumeFocus() {
+        val navigation = MobileNavigation(HomePage.Messages, "server+account", generation = 7)
+        val current = SessionState("a")
+        val feed = navigation.captureOrigin(current)
+        navigation.filter = ConversationFilter.Drafts
+        assertFalse(navigation.isCurrentOrigin(feed, current))
+        val drafts = navigation.captureOrigin(current)
+        navigation.projectFilter = "project"
+        assertFalse(navigation.isCurrentOrigin(drafts, current))
+        navigation.selectTab(HomeTab.Management, "partner")
+        val home = navigation.captureOrigin(current)
+        navigation.managementPage.value = "bot"
+        assertFalse(navigation.isCurrentOrigin(home, current))
+        val saver = MobileNavigation.saver(navigation.owner, navigation.generation)
+        val restored = requireNotNull(saver.restore(save(saver, navigation)))
+        assertEquals("bot", restored.managementPage.value)
+        assertFalse(restored.atRoot)
+        assertEquals(HomeTab.Management, restored.tab)
+        assertFalse(restored.isCurrentOrigin(home, current))
+    }
+
+    @Test
+    fun graySurfacesChooseReadableIconsAndBodyInkEvenWithTheOppositeMode() {
+        for (gray in 0..255) {
+            val argb = 0xFF000000.toInt() or (gray * 0x010101)
+            val surface = Color(argb)
+            val appearance = resolveHermesWindowAppearance(WindowLightColorScheme.copy(surface = surface), isDark = gray >= 128)
+            val icons = if (appearance.lightStatusBars) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            assertEquals(appearance.lightNavigationBars, appearance.lightStatusBars)
+            assertTrue(contrastRatio(icons, argb) >= 4.5)
+            assertTrue(contrastRatio(bestOnColor(argb), argb) >= 4.5)
+            assertTrue(contrastRatio(ensureContrast(argb, argb), argb) >= 4.5)
+            val corrected = ensureMinimumContrast(surface, surface)
+            assertTrue(app.hermes.android.designsystem.contrastRatio(corrected, surface) >= 4.5)
+        }
+    }
+
+    @Test
+    fun hardwareNavigationNeverGuessesAnUnknownRecipientOrAdvancesPastAnEdge() {
+        val source = SessionState("a")
+        fun row(target: SessionState) =
+            MessageFeedRow(
+                item = SessionSidebarItem(target.key, "同名", null, false, 0, {}),
+                summary = MessageSummary("", 0L, 0, MessageStatus.Idle),
+                shelf = null,
+                local = target,
+            )
+        val first = row(source)
+        val second = row(SessionState("b"))
+        val feed = listOf(first, row(SessionState("hidden")).copy(shelf = SessionShelf.Archived), second)
+        assertEquals(second, feed.adjacentConversation(source, 1))
+        assertEquals(first, feed.adjacentConversation(requireNotNull(second.local), -1))
+        assertNull(feed.adjacentConversation(source, -1))
+        assertNull(feed.adjacentConversation(SessionState("a"), 1))
+        assertNull((feed + first).adjacentConversation(source, 1))
+    }
+
+    @Test
+    fun composingNeverTurnsASendChordIntoStopDeleteOrRecord() {
+        assertFalse(ComposerAction.Stop.isDraftSubmission)
+        assertFalse(ComposerAction.Clear.isDraftSubmission)
+        assertFalse(ComposerAction.Mic.isDraftSubmission)
+        assertTrue(ComposerAction.Send.isDraftSubmission)
+        assertTrue(ExternalShortcutAction.OpenWorkspaceFiles.requiresStandardMode)
+        assertTrue(ExternalShortcutAction.OpenLiveVoice.requiresStandardMode)
+        assertTrue(ExternalShortcutAction.PreviousConversation.requiresStandardMode)
+        assertTrue(ExternalShortcutAction.SwitchBotIndex(1).requiresStandardMode)
+        assertFalse(ExternalShortcutAction.NewChat.requiresStandardMode)
+    }
+
+    @Test
+    fun metricsNeverRepeatTheModelPickerAndNeverInventValuesForMissingData() {
+        val config = ChatStatusBarConfig()
+        val initial = SessionLiveMetrics(model = "phone")
+        assertTrue(config.liveItems(initial, modelPicker = true).isEmpty())
+        assertEquals(listOf(ChatStatusBarMetric.MODEL), config.liveItems(initial, modelPicker = false))
+        val measured = initial.copy(actualCostUsd = 0.0, contextUsedTokens = 30, contextWindowTokens = 100)
+        val shown = config.liveItems(measured, modelPicker = true)
+        assertTrue(ChatStatusBarMetric.SESSION_COST in shown)
+        assertTrue(ChatStatusBarMetric.CONTEXT_OCCUPANCY in shown)
+        assertFalse(ChatStatusBarMetric.GENERATION_SPEED in shown)
+    }
+
+    @Test
+    fun splitDirectionsTrackTheFingerInBothReadingDirections() {
+        assertEquals(-8f, splitResizeDelta(8f, horizontal = false, direction = LayoutDirection.Ltr), 0f)
+        assertEquals(8f, splitResizeDelta(8f, horizontal = false, direction = LayoutDirection.Rtl), 0f)
+        for (direction in LayoutDirection.entries) {
+            assertEquals(8f, splitResizeDelta(8f, horizontal = true, direction = direction), 0f)
+            val forward = if (direction == LayoutDirection.Ltr) -64f else 64f
+            assertEquals(1, splitSwipeStep(forward, direction))
+            assertEquals(-1, splitSwipeStep(-forward, direction))
+        }
+    }
+
+    @Test
+    fun splitDividerOccupiesRealSpaceAndCannotStealTheMinimumPaneWidth() {
+        assertTrue(SPLIT_DIVIDER_DP >= 48f)
+        assertTrue(SPLIT_SUMMARY_BAR_HEIGHT_DP >= 48f)
+        assertEquals(WindowWidthTier.COMPACT, splitLayoutTier(600f, 1f))
+        assertEquals(WindowWidthTier.MEDIUM, splitLayoutTier(608f, 1f))
+        assertEquals(WindowWidthTier.COMPACT, splitLayoutTier(640f, 2f))
+        assertEquals(WindowWidthTier.MEDIUM, splitLayoutTier(720f, 2f))
+        assertEquals(WindowWidthTier.EXPANDED, splitLayoutTier(840f, 2f))
+        for (scale in listOf(1f, 1.6f, 2f)) {
+            val minimum = minimumSplitPaneWidth(scale)
+            for (width in listOf(608f, 640f, 720f, 840f, 1024f)) {
+                val tier = splitLayoutTier(width, scale)
+                if (tier == WindowWidthTier.COMPACT) continue
+                val available = width - SPLIT_DIVIDER_DP
+                for (request in listOf(-1f, 0.4f, 1f)) {
+                    val applied = clampSplitSecondaryRatio(request, tier, available, minimum)
+                    assertTrue(applied * available >= minimum - 0.01f)
+                    assertTrue((1f - applied) * available >= minimum - 0.01f)
+                }
+            }
+        }
     }
 }

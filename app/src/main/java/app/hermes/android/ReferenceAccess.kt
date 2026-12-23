@@ -12,12 +12,41 @@ internal data class ReferenceOptions(
     val search: Boolean,
 )
 
-/** All lookups are bound to a specific account and a live Bot directory. No project writes or cwd changes. */
-internal class ReferenceAccess(
-    private val gateway: NativeGateway,
-    private val directory: (ReferenceTarget) -> List<DirectorySession>,
-    private val history: suspend (String) -> List<SessionMessage>?,
+internal class ReferenceTail(
+    val owner: TaskOwner,
+    val source: String,
+    val rows: List<SessionMessage> = emptyList(),
+    val more: Boolean = true,
 ) {
+    val offset get() = rows.size
+
+    fun prepend(page: HistoryPage): ReferenceTail {
+        if (!more || page.hasMore && page.messages.isEmpty()) throw ReferenceUnavailable()
+        val combined = page.messages + rows
+        val ids = combined.mapNotNull { it.serverId }
+        if (ids.zipWithNext().any { (a, b) -> a >= b }) throw ReferenceUnavailable()
+        return ReferenceTail(owner, source, combined, page.hasMore)
+    }
+
+    fun excerpts(): List<ReferenceExcerpt> {
+        val visible = rows.flatMap { row ->
+            if (row.truncated || row.isInternalNotification || row.delegationNotice != null) {
+                listOf(ChatMsg("user", emptyList()))
+            } else {
+                mapHistory(listOf(row))
+            }
+        }
+        return referenceExcerpts(visible)
+    }
+}
+
+/** Project and source reads are tied to one continuous grant. No session.resume or directory changes. */
+internal class ReferenceAccess(
+    private val api: Api,
+    private val access: TaskAccess,
+    private val directory: (ReferenceTarget) -> List<DirectorySession>,
+) {
+    private val gateway = api.nativeGateway
     private val generation = gateway.authenticationGeneration
 
     fun rows(target: ReferenceTarget): List<DirectorySession> =
@@ -39,89 +68,108 @@ internal class ReferenceAccess(
         if (rows(target).count { it.storedSessionId == target.key(id) } != 1) throw ReferenceUnavailable()
     }
 
-    private suspend fun members(
-        target: ReferenceTarget,
-        needed: Set<String>,
-    ): Set<String> {
-        requireReadable(target)
-        val roster = gateway.callProfile(target.profile, "projects.list")
-        val project =
-            mobileProjects(target.profile, roster).singleOrNull { it.id == target.project && !it.archived }
-                ?: throw ReferenceUnavailable()
-        val visited = hashSetOf<String>()
-        val keys = linkedSetOf<String>()
-        var cursor: String? = null
-        do {
-            currentCoroutineContext().ensureActive()
-            requireReadable(target)
-            val page = gateway.readProjectSessions(project, cursor)
-            keys.addAll(page.ids)
-            if (keys.containsAll(needed)) break
-            cursor = page.cursor ?: break
-            if (!visited.add(cursor)) throw ReferenceUnavailable()
-        } while (true)
-        requireReadable(target)
-        if (target.key(target.session) !in keys) throw ReferenceUnavailable()
-        return keys
-    }
+    private inner class Read(val target: ReferenceTarget) {
+        val owner = access.owner(target.profile) ?: throw ReferenceUnavailable()
+        private val services = api.services
+        private val route = services.epochFor(services.rpc("projects.list", target.profile))
 
-    private suspend fun searchTool(
-        target: ReferenceTarget,
-        connection: NativeGatewayConnection,
-    ): Boolean {
-        requireReadable(target)
-        if (connection.contract != NativeChatContract.SessionAuthority) return false
-        val info = connection.call("session.info", JSONObject().put("session_id", target.session))
-        requireReadable(target)
-        return target.hasSessionSearch(info)
+        fun ensure(id: String = target.session) {
+            if (api.services !== services || route != services.epochFor(services.rpc("projects.list", target.profile)) ||
+                !access.retains(owner, id) || !access.retains(owner, target.session)
+            ) throw ReferenceUnavailable()
+            requireReadable(target)
+            if (id != target.session) requireReadable(target, id)
+        }
+
+        fun authorize(method: String) {
+            ensure()
+            val id = target.session.takeIf { method == "session.info" }
+            services.requireRead(services.rpc(method, target.profile, id), manual = true)
+        }
+
+        suspend fun members(needed: Set<String>): Set<String> {
+            authorize("projects.list")
+            return gateway.withProfileWorkspace(target.profile, generation) { connection, _ ->
+                val roster = connection.call("projects.list", JSONObject(), beforeSend = { authorize("projects.list") })
+                ensure()
+                val project = mobileProjects(target.profile, roster).singleOrNull { it.id == target.project && !it.archived }
+                    ?: throw ReferenceUnavailable()
+                val visited = hashSetOf<String>()
+                val keys = linkedSetOf<String>()
+                var cursor: String? = null
+                do {
+                    currentCoroutineContext().ensureActive()
+                    val params = JSONObject().put("project_id", project.id).put("limit", DIRECTORY_LIMIT).put("cursor", cursor)
+                    val result = connection.call("projects.project_sessions", params,
+                        beforeSend = { authorize("projects.project_sessions") })
+                    ensure()
+                    val page = mobileProjectSessions(target.profile, project.id, result, cursor)
+                    keys.addAll(page.ids)
+                    if (keys.containsAll(needed)) break
+                    cursor = page.cursor ?: break
+                    if (!visited.add(cursor)) throw ReferenceUnavailable()
+                } while (true)
+                if (target.key(target.session) !in keys) throw ReferenceUnavailable()
+                keys
+            }
+        }
+
+        suspend fun searchTool(connection: NativeGatewayConnection? = null): Boolean {
+            authorize("session.info")
+            val route = connection ?: gateway.withProfile(target.profile).open(generation, receivePrompts = false)
+            try {
+                if (route.contract != NativeChatContract.SessionAuthority) return false
+                val info = route.call("session.info", JSONObject().put("session_id", target.session),
+                    beforeSend = { authorize("session.info") })
+                ensure()
+                return target.hasSessionSearch(info)
+            } finally {
+                if (connection == null) route.close()
+            }
+        }
+
+        suspend fun page(id: String, previous: ReferenceTail?): ReferenceTail {
+            ensure(id)
+            val source = target.key(id)
+            if (previous != null && (previous.owner != owner || previous.source != source || !previous.more)) {
+                throw ReferenceUnavailable()
+            }
+            val draft = previous ?: ReferenceTail(owner, source)
+            val service = services.rest("/api/sessions/$id/messages", profile = target.profile)
+            val response = api.getSessionMessagesOutcome(id, target.profile, offset = draft.offset, inlineImages = false) {
+                ensure(id)
+                services.requireRead(service, manual = true)
+            }
+            ensure(id)
+            return when (response) {
+                is SessionMessagesOutcome.Success -> draft.prepend(HistoryPage(response.messages, response.hasMore))
+                SessionMessagesOutcome.Unauthorized -> throw ApiException("请重新登录。", 401)
+                is SessionMessagesOutcome.Failure -> throw ReferenceUnavailable()
+            }
+        }
     }
 
     suspend fun options(target: ReferenceTarget): ReferenceOptions {
-        val keys = members(target, rows(target).mapTo(hashSetOf()) { it.storedSessionId })
-        val search =
-            try {
-                val connection = gateway.withProfile(target.profile).open(generation, receivePrompts = false)
-                try {
-                    searchTool(target, connection)
-                } finally {
-                    connection.close()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (error is ApiException && error.httpCode == 401) throw error
-                false
-            }
-        requireReadable(target)
+        val source = Read(target)
+        val keys = source.members(rows(target).mapTo(hashSetOf()) { it.storedSessionId })
+        val search = try {
+            source.searchTool()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error is ApiException && error.httpCode == 401) throw error
+            false
+        }
+        source.ensure()
         return ReferenceOptions(keys, search)
     }
 
-    suspend fun excerpts(
-        target: ReferenceTarget,
-        id: String,
-    ): List<ReferenceExcerpt> {
-        requireReadable(target, id)
+    suspend fun excerpts(target: ReferenceTarget, id: String, previous: ReferenceTail? = null): ReferenceTail {
+        val source = Read(target)
+        source.ensure(id)
         val qualified = target.key(id)
-        if (qualified !in members(target, setOf(target.key(target.session), qualified))) throw ReferenceUnavailable()
-        return readExcerpts(target, id)
-    }
-
-    private suspend fun readExcerpts(
-        target: ReferenceTarget,
-        id: String,
-    ): List<ReferenceExcerpt> {
-        requireReadable(target, id)
-        val messages = history(target.key(id)) ?: throw ReferenceUnavailable()
-        requireReadable(target, id)
-        val complete = mutableListOf<ChatMsg>()
-        for (row in messages) {
-            if (row.truncated || row.isInternalNotification || row.delegationNotice != null) {
-                complete += ChatMsg("user", emptyList())
-            } else {
-                complete += mapHistory(listOf(row))
-            }
-        }
-        return referenceExcerpts(complete)
+        if (qualified !in source.members(setOf(target.key(target.session), qualified))) throw ReferenceUnavailable()
+        return source.page(id, previous)
     }
 
     suspend fun check(
@@ -132,27 +180,22 @@ internal class ReferenceAccess(
     ) {
         if (selection.target != destination || !allowed(selection)) throw ReferenceUnavailable()
         val keys = (selection.items.map { destination.key(it.id) } + destination.key(destination.session)).toSet()
-        val verified = members(destination, keys)
-        val search =
-            when {
-                !selection.needsSearch || opening -> true
-                connection != null -> searchTool(destination, connection)
-                else -> {
-                    val route = gateway.withProfile(destination.profile).open(generation, receivePrompts = false)
-                    try {
-                        searchTool(destination, route)
-                    } finally {
-                        route.close()
-                    }
-                }
-            }
+        val source = Read(destination)
+        val verified = source.members(keys)
+        val search = !selection.needsSearch || opening || source.searchTool(connection)
         if (!selection.canSend(destination, rows(destination), verified, search)) throw ReferenceUnavailable()
         if (!opening) {
             for (item in selection.items) {
                 val excerpt = item.excerpt ?: continue
-                if (excerpt !in readExcerpts(destination, item.id)) throw ReferenceUnavailable()
+                var tail = source.page(item.id, null)
+                while (tail.more && (tail.rows.firstNotNullOfOrNull { it.serverId } ?: throw ReferenceUnavailable()) > excerpt.questionId) {
+                    currentCoroutineContext().ensureActive()
+                    tail = source.page(item.id, tail)
+                }
+                if (excerpt !in tail.excerpts()) throw ReferenceUnavailable()
             }
         }
+        source.ensure()
         if (!allowed(selection)) throw ReferenceUnavailable()
     }
 }

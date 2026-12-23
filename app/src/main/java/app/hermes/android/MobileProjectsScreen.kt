@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -133,6 +134,8 @@ internal fun MobileProjectsScreen(
     access: ProjectSessionAccess,
     onStart: (ProjectOpening) -> Unit,
     onOpen: (MessageFeedRow, MobileProject) -> Unit,
+    directed: DirectedProject? = null,
+    onDirected: (DirectedProject, Boolean) -> Unit = { _, _ -> },
     onUnauthorized: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -144,6 +147,20 @@ internal fun MobileProjectsScreen(
     val visible = catalog.visible
     val entries = catalog.entries
     val projects = entries.map { it.project }
+    LaunchedEffect(directed) {
+        if (directed != null) {
+            val target = directed.listing.project
+            val allowed = target.profile in visible && directed.owner.profile == target.profile &&
+                directed.owner.grant == grants[target.profile] && directed.owner.authentication == gateway.authenticationGeneration &&
+                entries.singleOrNull { it.project.id == target.id && it.project.profile == target.profile } === directed.listing
+            if (allowed) {
+                selectedId = target.id
+                selectedBot = target.profile
+                archived = target.archived
+            }
+            onDirected(directed, allowed)
+        }
+    }
     val listing = entries.singleOrNull { it.project.id == selectedId && it.project.profile == selectedBot }
     val project = listing?.project
     val record = project?.record
@@ -304,7 +321,15 @@ internal fun MobileProjectsScreen(
                     }
                 project.profile !in visible -> Text("当前无法查看此 Bot 的会话", Modifier.padding(16.dp))
                 else -> {
-                    if (browser != null) HomePageTabs("会话", "文件", browser.showing, onSwitch = browser::tab)
+                    if (browser != null) {
+                        HermesSegmentedControl(
+                            options = listOf("会话", "文件"),
+                            selectedIndex = if (browser.showing) 1 else 0,
+                            onSelect = { browser.tab(it == 1) },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp).fillMaxWidth(),
+                            large = true,
+                        )
+                    }
                     if (browser?.showing == true) {
                         ProjectFilePane(browser, access, onUnauthorized)
                     } else {

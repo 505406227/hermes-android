@@ -6,6 +6,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,7 +27,9 @@ private val envRefTemplatePattern = Regex("""^\$\{[^}]+\}$""")
 internal fun isRedactedSecretPreview(value: String): Boolean {
     val trimmed = value.trim()
     if (trimmed.isEmpty()) return false
-    return trimmed == "***" ||
+    return trimmed.startsWith("«redacted") ||
+        Regex(""".{4}\.\.\..{4}""").matches(trimmed) ||
+        trimmed == "***" ||
         trimmed == "••••••••" ||
         "••••" in trimmed ||
         trimmed.startsWith("...") ||
@@ -110,6 +113,45 @@ internal data class EndpointValidationResult(
     val resolvedBaseUrl: String = "",
 )
 
+/** Upstream custom-endpoint validation tries /models and an optional small POST.
+ * Non-404 responses (including 401/429) and transport timeouts can still produce
+ * ok=true. This evidence is never proof of a successful inference. */
+internal fun EndpointValidationResult.discoverySummary(): String =
+    when {
+        !reachable -> "无法核对模型目录。检查地址和实例网络。"
+        models.isEmpty() && !ok -> discoveryFailureText()
+        models.isEmpty() -> "未读到模型。可手动输入模型 ID。"
+        !ok -> "已读到 ${models.size} 个模型。协议未通过，请核对接口类型。"
+        else -> "已读到 ${models.size} 个模型。尚未确认对话可用。"
+    }
+
+internal fun EndpointValidationResult.credentialSummary(): String =
+    when {
+        !reachable && ok -> "未提供在线校验。可先保存，再通过对话核对。"
+        !reachable -> "实例无法核对密钥。请检查网络。"
+        !ok -> discoveryFailureText()
+        // Upstream returns the same success envelope for 2xx and 429.
+        else -> "服务商已响应。密钥可能仍受限，尚未确认额度或对话可用。"
+    }
+
+internal fun checkedEndpointOrigin(raw: String): HttpUrl? =
+    raw.trim().takeIf { value ->
+        (value.startsWith("https://", true) || value.startsWith("http://", true)) &&
+            value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }
+    }?.toHttpUrlOrNull()?.takeIf {
+        it.username.isBlank() && it.password.isBlank() && it.query == null && it.fragment == null
+    }?.resolve("/")
+
+/** The API may resolve only the typed endpoint's /v1 variant, never another host. */
+internal fun resolvedDiscoveryBase(typed: String, suggested: String): String? {
+    val base = typed.trim().trimEnd('/')
+    val candidate = suggested.trim().trimEnd('/')
+    val origin = checkedEndpointOrigin(base) ?: return null
+    if (candidate.isEmpty() || checkedEndpointOrigin(candidate) != origin) return null
+    val alternate = if (base.endsWith("/v1", true)) base.dropLast(3).trimEnd('/') else "$base/v1"
+    return candidate.takeIf { it == base || it == alternate }
+}
+
 @Immutable
 internal data class ProviderEnvVarStatus(
     val key: String,
@@ -145,6 +187,8 @@ internal data class OAuthProviderStatus(
     val accountTier: String? = null,
     val authVerified: Boolean? = null,
     val error: String? = null,
+    val cliLogin: Boolean = false,
+    val multiAccount: Boolean = false,
 )
 
 @Immutable
@@ -176,6 +220,7 @@ internal data class OAuthPollResult(
     val handoff: String? = null,
     val retryable: Boolean = false,
     val retryAfterSeconds: Int? = null,
+    val verificationUrl: String = "",
 )
 
 @Immutable
@@ -194,6 +239,7 @@ internal data class OAuthPooledAccount(
     val status: String = "",
     val email: String? = null,
     val isCurrent: Boolean = false,
+    val canSignIn: Boolean = false,
 )
 
 @Immutable
@@ -245,7 +291,7 @@ internal fun nextOAuthPollAction(
     result: OAuthPollResult,
     currentIntervalSeconds: Int,
 ): OAuthPollAction {
-    val safeInterval = currentIntervalSeconds.coerceIn(2, 60)
+    val safeInterval = currentIntervalSeconds.coerceIn(2, Int.MAX_VALUE - 5)
     val status = result.status.trim().lowercase()
     val reason = result.reason?.trim()?.lowercase().orEmpty()
     return when {
@@ -255,15 +301,15 @@ internal fun nextOAuthPollAction(
                 maxOf(
                     safeInterval + 5,
                     result.retryAfterSeconds ?: (safeInterval + 5),
-                ).coerceIn(5, 60)
+                ).coerceAtLeast(5)
             OAuthPollAction.Continue(backedOff)
         }
         status == "pending" -> {
-            val nextDelay = (result.retryAfterSeconds ?: safeInterval).coerceIn(2, 60)
+            val nextDelay = maxOf(result.retryAfterSeconds ?: 0, safeInterval)
             OAuthPollAction.Continue(nextDelay)
         }
         result.retryable && status !in setOf("denied", "cancelled", "expired") -> {
-            val nextDelay = (result.retryAfterSeconds ?: safeInterval).coerceIn(2, 60)
+            val nextDelay = maxOf(result.retryAfterSeconds ?: 0, safeInterval)
             OAuthPollAction.Continue(nextDelay)
         }
         else -> {
@@ -284,6 +330,7 @@ internal fun nextOAuthPollAction(
 internal class ProviderManagementClient(
     private val origin: HttpUrl,
     client: OkHttpClient,
+    internal val access: ModelWorkspaceAccess? = null,
     private val currentProfile: () -> String? = { null },
 ) {
     init {
@@ -316,7 +363,7 @@ internal class ProviderManagementClient(
         val cleanBase = draft.baseUrl.trim().trimEnd('/')
         val cleanModel = draft.model.trim()
         if (cleanName.isEmpty()) throw ApiException("请填写自定义端点名称", 400)
-        if (cleanBase.isEmpty() || (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://"))) {
+        if (checkedEndpointOrigin(cleanBase) == null) {
             throw ApiException("请填写包含 http:// 或 https:// 的有效接口地址", 400)
         }
         if (cleanModel.isEmpty()) throw ApiException("请填写默认模型 ID", 400)
@@ -363,7 +410,7 @@ internal class ProviderManagementClient(
         val url = buildUrl("/api/providers/custom-endpoints", profile)
         val obj = executeJsonObject(url, method = "POST", body = body, beforeSend = beforeSend)
         return CustomEndpointMutationResult(
-            ok = obj.optBoolean("ok", true),
+            ok = obj.opt("ok") == true,
             id = obj.nativeText("id"),
             snapshot = parseCustomEndpointsSnapshot(obj),
         )
@@ -382,7 +429,7 @@ internal class ProviderManagementClient(
                 .build()
         val obj = executeJsonObject(url, method = "POST", body = JSONObject(), beforeSend = beforeSend)
         return CustomEndpointActivationResult(
-            ok = obj.optBoolean("ok", true),
+            ok = obj.opt("ok") == true,
             provider = obj.nativeText("provider"),
             model = obj.nativeText("model"),
         )
@@ -399,6 +446,9 @@ internal class ProviderManagementClient(
                 .addPathSegment(safeId)
                 .build()
         val obj = executeJsonObject(url, method = "DELETE", beforeSend = beforeSend)
+        if (obj.opt("ok") != true || obj.optJSONArray("endpoints") == null) {
+            throw ApiException("未确认删除结果。请刷新接口列表。", 409)
+        }
         return parseCustomEndpointsSnapshot(obj)
     }
 
@@ -410,7 +460,7 @@ internal class ProviderManagementClient(
         name: String = "validate",
     ): EndpointValidationResult {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        if (cleanBase.isEmpty()) throw ApiException("请先填写接口地址", 400)
+        if (checkedEndpointOrigin(cleanBase) == null) throw ApiException("请填写接口地址，不要包含账号、密钥或查询参数。", 400)
         if (apiKey != null && isRedactedSecretPreview(apiKey)) {
             throw ApiException("不能使用脱敏预览值进行连通性校验", 400)
         }
@@ -424,8 +474,27 @@ internal class ProviderManagementClient(
                     if (apiMode != null) put("api_mode", apiMode)
                 }
         val url = requireNotNull(origin.resolve("/api/providers/custom-endpoints/validate"))
-        val obj = executeJsonObject(url, method = "POST", body = body)
-        return parseValidationResult(obj)
+        val observation = access?.let { owner ->
+            owner.verify()
+            val route = owner.services.downstream(
+                ServiceId.MODEL_DISCOVERY, ServiceAction.DISCOVER,
+                ServiceScope.of(cleanBase, apiMode), owner.profile,
+            )
+            owner.services.requireRead(route, manual = true)
+            owner.services.begin(route)
+        }
+        val result = parseValidationResult(executeJsonObject(url, method = "POST", body = body))
+        if (result.resolvedBaseUrl.isNotBlank() && resolvedDiscoveryBase(cleanBase, result.resolvedBaseUrl) == null) {
+            observation?.failure(ServiceIssue.INVALID_RESPONSE)
+            throw ApiException("返回地址与测试接口不符。未采用返回的目录。请核对接口和用量。", 409)
+        }
+        val failure = result.discoveryIssue()
+        when {
+            result.reachable && result.models.isNotEmpty() -> observation?.success()
+            failure != null -> observation?.failure(failure)
+            else -> observation?.unknown()
+        }
+        return result
     }
 
     suspend fun validateProviderCredential(
@@ -449,8 +518,22 @@ internal class ProviderManagementClient(
                     validatedProfile(profile)?.let { put("profile", it) }
                 }
         val url = requireNotNull(origin.resolve("/api/providers/validate"))
-        val obj = executeJsonObject(url, method = "POST", body = body)
-        return parseValidationResult(obj)
+        val observation = access?.let { owner ->
+            owner.verify()
+            val route = owner.services.downstream(
+                ServiceId.MODEL_DISCOVERY, ServiceAction.CHECK, ServiceScope.of(cleanKey), owner.profile,
+            )
+            owner.services.requireRead(route, manual = true)
+            owner.services.begin(route)
+        }
+        val result = parseValidationResult(executeJsonObject(url, method = "POST", body = body))
+        val failure = result.discoveryIssue()
+        when {
+            failure != null -> observation?.failure(failure)
+            // A positive envelope also covers rate limits. Preserve uncertainty.
+            else -> observation?.unknown()
+        }
+        return result
     }
 
     suspend fun listProviderEnvStatus(profile: String? = currentProfile()): Map<String, ProviderEnvVarStatus> {
@@ -497,21 +580,8 @@ internal class ProviderManagementClient(
                 .put("provider_setup", providerSetup)
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/env", profile)
-        executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
-    }
-
-    suspend fun removeProviderEnvVar(
-        envKey: String,
-        profile: String? = currentProfile(),
-        beforeSend: () -> Unit = {},
-    ) {
-        val cleanKey = requireEnvVarName(envKey)
-        val body =
-            JSONObject()
-                .put("key", cleanKey)
-                .apply { validatedProfile(profile)?.let { put("profile", it) } }
-        val url = buildUrl("/api/env", profile)
-        executeJsonObject(url, method = "DELETE", body = body, beforeSend = beforeSend)
+        val result = executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
+        if (result.opt("ok") != true) throw ApiException("未确认保存结果。请刷新后核对。", 409)
     }
 
     /** Persists structured provider config fields (e.g. `vertex`, `bedrock`, `providers.<id>`) via `PUT /api/config`. */
@@ -526,13 +596,14 @@ internal class ProviderManagementClient(
                 .put("config", configPatch)
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/config", profile)
-        executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
+        val result = executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
+        if (result.opt("ok") != true) throw ApiException("未确认保存结果。请刷新后核对。", 409)
     }
 
     suspend fun listOAuthProviders(profile: String? = currentProfile()): List<OAuthProviderStatus> {
         val url = buildUrl("/api/providers/oauth", profile)
         val obj = executeJsonObject(url, method = "GET")
-        val rows = obj.optJSONArray("providers") ?: return emptyList()
+        val rows = obj.optJSONArray("providers") ?: throw ApiException("未取得服务商列表。请刷新。", 409)
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: continue
@@ -559,7 +630,9 @@ internal class ProviderManagementClient(
                         inherited = status.optBoolean("inherited", false),
                         freeTier = status.optBoolean("free_tier", false),
                         accountTier = status.nativeText("account_tier").ifBlank { null },
-                        authVerified = if (status.has("auth_verified")) status.optBoolean("auth_verified") else null,
+                        authVerified = status.opt("auth_verified") as? Boolean,
+                        cliLogin = row.optJSONObject("cli_login") != null,
+                        multiAccount = row.optJSONObject("cli_login")?.opt("accounts") == true,
                         error = status.nativeText("error").ifBlank { null },
                     ),
                 )
@@ -586,13 +659,15 @@ internal class ProviderManagementClient(
                 JSONObject()
             }
         val obj = executeJsonObject(url, method = "POST", body = body, beforeSend = beforeSend)
-        val sessionId = obj.nativeText("session_id").trim()
-        if (sessionId.isEmpty()) throw ApiException("服务端未返回 OAuth 会话标识", 502)
+        val sessionId = requireSegment(obj.nativeText("session_id"), "授权会话")
+        if (obj.has("provider") && obj.opt("provider") != safeId || obj.opt("ok") == false) {
+            throw ApiException("授权服务商已变化。请刷新后重试。", 409)
+        }
         return OAuthStartSession(
             sessionId = sessionId,
             flow = obj.nativeText("flow").ifBlank { "device_code" },
             userCode = obj.nativeText("user_code"),
-            verificationUrl = obj.nativeText("verification_url"),
+            verificationUrl = obj.nativeText("verification_url").ifBlank { obj.nativeText("auth_url") },
             expiresInSeconds = obj.nativeInteger("expires_in")?.toInt()?.coerceAtLeast(0) ?: 0,
             pollIntervalSeconds = obj.nativeInteger("poll_interval")?.toInt()?.coerceAtLeast(1) ?: 5,
         )
@@ -608,7 +683,9 @@ internal class ProviderManagementClient(
         val safeProvider = requireSegment(providerId, "OAuth 服务商")
         val safeSession = requireSegment(sessionId, "OAuth 会话")
         val cleanCode = code.trim()
-        if (cleanCode.isEmpty()) throw ApiException("请输入授权码或回调链接", 400)
+        if (cleanCode.isEmpty() || cleanCode.any { it.isISOControl() }) {
+            throw ApiException("请填写一行授权码或回调链接。", 400)
+        }
         val url =
             buildUrlBuilder("/api/providers/oauth", profile)
                 .addPathSegment(safeProvider)
@@ -616,8 +693,11 @@ internal class ProviderManagementClient(
                 .build()
         val body = JSONObject().put("session_id", safeSession).put("code", cleanCode)
         val obj = executeJsonObject(url, method = "POST", body = body, beforeSend = beforeSend)
+        if (obj.has("session_id") && obj.opt("session_id") != safeSession ||
+            obj.has("provider") && obj.opt("provider") != safeProvider
+        ) throw ApiException("授权对象已变化。请重新核对。", 409)
         return OAuthSubmitResult(
-            ok = obj.optBoolean("ok", false),
+            ok = obj.opt("ok") == true,
             status = obj.nativeText("status"),
             message = sanitizeFreeTextHostPaths(obj.nativeText("message").ifBlank { obj.nativeText("error_message") }),
         )
@@ -640,6 +720,10 @@ internal class ProviderManagementClient(
             builder.addQueryParameter("wait", waitSeconds.coerceAtMost(25.0).toString())
         }
         val obj = executeJsonObject(builder.build(), method = "GET")
+        if (obj.opt("session_id") != safeSession ||
+            obj.has("provider") && obj.opt("provider") != safeProvider ||
+            obj.nativeText("status").isBlank()
+        ) throw ApiException("授权会话已变化。请返回服务商重新核对。", 409)
         return OAuthPollResult(
             sessionId = obj.nativeText("session_id").ifBlank { safeSession },
             status = obj.nativeText("status").ifBlank { "pending" },
@@ -650,7 +734,8 @@ internal class ProviderManagementClient(
             model = obj.nativeText("model").ifBlank { null },
             handoff = obj.nativeText("handoff").ifBlank { null },
             retryable = obj.optBoolean("retryable", false),
-            retryAfterSeconds = obj.nativeInteger("retry_after")?.toInt(),
+            retryAfterSeconds = obj.nativeInteger("retry_after")?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt(),
+            verificationUrl = obj.nativeText("auth_url"),
         )
     }
 
@@ -665,7 +750,7 @@ internal class ProviderManagementClient(
                 .addPathSegment(safeSession)
                 .build()
         val obj = executeJsonObject(url, method = "DELETE", beforeSend = beforeSend)
-        return obj.optBoolean("ok", false)
+        return obj.opt("ok") == true && (!obj.has("session_id") || obj.opt("session_id") == safeSession)
     }
 
     suspend fun getNousHandoffStatus(
@@ -677,12 +762,16 @@ internal class ProviderManagementClient(
         if (!since.isNullOrBlank()) builder.addQueryParameter("since", since.trim())
         if (waitSeconds > 0.0) builder.addQueryParameter("wait", waitSeconds.coerceAtMost(25.0).toString())
         val obj = executeJsonObject(builder.build(), method = "GET")
+        val state = obj.nativeText("state").ifBlank { obj.nativeText("status") }
+        if (state.isBlank()) throw ApiException("没有取得转接状态。请稍后核对。", 409)
         return NousHandoffStatus(
-            status = obj.nativeText("status").ifBlank { "none" },
+            status = state,
             updatedAt = obj.nativeText("updated_at").ifBlank { null },
             message = sanitizeFreeTextHostPaths(obj.nativeText("message")),
-            moved = obj.optBoolean("moved", false),
-            reconnectRequired = obj.optBoolean("reconnect", false) || obj.optBoolean("reconnect_required", false),
+            moved = obj.optBoolean("moved", false) ||
+                (obj.nativeText("connectors_kind") in setOf("moved", "swapped") && obj.stringList("moved_toolkits").isNotEmpty()),
+            reconnectRequired = obj.optBoolean("reconnect", false) || obj.optBoolean("reconnect_required", false) ||
+                obj.stringList("dropped_toolkits").isNotEmpty() || obj.nativeText("connectors_kind") == "conflict",
         )
     }
 
@@ -697,7 +786,8 @@ internal class ProviderManagementClient(
                 .addPathSegment("accounts")
                 .build()
         val obj = executeJsonObject(url, method = "GET")
-        val rows = obj.optJSONArray("accounts") ?: return emptyList()
+        if (obj.has("provider") && obj.opt("provider") != safeProvider) throw ApiException("服务商已变化。请重新打开。", 409)
+        val rows = obj.optJSONArray("accounts") ?: throw ApiException("未取得账号列表。请刷新。", 409)
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: continue
@@ -707,7 +797,8 @@ internal class ProviderManagementClient(
                     OAuthPooledAccount(
                         id = id,
                         label = row.nativeText("label").ifBlank { id },
-                        status = row.nativeText("status"),
+                        status = row.nativeText("status").ifBlank { row.nativeText("state") },
+                        canSignIn = row.opt("can_sign_in") == true,
                         email = row.nativeText("email").ifBlank { null },
                         isCurrent = row.optBoolean("is_current", false) || row.optBoolean("current", false),
                     ),
@@ -731,7 +822,7 @@ internal class ProviderManagementClient(
                 .addPathSegment(safeEntry)
                 .build()
         val obj = executeJsonObject(url, method = "DELETE", beforeSend = beforeSend)
-        return obj.optBoolean("ok", true)
+        return obj.opt("ok") == true && (!obj.has("provider") || obj.opt("provider") == safeProvider)
     }
 
     suspend fun disconnectOAuthProvider(
@@ -748,13 +839,13 @@ internal class ProviderManagementClient(
         if (!mode.isNullOrBlank()) builder.addQueryParameter("mode", mode.trim())
         if (!sub.isNullOrBlank()) builder.addQueryParameter("sub", sub.trim())
         val obj = executeJsonObject(builder.build(), method = "DELETE", beforeSend = beforeSend)
-        return obj.optBoolean("ok", true)
+        return obj.opt("ok") == true && (!obj.has("provider") || obj.opt("provider") == safeProvider)
     }
 
     suspend fun listCredentialPool(profile: String? = currentProfile()): List<CredentialPoolGroup> {
         val url = buildUrl("/api/credentials/pool", profile)
         val obj = executeJsonObject(url, method = "GET")
-        val rows = obj.optJSONArray("providers") ?: return emptyList()
+        val rows = obj.optJSONArray("providers") ?: throw ApiException("未取得服务商列表。请刷新。", 409)
         return buildList {
             for (i in 0 until rows.length()) {
                 val group = rows.optJSONObject(i) ?: continue
@@ -809,7 +900,7 @@ internal class ProviderManagementClient(
         val url = buildUrl("/api/credentials/pool", profile)
         val obj = executeJsonObject(url, method = "POST", body = body, beforeSend = beforeSend)
         return CredentialPoolMutationResult(
-            ok = obj.optBoolean("ok", true),
+            ok = obj.opt("ok") == true && obj.opt("provider") == safeProvider && obj.nativeInteger("count") != null,
             provider = obj.nativeText("provider").ifBlank { safeProvider },
             count = obj.nativeInteger("count")?.toInt() ?: 0,
         )
@@ -830,7 +921,7 @@ internal class ProviderManagementClient(
                 .build()
         val obj = executeJsonObject(url, method = "DELETE", beforeSend = beforeSend)
         return CredentialPoolMutationResult(
-            ok = obj.optBoolean("ok", true),
+            ok = obj.opt("ok") == true && obj.opt("provider") == safeProvider && obj.nativeInteger("count") != null,
             provider = obj.nativeText("provider").ifBlank { safeProvider },
             count = obj.nativeInteger("count")?.toInt() ?: 0,
             cleaned = obj.stringList("cleaned"),
@@ -839,7 +930,7 @@ internal class ProviderManagementClient(
     }
 
     private fun parseCustomEndpointsSnapshot(obj: JSONObject): CustomEndpointsSnapshot {
-        val rows = obj.optJSONArray("endpoints") ?: JSONArray()
+        val rows = obj.optJSONArray("endpoints") ?: throw ApiException("未取得接口列表。请刷新。", 409)
         val endpoints =
             buildList {
                 for (i in 0 until rows.length()) {
@@ -892,10 +983,10 @@ internal class ProviderManagementClient(
                 }
             }
         return EndpointValidationResult(
-            ok = obj.optBoolean("ok", false),
-            reachable = obj.optBoolean("reachable", false),
+            ok = obj.opt("ok") == true,
+            reachable = obj.opt("reachable") == true,
             message = sanitizeFreeTextHostPaths(obj.nativeText("message")),
-            models = obj.stringList("models"),
+            models = obj.stringList("models").filter(String::isNotBlank).distinct(),
             modelDetails = details,
             transportChecked = obj.nativeText("transport_checked"),
             resolvedBaseUrl = obj.nativeText("resolved_base_url"),
@@ -965,76 +1056,89 @@ internal class ProviderManagementClient(
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .method(method, requestBody)
-                .apply { if (write) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
+                .apply {
+                    if (url.encodedPath == "/api/providers/custom-endpoints/validate") {
+                        forServiceObject(access?.profile, body?.nativeText("base_url"), body?.nativeText("api_mode"))
+                    } else if (url.encodedPath == "/api/providers/validate") {
+                        forServiceObject(access?.profile, body?.nativeText("key"))
+                    }
+                }
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard {
+                    access?.verify()
+                    beforeSend()
+                })
                 .build()
-        if (write) beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(ApiException("服务商接口暂不可用", retryable = true, maybeAccepted = write)),
-                        )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        val detail = extractErrorDetail(it)
-                                        throw ApiException(
-                                            detail ?: httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                            maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_PROVIDER_HTTP_BYTES ||
-                                        source.request(MAX_PROVIDER_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("服务商响应超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) {
-                                        JSONObject()
-                                    } else {
-                                        StrictJsonReader(raw).read() as? JSONObject
-                                            ?: throw ApiException("服务商响应格式无效", 502)
-                                    }
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("服务商响应格式无效", 502)
-                                    is IOException -> throw ApiException("读取服务商响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
+        access?.beforeRequest(request)
+        beforeSend()
+        return access.withAccess {
+            suspendCancellableCoroutine { continuation ->
+                val call = http.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (e is NativeWriteGuardAbortedException) {
+                                continuation.resumeWith(Result.failure(e.originalCause))
+                                return
                             }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                            continuation.resumeWith(
+                                Result.failure(ApiException("服务商接口暂不可用", retryable = true, maybeAccepted = write)),
+                            )
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            val result =
+                                runCatching {
+                                    response.use {
+                                        if (!it.isSuccessful) {
+                                            val detail = extractErrorDetail(it)
+                                            throw ApiException(
+                                                detail ?: httpMessage(it.code),
+                                                httpCode = it.code,
+                                                retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
+                                                maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
+                                            )
+                                        }
+                                        val source = it.body.source()
+                                        if (it.body.contentLength() > MAX_PROVIDER_HTTP_BYTES ||
+                                            source.request(MAX_PROVIDER_HTTP_BYTES + 1)
+                                        ) {
+                                            throw ApiException("服务商响应超过 1 MiB 上限", 503, retryable = true)
+                                        }
+                                        val raw =
+                                            Charsets.UTF_8
+                                                .newDecoder()
+                                                .decode(ByteBuffer.wrap(source.readByteArray()))
+                                                .toString()
+                                        if (raw.isBlank()) {
+                                            JSONObject()
+                                        } else {
+                                            StrictJsonReader(raw).read() as? JSONObject
+                                                ?: throw ApiException("服务商响应格式无效", 502)
+                                        }
+                                    }
+                                }.recoverCatching { error ->
+                                    when (error) {
+                                        is ApiException -> throw error
+                                        is JSONException,
+                                        is IllegalArgumentException,
+                                        is CharacterCodingException,
+                                        -> throw ApiException("服务商响应格式无效", 502)
+                                        is IOException -> throw ApiException("读取服务商响应失败", 503, retryable = true)
+                                        else -> throw error
+                                    }
+                                }
+                            continuation.resumeWith(result)
+                        }
+                    },
+                )
+            }
         }
     }
 

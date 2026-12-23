@@ -22,7 +22,7 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 
 ## 内置浏览器
 
-使用 Mozilla 发布的 [GeckoView 162.0.20261218144139](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261218144139/geckoview-arm64-v8a-162.0.20261218144139.pom)，未改动其代码。GeckoView 依照 [MPL 2.0](app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt) 分发。浏览器组件的其他许可与版权声明随引擎提供，见应用内「关于 Hermes → 开源许可与素材来源 → 浏览器组件声明」。
+使用 Mozilla 发布的 [GeckoView 162.0.20261218144139](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261218144139/geckoview-arm64-v8a-162.0.20261218144139.pom)，未改动其代码。GeckoView 依照 [MPL 2.0](app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt) 分发。浏览器组件的其他许可与版权声明随引擎提供，见应用内「关于 Hermes → 许可、版权与第三方声明 → 浏览器组件声明」。
 
 [Mozilla 源码版本](https://hg.mozilla.org/releases/mozilla-release/rev/b9752a64d66f3a56ba7c6ae2811da23650f41a50) · [Mozilla 162.0.2 源码包](https://archive.mozilla.org/pub/firefox/releases/162.0.2/source/firefox-162.0.2.source.tar.xz) · [GeckoView Java 源码](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261218144139/geckoview-arm64-v8a-162.0.20261218144139-sources.jar)
 
@@ -41,7 +41,7 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 
 ## 运行时
 
-依赖声明见 [Android 模块](./app/build.gradle.kts)和[版本目录](./gradle/libs.versions.toml)。应用内可从「关于 Hermes → 开源许可与素材来源」查看[随包声明](./app/src/main/assets/licenses)。运行时依赖通过 Gradle 引用，未自行修改其库代码。下表的 Apache 2.0 许可全文[随包提供](./app/src/main/assets/licenses/apache-2.0.txt)。
+依赖声明见 [Android 模块](./app/build.gradle.kts)和[版本目录](./gradle/libs.versions.toml)。应用内可从「关于 Hermes → 许可、版权与第三方声明」查看[随包声明](./app/src/main/assets/licenses)。运行时依赖通过 Gradle 引用，未自行修改其库代码。下表的 Apache 2.0 许可全文[随包提供](./app/src/main/assets/licenses/apache-2.0.txt)。
 
 | 项目及版本 | 用途 | 声明 |
 |---|---|---|

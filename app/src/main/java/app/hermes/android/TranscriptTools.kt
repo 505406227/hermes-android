@@ -10,12 +10,15 @@ internal enum class TranscriptTool(
 internal data class TranscriptRequest(
     val tool: TranscriptTool,
     val origin: ShareAnchor? = null,
+    val initialQuery: String = "",
 )
 
 internal class TranscriptSharing(
     val allowed: () -> Boolean,
     val photos: TranscriptImageLookup,
     val open: ((ShareAnchor) -> Unit)?,
+    val keep: ((ChatMsg, String, UserBubbleAttachment?) -> Unit)? = null,
+    val sources: (ExcerptSelection) -> Boolean,
 )
 
 /** A user-visible message body with the original speaker and attachment names. */
@@ -45,7 +48,7 @@ internal fun transcriptBody(
 ): String = (listOf(body).filter(String::isNotBlank) + files.map { "附件 · $it" }).joinToString("\n\n")
 
 internal fun SubagentTimelineMessage.readingRow(): ReadingRow {
-    val local = message.takeIf { it.sentAt == 0L && it.serverId == null }
+    val local = message.takeIf { it.serverId == null }
     return ReadingRow(message.role, message.serverId, message.nativeAdmissionId ?: admissionId, message.sentAt, local)
 }
 
@@ -184,4 +187,32 @@ internal fun transcriptRounds(entries: List<TranscriptEntry>): List<TranscriptRo
         round.add(entry)
     }
     return rounds.map(::TranscriptRound)
+}
+
+/** Recheck the exact selected rows. New unrelated events must not invalidate a reviewed excerpt. */
+internal fun ExcerptSelection.samePrivateSources(original: List<ChatMsg>, current: List<ChatMsg>): Boolean {
+    if (current === original) return true
+    val oldRows = original.groupBy { it.serverId }
+    val newRows = current.groupBy { it.serverId }
+    return rounds.all { round ->
+        round.messages.all { item ->
+            val row = item.row ?: return false
+            val old = oldRows[row.server]?.singleOrNull { row.server != null || it === row.local } ?: return false
+            val next = newRows[row.server]?.singleOrNull { row.server != null || it === row.local } ?: return false
+            old == next && old.role == row.role
+        }
+    }
+}
+
+internal fun ExcerptSelection.sameGroupSources(original: List<HostedGroupEvent>, current: List<HostedGroupEvent>): Boolean {
+    if (current === original) return true
+    val oldRows = original.groupBy { it.id }
+    val newRows = current.groupBy { it.id }
+    return rounds.all { round ->
+        round.messages.all { item ->
+            val id = item.groupEvent ?: return false
+            val old = oldRows[id]?.singleOrNull() ?: return false
+            old.seq == item.sequence && old == newRows[id]?.singleOrNull()
+        }
+    }
 }

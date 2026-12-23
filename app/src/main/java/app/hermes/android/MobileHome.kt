@@ -2,17 +2,20 @@ package app.hermes.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,12 +26,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesWallpaperArea
 
 internal class MessageHomeActions(
-    val tab: (HomeTab) -> Unit,
     val newPrivate: (String) -> Unit,
     val newGroup: (HostedGroupRoom) -> Unit,
     val newStage: (String, WorkgroupProposal) -> Unit,
@@ -36,10 +43,69 @@ internal class MessageHomeActions(
     val fetchingRooms: Boolean = false,
     val loadArchived: () -> Unit,
     val settings: () -> Unit,
+    val partners: () -> Unit,
+    val directory: () -> Unit,
     val sites: ServerSwitcher,
     val pending: @Composable () -> Unit,
     val recheck: @Composable () -> Unit = {},
 )
+
+internal fun ConversationFilter.includes(row: MessageFeedRow): Boolean =
+    !row.archived &&
+        when (this) {
+            ConversationFilter.Recent -> true
+            ConversationFilter.Pinned -> row.pinned
+            ConversationFilter.Drafts -> row.item.hasLocalDraft || row.local?.hasComposerDraft == true
+            ConversationFilter.Groups -> row.room != null
+        }
+
+@Composable
+internal fun ConversationPane(
+    profiles: BotProfileStore,
+    organization: SessionOrganization,
+    markers: MessageReadState,
+    mutations: SidebarMutationCallbacks,
+    actions: HomeConversationActions,
+    rows: List<MessageFeedRow>,
+    active: Boolean,
+    onNew: () -> Unit,
+    showAll: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "最近对话",
+                Modifier.weight(1f).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            HermesIconButton(AppIconName.Menu, "全部对话和筛选", showAll)
+            HermesIconButton(AppIconName.NewChat, "新对话", onNew)
+        }
+        Box(Modifier.weight(1f).readingWallpaper(HermesWallpaperArea.Messages)) {
+            MessageList(
+                rows = rows.filter(ConversationFilter.Recent::includes),
+                profiles = profiles,
+                organization = organization,
+                markers = markers,
+                callbacks = mutations,
+                actions = actions,
+                minimal = false,
+                active = active,
+                emptyText =
+                    when {
+                        profiles.directoryDenied -> "当前账号无权读取伙伴"
+                        profiles.directoryError.isNotBlank() -> "暂时无法读取伙伴"
+                        !profiles.directoryVerified -> null
+                        else -> "还没有最近对话"
+                    },
+            )
+        }
+    }
+}
 
 @Composable
 private fun HomeViewport(
@@ -79,7 +145,6 @@ internal fun MobileHome(
     mutations: SidebarMutationCallbacks,
     actions: HomeConversationActions,
     home: MessageHomeActions,
-    navigationPosition: SlidingMotion,
     covered: Boolean,
     catalog: InboxProjects,
     gateway: NativeGateway,
@@ -88,6 +153,7 @@ internal fun MobileHome(
     projects: @Composable () -> Unit,
     creationModels: ((String) -> BotCreationCatalog)? = null,
     onBackFromArchive: (() -> Unit)? = null,
+    peerCoordinator: GroupPeerCoordinator? = null,
 ) {
     val page = navigation.page
     val colors = MaterialTheme.colorScheme
@@ -97,9 +163,10 @@ internal fun MobileHome(
     fun back() {
         if (historyActions.dismissAll()) return
         if (page == HomePage.Archived && onBackFromArchive != null) return onBackFromArchive()
-        navigation.page = if (minimal) HomePage.Chat else HomePage.Messages
+        if (page == HomePage.Projects) return navigation.closeProjects()
+        navigation.page = if (minimal || page == HomePage.Messages) HomePage.Chat else HomePage.Messages
     }
-    BackHandler(LocalPaneBackEnabled.current && !covered && page != HomePage.Messages) { back() }
+    BackHandler(LocalPaneBackEnabled.current && !covered) { back() }
     HomeViewport(covered) {
         val screenWidth = maxWidth
         val screenHeight = maxHeight
@@ -118,12 +185,12 @@ internal fun MobileHome(
                 !profiles.directoryVerified -> null
                 roster.isEmpty() -> "当前账号还没有可用的 Bot"
                 directory.loading && !directory.hasResult -> null
-                else -> "暂无私聊"
+                else -> "还没有对话，点右上角的加号开始"
             }
         when (page) {
             HomePage.CreateBot -> BotCreateScreen(profiles, preferences, creator, ::back, home.newPrivate, creationModels)
             HomePage.Templates, HomePage.CreateGroup ->
-                NewGroupScreen(page == HomePage.Templates, presets, groups, profiles, home.newGroup, home.newStage, ::back)
+                NewGroupScreen(page == HomePage.Templates, presets, groups, profiles, home.newGroup, home.newStage, ::back, peerCoordinator)
             HomePage.Search -> search()
             HomePage.Projects -> projects()
             HomePage.Archived, HomePage.History -> {
@@ -148,7 +215,7 @@ internal fun MobileHome(
                             callbacks = mutations,
                             actions = actions,
                             minimal = minimal,
-                            emptyText = error ?: if (archived) "暂无归档记录" else "暂无历史私聊",
+                            emptyText = error ?: if (archived) "暂无归档记录" else "暂无历史对话",
                             active = !covered,
                             swiped = historyActions,
                         )
@@ -168,44 +235,48 @@ internal fun MobileHome(
                             SidebarBotFilterOption(id, profiles.summaries[id]?.label ?: id, profiles.avatars[id])
                         }
                 val filter = catalog.availableProjects().singleOrNull { it.project.key == navigation.projectFilter }
-                val pager = rememberPagerState(initialPage = if (navigation.groups) 1 else 0) { 2 }
+                val filters = ConversationFilter.entries
+                val pager = rememberPagerState(initialPage = navigation.filter.ordinal) { filters.size }
                 val position = { pager.currentPage + pager.currentPageOffsetFraction }
                 val reducedMotion = rememberReducedMotion()
-                fun selectTab(group: Boolean) {
-                    if (group == navigation.groups) return
-                    navigation.groups = group
-                    preferences.setMessageTab(group)
+
+                fun selectTab(next: ConversationFilter) {
+                    if (next == navigation.filter) return
+                    navigation.filter = next
+                    preferences.setMessageTab(navigation.groups)
                 }
-                LaunchedEffect(pager.settledPage) { selectTab(pager.settledPage == 1) }
-                LaunchedEffect(navigation.groups) {
-                    val target = if (navigation.groups) 1 else 0
+                LaunchedEffect(pager.settledPage) { selectTab(filters[pager.settledPage]) }
+                LaunchedEffect(navigation.filter) {
+                    val target = navigation.filter.ordinal
                     if (target != pager.settledPage) {
                         if (reducedMotion) pager.scrollToPage(target) else pager.animateScrollToPage(target)
                     }
                 }
-                val privatePosition = key(filter?.project?.key) { rememberLazyListState() }
-                val groupPosition = rememberLazyListState()
-                HomeFrame(
-                    tab = HomeTab.Messages,
-                    select = home.tab,
-                reads = actions.reads,
-                navigationPosition = navigationPosition,
-                position = position,
-                visible = !covered,
+                ConversationListFrame(
+                    position = position,
+                    visible = !covered,
                     header = {
                         MessagesHeader(
-                            navigation.groups,
+                            navigation.filter,
                             screenWidth,
                             screenHeight,
                             bots,
                             !creator.denied && profiles.directoryVerified,
                             verifying = !profiles.directoryVerified && !profiles.directoryDenied && profiles.directoryError.isBlank(),
                             position = position,
+                            onBackToChat = ::back,
                             onSelectTab = ::selectTab,
                             catalog = catalog,
                             filter = filter,
-                            selectProject = { navigation.projectFilter = it },
-                            manageProjects = { navigation.page = HomePage.Projects },
+                            selectProject = {
+                                navigation.projectFilter = it
+                                selectTab(ConversationFilter.Recent)
+                            },
+                            manageProjects = navigation::openProjects,
+                            onHistory = { navigation.page = HomePage.History },
+                            onArchived = { navigation.page = HomePage.Archived },
+                            onPartners = home.partners,
+                            onDirectory = home.directory,
                             onSearch = { navigation.page = HomePage.Search },
                             onChat = home.newPrivate,
                             onCreateBot = { navigation.page = HomePage.CreateBot },
@@ -213,7 +284,7 @@ internal fun MobileHome(
                             onTemplates = { navigation.page = HomePage.Templates },
                             sites = home.sites,
                         )
-                        if (!navigation.groups && filter == null) home.recheck()
+                        if (navigation.filter == ConversationFilter.Recent && filter == null) home.recheck()
                         state.hint?.let { hint ->
                             Text(
                                 hint,
@@ -227,23 +298,36 @@ internal fun MobileHome(
                     PullToRefreshBox(
                         isRefreshing = directory.manualRefreshing || home.fetchingRooms,
                         onRefresh = {
-                            if (filter != null && !navigation.groups && !catalog.loading) catalog.refresh()
+                            if (filter != null && navigation.filter == ConversationFilter.Recent && !catalog.loading) catalog.refresh()
                             home.refresh()
                         },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         HorizontalPager(
                             state = pager,
-                            modifier = Modifier.fillMaxSize().underNavigation()
-                                .fadeReadingEdges().recordReadingLayer(LocalReadingLayer.current),
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .underNavigation()
+                                    .fadeReadingEdges()
+                                    .recordReadingLayer(LocalReadingLayer.current),
                         ) { index ->
-                            val group = index == 1
+                            val current = filters[index]
+                            val project = filter.takeIf { current == ConversationFilter.Recent }
+                            val positionState = key(project?.project?.key) { rememberLazyListState() }
                             val (showing, emptyText) =
-                                if (!group && filter != null) {
-                                    projectFeed(gateway, catalog, filter, rows, onUnauthorized)
+                                if (project != null) {
+                                    projectFeed(gateway, catalog, project, rows, onUnauthorized)
                                 } else {
-                                    val label = if (group && error == null) { if (home.fetchingRooms) null else "暂无群聊" } else empty
-                                    rows.filter { !it.archived && (it.room != null) == group } to label
+                                    val label =
+                                        when {
+                                            error != null || empty == null || roster.isEmpty() -> empty
+                                            current == ConversationFilter.Pinned -> "没有置顶对话。长按对话可置顶。"
+                                            current == ConversationFilter.Drafts -> "没有未发出的草稿"
+                                            current == ConversationFilter.Groups -> if (home.fetchingRooms) null else "暂无群聊"
+                                            else -> empty
+                                        }
+                                    rows.filter(current::includes) to label
                                 }
                             MessageList(
                                 rows = showing,
@@ -254,7 +338,7 @@ internal fun MobileHome(
                                 actions = actions,
                                 minimal = false,
                                 emptyText = emptyText,
-                                state = if (group) groupPosition else privatePosition,
+                                state = positionState,
                                 active = pager.settledPage == index && !covered,
                                 underNavigation = true,
                             )

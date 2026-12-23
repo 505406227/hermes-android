@@ -2,11 +2,12 @@ package app.hermes.android
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -46,8 +47,15 @@ class DelegationNoticeBlockTest {
         compose.setContent {
             HermesTheme {
                 SubagentThreadReader(
-                    LocalPalette.current, "委派结果原文", raw, SubState.DONE, false, emptyList(),
-                    running = false, hasMore = false, onRefresh = null,
+                    LocalPalette.current,
+                    "委派结果原文",
+                    raw,
+                    SubState.DONE,
+                    false,
+                    emptyList(),
+                    running = false,
+                    hasMore = false,
+                    onRefresh = null,
                     onDismiss = {},
                 )
             }

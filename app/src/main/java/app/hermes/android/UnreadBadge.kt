@@ -44,59 +44,82 @@ import androidx.compose.ui.window.PopupProperties
 internal fun UnreadBadge(
     unread: UnreadSnapshot,
     tag: String,
-    clear: (UnreadSnapshot) -> Unit,
+    prepare: (UnreadSnapshot) -> PendingRead?,
     modifier: Modifier = Modifier,
     all: Boolean = false,
     dot: Boolean = false,
+    counterAlignment: Alignment = Alignment.Center,
 ) {
     if (unread.count <= 0) return
+    val target = rememberGuidanceTarget(GuidanceCue.Unread, tag to unread)
+    val currentTarget by rememberUpdatedState(target)
+    val accent = guidanceAccent(target)
     var travel by remember(tag) { mutableStateOf(Offset.Zero) }
     var armed by remember(tag) { mutableStateOf(false) }
     val feedback = LocalHapticFeedback.current
     val snapshot by rememberUpdatedState(unread)
-    val acknowledge by rememberUpdatedState(clear)
+    val begin by rememberUpdatedState(prepare)
     val label = if (all) "全部标为已读" else "标为已读"
     Box(
         modifier
             .size(HandTarget)
+            .border(1.5.dp, accent, CircleShape)
             .testTag(tag)
             .clearAndSetSemantics {
                 stateDescription = if (dot) "已标为未读" else "${unread.count} 项未读"
-                customActions = listOf(CustomAccessibilityAction(label) { clear(unread); true })
-            }
-            .pointerInput(tag) {
+                customActions = listOf(CustomAccessibilityAction(label) { begin(unread)?.finish(snapshot) == true })
+            }.pointerInput(tag) {
                 val threshold = 52.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val captured = snapshot
+                    val captured = begin(snapshot)
+                    val attempt = currentTarget
+                    var peak = 0f
+
                     fun move(position: Offset) {
                         travel = position - down.position
+                        peak = maxOf(peak, travel.getDistance())
                         val next = travel.getDistance() >= threshold
                         if (next && !armed) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
                         armed = next
                     }
-                    val start = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
-                        ?: return@awaitEachGesture
+                    val start =
+                        awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                            ?: return@awaitEachGesture
                     try {
                         move(start.position)
-                        val released = drag(start.id) { change ->
-                            change.consume()
-                            move(change.position)
+                        val released =
+                            drag(start.id) { change ->
+                                change.consume()
+                                move(change.position)
+                            }
+                        when {
+                            released && armed -> {
+                                attempt?.cancel()
+                                captured?.finish(snapshot)
+                            }
+                            released &&
+                                captured != null &&
+                                currentTarget === attempt &&
+                                peak < threshold &&
+                                travel.getDistance() >= threshold * .62f &&
+                                travel.getDistance() >= peak * .9f -> attempt?.missed()
+                            else -> attempt?.cancel()
                         }
-                        if (released && armed) acknowledge(captured)
                     } finally {
                         travel = Offset.Zero
                         armed = false
                     }
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = counterAlignment,
     ) {
         if (travel == Offset.Zero) {
             Counter(unread.count, dot, false)
+            GuidanceHint(target, if (all) AppStringKey.HINT_ALL else null)
         } else {
             Popup(
-                alignment = Alignment.Center,
+                alignment = counterAlignment,
                 offset = travel.round(),
                 properties = PopupProperties(focusable = false, clippingEnabled = false),
             ) {
@@ -107,15 +130,21 @@ internal fun UnreadBadge(
 }
 
 @Composable
-private fun Counter(count: Int, dot: Boolean, armed: Boolean) {
+private fun Counter(
+    count: Int,
+    dot: Boolean,
+    armed: Boolean,
+) {
     val colors = MaterialTheme.colorScheme
-    val size = when {
-        armed -> Modifier.size(30.dp)
-        dot -> Modifier.size(12.dp)
-        else -> Modifier.widthIn(min = 21.dp).heightIn(min = 21.dp)
-    }
+    val size =
+        when {
+            armed -> Modifier.size(30.dp)
+            dot -> Modifier.size(12.dp)
+            else -> Modifier.widthIn(min = 21.dp).heightIn(min = 21.dp)
+        }
     Box(
-        size.background(if (armed) colors.primary else colors.error, CircleShape)
+        size
+            .background(if (armed) colors.primary else colors.error, CircleShape)
             .border(1.5.dp, colors.surface, CircleShape),
         contentAlignment = Alignment.Center,
     ) {

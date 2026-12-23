@@ -22,7 +22,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,6 +52,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconTouchButton
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -208,6 +209,12 @@ internal fun UserMessagePhotoGrid(
             images = images,
             initialIndex = openIndex.coerceIn(0, images.lastIndex),
             onKeep = onKeep,
+            onShare = onShare?.let { share ->
+                {
+                    viewerIndex = null
+                    share()
+                }
+            },
             onDismiss = { viewerIndex = null },
         )
     }
@@ -273,7 +280,7 @@ private fun PhotoTarget(
             onLongClickLabel =
                 if (hasActions) {
                     if (onShare == null) {
-                        "保留到产物"
+                        "保留到成果"
                     } else {
                         "图片操作"
                     }
@@ -534,14 +541,18 @@ private fun SentPhotoFullscreenViewer(
     initialIndex: Int,
     onDismiss: () -> Unit,
     onKeep: ((UserBubbleAttachment) -> Unit)?,
+    onShare: (() -> Unit)?,
 ) {
     val pager = rememberPagerState(initialPage = initialIndex) { images.size }
-    var keepItem by remember(images) { mutableStateOf<UserBubbleAttachment?>(null) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        DialogSystemBars(Color.Black)
         val current = images[pager.currentPage]
+        var menu by remember(images, pager.currentPage) { mutableStateOf(false) }
+        val keep = onKeep?.takeIf { isLocalOnlyAttachmentUri(current.localUri) }?.let { save -> { save(current) } }
+        val actions = keep != null || onShare != null
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(
                 state = pager,
@@ -551,7 +562,7 @@ private fun SentPhotoFullscreenViewer(
                         .safeDrawingPadding()
                         .padding(top = 56.dp)
                         .testTag("sent-photo-pager"),
-                key = { images[it].id },
+                key = { it },
             ) { index ->
                 val item = images[index]
                 val uri = item.localUri?.takeIf(::isLocalOnlyAttachmentUri)
@@ -560,7 +571,7 @@ private fun SentPhotoFullscreenViewer(
                         uri,
                         item.name,
                         Modifier.fillMaxSize(),
-                        onLongPress = if (onKeep != null) ({ keepItem = item }) else null,
+                        onLongPress = if (actions && pager.currentPage == index) ({ menu = true }) else null,
                     )
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -569,10 +580,6 @@ private fun SentPhotoFullscreenViewer(
                 }
             }
 
-            val target = keepItem
-            if (target != null && target == current && onKeep != null) {
-                Box(Modifier.align(Alignment.Center)) { TranscriptItemMenu(true, { onKeep(target) }, null) { keepItem = null } }
-            }
             Row(
                 modifier =
                     Modifier
@@ -583,14 +590,7 @@ private fun SentPhotoFullscreenViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = "关闭大图预览",
-                        modifier = Modifier.size(24.dp).rotate(45f),
-                        tint = Color.White,
-                    )
-                }
+                HermesIconTouchButton(HermesIcon.Close, "关闭大图预览", onDismiss, tint = Color.White)
                 Text(
                     text = "${pager.currentPage + 1} / ${images.size}",
                     color = Color.White,
@@ -604,6 +604,12 @@ private fun SentPhotoFullscreenViewer(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (actions) {
+                    Box {
+                        HermesIconTouchButton(HermesIcon.More, "图片操作", onClick = { menu = true }, tint = Color.White)
+                        TranscriptItemMenu(menu, keep, onShare) { menu = false }
+                    }
+                }
             }
         }
     }

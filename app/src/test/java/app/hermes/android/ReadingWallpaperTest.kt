@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,11 +72,12 @@ class ReadingWallpaperTest {
 
     @Test
     fun effectiveOpacityAppliesDarkDimmingAndBounds() {
-        val style = ReadingStyle(wall = WallKind.Mist, opacity = 20, dim = 40)
+        val style = HermesThemePackSpec(wallpaperKind = HermesWallpaperKind.Mist, wallpaperOpacityPercent = 20, wallpaperDimPercent = 40)
         assertEquals(0.20f, wallpaperEffectiveOpacity(style, dark = false), 0.0001f)
         assertEquals(0.12f, wallpaperEffectiveOpacity(style, dark = true), 0.0001f)
 
-        val fullyDimmed = ReadingStyle(wall = WallKind.Mist, opacity = 15, dim = 100)
+        val fullyDimmed =
+            HermesThemePackSpec(wallpaperKind = HermesWallpaperKind.Mist, wallpaperOpacityPercent = 15, wallpaperDimPercent = 100)
         assertEquals(0.15f, wallpaperEffectiveOpacity(fullyDimmed, dark = false), 0.0001f)
         assertEquals(0f, wallpaperEffectiveOpacity(fullyDimmed, dark = true), 0.0001f)
     }

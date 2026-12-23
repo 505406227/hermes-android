@@ -19,7 +19,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,6 +74,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.tabular
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -92,6 +96,8 @@ internal fun ConversationTimelineEdgeRail(
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val safeActive = activeIndex.coerceIn(0, nodes.lastIndex)
+    val reducedMotion = rememberReducedMotion()
+    val compact = nodes.size > 99 || LocalDensity.current.fontScale > 1.35f
     var railHeightPx by remember { mutableFloatStateOf(1f) }
     var scrubbingIndex by remember { mutableStateOf<Int?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -113,8 +119,8 @@ internal fun ConversationTimelineEdgeRail(
         val scrubbed = scrubbingIndex?.let { nodes.getOrNull(it) }
         AnimatedVisibility(
             visible = scrubbed != null,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(120)),
+            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(120)),
+            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(120)),
         ) {
             if (scrubbed != null) {
                 Surface(
@@ -188,18 +194,28 @@ internal fun ConversationTimelineEdgeRail(
                             contentDescription = "打开对话提问时间轴，当前第 ${safeActive + 1} 问，共 ${nodes.size} 问"
                         },
             ) {
-                Text(
-                    text = "${safeActive + 1}/${nodes.size}",
-                    style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = if (questionsOnlyActive) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
+                Box(
+                    modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val ink = if (questionsOnlyActive) scheme.onPrimaryContainer else scheme.onSurfaceVariant
+                    if (compact) {
+                        AppIcon(AppIconName.Comment, size = 18.dp, tint = ink)
+                    } else {
+                        Text(
+                            text = "${safeActive + 1}/${nodes.size}",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = ink,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
 
             Box(
                 modifier =
                     Modifier
-                        .width(28.dp)
+                        .width(48.dp)
                         .heightIn(min = 56.dp, max = 188.dp)
                         .height((visibleSlots * 9).coerceIn(56, 188).dp)
                         .onSizeChanged { railHeightPx = it.height.toFloat().coerceAtLeast(1f) }
@@ -291,7 +307,7 @@ internal fun ConversationTimelineEdgeRail(
  * "questions only" reading mode toggle, key-question bookmarking, branch-from-node,
  * search linkage, and one-tap return to the pre-jump reading position.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationTimelineSheet(
     nodes: List<ConversationTimelineNode>,
@@ -300,6 +316,7 @@ internal fun ConversationTimelineSheet(
     canReturnToPreviousPosition: Boolean,
     hasMoreTimelineHistory: Boolean = false,
     loadingTimelineHistory: Boolean = false,
+    timelineError: String? = null,
     initialSearchQuery: String = "",
     onJumpToNode: (ConversationTimelineNode) -> Unit,
     onReturnToPreviousPosition: () -> Unit,
@@ -369,21 +386,21 @@ internal fun ConversationTimelineSheet(
                 Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "提问时间轴",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onSurface,
-                    modifier = Modifier.weight(1f),
                 )
                 HermesTonalBadge(
                     text = "${nodes.size} 问",
@@ -482,6 +499,9 @@ internal fun ConversationTimelineSheet(
                 }
             }
 
+            if (timelineError != null) {
+                Text(timelineError, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
             if (hasMoreTimelineHistory && onLoadMoreTimelineHistory != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -489,7 +509,8 @@ internal fun ConversationTimelineSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "还有更早的历史提问",
+                        text = "当前为部分提问",
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -497,7 +518,7 @@ internal fun ConversationTimelineSheet(
                         enabled = !loadingTimelineHistory,
                         onClick = onLoadMoreTimelineHistory,
                     ) {
-                        Text(if (loadingTimelineHistory) "加载中…" else "加载更早提问")
+                        Text(if (loadingTimelineHistory) "正在读取…" else if (timelineError != null) "重试" else "读取更多提问")
                     }
                 }
             }
@@ -506,16 +527,16 @@ internal fun ConversationTimelineSheet(
                 SettingsNoticeCard(
                     text =
                         when {
-                            nodes.isEmpty() -> "当前会话还没有提问节点"
-                            bookmarkedOnly -> "还没有标记重点提问，可展开节点点击「标为重点」"
-                            searchQuery.isNotBlank() -> "没有匹配「$searchQuery」的提问"
+                            nodes.isEmpty() -> "还没有提问"
+                            bookmarkedOnly -> "点提问旁的星标，即可在这里查看。"
+                            searchQuery.isNotBlank() -> "没有匹配的提问"
                             else -> "当前筛选条件下暂无提问"
                         },
                     tone = HermesBadgeTone.Neutral,
                 )
                 if (searchQuery.isNotBlank() && onSearchInConversation != null) {
                     HermesButton(
-                        text = "在完整对话中搜索「${searchQuery.take(12)}」",
+                        text = "在已加载的消息中查找",
                         style = HermesButtonStyle.Tonal,
                         leadingIcon = AppIconName.Search,
                         onClick = {
@@ -528,7 +549,7 @@ internal fun ConversationTimelineSheet(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("timeline-questions"),
                     contentPadding = PaddingValues(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -581,6 +602,7 @@ internal fun ConversationTimelineSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TimelineNodeRow(
     node: ConversationTimelineNode,
@@ -660,42 +682,47 @@ private fun TimelineNodeRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = "第 ${node.turnNumber} 问",
-                    style = MaterialTheme.typography.labelMedium.tabular(),
-                    color = if (isActive) scheme.primary else scheme.onSurfaceVariant,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                )
-                if (node.dateKey != null) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text =
-                            buildString {
-                                append(formatTimelineDateLabel(node.dateKey, today))
-                                if (node.timeLabel.isNotEmpty()) {
-                                    append(" · ")
-                                    append(node.timeLabel)
-                                }
-                            },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
+                        text = "第 ${node.turnNumber} 问",
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = if (isActive) scheme.primary else scheme.onSurfaceVariant,
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                     )
+                    if (node.dateKey != null) {
+                        Text(
+                            text =
+                                buildString {
+                                    append(formatTimelineDateLabel(node.dateKey, today))
+                                    if (node.timeLabel.isNotEmpty()) {
+                                        append(" · ")
+                                        append(node.timeLabel)
+                                    }
+                                },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    if (node.attachmentCount > 0) {
+                        HermesTonalBadge(
+                            text = "${node.attachmentCount} 附件",
+                            tone = HermesBadgeTone.Secondary,
+                        )
+                    }
+                    if (!node.loadedInTranscript) {
+                        HermesTonalBadge(
+                            text = "更早历史",
+                            tone = HermesBadgeTone.Waiting,
+                            tabular = false,
+                        )
+                    }
                 }
-                if (node.attachmentCount > 0) {
-                    HermesTonalBadge(
-                        text = "${node.attachmentCount} 附件",
-                        tone = HermesBadgeTone.Secondary,
-                    )
-                }
-                if (!node.loadedInTranscript) {
-                    HermesTonalBadge(
-                        text = "更早历史",
-                        tone = HermesBadgeTone.Waiting,
-                        tabular = false,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
                 HermesIconButton(
                     icon = if (node.bookmarked) AppIconName.Star else AppIconName.StarOff,
                     contentDescription = if (node.bookmarked) "取消重点标记" else "标记为重点提问",
@@ -707,7 +734,7 @@ private fun TimelineNodeRow(
                 )
                 HermesIconButton(
                     icon = if (isExpanded) AppIconName.ChevronDown else AppIconName.ChevronRight,
-                    contentDescription = if (isExpanded) "收起完整提问" else "展开完整提问",
+                    contentDescription = if (isExpanded) "收起提问摘要" else "展开提问摘要和操作",
                     compact = true,
                     glyphSize = 18.dp,
                     onClick = onToggleExpand,

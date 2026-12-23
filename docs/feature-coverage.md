@@ -1,26 +1,26 @@
 # Hermes Android 全量能力覆盖矩阵
 
 > **不可变范围基线**：[全量能力对齐任务书](desktop-feature-parity.md)（`main` 提交 `501ce46`，含《架构、技术栈与历史对账补充》）。本矩阵是全量工程的唯一活体进度台账；**禁止用本文件进度覆盖或删减 `desktop-feature-parity.md`**。
-> **文档维护责任**：`@matrix-keeper` 独占维护本文件与 [开发交接](handoff.md)；不在此处存储真实凭据、个人隐私、原始日志或测试现场。
+> **维护方式**　同一时间由一位指定负责人更新本文件与 [开发交接](handoff.md)。不存储真实凭据、个人隐私、原始日志或测试现场。
 
 ---
 
 ## 0. 版本基线与独立调查台账
 
-### 0.1 已锁定版本基线（50 个验证提交已推 `origin/main`｜Kotlin 2.5.0 + targetSdk 36｜全仓 0 错 Lint｜L05 19/19 全绿）
+### 0.1 版本基线（`04fa925` 记录的 `3983fcd` 验收结果）
 
 | 维度 | 精确仓库 / 版本 / Commit SHA | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 原始需求基线 | `docs/desktop-feature-parity.md` @ `501ce46` | 已锁定 | 不可变基准，覆盖 A–X、V.1–V.4、Ch.5–15、补充节 |
-| Android 公开主线 `main` | `505406227/hermes-android` `main` = `origin/main` @ **`3983fcd`**（开工 `501ce46` + **50 个验证提交**，本终版文档合入后为第 51 提交） | 已推送（`#406`，工作区干净） | 活跃工作树 `C:\Dev\mo-app-android-main`；`C:\Dev\mo-app-android` 与 `build\v47` 严格未动 |
-| Android 远端已发基线 | `v1.0.8-47`（`c591d42`，2026-12-21T23:59Z）；本地 Tag 至 `v1.0.8-46`（`1404bb9`） | 已锁定（`#14`） | `c591d42` 为 `main` 祖先；历史 PR #1（`build/android14` `c4db5bd`）0 遗漏提交 |
+| Android 公开主线 `main` | `505406227/hermes-android`，验收代码 `3983fcd`，交接 `04fa925` | `501ce46` 后 50 个提交及交接已推送 | 唯一正式目录 `C:\Dev\mo-app-android`。后续设计整合和验证见[开发交接](handoff.md#正式工作区与整合基线) |
+| Android 已发基线 | `v1.0.8-47`（`c591d42`，2026-12-21T23:59Z） | 已锁定（`#14`） | `c591d42` 和 [PR #1](https://github.com/505406227/hermes-android/pull/1) 的 `c4db5bd` 均在主线历史中 |
 | Android 系统与工具链 | **`minSdk = 34 / targetSdk = 36`**（`8d46206`，暂缓 37 避开 `ACCESS_LOCAL_NETWORK` 局域网阻断）、JDK 25.0.4、Gradle 9.9.4、**AGP `9.5.3`**、**Kotlin `2.5.0`**、**`ktlint-gradle 15.0.1`**、**Compose BOM `2026.12.00`**、WorkManager `2.12.0`、Health Connect `1.1.0`、GeckoView `162.0.2`、T6 `just-bash 3.6.5`/`turndown 7.2.5`、T7d GPU 模糊（`6502fdf`）、多 ABI 更新器与 191 行 `proguard-rules.pro`（`0a8c8e5`） | **全栈现代化完成；`verify_abi.py` 176/176 16 KiB + 全仓 0 错 Lint 全部 PASS** | `8d46206` ARM64 APK（`296.5 MB`, sha256 `89c78b5c6f57...`）`verify_abi.py` `RC=0`（`example4K: []`）；含 `enableEdgeToEdge`、Predictive Back、API 35/36 `dataSync` 6h `onTimeout` 与显式 `mediaPlayback` FGS |
 | 上游 `NousResearch/hermes-agent` | **最新稳定版 `v1.0.8`**（Annotated Tag `23d9d59566e3` → Commit **`a6a705983d77be85fa50121eb5f7768f4f6c321d`**，2026-12-20T08:07Z） | 已锁定 + **L06 R1/R2 清零 + Q-05 Git 31/31 全通** | 17 项实测线协议偏差全修推送 + Q-05 `GitClient` HTTP 507 `need_bytes` 修复推送（`7abf09f`） |
 | 上游 `hermes-mobile-app-connector` | `NousResearch/hermes-official-plugins/hermes-mobile-app-connector` **`2.0.4`**（`protocol_version: 2`，Commit **`104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060`**，仓 HEAD `f8af1811`） | 已锁定（`#27`/`#41`） | 16 工具（14 队列 op）、9 grants、35 健康指标（12 写）、4 联系人字段、2 feature gates |
 | 上游官方模型提供商插件 | `NousResearch/hermes-official-plugins` @ `f8af18119e30`：`google` **`1.2.0`**（`gemini`+`google-ai-ultra`）、`claude-subscription-directsdk-experimental` **`0.5.7`** | 已锁定（`#27`） | Google Gemini 已剥离至官方 `google` 插件 |
 | 配套自托管 Relay | `505406227/hermes-android` `relay/` @ **`8ba1740`** + 350 哈希锁定 `relay/requirements.txt`（`d3efd6d`） | 已推送 + **L06 两轮实网 PASS** | `relay/test_relay.py` **30/30 PASS**；隔离真实进程全链路（invite/enroll/notify/sync/activity/wake）实测通过 |
 
-### 0.2 独立调查、两轮盲审与实测终局成绩
+### 0.2 独立调查、两轮盲审与实测记录
 
 | 审查 / 验证通道 | 负责代理 | 上下文隔离 | 最终进展 | 实测证据与未覆盖边界 |
 | --- | --- | --- | --- | --- |
@@ -41,7 +41,7 @@
 > - **`尚未实现`（7 项）**：**0 项未实现功能/接线/工程升级缺口**；仅剩 **`V4-01`..`V4-07`** 7 项真实模型自然语言端到端验收（JVM 真实执行器联调全套 `V4AutonomousAcceptanceTest` 已 **8/8 PASS**，但严禁替代 L07 真模型与 L09 真机终态验收）。
 > - **`经证实的平台或上游限制`（2 项）**：`DISC-08`（上游 v2.0.4 协议缺口）、`DISC-09`（Health Connect 无 `stand_minutes`）。
 
-| 模块 | 总数 | 完整实现且验收通过 | 已实现但仍待验证 | 部分实现 | 尚未实现 | 经证实的平台或上游限制 | 需要用户提供的外部资源或授权 | 主线推进状态（`origin/main` @ `3983fcd`｜50 提交｜L05 19/19） |
+| 模块 | 总数 | 完整实现且验收通过 | 已实现但仍待验证 | 部分实现 | 尚未实现 | 经证实的平台或上游限制 | 需要用户提供的外部资源或授权 | 主线推进状态（`3983fcd` 验收快照） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | A. 登录、连接与服务器管理 | 12 | 0 | 12 | 0 | 0 | 0 | 0 | **12/12 已闭环推送**（`f93fc83`+`6242ffd`+`ab95a50` 真切换与 Custom Tabs；L06 R2 5/5 PASS） |
 | B. Account & Plan 账号与套餐 | 7 | 0 | 7 | 0 | 0 | 0 | 0 | **7/7 已闭环推送**（`f5df00c`+`6242ffd`+`ab95a50` Portal Custom Tabs） |
@@ -68,7 +68,7 @@
 | V.2 授权与自主执行 | 5 | 0 | 5 | 0 | 0 | 0 | 0 | **5/5 已闭环推送**（`8e234f8`+`d89497b` 前台注入策略引擎+直接配对；**L05 授权/撤权 PASS**） |
 | V.3 文件访问与共享 | 4 | 0 | 4 | 0 | 0 | 0 | 0 | **4/4 已闭环推送**（`d89497b` 多目录 SAF + `404f846` 权限探针防崩；**L05 权限路由 PASS**） |
 | V.4 最低自然语言验收集 | 7 | 0 | 0 | 0 | 7 | 0 | 0 | L03/L04 真实执行器套件 `V4AutonomousAcceptanceTest` **8/8 PASS**（`8e234f8`），严格待真实模型 L07 与物理真机 L09 验收 |
-| W. 外观、主题与个性化 | 4 | 0 | 4 | 0 | 0 | 0 | 0 | **4/4 已闭环推送**（`6502fdf` GPU 模糊 + `7fd34fb` 全局排版/迁移 + `ab95a50` SAF `.vsix`；**L05 主题 PASS**） |
+| W. 外观、主题与个性化 | 4 | 0 | 4 | 0 | 0 | 0 | 0 | 四套内置主题和单一 `HermesThemePackSpec` 以 W-01 至 W-04 为准。当前验收见[交接](handoff.md)。 |
 | X. 首次使用与功能发现 | 3 | 0 | 3 | 0 | 0 | 0 | 0 | **3/3 已闭环推送**（`a32247a`+`7fd34fb` 首启触发/白名单/Spotlight/What's New；**L05 引导 PASS**） |
 | H-TECH 技术栈与 API 34+ 基线 | 4 | 0 | 4 | 0 | 0 | 0 | 0 | **4/4 全部已推（`592a860`/`0954f09`/`d3efd6d`/`6502fdf`/`0a8c8e5`/`8d46206`）**：`minSdk=34 / targetSdk=36` + `Kotlin 2.5.0` + `ktlint 15.0.1` + `verify_abi` **176/176** |
 | H-HIST 仓库历史与 PR 对账 | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 遗漏提交，已通过全量核对 |
@@ -113,7 +113,7 @@
 | R15 | P1 | 长回复期间打字/待答/翻读/回底流畅；减少长历史首屏与流式慢帧 | `E-01`, `E-05`, `H-UX-03` | **`已实现但仍待验证`** | **L05 真 Android 14 模拟器实跑 2/2 PASS（`0e95fbd`）**：64 条富文本 20 块流式中位 **52.05 ms（p95 83.84 ms）**、16 步后台流式 **0 漂移（`baselineY=320.0`）**；待真机 L09 复测 |
 | R16 | P1 | 分开记录附件上传、消息提交与回执；未交出保留输入，可能送达先核对 | `E-15`, `H-02` | `已实现但仍待验证` | `8ba1740` 已补齐 `media.attach_bytes`/`pdf.attach`（7/7 PASS） |
 | R17 | P1 | 切环境和升级保留原资料，按站点/账号/Bot 隔离，归属不明旧稿单独取回 | `A-02`, `A-03`, `C-04`, `I-02` | `已实现但仍待验证` | 需 ARM64 真机从 `v1.0.8-46`/`47` 覆盖升级回归 |
-| R18 | 保留 | 默认「窗光」主题，正文优先，左会话右任务，保留减弱动效与文字状态 | `W-01`, `H-UX-02` | `已实现但仍待验证` | `51862ce` 已推 ThemePack v2 + 14 主题，Card D 正接 `Theme.kt` |
+| R18 | 保留 | 默认「窗光」主题，正文优先，左会话右任务，保留减弱动效与文字状态 | `W-01`, `H-UX-02` | `已实现但仍待验证` | `HermesThemePackSpec` 默认使用窗光，应用窗口、页面与设置预览共享当前配置 |
 | R19 | 保留 | 断线后接着显示回答，按段内字符保留阅读位置，回底才恢复跟随 | `E-05`, `H-UX-03` | `已实现但仍待验证` | `e8ba564` 已回归单测通过，待 L05/L09 实测 |
 | R20 | 保留 | 各入口回原讨论，单条结果只读该项；标明操作设备，位置不明不猜测 | `J-01`, `J-02`, `J-03` | `已实现但仍待验证` | `00d5ad4`+`8ba1740` 已推指挥中心与解封，Card D 接线中 |
 | R21 | 保留 | 围绕所选消息引用/定位/分享（可选图文、预览、隐藏称呼或取消） | `E-03` | `已实现但仍待验证` | 需目标提交设备回归 |
@@ -472,22 +472,24 @@
 | `V4-06` | 查近一周健康运动记录、分析变化并排下周运动计划 | Health Connect 34 指标已推(`937b9be`) | 原版 v2.0.4 全原生支持（`stand_minutes` 见 `DISC-09`） | `PASS`(`8e234f8`) | `UNV` | `待L07/L09实测` / `尚未实现` / P0 |
 | `V4-07` | 压力场景：重排下周避开会议每日留 2 小时学习（自由多次调用，0 次额外交互目标） | 模块均已推(`937b9be`/`8e234f8`/`cd917c4`) | 17 步 0 额外交互（JVM 已验，待真实模型+真机闭环） | `PASS`(`8e234f8`) | `UNV` | `待L07/L09实测` / `尚未实现` / P0 |
 
-### W. 外观、主题与个性化（`W-01`..`W-04`，已推 `51862ce`，13/13 PASS，已在 `6242ffd` 接线）
+### W. 外观、主题与个性化（`W-01` 至 `W-04`，以[设计系统 D-05](design-system/01-foundations.md) 为准）
 
-| 编号 | 身份与来源 | 主线现状（`51862ce`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
+| 编号 | 需求 | 主线实现 | 核查范围 | 跟踪（调查进度 / 统一状态 / 优先级） |
 | --- | --- | --- | --- | --- |
-| `W-01` | 14 套内置双色主题 + 8 色板/自定义色 + OKLCH 着色；关联 `R18` | `OklchTinting` + `ThemePresetsV2` + `ThemeGalleryScreen`（6/6 PASS）已推 | Card D 接入 `Theme.kt`/`AppearancePreferences.kt` + L05 测试（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P2 |
-| `W-02` | 精细个性化（字体/字号/密度/气泡/壁纸/布局预设）；原需求 W | **`51862ce` + `6502fdf`（T7d Android 14+ GPU `RenderEffect` 模糊，5/5 PASS）+ `6242ffd` 均已推送接线** | L05/L09 视觉与省电模式降级实测；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P2 |
-| `W-03` | ThemePack v2 单一格式 + 42 键 YAML Skin 与旧数据一次性迁移；原需求 W | `ThemeV2Store` 已接线（`6242ffd`）；`migrateLegacyAppearanceToV2` 已推 `51862ce` | **Card D Part 2**：首启触发 `migrateLegacyAppearanceToV2` 一次性迁移（实码调用点=0）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P2 |
-| `W-04` | VS Code Marketplace 主题发现与 `.vsix` 纯 ZIP 安全导入；原需求 W | `VsCodeThemeImporter`（`.json`/`.jsonc`、`#RRGGBBAA` 合成、零 JS、7/7 PASS）已推 `51862ce` | Card D 挂载 + 真实 Marketplace 联调；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P3 |
+| `W-01` | 最终内置主题为窗光（默认）、Hermes 暖纸、森林随色、跟随壁纸。支持 8 种强调色、自定义颜色与 OKLCH 润色，关联 `R18` | `HermesTheme.kt`、`ThemeSkin.kt`、`ThemeGalleryScreen.kt` | `ThemeLibraryTest` 核对亮暗色、深色基底与动态取色。设备上核对预览与系统栏 | `已实现但仍待验证` / P2 |
+| `W-02` | 字体、字号、密度、气泡、壁纸与减少动态效果 | `ProfileSettingsAppearance.kt`、`ThemeWallpaper.kt`、`ReadingWallpaper.kt` 共用主题规格和区域开关 | `ReadingWallpaperTest` 与 `DesignIntegrationDeviceTest` 覆盖裁剪、显示区域与页面布局。真机复核 GPU 模糊与省电模式 | `已实现但仍待验证` / P2 |
+| `W-03` | 唯一格式为 `hermes-compose-theme-pack`（`specVersion = 1`）。不读取或迁移旧主题数据，仅有旧数据时使用默认主题 | `ThemePack.kt`、`AppearancePreferences.kt` 统一保存与分享。安装按内容去重，壁纸须主动选择附带 | `ThemeLibraryTest` 与 `ThemeArchiveDeviceTest` 核对拒绝无效文件、保存失败回滚、重启、同基底多包及图片保留 | `已实现但仍待验证` / P2 |
+| `W-04` | VS Code Marketplace 主题发现、JSON、JSONC、VSIX 和原生 42 键 YAML 皮肤导入 | `VsCodeThemeImporter.kt` 与 `ThemeSkin.kt` 将颜色转换为新规格，保留单侧明暗模式。只读取声明式内容 | `VsCodeThemeImporterTest` 和 `ParityRouteHandlersTest` 覆盖本地样例，真实 Marketplace 服务另行验证 | `已实现但仍待验证` / P3 |
 
-### X. 首次使用与功能发现（`X-01`..`X-03`，已推 `51862ce`，4/4 PASS，已在 `6242ffd` 接线）
+### X. 首次使用与功能发现（`X-01` 至 `X-03`）
 
-| 编号 | 身份与来源 | 主线现状（`51862ce`） | 剩余缺口 | 跟踪（调查进度 / 统一状态 / 优先级） |
+原 `51862ce`、`6242ffd` 的六步引导与 `DISC-20` 协议修正保留为历史依据。设计分支曾将首启收敛为两步。本轮将连接以外的选择转入[使用帮助](design-system/guidance.md)。旧版测试结果不覆盖新入口。
+
+| 编号 | 需求 | 当前实现 | 复核范围 | 状态与优先级 |
 | --- | --- | --- | --- | --- |
-| `X-01` | 6 步渐进式首次启动 Onboarding；原需求 X | `OnboardingModels/Store/FlowScreen` 已推 `51862ce`；L06 检出 `onboarding.state` `null` 串与字段偏差（`DISC-20`） | 修 `DISC-20`（`#239`）+ Card D 挂首启流 + L05/L06 测试；**Round 2 #21(`#299`): 首启自动触发 `OnboardingFlowScreen` + `onboarding.*` 入白名单收口中**；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）**（**L05 API 34 模拟器 PASS**） | `L05过待真机` / `已实现但仍待验证` / P1 |
-| `X-02` | 场景化 Feature Discovery（10 处触发、可跳过重看）；原需求 X | `FeatureDiscoveryOverlay`（遵守 `LocalReduceMotion`）已推 `51862ce` | Card D 挂载各场景锚点；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P2 |
-| `X-03` | 新版本介绍（What's New）与引导重置；原需求 X | `WhatsNewSheet` + `OnboardingReplaySettingsSection` 已推 `51862ce` | **Card D Part 2**：挂载至设置页与版本更新触发（实码调用点=0）；**Round 2 已闭环推送（`0a8c8e5..0e95fbd`）** | `Round2已闭环待实测` / `已实现但仍待验证` / P3 |
+| `X-01` | 首次连接、来源说明和进入对话 | `ProjectIntroduction.kt`、`MainActivity.kt` 承接本机或已有服务器。直接进入可用对话，Bot、模型、外观和手机授权按需选择 | `ProjectIntroductionDeviceTest`、`ActivationDeviceTest`。复验鉴权取消与返回、升级、旧稿归属、外部分享及凭据保护 | `已实现但仍待验证` / P1 |
+| `X-02` | 场景提示、关闭与重看 | `ChatGuidance.kt` 处理未读标记和会话活动手势。`OnboardingFlowScreen.kt` 提供「重看操作提示」与示例加入草稿 | `GuidanceDeviceTest`、`OnboardingTest`。复验受阻判定、取消、读屏、大字、减弱动效、换号与草稿保护。其他场景逐项登记 | `已实现但仍待验证` / P2 |
+| `X-03` | 版本说明与提示偏好 | 「使用指南」打开「使用帮助」。用户主动查看版本说明或切换手势提示。`OnboardingStore.kt` 分开记录操作提示和已读版本 | 复验重开、升级、跨账号与多窗口。重看不清空已有进度，桌面端引导状态单独核对 | `已实现但仍待验证` / P3 |
 
 ---
 
@@ -618,4 +620,3 @@
 | R2-G4 路由处理器业务闭环 | `@upstream-desktop` (`#300`) | **`ab95a50`** (`#375`) | **已闭环（CRITICAL #4; HIGH #11–#12; MED #17–#18, #20, #22–#23）**：LiveVoice 链式回合、SAF 备份/日志/文件上传下载/分享/版本历史、分屏增强统计、多服指挥中心/`MarkRead`、`switchConnection`+`CustomTabsIntent`、模板权限、SAF `.vsix` 导入 |
 | R2-G5 Agent 管理与子代理控制 | `@cap-memory-mn` (`#301`) | **`5ebb6d6`** (`#375`) | **已闭环（HIGH #6, #9）**：`ProfileSettingsScreen` 接入 `distributionClient`/`profileClient`/SAF `.tar.gz`/快捷面板回调；`SubagentActivity` 接入 `SubagentControlClient` 干预栏与进程控表 |
 | R2-G6 多 ABI 更新与 R8 规则 | `@tech-audit` (`#302`) | **`0a8c8e5`** (`#375`) | **已闭环**：`AndroidUpdates` 支持 `arm64-v8a`+`x86_64` 多 ABI；`app/proguard-rules.pro` 完备保护规则已入库（T2/T4 正于 `#372` 推进） |
-

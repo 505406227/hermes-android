@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,14 +47,20 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneAccountMenu(
     selected: AccountProvider?,
     start: (AccountProvider) -> Unit,
 ) {
     var show by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("模型服务", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("模型服务", style = MaterialTheme.typography.titleMedium)
         Box {
             TextButton(onClick = { show = true }, modifier = Modifier.testTag("account-menu")) {
                 AppIcon(AppIconName.Shield, size = 18.dp)
@@ -172,9 +179,15 @@ internal fun PhoneAccountLogin(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(provider.label, style = MaterialTheme.typography.titleLarge)
+        Text(
+            if (challenge == null) "正在申请授权码…" else "请在授权页核对账号和授权码。",
+            style = MaterialTheme.typography.bodyMedium,
+        )
         val pending = challenge
         if (pending == null) {
-            CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
+            if (!rememberReducedMotion()) {
+                CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
+            }
         } else {
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(

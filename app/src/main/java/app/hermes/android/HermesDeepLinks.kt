@@ -11,6 +11,29 @@ private val deepLinkSlugRegex = Regex("""^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$""")
 private val deepLinkRepoRegex = Regex("""^[a-zA-Z0-9._-]{1,100}/[a-zA-Z0-9._-]{1,100}$""")
 private val deepLinkIdRegex = Regex("""^[a-zA-Z0-9._:-]{1,128}$""")
 
+// The external link may use a short alias, while the native hub accepts source IDs.
+// Keep plugin origins independent of the skill directory.
+private val distributionOrigins = setOf("hub", "catalog", "git", "url")
+private val skillOrigins = distributionOrigins + setOf(
+    "all", "official", "hermes-index", "skills-sh", "skills.sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
+)
+
+internal fun HermesDeepLink.SkillInstall.hubSource(): String =
+    when (source) {
+        null, "hub" -> "all"
+        "catalog" -> "official"
+        "git" -> "github"
+        "skills.sh" -> "skills-sh"
+        else -> source
+    }
+
+internal fun HermesDeepLink.SkillInstall.matchesSkill(entry: SkillHubEntry): Boolean {
+    if (entry.identifier.isBlank() || name != entry.name && name != entry.identifier) return false
+    val expected = hubSource()
+    val actual = if (entry.source == "skills.sh") "skills-sh" else entry.source
+    return expected == "all" || expected == actual
+}
+
 internal enum class HermesLaunchTargetMode(
     val wireValue: String,
 ) {
@@ -36,6 +59,7 @@ internal sealed interface HermesDeepLink {
         val sessionId: String? = null,
         val prompt: String? = null,
     ) : HermesDeepLink {
+        override fun toString(): String = "Launch(mode=$mode, profile=$profile, prompt=redacted)"
         override val requiresUserConfirmation: Boolean get() = false
     }
 
@@ -43,6 +67,7 @@ internal sealed interface HermesDeepLink {
         val name: String,
         val source: String? = null,
         val repo: String? = null,
+        val profile: String? = null,
     ) : HermesDeepLink {
         override val requiresUserConfirmation: Boolean get() = true
     }
@@ -112,18 +137,33 @@ internal fun parseHermesDeepLink(rawUri: String?): HermesDeepLink? {
             .split('/')
             .filter { it.isNotEmpty() }
             .map { decodeQueryPart(it) }
-    val params = parseQueryParams(uri.rawQuery)
+    val params = parseQueryParams(uri.rawQuery) ?: return HermesDeepLink.Unsupported("链接参数重复或无效。")
+    val profile = params["profile"]
+    if (profile != null && (!validDeepLinkProfile(profile) || profile != profile.trim() || host == "connections")) {
+        return HermesDeepLink.Unsupported("请检查链接中的 Bot。")
+    }
+    if (uri.port != -1 || uri.rawFragment != null || segments.any { it == "." || it == ".." || '/' in it || '\\' in it } ||
+        host != "launch" && params.keys.any { it in setOf("session", "prompt", "mode") }
+    ) return HermesDeepLink.Unsupported("链接目标不明确。")
+    val source = params["source"]?.trim()?.lowercase(Locale.ROOT)
+    if (host == "skill" || host == "plugin") {
+        val origins = if (host == "skill") skillOrigins else distributionOrigins
+        if (segments.size > 2 || segments.size == 2 && params["name"]?.let { it != segments[1] } == true ||
+            source != null && source !in origins || host == "skill" && "repo" in params
+        ) return HermesDeepLink.Unsupported("请检查名称和来源。")
+    }
 
     return when (host) {
         "launch" -> {
-            val profile = params["profile"]?.takeIf { validDeepLinkProfile(it) }
-            val session = params["session"]?.takeIf { deepLinkIdRegex.matches(it) }
+            val session = params["session"]
+            if (segments.isNotEmpty() || session != null && !deepLinkIdRegex.matches(session) ||
+                params["mode"]?.let { mode -> HermesLaunchTargetMode.entries.none { it.wireValue.equals(mode, true) } } == true
+            ) return HermesDeepLink.Unsupported("请检查链接中的对话和打开方式。")
             val mode = HermesLaunchTargetMode.fromWire(params["mode"])
-            val prompt =
-                params["prompt"]
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() && it.none(Char::isISOControl) }
-                    ?.take(2000)
+            val prompt = params["prompt"]?.trim()
+            if (session != null && mode == HermesLaunchTargetMode.NEW_CHAT ||
+                prompt != null && (prompt.isEmpty() || prompt.length > 2000 || prompt.any(Char::isISOControl))
+            ) return HermesDeepLink.Unsupported("请检查目标对话或草稿内容。")
             HermesDeepLink.Launch(
                 mode = mode,
                 profile = profile,
@@ -140,9 +180,11 @@ internal fun parseHermesDeepLink(rawUri: String?): HermesDeepLink? {
                     ?.trim()
                     ?.takeIf { deepLinkSlugRegex.matches(it) }
                     ?: return HermesDeepLink.Unsupported("缺少有效的插件名称")
-            val source = params["source"]?.trim()?.lowercase(Locale.ROOT)?.takeIf { it in setOf("hub", "catalog", "git", "url") }
             val repo = params["repo"]?.trim()?.takeIf { deepLinkRepoRegex.matches(it) }
-            HermesDeepLink.PluginInstall(name = name, source = source, repo = repo)
+            if ("repo" in params && (repo == null || repo.split('/').any { it == "." || it == ".." })) {
+                return HermesDeepLink.Unsupported("请检查插件仓库地址。")
+            }
+            HermesDeepLink.PluginInstall(name = name, source = source, repo = repo, profile = profile)
         }
         "skill" -> {
             if (segments.firstOrNull()?.lowercase(Locale.ROOT) != "install") {
@@ -153,21 +195,21 @@ internal fun parseHermesDeepLink(rawUri: String?): HermesDeepLink? {
                     ?.trim()
                     ?.takeIf { deepLinkSlugRegex.matches(it) }
                     ?: return HermesDeepLink.Unsupported("缺少有效的技能名称")
-            val source = params["source"]?.trim()?.lowercase(Locale.ROOT)?.takeIf { it in setOf("hub", "catalog", "git", "url") }
-            val profile = params["profile"]?.takeIf { validDeepLinkProfile(it) }
             HermesDeepLink.SkillInstall(name = name, source = source, profile = profile)
         }
         "blueprint" -> {
+            if (segments.size > 1 || segments.isNotEmpty() && params["name"]?.let { it != segments.first() } == true) {
+                return HermesDeepLink.Unsupported("请确认要使用哪个任务模板。")
+            }
             val name =
                 (segments.firstOrNull() ?: params["name"])
                     ?.trim()
                     ?.takeIf { deepLinkSlugRegex.matches(it) }
                     ?: return HermesDeepLink.Unsupported("缺少有效的蓝图名称")
-            val profile = params["profile"]?.takeIf { validDeepLinkProfile(it) }
             HermesDeepLink.BlueprintInstantiate(blueprintName = name, profile = profile)
         }
         "connections" -> {
-            if (segments.firstOrNull()?.lowercase(Locale.ROOT) != "done") {
+            if (segments.singleOrNull()?.lowercase(Locale.ROOT) != "done") {
                 return HermesDeepLink.Unsupported("不支持的连接回调路径")
             }
             val provider = params["provider"]?.trim()?.takeIf { deepLinkSlugRegex.matches(it) }
@@ -201,7 +243,7 @@ private fun validDeepLinkProfile(profile: String): Boolean {
     return nativeProfileName.matches(clean) && clean !in setOf("all", "current")
 }
 
-private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+private fun parseQueryParams(rawQuery: String?): Map<String, String>? {
     if (rawQuery.isNullOrBlank()) return emptyMap()
     val map = LinkedHashMap<String, String>()
     for (pair in rawQuery.split('&')) {
@@ -209,9 +251,9 @@ private fun parseQueryParams(rawQuery: String?): Map<String, String> {
         val eq = pair.indexOf('=')
         val key = if (eq >= 0) decodeQueryPart(pair.substring(0, eq)) else decodeQueryPart(pair)
         val value = if (eq >= 0) decodeQueryPart(pair.substring(eq + 1)) else ""
-        if (key.isNotEmpty() && key !in map) {
-            map[key.lowercase(Locale.ROOT)] = value
-        }
+        val normalized = key.lowercase(Locale.ROOT)
+        if (normalized.isBlank() || normalized in map || normalized.any(Char::isISOControl) || '\uFFFD' in value) return null
+        map[normalized] = value
     }
     return map
 }

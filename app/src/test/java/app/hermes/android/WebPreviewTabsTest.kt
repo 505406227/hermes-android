@@ -108,6 +108,23 @@ class WebPreviewTabsTest {
     }
 
     @Test
+    fun physicalHistoryOwnsNewTabsEvenWhenAnotherSessionPinnedTheSameSource() {
+        val manager = WebPreviewTabManager()
+        val target = WebPreviewTarget.RemoteUrl("https://docs.example.com/report", "Report")
+        val first = prov(server = "https://a/", account = "owner|one", bot = "bot", session = "s")
+        val other = first.copy(sessionId = "s2")
+        val original = manager.openTab(target, first, pinned = true)
+        val second = manager.openTab(target, other)
+        assertFalse(original.tabId == second.tabId)
+        assertEquals(first.sessionScopeKey, first.scopeForTab("a").sessionKey)
+        assertEquals(original.tabId, manager.openTab(target, first.copy(serverId = "https://a")).tabId)
+        assertTrue(manager.visibleTabsFor(first.copy(accountKey = "owner", botProfile = "one|bot")).isEmpty())
+        val changed = manager.notifyAgentUpdatedArtifact(other, target.url)
+        assertEquals(listOf(second.tabId), changed.map { it.tabId })
+        assertEquals(0, manager.tabById(original.tabId)?.reloadGeneration)
+    }
+
+    @Test
     fun agentArtifactUpdateTriggersScrollPreservingReload() {
         val manager = WebPreviewTabManager()
         val p = prov()
@@ -124,6 +141,10 @@ class WebPreviewTabsTest {
         manager.updateScrollPosition(projectTab.tabId, 16, 540)
         manager.updateScrollPosition(inlineTab.tabId, 0, 310)
 
+        for (other in listOf(prov(server = "srv-2"), prov(account = "acct-2"), prov(bot = "lily"), prov(session = "sess-b"))) {
+            assertTrue(manager.notifyAgentUpdatedArtifact(other, "/workspace/demo-app/styles/main.css").isEmpty())
+            assertNull(manager.consumePendingScrollRestore(projectTab.tabId))
+        }
         // Agent edits styles/main.css inside /workspace/demo-app -> matching tab reloads preserving scroll
         val reloaded = manager.notifyAgentUpdatedArtifact(p, "/workspace/demo-app/styles/main.css")
         assertEquals(listOf(projectTab.tabId), reloaded.map { it.tabId })

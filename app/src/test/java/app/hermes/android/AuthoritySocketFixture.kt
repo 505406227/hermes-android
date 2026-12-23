@@ -17,6 +17,7 @@ internal class AuthoritySocketFixture(
     private val reply: (String, JSONObject) -> JSONObject = { _, _ -> JSONObject() },
 ) : WebSocket {
     val frames = mutableListOf<JSONObject>()
+    val reverseReplies = mutableListOf<JSONObject>()
     val methods get() = frames.map { it.getString("method") }
     var extraCapabilities = emptyList<String>()
     var durable = true
@@ -91,6 +92,7 @@ internal class AuthoritySocketFixture(
         receivePrompts: Boolean = true,
         control: Boolean = false,
         resumedHandshake: Boolean = false,
+        sessionAuthority: Boolean = true,
     ): NativeGatewayConnection {
         socket.onOpen(
             this,
@@ -107,7 +109,7 @@ internal class AuthoritySocketFixture(
         )
         event(
             "gateway.ready",
-            JSONObject().put("session_authority", true).put("resumed_handshake", resumedHandshake),
+            JSONObject().put("session_authority", sessionAuthority).put("resumed_handshake", resumedHandshake),
         )
         socket.sendHello()
         return socket.acquire(receivePrompts = receivePrompts, allowSessionControl = control).also {
@@ -117,6 +119,10 @@ internal class AuthoritySocketFixture(
 
     override fun send(text: String): Boolean {
         val frame = JSONObject(text)
+        if (!frame.has("method") && frame.optString("id").startsWith("srq-") && frame.has("result")) {
+            reverseReplies += frame
+            return true
+        }
         val method = frame.getString("method")
         if (method == failBeforeWrite) return false
         frames += frame

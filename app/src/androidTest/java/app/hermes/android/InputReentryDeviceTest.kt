@@ -2,9 +2,19 @@ package app.hermes.android
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.test.*
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,17 +39,20 @@ class InputReentryDeviceTest {
         val checkpoint = NativeCheckpoint("epoch", 3, "active", maybeAccepted = true, inputAfterRow = 20L)
         val open = mutableStateOf(true)
         val allowed = mutableStateOf(true)
+
         fun restore() {
             val saved = NativeCheckpoint.decode(checkpoint.encode())
             session.nativePending = saved
             session.pendingText = text
-            session.live = LiveTurn("new").also { turn ->
-                turn.native = NativeTurnStream(saved).also {
-                    it.userMessage = ChatMsg("user", listOf(Part.Text(text)), localSubmissionId = "new")
+            session.live =
+                LiveTurn("new").also { turn ->
+                    turn.native =
+                        NativeTurnStream(saved).also {
+                            it.userMessage = ChatMsg("user", listOf(Part.Text(text)), localSubmissionId = "new")
+                        }
+                    turn.toolStarted("call-45", "read_file", "正在整理")
+                    turn.toolCompleted("call-45", "read_file", 0.8, false, "已完成")
                 }
-                turn.toolStarted("call-45", "read_file", "正在整理")
-                turn.toolCompleted("call-45", "read_file", 0.8, false, "已完成")
-            }
             session.reconcileLiveInput()
         }
         session.noMore = true
@@ -63,12 +76,14 @@ class InputReentryDeviceTest {
             session.feedback.report(SessionIssue.Stop, STOP_UNKNOWN, record.key())
             stops.add(turn)
         }
-        val history = HistoryPage(
-            listOf(SessionMessage("user", text, serverId = 21L)) + (22L..45L).map { id ->
-                SessionMessage("tool", "已完成", serverId = id, toolName = "read_file", toolCallId = "call-$id")
-            },
-            false,
-        )
+        val history =
+            HistoryPage(
+                listOf(SessionMessage("user", text, serverId = 21L)) +
+                    (22L..45L).map { id ->
+                        SessionMessage("tool", "已完成", serverId = id, toolName = "read_file", toolCallId = "call-$id")
+                    },
+                false,
+            )
         ui.mainClock.autoAdvance = false
         try {
             ui.setContent {

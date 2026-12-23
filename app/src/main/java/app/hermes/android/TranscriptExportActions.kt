@@ -4,7 +4,8 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -27,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TranscriptExportActions(
     result: PreparedTranscript,
@@ -59,14 +61,14 @@ internal fun TranscriptExportActions(
                         val stream = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("无法打开文件")
                         stream.use {
                             check(permitted())
-                            result.write(it)
+                            result.write(it) { permission() }
                         }
                     }
                     status = if (permitted()) "${result.format.label} 已保存" else stale
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    status = if (permitted()) "保存失败，请重新选择位置" else stale
+                    status = if (permitted()) "保存中断。请检查文件是否完整，再选择保存位置。" else "已停止保存。请检查文件是否完整。"
                 } finally {
                     writing = false
                 }
@@ -103,9 +105,9 @@ internal fun TranscriptExportActions(
     }
 
     status?.let { Text(it, color = LocalPalette.current.ink2, fontSize = 13.sp) }
-    Row(
+    FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        itemVerticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         TextButton(
@@ -140,6 +142,6 @@ internal fun TranscriptExportActions(
             },
             enabled = !busy,
         ) { Text("保存文件") }
-        HermesButton("分享", ::share, modifier = Modifier.weight(1f), enabled = !busy)
+        HermesButton("分享", ::share, enabled = !busy)
     }
 }

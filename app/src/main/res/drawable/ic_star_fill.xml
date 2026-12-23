@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 实心收藏星标（复用 ic_star.xml 轮廓路径） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M12 3L14.9 8.8L21.3 9.7L16.65 14.3L17.8 20.7L12 17.7L6.2 20.7L7.35 14.3L2.7 9.7L9.1 8.8Z" />
+</vector>

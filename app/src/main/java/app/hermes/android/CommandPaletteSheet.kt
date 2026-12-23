@@ -1,8 +1,14 @@
 package app.hermes.android
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,10 +53,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -58,7 +65,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 internal sealed interface CommandPaletteDispatchResult {
     data class Executed(
@@ -99,6 +106,9 @@ internal class CommandPaletteController(
     var pendingConfirmation by mutableStateOf<CommandPaletteItem?>(null)
         private set
 
+    var confirmationNumber by androidx.compose.runtime.mutableLongStateOf(0L)
+        private set
+
     var blockedNotice by mutableStateOf<String?>(null)
         private set
 
@@ -108,8 +118,37 @@ internal class CommandPaletteController(
     private var currentSnapshot by mutableStateOf(CommandPaletteDataSourceSnapshot())
     private var indexedItems by mutableStateOf<List<CommandPaletteItem>>(emptyList())
 
+    private var resumeQuery = false
+    var position: Pair<Int, Int> = 0 to 0
+
+    /** A stable search ID is not a stable authorization, object or confirmation. */
+    private fun CommandPaletteItem.stillTargetsSession(current: CommandPaletteItem): Boolean =
+        target == current.target && scope == current.scope && proof == current.proof &&
+            safety == current.safety && confirmationMessage == current.confirmationMessage
+
+    fun reject(message: String) {
+        visible = true
+        blockedNotice = message
+    }
+
+    fun resumeResults() {
+        resumeQuery = true
+        pendingConfirmation = null
+        blockedNotice = null
+        visible = true
+    }
+
     fun updateSnapshot(snapshot: CommandPaletteDataSourceSnapshot) {
-        val scopeChanged = currentSnapshot.scope.storageKey != snapshot.scope.storageKey
+        if (snapshot == currentSnapshot && indexedItems.isNotEmpty()) return
+        val scopeChanged = currentSnapshot.scope.storageKey != snapshot.scope.storageKey ||
+            currentSnapshot.scope.audience?.login != snapshot.scope.audience?.login ||
+            currentSnapshot.scope.audience?.authentication != snapshot.scope.audience?.authentication
+        if (scopeChanged && currentSnapshot.scope.accountId.isNotBlank()) {
+            query = ""
+            selectedCategory = null
+            position = 0 to 0
+            resumeQuery = false
+        }
         currentSnapshot = snapshot
         indexedItems = CommandPaletteIndexBuilder.buildItems(snapshot)
         if (scopeChanged) {
@@ -118,8 +157,8 @@ internal class CommandPaletteController(
         } else {
             val pending = pendingConfirmation
             if (pending != null) {
-                val refreshed = indexedItems.firstOrNull { it.id == pending.id }
-                if (refreshed == null || !refreshed.isAvailable) {
+                val refreshed = indexedItems.singleOrNull { it.id == pending.id }
+                if (refreshed == null || !refreshed.isAvailable || !pending.stillTargetsSession(refreshed)) {
                     pendingConfirmation = null
                 } else {
                     pendingConfirmation = refreshed
@@ -133,30 +172,43 @@ internal class CommandPaletteController(
         initialQuery: String = "",
         initialCategory: CommandPaletteCategory? = null,
     ) {
-        query = initialQuery
-        selectedCategory = initialCategory
+        if (!resumeQuery || initialQuery.isNotEmpty() || initialCategory != null) {
+            query = initialQuery
+            selectedCategory = initialCategory
+            position = 0 to 0
+        }
+        resumeQuery = false
         pendingConfirmation = null
         blockedNotice = null
         visible = true
     }
 
     fun close() {
+        resumeQuery = false
         visible = false
         pendingConfirmation = null
         blockedNotice = null
     }
 
     fun onQueryChange(next: String) {
+        if (query != next) {
+            pendingConfirmation = null
+            position = 0 to 0
+        }
         query = next
         blockedNotice = null
     }
 
     fun selectCategory(category: CommandPaletteCategory?) {
+        if (selectedCategory != category) {
+            pendingConfirmation = null
+            position = 0 to 0
+        }
         selectedCategory = category
         blockedNotice = null
     }
 
-    fun currentHits(limit: Int = 80): List<CommandPaletteSearchHit> =
+    fun currentHits(limit: Int = Int.MAX_VALUE): List<CommandPaletteSearchHit> =
         engine.search(
             items = indexedItems,
             query = query,
@@ -166,6 +218,18 @@ internal class CommandPaletteController(
             limit = limit,
             nowMs = nowProvider(),
         )
+
+    /** One ranking pass serves both category counts and the lazy result list. Never
+     * pre-truncate a provider, or keep stale hits clickable across a query change. */
+    suspend fun allDisplayHits(): List<CommandPaletteSearchHit> {
+        val index = indexedItems
+        val text = query
+        val owner = currentSnapshot.scope.storageKey
+        return withContext(Dispatchers.Default) {
+            engine.search(index, text, owner, limit = Int.MAX_VALUE, nowMs = nowProvider(), checkActive = { ensureActive() })
+                .map { it.displayExcerpt() }
+        }
+    }
 
     fun availableCategoryCounts(): Map<CommandPaletteCategory, Int> {
         val hits =
@@ -182,12 +246,23 @@ internal class CommandPaletteController(
     }
 
     fun submit(item: CommandPaletteItem): CommandPaletteDispatchResult {
+        if (item.isAvailable) {
+            val current = indexedItems.singleOrNull { it.id == item.id }
+            if (current == null || !current.isAvailable || !item.stillTargetsSession(current)) {
+                val reason = current?.unavailableReason ?: if (item.target is CommandPaletteTarget.RunActiveRunAction) {
+                    "任务已变化。请重新选择。"
+                } else "内容或权限已变化。请重新选择。"
+                blockedNotice = reason
+                return CommandPaletteDispatchResult.BlockedUnavailable(item, reason)
+            }
+        }
         if (!item.isAvailable) {
             val reason = item.unavailableReason ?: "当前不可用"
             blockedNotice = reason
             return CommandPaletteDispatchResult.BlockedUnavailable(item, reason)
         }
         if (item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED) {
+            confirmationNumber++
             pendingConfirmation = item
             return CommandPaletteDispatchResult.NeedsConfirmation(
                 item = item,
@@ -197,11 +272,15 @@ internal class CommandPaletteController(
         return executeNow(item)
     }
 
-    fun confirmPending(): CommandPaletteDispatchResult? {
+    fun confirmPending(
+        reviewed: CommandPaletteItem? = pendingConfirmation,
+        number: Long = confirmationNumber,
+    ): CommandPaletteDispatchResult? {
         val pending = pendingConfirmation ?: return null
+        if (number != confirmationNumber || reviewed != pending) return null
         pendingConfirmation = null
-        val live = indexedItems.firstOrNull { it.id == pending.id }
-        if (live == null) {
+        val live = indexedItems.singleOrNull { it.id == pending.id }
+        if (live == null || !pending.stillTargetsSession(live)) {
             val reason = "该操作已失效，请重新核对后再试"
             blockedNotice = reason
             return CommandPaletteDispatchResult.BlockedUnavailable(pending, reason)
@@ -214,16 +293,20 @@ internal class CommandPaletteController(
         return executeNow(live)
     }
 
-    fun dismissPendingConfirmation() {
-        pendingConfirmation = null
+    fun dismissPendingConfirmation(number: Long = confirmationNumber) {
+        if (number == confirmationNumber) pendingConfirmation = null
     }
 
     private fun executeNow(item: CommandPaletteItem): CommandPaletteDispatchResult {
-        usageTracker.recordUse(currentSnapshot.scope.storageKey, item.id, nowProvider())
-        revision++
         visible = false
+        resumeQuery = true
         blockedNotice = null
         onDispatchTarget(item.target, item)
+        blockedNotice?.let { return CommandPaletteDispatchResult.BlockedUnavailable(item, it) }
+        if (item.category != CommandPaletteCategory.MESSAGE) {
+            usageTracker.recordUse(currentSnapshot.scope.storageKey, item.id, nowProvider())
+        }
+        revision++
         return CommandPaletteDispatchResult.Executed(item)
     }
 }
@@ -271,55 +354,6 @@ internal fun groupCommandPaletteHits(
 }
 
 /**
- * Compact mobile-first trigger pill that can be embedded in chat headers, home search bars, or
- * long-press menus without pulling in heavy state.
- */
-@Composable
-internal fun CommandPaletteTriggerBar(
-    onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
-    placeholder: String = "搜索会话、模型、导出、设置或命令…",
-) {
-    val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(24.dp)
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .heightIn(min = HandTarget)
-                .clip(shape)
-                .background(scheme.surfaceContainerHigh, shape)
-                .semantics {
-                    contentDescription = "打开全局搜索与命令面板"
-                    role = Role.Button
-                }.clickable(role = Role.Button, onClick = onOpen)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .testTag("command-palette-trigger"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        AppIcon(
-            name = AppIconName.Search,
-            size = 18.dp,
-            tint = scheme.onSurfaceVariant,
-        )
-        Text(
-            text = placeholder,
-            color = scheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        HermesTonalBadge(
-            text = "命令",
-            tone = HermesBadgeTone.Neutral,
-            tabular = false,
-        )
-    }
-}
-
-/**
  * Modal bottom sheet presenting the Section G unified Global Search & Command Palette.
  * Uses touch-first chips, edge-peeking horizontal categories (no persistent scrollbar),
  * bilingual highlight matching, safe direct execution, and explicit confirmation dialogs.
@@ -329,25 +363,48 @@ internal fun CommandPaletteTriggerBar(
 internal fun CommandPaletteSheet(
     controller: CommandPaletteController,
     modifier: Modifier = Modifier,
+    onSearchHistory: ((String) -> Boolean)? = null,
+    scopeLabel: String? = null,
+    onRefresh: (() -> Unit)? = null,
 ) {
     if (!controller.visible) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val focusRequester = remember { FocusRequester() }
-    val hits =
-        remember(controller.query, controller.selectedCategory, controller.visible, controller.revision) {
-            controller.currentHits()
+    val query = controller.query
+    val revision = controller.revision
+    val category = controller.selectedCategory
+    var ranked by remember(controller, query, revision) {
+        mutableStateOf<List<CommandPaletteSearchHit>?>(null)
+    }
+    LaunchedEffect(controller, query, revision) {
+        ranked = controller.allDisplayHits()
+    }
+    val hits = remember(ranked, category) {
+        ranked.orEmpty().filter { category == null || it.item.category == category }
+    }
+    val categoryCounts = remember(ranked) { ranked.orEmpty().groupingBy { it.item.category }.eachCount() }
+    LaunchedEffect(ranked, category) {
+        if (category != null && !ranked.isNullOrEmpty() && category !in categoryCounts) controller.selectCategory(null)
+    }
+    val results = androidx.compose.runtime.key(query, category) { rememberLazyListState() }
+    LaunchedEffect(query, category, ranked != null) {
+        val (index, offset) = controller.position
+        if (ranked != null && results.firstVisibleItemIndex == 0 && index > 0) {
+            results.scrollToItem(index, offset)
         }
-    val categoryCounts =
-        remember(controller.query, controller.visible, controller.revision) {
-            controller.availableCategoryCounts()
-        }
-    val groups = remember(hits, controller.query) {
-        groupCommandPaletteHits(hits, controller.query.isBlank())
+    }
+    val groups = remember(hits, query, category) {
+        groupCommandPaletteHits(hits, query.isBlank() && category == null)
     }
 
-    LaunchedEffect(controller.visible) {
-        if (controller.visible) {
-            runCatching { focusRequester.requestFocus() }
+    fun submitVisible(item: CommandPaletteItem) {
+        // An IME action or a final touch event can arrive between a state
+        // update and recomposition. Never dispatch a row for an old query.
+        if (controller.visible && controller.pendingConfirmation == null &&
+            controller.revision == revision && controller.query == query && controller.selectedCategory == category
+        ) {
+            controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
+            controller.submit(item)
         }
     }
 
@@ -358,86 +415,130 @@ internal fun CommandPaletteSheet(
         containerColor = hermesSurfaceColor(HermesSurfaceLevel.Low),
         modifier = modifier.testTag("command-palette-sheet"),
     ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CommandPaletteSearchInput(
-                query = controller.query,
-                onQueryChange = controller::onQueryChange,
-                onSubmitFirst = {
-                    hits.firstOrNull { it.item.isAvailable }?.let { controller.submit(it.item) }
-                },
-                focusRequester = focusRequester,
-                resultCount = hits.size,
-            )
+        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+            val enlarged = LocalDensity.current.fontScale >= 1.4f
+            val dense = enlarged || maxWidth < 360.dp
+            val scrollFilters = maxHeight < (if (enlarged) 300.dp else 220.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = if (dense) 12.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (dense) 6.dp else 10.dp),
+            ) {
+                CommandPaletteSearchInput(
+                    query = query,
+                    onQueryChange = controller::onQueryChange,
+                    onSubmitFirst = {
+                        if (query.isNotBlank()) groups.asSequence().flatMap { it.hits.asSequence() }
+                            .firstOrNull { it.item.isAvailable }?.let { submitVisible(it.item) }
+                    },
+                    focusRequester = focusRequester,
+                    resultCount = if (dense) null else ranked?.let { hits.size },
+                )
+                // This effect belongs to the sheet window that owns the field.
+                LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
 
-            CommandPaletteCategoryStrip(
-                selected = controller.selectedCategory,
-                counts = categoryCounts,
-                onSelect = controller::selectCategory,
-            )
-
-            controller.blockedNotice?.let { notice ->
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(LocalHermesSemanticColors.current.warningContainer)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = notice,
-                        color = LocalHermesSemanticColors.current.onWarningContainer,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.weight(1f),
+                if (!scrollFilters) {
+                    CommandPaletteCategoryStrip(
+                        selected = controller.selectedCategory,
+                        counts = categoryCounts,
+                        onSelect = controller::selectCategory,
                     )
                 }
-            }
+                val notice = controller.blockedNotice
+                if (notice != null && !scrollFilters) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(LocalHermesSemanticColors.current.warningContainer)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = notice,
+                            color = LocalHermesSemanticColors.current.onWarningContainer,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
 
-            if (groups.isEmpty()) {
-                CommandPaletteEmptyResults(
-                    query = controller.query,
-                    onPickSuggestion = { controller.onQueryChange(it) },
-                    onClear = {
-                        controller.onQueryChange("")
-                        controller.selectCategory(null)
-                    },
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    groups.forEach { group ->
-                        item(key = "header:${group.title}") {
-                            Text(
-                                text = group.title,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp, start = 4.dp),
+                // Keep one bounded viewport through loading, no match and ready.
+                // Otherwise the sheet collapses to one line between keystrokes
+                // and its anchor moves under the keyboard and the user's finger.
+                androidx.compose.runtime.key(query, category) {
+                    LazyColumn(
+                        state = results,
+                        modifier = Modifier.fillMaxWidth().height(460.dp).testTag("command-palette-results"),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (scrollFilters) item("filters") {
+                            CommandPaletteCategoryStrip(
+                                selected = controller.selectedCategory,
+                                counts = categoryCounts,
+                                onSelect = controller::selectCategory,
                             )
                         }
-                        itemsIndexed(
-                            items = group.hits,
-                            key = { _, hit -> "${group.title}:${hit.item.id}" },
-                        ) { index, hit ->
-                            CommandPaletteHitRow(
-                                hit = hit,
-                                index = index,
-                                groupSize = group.hits.size,
-                                onClick = { controller.submit(hit.item) },
-                            )
+                        if (notice != null && scrollFilters) item("notice") {
+                            SettingsNoticeCard(text = notice, tone = HermesBadgeTone.Warning)
+                        }
+                        if (scopeLabel != null) item("scope") {
+                            Text(scopeLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (onSearchHistory != null && query.isNotBlank()) item("all-history") {
+                            TextButton(
+                                onClick = {
+                                    if (controller.visible && controller.pendingConfirmation == null &&
+                                        query == controller.query && revision == controller.revision &&
+                                        category == controller.selectedCategory
+                                    ) {
+                                        controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
+                                        if (onSearchHistory(query)) controller.close()
+                                    }
+                                },
+                            ) { Text("查本机和当前实例中的对话") }
+                        }
+                        if (onRefresh != null && query.isBlank()) item("refresh") {
+                            TextButton(onClick = onRefresh) { Text("刷新项目、计划和扩展") }
+                        }
+                        if (ranked == null) {
+                            item(key = "searching") { ResponseWaitingDots(LocalPalette.current, "正在搜索") }
+                        } else if (groups.isEmpty()) {
+                            item(key = "empty") {
+                                CommandPaletteEmptyResults(
+                                    query = query,
+                                    onPickSuggestion = { controller.onQueryChange(it) },
+                                    onClear = {
+                                        controller.onQueryChange("")
+                                        controller.selectCategory(null)
+                                    },
+                                )
+                            }
+                        }
+                        groups.forEach { group ->
+                            item(key = "header:${group.title}") {
+                                Text(
+                                    text = group.title,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 4.dp, start = 4.dp),
+                                )
+                            }
+                            itemsIndexed(
+                                items = group.hits,
+                                key = { _, hit -> "${group.title}:${hit.item.id}" },
+                            ) { index, hit ->
+                                CommandPaletteHitRow(
+                                    hit = hit,
+                                    index = index,
+                                    groupSize = group.hits.size,
+                                    dense = dense,
+                                    onClick = { submitVisible(hit.item) },
+                                )
+                            }
                         }
                     }
                 }
@@ -447,23 +548,33 @@ internal fun CommandPaletteSheet(
 
     val confirmItem = controller.pendingConfirmation
     if (confirmItem != null) {
+        val reviewNumber = controller.confirmationNumber
         AlertDialog(
-            onDismissRequest = controller::dismissPendingConfirmation,
-            title = { Text(confirmItem.title) },
+            onDismissRequest = { controller.dismissPendingConfirmation(reviewNumber) },
+            title = {
+                Text(if (confirmItem.target is CommandPaletteTarget.SelectModel) "切换当前模型？" else confirmItem.title)
+            },
             text = {
                 Text(
                     confirmItem.confirmationMessage ?: "确认执行「${confirmItem.title}」吗？",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
             dismissButton = {
-                TextButton(onClick = controller::dismissPendingConfirmation) {
+                TextButton(onClick = { controller.dismissPendingConfirmation(reviewNumber) }) {
                     Text("取消")
                 }
             },
             confirmButton = {
-                TextButton(onClick = { controller.confirmPending() }) {
-                    Text("确认执行")
+                TextButton(onClick = { controller.confirmPending(confirmItem, reviewNumber) }) {
+                    Text(
+                        when (confirmItem.target) {
+                            is CommandPaletteTarget.SelectModel -> "确认切换"
+                            is CommandPaletteTarget.RunSystemAction -> "打开"
+                            else -> "确认执行"
+                        },
+                    )
                 }
             },
         )
@@ -476,7 +587,7 @@ private fun CommandPaletteSearchInput(
     onQueryChange: (String) -> Unit,
     onSubmitFirst: () -> Unit,
     focusRequester: FocusRequester,
-    resultCount: Int,
+    resultCount: Int?,
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
@@ -495,7 +606,7 @@ private fun CommandPaletteSearchInput(
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
                 Text(
-                    text = "搜索模型、导出、会话、文件、技能、定时或 /命令…",
+                    text = "搜索对话和功能",
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
@@ -514,11 +625,12 @@ private fun CommandPaletteSearchInput(
                     Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester)
+                        .semantics { contentDescription = "搜索本机已载入的对话和功能" }
                         .testTag("command-palette-input"),
             )
         }
         if (query.isNotEmpty()) {
-            HermesTonalBadge(text = "$resultCount", tone = HermesBadgeTone.Primary)
+            if (resultCount != null) HermesTonalBadge(text = "$resultCount", tone = HermesBadgeTone.Primary)
             HermesIconButton(
                 icon = AppIconName.Close,
                 contentDescription = "清除搜索内容",
@@ -537,8 +649,8 @@ private fun CommandPaletteCategoryStrip(
     onSelect: (CommandPaletteCategory?) -> Unit,
 ) {
     val visibleCategories =
-        remember(counts) {
-            CommandPaletteCategory.entries.filter { (counts[it] ?: 0) > 0 }
+        remember(counts, selected) {
+            CommandPaletteCategory.entries.filter { it == selected || (counts[it] ?: 0) > 0 }
         }
     Row(
         modifier =
@@ -570,6 +682,7 @@ private fun CommandPaletteHitRow(
     hit: CommandPaletteSearchHit,
     index: Int,
     groupSize: Int,
+    dense: Boolean,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -581,9 +694,14 @@ private fun CommandPaletteHitRow(
         } else {
             scheme.surfaceContainerLow.copy(alpha = 0.72f)
         }
-    val titleColor = if (item.isAvailable) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f)
-    val subtitleColor =
-        if (item.isAvailable) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val titleColor = if (item.isAvailable) scheme.onSurface else scheme.onSurfaceVariant
+    val subtitleColor = scheme.onSurfaceVariant
+    val badge = when {
+        !item.isAvailable -> "不可用" to HermesBadgeTone.Neutral
+        item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED -> "需确认" to HermesBadgeTone.Warning
+        item.badge != null -> item.badge to HermesBadgeTone.Primary
+        else -> null
+    }
 
     val titleAnnotated =
         remember(item.title, hit.titleHighlights, scheme.primary) {
@@ -651,10 +769,13 @@ private fun CommandPaletteHitRow(
             Text(
                 text = titleAnnotated,
                 color = titleColor,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
+                maxLines = when {
+                    item.category == CommandPaletteCategory.MESSAGE -> 4
+                    dense -> 3
+                    else -> 2
+                },
                 overflow = TextOverflow.Ellipsis,
             )
             val displaySubtitle =
@@ -663,22 +784,15 @@ private fun CommandPaletteHitRow(
                 Text(
                     text = displaySubtitle,
                     color = subtitleColor,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 2,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = if (!item.isAvailable) Int.MAX_VALUE else if (dense) 3 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (dense && badge != null) HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
         }
-        when {
-            !item.isAvailable ->
-                HermesTonalBadge(text = "不可用", tone = HermesBadgeTone.Neutral, tabular = false)
-            item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED ->
-                HermesTonalBadge(text = "需确认", tone = HermesBadgeTone.Warning, tabular = false)
-            item.badge != null ->
-                HermesTonalBadge(text = item.badge, tone = HermesBadgeTone.Primary, tabular = false)
-            item.safety == CommandPaletteExecutionSafety.DIRECT_SAFE ->
-                HermesTonalBadge(text = "直达", tone = HermesBadgeTone.Secondary, tabular = false)
+        if (!dense) when {
+            badge != null -> HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
             else ->
                 AppIcon(
                     name = AppIconName.ChevronRight,
@@ -711,6 +825,7 @@ private fun CommandPaletteEmptyResults(
             style = MaterialTheme.typography.bodySmall,
         )
         Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

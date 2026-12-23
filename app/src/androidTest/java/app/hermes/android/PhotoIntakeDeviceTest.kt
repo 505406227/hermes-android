@@ -118,6 +118,29 @@ class PhotoIntakeDeviceTest {
         }
     }
 
+    @Test fun oneProviderAddressCanReturnDistinctDocumentsOfTheSameLength() {
+        val store = ComposerAttachmentStore(context)
+        val uri = store.newCapture()
+        val target = File.createTempFile("incoming", ".part", context.cacheDir)
+        try {
+            fun stage(text: String): String {
+                val bytes = text.encodeToByteArray()
+                requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                val staged = stageComposerContent(context, uri, "application/pdf", false, target, pdfOnly = true)
+                assertEquals("application/pdf", staged.mime)
+                assertArrayEquals(bytes, target.readBytes())
+                return requireNotNull(staged.contentDigest).also { assertEquals(phoneTextDigest(text), it) }
+            }
+            val previous = stage("%PDF-1.4\nalpha")
+            val current = stage("%PDF-1.4\nbravo")
+            assertFalse(previous == current)
+            assertEquals(current, stage("%PDF-1.4\nbravo"))
+        } finally {
+            store.discardCapture(uri)
+            target.delete()
+        }
+    }
+
     @Test fun validHeaderAloneNeverBecomesAPhoto() {
         val store = ComposerAttachmentStore(context)
         val uri = store.newCapture()

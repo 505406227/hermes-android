@@ -25,20 +25,24 @@ private const val UNKNOWN = "导出结果尚未确认，请先在原工作区核
 
 private fun Response.matchesFile(path: String): Boolean {
     val name = deliverySegments(path)?.lastOrNull() ?: return false
-    val header = header("Content-Disposition") ?: return false
+    return matchesAttachmentName(name) && body.contentType()?.subtype !in setOf("json", "html", "xml")
+}
+
+internal fun Response.matchesAttachmentName(name: String): Boolean {
+    val header = headers("Content-Disposition").singleOrNull() ?: return false
     if (!header.substringBefore(';').trim().equals("attachment", true)) return false
     val parameter = header.substringAfter(';', "").trim()
     val returned =
         when {
             parameter.startsWith("filename*=utf-8''", true) ->
-                URLDecoder.decode(parameter.substringAfter("''").replace("+", "%2B"), "UTF-8")
+                runCatching { URLDecoder.decode(parameter.substringAfter("''").replace("+", "%2B"), "UTF-8") }.getOrNull()
             parameter.startsWith(
                 "filename=",
                 true,
             ) -> parameter.substringAfter('=').removeSurrounding("\"")
             else -> return false
         }
-    return returned == name && body.contentType()?.subtype !in setOf("json", "html", "xml")
+    return returned == name
 }
 
 internal class DeliveryLease(
@@ -64,6 +68,7 @@ internal class ServerDeliveryClient(
     private val permission: (String, String) -> DeliveryPermission,
     private val versions: DeliveryVersions,
     private val currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
+    private val services: (() -> ServiceAvailability)? = null,
     private val pdfReader: (File) -> StagedPdfReader = ::AndroidReportPdf,
 ) {
     private val http =
@@ -80,8 +85,13 @@ internal class ServerDeliveryClient(
         allowed: () -> Boolean,
     ): DeliveryLease {
         val current = permission(item.profile, item.sessionId)
+        val service = services?.invoke()
+        val epoch = service?.routeEpoch
         return DeliveryLease {
             if (!current() || !allowed()) return@DeliveryLease false
+            if (service != null && (services?.invoke() !== service ||
+                    service.instancePath != ServicePath.LOOPBACK && service.routeEpoch != epoch)
+            ) throw ApiException(FILE_ROUTE_CHANGED)
             if (!currentReceipt(item)) throw ApiException("同一路径已有较新的文件，请回原会话核对最新消息")
             true
         }.also { it.verify() }
@@ -368,6 +378,12 @@ internal class ServerDeliveryClient(
         return bytes
     }
 
+    /** Reuse the receipt established by a successful attachment preview or save.
+     * An editor can never acquire a new attachment pin by reading a workspace file. */
+    suspend fun editorDigest(item: SafeLibraryArtifact, current: DeliveryPermission): String = withContext(Dispatchers.IO) {
+        versions.pinnedSource(item, lease(item, current))
+    }
+
     private suspend fun verifyVersion(
         item: SafeLibraryArtifact,
         variant: String,
@@ -401,7 +417,18 @@ internal class ServerDeliveryClient(
                     maxItems = 4096,
                     skipKeys = skipKeys,
                 ).read() as JSONObject
-            require(!result.has("error") && result.opt("success") != false && result.opt("ok") != false)
+            require(!result.has("error") && (!result.has("success") || result.opt("success") == true) &&
+                (!result.has("ok") || result.opt("ok") == true))
+            if (result.has("profile")) require(result.opt("profile") == url.queryParameter("profile"))
+            if (result.has("session_id") && body == null) require(result.opt("session_id") == url.queryParameter("session_id"))
+            if (result.has("ref")) {
+                val ref = requireNotNull(result.optJSONObject("ref"))
+                require(!ref.has("ref") && !ref.has("error") &&
+                    (!ref.has("ok") || ref.opt("ok") == true) &&
+                    (!ref.has("profile") || ref.opt("profile") == url.queryParameter("profile")) &&
+                    (!ref.has("session_id") || ref.opt("session_id") == url.queryParameter("session_id")) &&
+                    (!ref.has("path") || ref.opt("path") == url.queryParameter("path")))
+            }
             result
         }
 
@@ -433,6 +460,8 @@ internal class ServerDeliveryClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(lease::verify))
                 .apply { if (body != null) post(body) }
                 .build()
+        services?.invoke()?.let { it.requireRead(it.requestTarget(request), manual = true) }
+        lease.verify()
         val result =
             suspendCancellableCoroutine<T> { continuation ->
                 val client =
@@ -470,7 +499,7 @@ internal class ServerDeliveryClient(
                                         403,
                                     )
                                 } else {
-                                    readFailure(writing)
+                                    readFailure(writing, e)
                                 }
                             continuation.resumeWith(Result.failure(error))
                         }
@@ -496,21 +525,24 @@ internal class ServerDeliveryClient(
         return result
     }
 
-    private fun readFailure(writing: Boolean) =
+    private fun readFailure(writing: Boolean, error: IOException? = null) =
         if (writing) {
             ApiException(
                 UNKNOWN,
                 maybeAccepted = true,
             )
         } else {
-            ApiException("无法完整读取文件，请检查连接后重试", retryable = true)
+            val reason = error?.let { transportIssue(it) }?.let(::connectionProblem) ?: "无法完整读取文件，请检查连接后重试"
+            ApiException(reason, retryable = true)
         }
 
     private fun responseError(
         code: Int,
         writing: Boolean,
     ) = when (code) {
-        401, 403 -> ApiException(DENIED, code)
+        401 -> ApiException("登录已失效。请重新连接。", code)
+        403 -> ApiException(DENIED, code)
+        429 -> ApiException(connectionProblem(ServiceIssue.RATE_LIMITED), code)
         404, 405, 501 -> ApiException("文件不存在或当前服务不支持此操作", code)
         409 -> ApiException("当前工作区不支持此操作", code)
         413 -> ApiException("文件超过大小限制，请在原会话让 Bot 压缩图片或拆分文件", code)

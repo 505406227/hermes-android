@@ -26,12 +26,16 @@ internal data class AttachmentOwner(
     private val profile: String? = session.botProfile,
     private val room: String? = session.hostedRoomKey,
     private val scope: HostedGroups.AttachmentScope? = null,
+    private val grant: PhoneProfileAccess? = null,
+    private val history: String? = session.historySessionId,
+    private val slot: String = session.composerSlot,
 ) {
     fun valid(state: ChatState): Boolean =
         state.appScope.isActive &&
             state.logged &&
             state.authGeneration == auth &&
-            session.accessRevision == access &&
+            session.accessRevision == access && session.historySessionId == history && session.composerSlot == slot &&
+            grant?.current != false &&
             session.botProfile == profile &&
             session.hostedRoomKey == room &&
             !session.previewUnavailable &&
@@ -59,6 +63,7 @@ internal class AttachmentIntake(
     val store: ComposerAttachmentStore,
     private val canEdit: (SessionState) -> Boolean = { true },
     private val roomScope: (SessionState) -> HostedGroups.AttachmentScope? = { null },
+    private val profileAccess: (SessionState) -> PhoneProfileAccess? = { null },
     private val onAdd: (SessionState, List<ComposerAttachment>) -> Boolean,
 ) {
     internal var launchSystem: ((AttachmentOwner, AttachmentSource) -> Unit)? = null
@@ -92,9 +97,10 @@ internal class AttachmentIntake(
 
     private val pending = mutableStateMapOf<AttachmentSourceKey, DraftImport>()
     private val sending = mutableStateMapOf<AttachmentSourceKey, Unit>()
+    private val pasting = mutableStateMapOf<AttachmentOwner, Unit>()
     private val order = Mutex()
 
-    private fun ownerFor(session: SessionState) = AttachmentOwner(session, state.authGeneration, scope = roomScope(session))
+    private fun ownerFor(session: SessionState) = AttachmentOwner(session, state.authGeneration, scope = roomScope(session), grant = profileAccess(session))
 
     fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session) && owner == ownerFor(owner.session)
 
@@ -157,7 +163,7 @@ internal class AttachmentIntake(
 
     fun isImporting(session: SessionState): Boolean {
         val owner = ownerFor(session)
-        return pending.keys.any { it.owner == owner } || sending.keys.any { it.owner == owner }
+        return pasting.containsKey(owner) || pending.keys.any { it.owner == owner } || sending.keys.any { it.owner == owner }
     }
 
     fun isImporting(
@@ -175,10 +181,71 @@ internal class AttachmentIntake(
         return (MAX_COMPOSER_IMAGES - session.draftAttachments.count { it.isImage } - reserved).coerceAtLeast(0)
     }
 
+    fun pasteClipboard(context: Context, session: SessionState): Boolean =
+        paste(session) { inspectSystemClipboard(context.applicationContext) }
+
+    internal fun paste(session: SessionState, read: () -> ClipboardPastePayload): Boolean {
+        val owner = ownerFor(session)
+        val target = PasteTarget(session)
+        if (!owns(owner) || state.current !== session || !target.current(session) || isImporting(session)) {
+            if (state.current === session) session.queueNotice = "请先处理当前草稿，再粘贴。"
+            return false
+        }
+        pasting[owner] = Unit
+        state.appScope.launch {
+            var created: ComposerAttachment? = null
+            fun current() = owns(owner) && state.current === session && target.current(session)
+            fun fail(message: String) {
+                if (owns(owner)) session.queueNotice = message
+            }
+            try {
+                order.withLock {
+                    if (!current()) return@withLock
+                    val payload = withContext(Dispatchers.IO) { read() }
+                    if (!current()) return@withLock fail("草稿已变化。请重新粘贴。")
+                    when (payload) {
+                        ClipboardPastePayload.Empty -> fail("剪贴板没有可用的文字或图片。")
+                        is ClipboardPastePayload.Error -> fail(payload.message)
+                        is ClipboardPastePayload.Images -> {
+                            val images = payload.uris.filter(SmartPastePolicy::isSafeClipboardImageUri).map(Uri::parse)
+                            if (!accept(owner, images, photoOnly = true) && session.queueNotice.isNullOrEmpty()) {
+                                fail("图片未加入。请检查是否已经选过。")
+                            }
+                        }
+                        is ClipboardPastePayload.InlineText -> {
+                            if (!target.insert(payload.text)) fail("未能加入文字。请检查草稿和手机存储。")
+                        }
+                        is ClipboardPastePayload.CollapsedText -> {
+                            val file = withContext(Dispatchers.IO) {
+                                store.importPastedText(payload.attachment).also { created = it }
+                            }
+                            if (!current()) return@withLock fail("草稿已变化。请重新粘贴。")
+                            if (onAdd(session, listOf(file)) && file in session.draftAttachments) {
+                                created = null
+                                session.queueNotice = "长文已加入附件。点按可预览或展开为正文。"
+                            } else if (session.queueNotice.isNullOrBlank()) {
+                                fail("长文未加入。请检查附件和手机存储。")
+                            }
+                        }
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                fail("无法粘贴。请重新复制或从文件选择。")
+            } finally {
+                pasting.remove(owner)
+                created?.let { withContext(NonCancellable + Dispatchers.IO) { store.discard(it) } }
+            }
+        }
+        return true
+    }
+
     fun selectRecent(
         session: SessionState,
         uri: Uri,
-    ): Boolean = accept(ownerFor(session), listOf(uri), photoOnly = true)
+    ): Boolean = session.draftAttachments.none { it.sourceUri == uri.toString() } &&
+        accept(ownerFor(session), listOf(uri), photoOnly = true)
 
     fun toggleRecent(
         session: SessionState,
@@ -187,7 +254,7 @@ internal class AttachmentIntake(
         val owner = ownerFor(session)
         if (!owns(owner)) return
         if (pending.remove(AttachmentSourceKey(owner, uri)) != null) return
-        val selected = session.draftAttachments.firstOrNull { it.sourceUri == uri.toString() }
+        val selected = session.draftAttachments.lastOrNull { it.sourceUri == uri.toString() }
         if (selected == null) selectRecent(session, uri) else session.removeDraftAttachment(selected.id)
     }
 
@@ -216,7 +283,7 @@ internal class AttachmentIntake(
                 val attachment =
                     order.withLock {
                         if (!owns(owner)) return@launch
-                        val existing = session.draftAttachments.firstOrNull { it.isImage && it.sourceUri == uri.toString() }
+                        val existing = session.draftAttachments.lastOrNull { it.isImage && it.sourceUri == uri.toString() }
                         if (existing == null) {
                             val error = readSelected(uri, photoOnly = true, captured = false) { privateCopy = it }
                             if (!owns(owner)) return@launch
@@ -280,26 +347,25 @@ internal class AttachmentIntake(
         var available = remainingPhotoSlots(session)
         val selected = session.draftAttachments.mapNotNull { it.sourceUri }.toHashSet()
         val requests = mutableListOf<DraftImport>()
-        val unique =
-            uris.distinct().filter { uri ->
-                AttachmentSourceKey(owner, uri) !in pending && uri.toString() !in selected
-            }
-        if (group && unique.size > available) {
+        // Resolve a URI once per picker result. A later result can contain a new version.
+        val unique = uris.distinct().filter { uri -> AttachmentSourceKey(owner, uri) !in pending }
+        if (group && unique.count { it.toString() !in selected } > available) {
             if (captured) unique.forEach(store::discardCapture)
             session.queueNotice = GROUP_ATTACHMENT_NOTICE
             return false
         }
         for (uri in unique) {
             val key = AttachmentSourceKey(owner, uri)
-            if (photoOnly && available == 0) {
+            val reserve = photoOnly && uri.toString() !in selected
+            if (reserve && available == 0) {
                 session.queueNotice = PHOTO_LIMIT_NOTICE
                 if (captured) store.discardCapture(uri)
                 continue
             }
-            val request = DraftImport(key, photoOnly)
+            val request = DraftImport(key, reserve)
             pending[key] = request
             requests += request
-            if (photoOnly) available--
+            if (reserve) available--
         }
         if (requests.isEmpty()) return false
         state.appScope.launch {
@@ -315,6 +381,8 @@ internal class AttachmentIntake(
                         if (pending[request.key] !== request) continue
                         if (failure != null) {
                             failures += failure
+                            pending.remove(request.key)
+                        } else if (session.draftAttachments.any { it.sameImport(imported.getValue(request)) }) {
                             pending.remove(request.key)
                         } else if (!group && !request.reservesPhoto && imported[request]?.isImage == true) {
                             // A general document picker can return an image. Allocate its slot once the real format is known.

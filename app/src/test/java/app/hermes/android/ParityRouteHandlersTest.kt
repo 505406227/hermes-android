@@ -2,6 +2,9 @@ package app.hermes.android
 
 import android.content.ActivityNotFoundException
 import android.content.SharedPreferences
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -291,24 +294,23 @@ class ParityRouteHandlersTest {
     }
 
     @Test
-    fun themePackImporterDecodesThemePackV2JsonZipVsCodeJsonAndVsixSafely() {
+    fun themePackImporterDecodesComposeJsonZipVsCodeJsonAndVsixSafely() {
         val samplePack =
-            ThemePackV2(
-                id = "custom-forest",
+            HermesThemePackSpec(
                 name = "森林定制",
-                presetId = ThemePresetCatalog.forest.id,
-                themeMode = HermesThemeMode.DARK,
+                themePack = HermesThemePack.Forest,
+                themeMode = HermesThemeMode.Dark,
                 source = "imported",
             )
         val manifestBytes = samplePack.toManifestJson().toString().encodeToByteArray()
         val fromJson = importThemePackFromBytes("forest.json", manifestBytes)
         assertEquals(1, fromJson.size)
-        assertEquals("custom-forest", fromJson.single().id)
+        assertEquals(samplePack, fromJson.single().pack)
 
-        val zipBytes = writeThemePackV2Zip(samplePack)
+        val zipBytes = writeThemePack(samplePack, picture = null)
         val fromZip = importThemePackFromBytes("forest.hermestheme", zipBytes)
         assertEquals(1, fromZip.size)
-        assertEquals("森林定制", fromZip.single().name)
+        assertEquals("森林定制", fromZip.single().pack.name)
 
         val rawVsCodeJson =
             """
@@ -324,8 +326,8 @@ class ParityRouteHandlersTest {
             """.trimIndent().encodeToByteArray()
         val fromVsCodeJson = importThemePackFromBytes("nordic.json", rawVsCodeJson)
         assertEquals(1, fromVsCodeJson.size)
-        assertEquals("Nordic Slate", fromVsCodeJson.single().name)
-        assertEquals("vscode-json", fromVsCodeJson.single().source)
+        assertEquals("Nordic Slate", fromVsCodeJson.single().pack.name)
+        assertEquals("vscode-json", fromVsCodeJson.single().pack.source)
 
         val vsixBytes =
             ByteArrayOutputStream().use { baos ->
@@ -354,7 +356,12 @@ class ParityRouteHandlersTest {
             }
         val fromVsix = importThemePackFromBytes("acme-theme.vsix", vsixBytes)
         assertEquals(1, fromVsix.size)
-        assertTrue(fromVsix.single().name.contains("Acme"))
+        assertTrue(
+            fromVsix
+                .single()
+                .pack.displayName
+                .contains("Acme"),
+        )
     }
 
     @Test
@@ -362,12 +369,10 @@ class ParityRouteHandlersTest {
         val version = ArtifactVersion(1, "hash-1", 1_000L, sourceKind = ArtifactSourceKind.TOOL_OUTPUT)
         val mdArtifact =
             TrackedArtifact(
-                sessionId = "s1",
+                scope = ArtifactSession("account", "https://gw.example", "default", "s1"),
                 slug = "report",
                 title = "report.md",
                 kind = ArtifactFilterKind.FILE,
-                serverOrigin = "https://gw.example",
-                profile = "default",
                 path = "reports/report.md",
                 versions = listOf(version),
             )

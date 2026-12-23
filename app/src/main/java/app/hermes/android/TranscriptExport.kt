@@ -8,6 +8,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -105,6 +106,7 @@ internal class TranscriptImage(
     val available: () -> Boolean,
     // Only the local, receipt-matched copy already used in the chat bubble may supply a thumbnail.
     val thumbnailUri: Uri? = null,
+    val fromGroup: Boolean = false,
     val read: suspend () -> ByteArray,
 )
 
@@ -133,27 +135,33 @@ internal class PreparedTranscript(
 
     private fun pageName(index: Int): String = excerpt.fileName(TranscriptFormat.Picture, if (archive) index + 1 else null)
 
-    fun write(output: OutputStream) {
-        check(readable())
+    private fun InputStream.writeChecked(output: OutputStream, allowed: () -> Boolean) {
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = read(buffer)
+            if (read < 0) break
+            check(allowed() && readable())
+            output.write(buffer, 0, read)
+        }
+    }
+
+    fun write(output: OutputStream, allowed: () -> Boolean = { true }) {
+        check(readable() && allowed())
         when {
-            text != null -> output.write(text.toByteArray())
+            text != null -> text.byteInputStream().use { it.writeChecked(output, allowed) }
             archive ->
                 ZipOutputStream(output).use { zip ->
                     zip.setLevel(0)
                     pages.forEachIndexed { index, page ->
-                        check(readable())
+                        check(readable() && allowed())
                         zip.putNextEntry(ZipEntry(pageName(index)))
-                        page.file.inputStream().use { it.copyTo(zip) }
+                        page.file.inputStream().use { it.writeChecked(zip, allowed) }
                         zip.closeEntry()
                     }
                 }
-            else ->
-                pages
-                    .single()
-                    .file
-                    .inputStream()
-                    .use { it.copyTo(output) }
+            else -> pages.single().file.inputStream().use { it.writeChecked(output, allowed) }
         }
+        check(readable() && allowed())
     }
 
     fun stage(context: Context): StagedShare {
@@ -190,7 +198,9 @@ internal suspend fun prepareTranscript(
     excerpt: TranscriptExcerpt,
     format: TranscriptFormat,
     selected: Map<TranscriptSlot, TranscriptImage> = emptyMap(),
+    allowed: () -> Boolean = { true },
 ): PreparedTranscript {
+    check(allowed())
     require(excerpt.messages.isNotEmpty())
     if (format != TranscriptFormat.Picture) {
         val body = if (format == TranscriptFormat.Markdown) excerpt.markdown() else excerpt.plainText()
@@ -213,14 +223,14 @@ internal suspend fun prepareTranscript(
         val sources =
             selected.mapValues { (_, item) ->
                 coroutineContext.ensureActive()
-                check(item.available())
+                check(allowed() && item.available())
                 val bytes = item.read()
-                check(bytes.size in 1..MAX_COMPOSER_ATTACHMENT_BYTES && imageMime(bytes) != null && item.available())
+                check(bytes.size in 1..MAX_COMPOSER_ATTACHMENT_BYTES && imageMime(bytes) != null && allowed() && item.available())
                 reserve().also { it.writeBytes(bytes) }
             }
         val pages = renderTranscript(context, excerpt, sources, ::reserve)
         coroutineContext.ensureActive()
-        check(pages.isNotEmpty() && selected.values.all { it.available() })
+        check(pages.isNotEmpty() && allowed() && selected.values.all { it.available() })
         val result = PreparedTranscript(excerpt, format, null, pages, selected.values.toList())
         files.removeAll(pages.map { it.file }.toSet())
         return result

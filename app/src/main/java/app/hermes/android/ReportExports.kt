@@ -35,6 +35,48 @@ private const val PENDING = "pending"
 private val suffixPattern = Regex("(?:-[0-9a-f]{10})?")
 private val reportAttempt = Regex("[0-9a-f]{32}")
 
+
+internal data class VerifiedReportOutput(val path: String, val name: String, val suffix: String, val images: Int)
+
+/** The snapshot hash belongs to the source, not to the generated document. Validate the
+ * entire native receipt against the original read before offering the output for download. */
+internal fun verifiedReportOutput(
+    result: JSONObject,
+    resolvedPath: String,
+    snapshotDigest: String,
+    format: ReportFormat,
+): VerifiedReportOutput? {
+    val key = format.extension
+    val accepted = result.optJSONObject("formats")?.optJSONObject(key) ?: return null
+    val requested = result.optJSONArray("requested") ?: return null
+    val outputs = result.optJSONObject("outputs") ?: return null
+    val output = outputs.optJSONObject(key) ?: return null
+    if (result.opt("ok") != true || result.opt("snapshot_sha256") != snapshotDigest ||
+        requested.length() != 1 || requested.opt(0) != key || outputs.length() != 1 ||
+        output.opt("verified") != true || accepted.opt("available") != true || accepted.has("reason")
+    ) return null
+    for (node in listOf(result, accepted, output)) {
+        if (node.has("error") || node.has("ref") ||
+            listOf("ok", "accepted", "success", "verified").any { node.has(it) && node.opt(it) != true }
+        ) return null
+    }
+    val stem = workspaceFileBasename(resolvedPath).substringBeforeLast('.')
+    if (stem.isBlank()) return null
+    val name = "$stem.$key"
+    if (!isSafeWorkspaceLeafName(name)) return null
+    val prefix = resolvedPath.substringBeforeLast('.') + "-export"
+    val target = result.opt("out_dir") as? String ?: return null
+    if (!target.startsWith(prefix) || !isValidWorkspaceRemotePath(target)) return null
+    val suffix = target.removePrefix(prefix)
+    if (!suffixPattern.matches(suffix)) return null
+    val path = workspaceJoinPath(target, name)
+    if (path != output.opt("path")) return null
+    val images = if (format == ReportFormat.Markdown) {
+        output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return null
+    } else 0
+    return VerifiedReportOutput(path, name, suffix, images)
+}
+
 internal class PublishedReport private constructor(
     val folder: String,
     val name: String,
@@ -75,35 +117,10 @@ internal class PublishedReport private constructor(
             preview: ReportPreview,
             format: ReportFormat,
         ): PublishedReport? {
-            val key = format.extension
-            val formats = result.optJSONObject("formats") ?: return null
-            val requested = result.optJSONArray("requested") ?: return null
-            val outputs = result.optJSONObject("outputs") ?: return null
-            val output = outputs.optJSONObject(key) ?: return null
-            if (!original.matches(preview.item) ||
-                result.opt("ok") != true ||
-                result.has("error") ||
-                result.nativeText("snapshot_sha256") != preview.digest ||
-                requested.length() != 1 ||
-                requested.opt(0) != key ||
-                outputs.length() != 1 ||
-                output.opt("verified") != true ||
-                formats.optJSONObject(key)?.opt("available") != true
-            ) {
-                return null
-            }
-            val prefix = original.path.substringBeforeLast('.') + "-export"
-            val target = result.nativeText("out_dir")
-            if (!target.startsWith(prefix)) return null
-            val suffix = target.removePrefix(prefix)
-            if (!suffixPattern.matches(suffix)) return null
-            val images =
-                if (format == ReportFormat.Markdown) {
-                    output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt()
-                        ?: return null
-                } else {
-                    0
-                }
+            if (!original.matches(preview.item)) return null
+            val output = verifiedReportOutput(result, original.path, preview.digest, format) ?: return null
+            val suffix = output.suffix
+            val images = output.images
             // Removing an export directory can make the next native export reuse that path.
             // A newly confirmed export needs its own first-read fingerprint even in that case.
             val attempt =
@@ -113,7 +130,7 @@ internal class PublishedReport private constructor(
                     .replace("-", "")
             val receipt =
                 restore(preview.item, format, "v2:$suffix:$images:$attempt") ?: return null
-            return receipt.takeIf { it.resolve(original) == output.nativeText("path") }
+            return receipt.takeIf { it.resolve(original) == output.path }
         }
     }
 }
@@ -133,7 +150,7 @@ internal class ReportLedger(
         format: ReportFormat,
     ): String {
         val item = preview.item
-        val path = item.deliveryReference()?.pathKey ?: item.id
+        val path = item.inIndexScope(item.deliveryReference()?.pathKey ?: item.id)
         return "report." +
             phoneTextDigest("$path:${item.messageId}:${preview.digest}:${format.extension}")
     }

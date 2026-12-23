@@ -23,10 +23,16 @@ internal class BotProfileCache(
     private val login =
         prefs.getString("login", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("login", it).apply() }
     private val assets = File(context.filesDir, "bot-avatars/$account/$login")
-    private val current: Boolean get() = prefs.getString("login", null) == login
+    val current: Boolean get() = prefs.getString("login", null) == login
     val directoryDenied: Boolean get() = prefs.getBoolean("denied", false)
 
+    // Older snapshots may show Bot names without a confirmed owner. Those names
+    // cannot unlock a model preference store after a cold start.
+    fun hasModelPreferenceReceipt(profile: String): Boolean =
+        current && !directoryDenied && approvals.matches(receipt, "v1") && approvals.matches(profile, login)
+
     fun directory(): NativeProfileDirectory? {
+        if (!current) return null
         val checked = approvals.matches(receipt, "v1")
         val raw = prefs.getString("directory", null) ?: return noGrants.takeIf { checked }
         return runCatching {
@@ -83,6 +89,7 @@ internal class BotProfileCache(
     }
 
     fun read(name: String): Pair<BotProfileSummary, BotProfileDetails?>? {
+        if (!current) return null
         val raw = prefs.getString("profile.$name", null) ?: return null
         return runCatching {
             val json = JSONObject(raw)

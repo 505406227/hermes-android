@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import androidx.compose.ui.focus.focusRequester
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,8 +9,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -20,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -38,19 +36,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.HermesSegmentedControl
 import java.util.Locale
 
 @Composable
 internal fun GuideRunningRow() {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        val name = PhoneAssistService.active?.activeGuideSource?.displayName.orEmpty()
+        val name =
+            PhoneAssistService.active
+                ?.activeGuideSource
+                ?.displayName
+                .orEmpty()
         Text(name, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
         TextButton(onClick = { PhoneAssistService.active?.takeIf { it.guiding }?.finishSession() }) {
             Text("停止操作", color = MaterialTheme.colorScheme.error)
@@ -58,7 +63,13 @@ internal fun GuideRunningRow() {
     }
 }
 
-private enum class GuideScope(val label: String) { ReadOnly("只看"), Apps("指定应用"), Follow("跟随我") }
+private enum class GuideScope(
+    val label: String,
+) {
+    ReadOnly("只看"),
+    Apps("指定应用"),
+    Follow("跟随我"),
+}
 
 /** Tapping an already selected app scope reopens its picker. Ordinary toggles stay idempotent. */
 @Composable
@@ -68,7 +79,7 @@ private fun GuideScopeLine(
     enabled: Boolean = true,
     change: (GuideScope) -> Unit,
 ) {
-    SlidingChoices(
+    HermesSegmentedControl(
         options = items.map { it.label },
         selectedIndex = items.indexOf(selected),
         onSelect = { change(items[it]) },
@@ -108,12 +119,19 @@ internal fun GuideSetup(
     var picker by rememberSaveable { mutableStateOf<PickScope?>(null) }
     val targets = rememberAssistTargets(resumeVersion, picker != null || apps.isNotEmpty() || controls.isNotEmpty(), loadTargets)
 
-    fun selectControls(all: Boolean, packages: List<String>) {
+    fun selectControls(
+        all: Boolean,
+        packages: List<String>,
+    ) {
         controlAll = all && readAll
         controls = if (controlAll) emptyList() else packages.filter { readAll || it in apps }
         if (!controlAll && controls.isEmpty()) fill = false
     }
-    fun selectApps(all: Boolean, packages: List<String>) {
+
+    fun selectApps(
+        all: Boolean,
+        packages: List<String>,
+    ) {
         readAll = all
         apps = if (all) emptyList() else packages
         launchPkg = launchPkg?.takeIf { it in apps }
@@ -129,17 +147,24 @@ internal fun GuideSetup(
     val watching = readAll || apps.isNotEmpty()
     val acting = controlAll || controls.isNotEmpty()
     val initial = targets?.firstOrNull { it.pkg == launchPkg && it.pkg in apps }
-    val grant = GuideGrant(
-        readAll = readAll, apps = apps.toSet(), controlAll = controlAll,
-        controls = controls.toSet(), fill = fill && acting,
-    )
-    val valid = grant.valid && (launchPkg == null || initial != null) &&
-        (apps + controls).all { pkg -> targets?.any { it.pkg == pkg } == true }
+    val grant =
+        GuideGrant(
+            readAll = readAll,
+            apps = apps.toSet(),
+            controlAll = controlAll,
+            controls = controls.toSet(),
+            fill = fill && acting,
+        )
+    val valid =
+        grant.valid &&
+            (launchPkg == null || initial != null) &&
+            (apps + controls).all { pkg -> targets?.any { it.pkg == pkg } == true }
     ProfileSettingsLayout("操作手机", back) {
         Text("$bot · $location", style = MaterialTheme.typography.titleMedium)
         Text(
             "需要时，$bot 可以读取前台应用的文字和画面，并在你允许的范围内操作。锁屏后停止。",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SettingsControlSection("能看哪里") {
             GuideScopeLine(
@@ -171,16 +196,28 @@ internal fun GuideSetup(
             }
             if (controls.isNotEmpty()) GuideAppNames(controls, targets) { picker = PickScope.Control }
             ProfileSettingSwitch(
-                "允许填字", fill, { fill = it }, enabled = acting,
+                "允许填字",
+                fill,
+                { fill = it },
+                enabled = acting,
                 supporting = if (acting) "发送、付款由你完成。" else "",
             )
         }
         if (!serviceEnabled) {
-            ProfileSettingsRow("开启无障碍服务", stringResource(R.string.phone_assist_label), iconRes = R.drawable.ic_settings, onClick = openSettings)
+            ProfileSettingsRow(
+                "开启无障碍服务",
+                stringResource(R.string.phone_assist_label),
+                iconRes = R.drawable.ic_settings,
+                onClick = openSettings,
+            )
         }
         if (apps.isNotEmpty()) {
-            ProfileSettingsRow("开始时打开", initial?.label ?: "不打开应用", enabled = targets != null,
-                iconRes = R.drawable.ic_phone_assist_page) { picker = PickScope.Launch }
+            ProfileSettingsRow(
+                "开始时打开",
+                initial?.label ?: "不打开应用",
+                enabled = targets != null,
+                iconRes = R.drawable.ic_phone_assist_page,
+            ) { picker = PickScope.Launch }
         }
         GuideNoticeOption()
         when (route) {
@@ -234,7 +271,12 @@ internal fun GuideSetup(
 }
 
 @Composable
-internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Boolean, change: (String) -> Unit) {
+internal fun GuideField(
+    value: String,
+    recording: (Boolean) -> Unit,
+    enabled: Boolean,
+    change: (String) -> Unit,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val available = remember { SpeechRecognizer.isRecognitionAvailable(context) }
@@ -242,12 +284,14 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
     val writable by rememberUpdatedState(enabled)
     var voice by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var fallback by remember { mutableStateOf(false) }
+
     fun stop() {
         val active = voice
         voice = null
         recording(false)
         active?.destroy()
     }
+
     fun listen() {
         if (voice != null || !available || !writable) return
         fallback = false
@@ -255,35 +299,60 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
             val mic = SpeechRecognizer.createSpeechRecognizer(context)
             voice = mic
             recording(true)
-            mic.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = Unit
-                override fun onPartialResults(partialResults: Bundle?) = Unit
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-                override fun onError(error: Int) {
-                    if (voice !== mic) return
-                    fallback = true
-                    stop()
-                }
-                override fun onResults(results: Bundle?) {
-                    if (voice !== mic) return
-                    val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    stop()
-                    if (phrase.isNotEmpty() && writable) change(appendBubbleDictation(currentInput, phrase)) else fallback = true
-                }
-            })
-            mic.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
-        }.onFailure { stop(); fallback = true }
+            mic.setRecognitionListener(
+                object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) = Unit
+
+                    override fun onBeginningOfSpeech() = Unit
+
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                    override fun onEndOfSpeech() = Unit
+
+                    override fun onPartialResults(partialResults: Bundle?) = Unit
+
+                    override fun onEvent(
+                        eventType: Int,
+                        params: Bundle?,
+                    ) = Unit
+
+                    override fun onError(error: Int) {
+                        if (voice !== mic) return
+                        fallback = true
+                        stop()
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        if (voice !== mic) return
+                        val phrase =
+                            results
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                .orEmpty()
+                                .trim()
+                        stop()
+                        if (phrase.isNotEmpty() && writable) change(appendBubbleDictation(currentInput, phrase)) else fallback = true
+                    }
+                },
+            )
+            mic.startListening(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1),
+            )
+        }.onFailure {
+            stop()
+            fallback = true
+        }
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) listen() else fallback = true
-    }
+    val permission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            if (it) listen() else fallback = true
+        }
+
     fun start() {
         if (!available) {
             fallback = true
@@ -293,7 +362,12 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focus =
+        remember {
+            androidx.compose.ui.focus
+                .FocusRequester()
+        }
     LaunchedEffect(Unit) { focus.requestFocus() }
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
@@ -326,10 +400,18 @@ internal fun GuideField(value: String, recording: (Boolean) -> Unit, enabled: Bo
         trailingIcon =
             if (available && enabled) {
                 {
-                    IconButton(onClick = { if (voice == null) start() else stop() }) {
-                        Icon(
-                            painterResource(if (voice == null) R.drawable.ic_mic else R.drawable.ic_stop),
-                            if (voice == null) "语音输入" else "停止听写",
+                    IconButton(onClick = {
+                        if (voice == null) {
+                            start()
+                        } else {
+                            stop()
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
+                    }) {
+                        HermesIconGlyph(
+                            icon = if (voice == null) HermesIcon.Mic else HermesIcon.Keyboard,
+                            contentDescription = if (voice == null) "语音输入" else "停止听写，切换键盘",
                         )
                     }
                 }

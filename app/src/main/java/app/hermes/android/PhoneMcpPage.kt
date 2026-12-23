@@ -44,6 +44,7 @@ internal fun PhoneMcpPage(
     manager: PhoneMcp,
     directory: PhoneMcpDirectory,
     adding: Boolean,
+    initialServer: String? = null,
     close: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -99,7 +100,9 @@ internal fun PhoneMcpPage(
             toolsFailed = tools == null
         }
     }
+    var filter by remember(manager, initialServer) { mutableStateOf(initialServer) }
     val entries = rows.orEmpty()
+    val visible = entries.filter { filter == null || it.name == filter }
     val writable = rows != null && !busy && !directory.needsCheck
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
         if (rows == null) item {
@@ -117,11 +120,17 @@ internal fun PhoneMcpPage(
         if (entries.isEmpty() && rows != null) item {
             Text("暂无 MCP 服务", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
         }
-        itemsIndexed(entries, key = { _, server -> server.name }) { index, server ->
+        filter?.let { name ->
+            item {
+                TextButton(onClick = { filter = null }) { Text("$name · 查看全部 MCP 服务") }
+                if (rows != null && visible.isEmpty()) Text("未找到这项 MCP 服务。请刷新。")
+            }
+        }
+        itemsIndexed(visible, key = { _, server -> server.name }) { index, server ->
             HermesListRow(
                 title = server.name,
                 subtitle = server.host,
-                modifier = Modifier.hermesSegmentedCard(index, entries.size),
+                modifier = Modifier.hermesSegmentedCard(index, visible.size),
                 icon = AppIconName.Cloud,
                 onClick = { if (!busy) { failed = false; selected = server } },
                 trailingContent = {

@@ -1,5 +1,9 @@
 package app.hermes.android.gateway
 
+import app.hermes.android.ServiceIssue
+import app.hermes.android.httpIssue
+import app.hermes.android.retryAfterMillis
+import app.hermes.android.transportIssue
 import okhttp3.Authenticator
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -8,7 +12,40 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/** A typed outcome crosses the private binder. Never include a response body, key or exception text. */
+internal class CatalogFailure(
+    val issue: ServiceIssue,
+    val retryAfterMs: Long? = null,
+) : IOException()
+
+/** A cancel signal is bound to one catalog read, not to a provider, login or model session. */
+internal class CatalogRead {
+    private var cancelled = false
+    private var stop: (() -> Unit)? = null
+
+    fun cancel() {
+        val pending = synchronized(this) {
+            cancelled = true
+            stop.also { stop = null }
+        }
+        pending?.invoke()
+    }
+
+    fun attach(action: () -> Unit) {
+        val abort = synchronized(this) {
+            if (!cancelled) stop = action
+            cancelled
+        }
+        if (abort) {
+            action()
+            throw InterruptedIOException()
+        }
+    }
+}
 
 internal data class LmStudioModelInfo(
     val id: String,
@@ -31,13 +68,16 @@ internal object ProviderModels {
             "https://open.bigmodel.cn/api/paas/v4",
         )
 
-    private val http =
-        OkHttpClient.Builder()
+    private val http = discoveryTransport(OkHttpClient.Builder())
+
+    private fun discoveryTransport(builder: OkHttpClient.Builder) =
+        builder
             .proxyAuthenticator(Authenticator.NONE)
             .authenticator(Authenticator.NONE)
             .cookieJar(CookieJar.NO_COOKIES)
             .followRedirects(false)
             .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
@@ -55,34 +95,67 @@ internal object ProviderModels {
         return found.toList()
     }
 
+    private fun Provider.nativeClaude() = url.host == "api.anthropic.com" && url.encodedPath == "/v1"
+
+    private fun Request.Builder.authorize(
+        entry: Provider,
+        messages: Boolean,
+        forInference: Boolean,
+    ): Request.Builder {
+        val key = entry.key
+        when {
+            messages && entry.nativeClaude() -> {
+                header("anthropic-version", "2026-10-21")
+                if (key.isNotEmpty()) header("Authorization", "Bearer $key")
+            }
+            messages -> {
+                header("anthropic-version", "2023-06-01")
+                when {
+                    key.startsWith("sk-ant-oat01") -> {
+                        header("Authorization", "Bearer $key")
+                        header("anthropic-beta", "oauth-2025-04-20")
+                    }
+                    // MiniMax documents X-Api-Key for GET /models and Bearer for POST /messages.
+                    // Keep the original host even when a regional preset changes.
+                    key.isNotEmpty() && forInference && entry.url.host in setOf(
+                        "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "api.kimi.com",
+                    ) -> header("Authorization", "Bearer $key")
+                    key.isNotEmpty() -> header("x-api-key", key)
+                }
+            }
+            key.isNotEmpty() -> header("Authorization", "Bearer $key")
+        }
+        return this
+    }
+
+    private fun Provider.endpoint(messages: Boolean): HttpUrl.Builder =
+        url.newBuilder().apply {
+            if (messages && !url.encodedPath.trimEnd('/').endsWith("/v1")) addPathSegment("v1")
+        }
+
     fun request(entry: Provider): Request {
-        val url = entry.url.newBuilder()
-        val request = Request.Builder()
-        if (entry.url.host == "api.anthropic.com" && entry.url.encodedPath == "/v1") {
-            url.addPathSegment("models").addQueryParameter("limit", "1000")
-            request.header("anthropic-version", "2026-10-21")
-            if (entry.key.isNotEmpty()) request.header("Authorization", "Bearer " + entry.key)
-            return request.url(url.build()).build()
+        val messages = entry.nativeClaude() || entry.apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES
+        val url = entry.endpoint(messages).addPathSegment("models")
+        if (entry.nativeClaude()) url.addQueryParameter("limit", "1000")
+        return Request.Builder().url(url.build()).authorize(entry, messages, forInference = false).build()
+    }
+
+    fun inferencePath(entry: Provider): String =
+        when (entry.apiMode) {
+            Provider.API_MODE_CODEX_RESPONSES -> "responses"
+            Provider.API_MODE_ANTHROPIC_MESSAGES -> "messages"
+            else -> "chat/completions"
         }
-        if (entry.apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES) {
-            val cleanPath = entry.url.encodedPath.trimEnd('/')
-            if (cleanPath.endsWith("/v1")) {
-                url.addPathSegment("models")
-            } else {
-                url.addPathSegment("v1").addPathSegment("models")
-            }
-            request.header("anthropic-version", "2023-06-01")
-            if (entry.key.startsWith("sk-ant-oat01")) {
-                request.header("Authorization", "Bearer " + entry.key)
-                request.header("anthropic-beta", "oauth-2025-04-20")
-            } else if (entry.key.isNotEmpty()) {
-                request.header("x-api-key", entry.key)
-            }
-            return request.url(url.build()).build()
-        }
-        url.addPathSegment("models")
-        if (entry.key.isNotEmpty()) request.header("Authorization", "Bearer " + entry.key)
-        return request.url(url.build()).build()
+
+    fun inference(entry: Provider, body: ByteArray): Request {
+        require(entry.account == null)
+        val messages = entry.apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES
+        val url = entry.endpoint(messages).addPathSegments(inferencePath(entry)).build()
+        return Request.Builder()
+            .url(url)
+            .authorize(entry, messages, forInference = true)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
     }
 
     fun stripV1Suffix(url: HttpUrl): HttpUrl {
@@ -261,10 +334,33 @@ internal object ProviderModels {
         return base to Provider.API_MODE_CHAT_COMPLETIONS
     }
 
-    fun list(entry: Provider): List<String> {
-        return http.newCall(request(entry)).execute().use {
-            if (!it.isSuccessful || it.body.source().request(8L * 1024 * 1024 + 1)) return emptyList()
-            decode(it.body.string())
+    fun list(entry: Provider): List<String> = execute(entry, http)
+
+    internal fun list(entry: Provider, transport: OkHttpClient): List<String> =
+        execute(entry, discoveryTransport(transport.newBuilder()))
+
+    fun list(entry: Provider, read: CatalogRead): List<String> = execute(entry, http, read)
+
+    private fun execute(entry: Provider, client: OkHttpClient, read: CatalogRead? = null): List<String> {
+        var opened = false
+        try {
+            val call = client.newCall(request(entry))
+            read?.attach(call::cancel)
+            return call.execute().use {
+                opened = true
+                if (!it.isSuccessful) {
+                    val delay = if (it.code == 429 || it.code == 503) retryAfterMillis(it.header("Retry-After"), it.header("Date")) else null
+                    throw CatalogFailure(httpIssue(it.code), delay)
+                }
+                if (it.body.source().request(8L * 1024 * 1024 + 1)) throw CatalogFailure(ServiceIssue.INVALID_RESPONSE)
+                decode(it.body.string())
+            }
+        } catch (failure: CatalogFailure) {
+            throw failure
+        } catch (failure: IOException) {
+            throw CatalogFailure(transportIssue(failure, opened) ?: ServiceIssue.CONNECTION)
+        } catch (_: org.json.JSONException) {
+            throw CatalogFailure(ServiceIssue.INVALID_RESPONSE)
         }
     }
 }

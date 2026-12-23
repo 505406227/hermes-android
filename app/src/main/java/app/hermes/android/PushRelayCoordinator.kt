@@ -198,7 +198,7 @@ internal object PushRelayCoordinator {
                     PushRelay(pending, secret, {
                         check(store.current(pending) && approved.valid(context))
                         check(relayFlags(context, account) == flags)
-                    })
+                    }, services = account.api.services)
                 dispatched = true
                 relay.enroll(code)
                 currentCoroutineContext().ensureActive()
@@ -234,7 +234,7 @@ internal object PushRelayCoordinator {
         val secret = withContext(Dispatchers.IO) { RelayKeys.token(entry) }
         return PushRelay(entry, secret, {
             check(offer.valid(context) && store.current(entry))
-        })
+        }, services = offer.account.api.services)
     }
 
     suspend fun firebaseOptions(

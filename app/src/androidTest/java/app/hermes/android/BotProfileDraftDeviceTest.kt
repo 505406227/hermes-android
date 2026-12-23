@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,31 +37,36 @@ class BotProfileDraftDeviceTest {
         var exits = 0
         var capabilityReads = 0
         lateinit var dispatcher: OnBackPressedDispatcher
-        fun newStore() = BotProfileStore(
-            client = BotProfileClient { profile, operation, params ->
-                when (operation) {
-                    "profiles.list" -> JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", profile)))
-                    "profiles.describe" -> JSONObject()
-                        .put("name", profile)
-                        .put("description", "")
-                        .put("soul", "")
-                        .put("model", JSONObject().put("default", model).put("provider", "example"))
-                    "config.get" -> JSONObject().put("value", "manual")
-                    "profiles.configure" -> {
-                        writes++
-                        model = params.getString("model")
-                        JSONObject().put("ok", true).put("applied", JSONObject().put("model", true))
-                    }
-                    else -> error(operation)
-                }
-            },
-            loadDirectory = {
-                if (offline) throw ApiException("offline")
-                NativeProfileDirectory("review", listOf("review"))
-            },
-            cache = BotProfileCache(context, account),
-        )
+
+        fun newStore() =
+            BotProfileStore(
+                client =
+                    BotProfileClient { profile, operation, params ->
+                        when (operation) {
+                            "profiles.list" -> JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", profile)))
+                            "profiles.describe" ->
+                                JSONObject()
+                                    .put("name", profile)
+                                    .put("description", "")
+                                    .put("soul", "")
+                                    .put("model", JSONObject().put("default", model).put("provider", "example"))
+                            "config.get" -> JSONObject().put("value", "manual")
+                            "profiles.configure" -> {
+                                writes++
+                                model = params.getString("model")
+                                JSONObject().put("ok", true).put("applied", JSONObject().put("model", true))
+                            }
+                            else -> error(operation)
+                        }
+                    },
+                loadDirectory = {
+                    if (offline) throw ApiException("offline")
+                    NativeProfileDirectory("review", listOf("review"))
+                },
+                cache = BotProfileCache(context, account),
+            )
         val store = mutableStateOf(newStore())
+
         fun openModel() = ui.onNodeWithText("模型").performScrollTo().performClick()
         try {
             runBlocking { store.value.reload("review") }

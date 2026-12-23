@@ -1,6 +1,15 @@
 package app.hermes.android
 
 import androidx.compose.ui.text.font.FontFamily
+import app.hermes.android.designsystem.HermesBubbleShapeStyle
+import app.hermes.android.designsystem.HermesDensity
+import app.hermes.android.designsystem.HermesFontFamilyMode
+import app.hermes.android.designsystem.HermesReadingSize
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.hermesDimens
+import app.hermes.android.designsystem.hermesTextStyles
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -178,33 +187,18 @@ class ParityWiringTest {
     }
 
     @Test
-    fun themePackV2OverridesLegacySchemeWithOklchRetintAndPreservesDefaultFallback() {
-        val defaultPack = ThemeV2Store.defaultThemePackV2()
-        assertFalse(defaultPack.overridesLegacyColorSource())
-
-        val catppuccinPack =
-            ThemePackV2(
-                id = ThemePresetCatalog.catppuccin.id,
-                name = ThemePresetCatalog.catppuccin.name,
-                presetId = ThemePresetCatalog.catppuccin.id,
+    fun themeSpecDrivesBothMaterialAndWindowAppearance() {
+        val spec =
+            HermesThemePackSpec(
+                themePack = HermesThemePack.Forest,
+                themeMode = HermesThemeMode.Dark,
                 accent = AccentSelection.Preset(AccentSwatch.CYAN),
             )
-        assertTrue(catppuccinPack.overridesLegacyColorSource())
-        val v2Scheme =
-            resolveColorScheme(
-                context = null,
-                colorSource = HermesColorSource.INDIGO,
-                isDark = true,
-                activeThemePackV2 = catppuccinPack,
-            )
-        val legacyScheme =
-            resolveColorScheme(
-                context = null,
-                colorSource = HermesColorSource.INDIGO,
-                isDark = true,
-                activeThemePackV2 = null,
-            )
-        assertTrue("ThemePack v2 should apply distinct OKLCH retinted primary color", v2Scheme.primary != legacyScheme.primary)
+        val scheme = spec.resolveColorScheme(isDark = true)
+        val bars = resolveWindowAppearance(null, spec, systemDark = false)
+        assertTrue(bars.isDark)
+        assertEquals(scheme.surface, bars.backgroundColor)
+        assertNotEquals(HermesThemePackSpec().resolveColorScheme(true).primary, scheme.primary)
     }
 
     @Test
@@ -329,18 +323,39 @@ class ParityWiringTest {
         assertTrue(rose.allows("session.interrupt", JSONObject().put("session_id", "s-1").put("hold_queue", true)))
         assertTrue(rose.allows("session.control", JSONObject().put("session_id", "s-1")))
         assertTrue(rose.allows("session.control.read", JSONObject().put("session_id", "s-1")))
-        assertTrue(rose.allows("subagent.steer", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
+        assertFalse(rose.allows("subagent.steer", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
+        assertTrue(rose.allows("subagent.steer", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1").put("text", "检查")))
         assertTrue(rose.allows("subagent.interrupt", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
         assertTrue(rose.allows("subagent.tail", JSONObject().put("session_id", "s-1").put("subagent_id", "sub-1")))
         assertTrue(rose.allows("process.list", JSONObject().put("session_id", "s-1")))
         assertTrue(rose.allows("process.kill", JSONObject().put("session_id", "s-1").put("process_id", "p-1")))
-        assertTrue(rose.allows("process.stop", JSONObject()))
-        assertTrue(rose.allows("process.stop", JSONObject().put("session_id", "s-1")))
-        assertTrue(rose.allows("approval.pending", JSONObject()))
+        assertFalse(rose.allows("process.stop", JSONObject()))
+        assertFalse(rose.allows("process.stop", JSONObject().put("session_id", "s-1")))
+        assertFalse(rose.allows("approval.pending", JSONObject()))
+        assertFalse(rose.allows("process.kill", JSONObject().put("session_id", "s-1")))
+        assertFalse(rose.allows("subagent.interrupt", JSONObject().put("session_id", "s-1")))
         assertTrue(rose.allows("approval.pending", JSONObject().put("session_id", "s-1")))
-        assertTrue(rose.allows("prompt.resume_queue", JSONObject().put("session_id", "s-1")))
-        assertTrue(rose.allows("prompt.cancel", JSONObject().put("session_id", "s-1").put("admission_id", "a-1")))
-        assertTrue(rose.allows("prompt.resolve_unknown", JSONObject().put("session_id", "s-1").put("admission_id", "a-1")))
+        // Queue work now requires a session subscription, never a profile-wide tool socket.
+        val session = JSONObject().put("session_id", "s-1")
+        val admission = JSONObject(session.toString()).put("admission_id", "a-1")
+        val claim = JSONObject(admission.toString()).put("execution_generation", 17)
+        val calls = mapOf(
+            "prompt.resume_queue" to session,
+            "prompt.cancel" to admission,
+            "prompt.resolve_unknown" to claim,
+            "prompt.steer_queued" to admission,
+            "prompt.replace_queued" to JSONObject(admission.toString()).put("text", "替换").put("submission_id", "new"),
+        )
+        calls.forEach { (method, params) ->
+            assertFalse(rose.allows(method, params))
+            assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, method, params))
+            assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, method, params))
+            assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, method, JSONObject(params.toString()).put("profile", "other")))
+        }
+        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.resolve_unknown", admission))
+        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.resolve_unknown", claim.put("execution_generation", -1)))
+        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.cancel", session))
+        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.cancel", claim))
         assertTrue(rose.allows("session.mutate", JSONObject().put("session_id", "s-1").put("operation", "rewind")))
         assertTrue(rose.allows("session.mutate", JSONObject().put("session_id", "s-1").put("operation", "branch")))
 
@@ -353,30 +368,20 @@ class ParityWiringTest {
     }
 
     @Test
-    fun themePackV2StylePropagatesBubbleShapeDensityLayoutFontFamilyAndScale() {
-        val pack =
-            ThemePackV2(
-                id = "custom-mono-sharp",
-                name = "Custom Mono Sharp",
-                presetId = ThemePresetCatalog.midnight.id,
-                bubbleShape = BubbleShapePreset.SHARP,
-                density = DensityPreset.COMPACT,
-                layout = LayoutPreset.POWER,
-                fontFamily = FontFamilyPreset.MONO,
-                fontScale = FontScalePreset.LARGE,
+    fun themeSpecDrivesNativeShapeDensityFontFamilyAndReadingScale() {
+        val spec =
+            HermesThemePackSpec(
+                bubbleShapeStyle = HermesBubbleShapeStyle.Square,
+                density = HermesDensity.Compact,
+                fontFamilyMode = HermesFontFamilyMode.Monospace,
+                readingSize = HermesReadingSize.Large,
             )
-        val style = resolveThemePackV2Style(pack)
-        assertEquals(BubbleShapePreset.SHARP, style.bubbleShape)
-        assertEquals(DensityPreset.COMPACT, style.density)
-        assertEquals(LayoutPreset.POWER, style.layout)
-        assertEquals(FontFamily.Monospace, style.composeFontFamily)
-
-        val shapes = resolveThemeShapes(HermesShapes, style.bubbleShape)
-        assertNotEquals(HermesShapes.medium, shapes.medium)
-
-        val typography = resolveThemeTypography(HermesTypography, style)
-        assertEquals(FontFamily.Monospace, typography.bodyLarge.fontFamily)
-        assertTrue(typography.bodyLarge.fontSize.value > HermesTypography.bodyLarge.fontSize.value)
+        val dimensions = hermesDimens(spec.density, spec.bubbleShapeStyle)
+        assertNotEquals(hermesDimens().radii.userBubbleShape, dimensions.radii.userBubbleShape)
+        assertTrue(dimensions.spacing.messageGap < hermesDimens().spacing.messageGap)
+        val typography = hermesTextStyles(spec.readingSize, spec.fontFamilyMode)
+        assertEquals(FontFamily.Monospace, typography.messageBody.fontFamily)
+        assertTrue(typography.messageBody.fontSize > hermesTextStyles().messageBody.fontSize)
     }
 
     @Test
@@ -443,6 +448,7 @@ class ParityWiringTest {
                 ErrorRecoveryActionKind.RECOVER_DRAFT,
                 ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS,
                 ErrorRecoveryActionKind.COMPACT_CONTEXT,
+                ErrorRecoveryActionKind.SWITCH_MODEL,
                 ErrorRecoveryActionKind.RECONNECT,
                 ErrorRecoveryActionKind.START_NEW_CHAT,
             )
@@ -457,6 +463,7 @@ class ParityWiringTest {
                 onRestoreDraft = { hits += "draft" },
                 onInspectPartialResults = { hits += "partial" },
                 onCompactContext = { hits += "compact" },
+                onSessionModel = { hits += "sessionModel" },
                 onOpenRoute = { hits += "route:$it" },
                 onReconnectServer = { hits += "reconnect" },
                 onSwitchServer = { hits += "switch" },
@@ -469,6 +476,10 @@ class ParityWiringTest {
         assertTrue("draft" in hits)
         assertTrue("partial" in hits)
         assertTrue("compact" in hits)
+        assertEquals(1, hits.count { it == "sessionModel" })
+        assertFalse(hits.any { it.startsWith("route:") })
+        assertEquals(RouteFocus.ModelTab(ModelAdvancedTab.DELEGATION), CommandPaletteSettingRoute.SUBAGENT_MODELS.focus())
+        assertEquals(RouteFocus.ModelTab(ModelAdvancedTab.AUXILIARY), CommandPaletteSettingRoute.AUXILIARY_MODELS.focus())
         assertTrue("reconnect" in hits)
         assertTrue("new_chat" in hits)
     }

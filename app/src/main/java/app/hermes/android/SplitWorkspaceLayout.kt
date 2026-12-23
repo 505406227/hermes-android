@@ -2,7 +2,6 @@ package app.hermes.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,6 +11,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -28,15 +29,24 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -51,21 +61,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesDesign
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal const val SPLIT_COMPACT_BREAKPOINT_DP = 600f
 internal const val SPLIT_EXPANDED_BREAKPOINT_DP = 840f
@@ -76,7 +102,9 @@ internal const val SPLIT_MIN_RATIO = 0.30f
 internal const val SPLIT_MAX_RATIO = 0.64f
 internal const val SPLIT_EDGE_GUARD_DP = 16f
 internal const val SPLIT_MIN_PANE_WIDTH_DP = 280f
-internal const val SPLIT_SUMMARY_BAR_HEIGHT_DP = 44f
+internal const val SPLIT_SUMMARY_BAR_HEIGHT_DP = 48f
+internal const val SPLIT_DIVIDER_DP = 48f
+private const val SPLIT_RATIO_STEP = 0.05f
 private const val SPLIT_SWIPE_THRESHOLD_DP = 48f
 private const val SPLIT_PAGE_ANIM_MS = 200
 
@@ -95,6 +123,7 @@ internal fun clampSplitSecondaryRatio(
     ratio: Float,
     tier: WindowWidthTier,
     totalAxisDp: Float,
+    minPaneWidth: Float = SPLIT_MIN_PANE_WIDTH_DP,
 ): Float {
     val safeRatio = if (ratio.isFinite()) ratio else SPLIT_DEFAULT_RATIO
     if (tier == WindowWidthTier.COMPACT) {
@@ -103,11 +132,11 @@ internal fun clampSplitSecondaryRatio(
     if (!totalAxisDp.isFinite() || totalAxisDp <= 0f) {
         return safeRatio.coerceIn(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO)
     }
-    if (totalAxisDp < SPLIT_MIN_PANE_WIDTH_DP * 2f) {
+    if (totalAxisDp < minPaneWidth * 2f) {
         return 0.5f
     }
-    val minForWidth = (SPLIT_MIN_PANE_WIDTH_DP / totalAxisDp).coerceAtLeast(SPLIT_MIN_RATIO)
-    val maxForWidth = (1f - SPLIT_MIN_PANE_WIDTH_DP / totalAxisDp).coerceAtMost(SPLIT_MAX_RATIO)
+    val minForWidth = (minPaneWidth / totalAxisDp).coerceAtLeast(SPLIT_MIN_RATIO)
+    val maxForWidth = (1f - minPaneWidth / totalAxisDp).coerceAtMost(SPLIT_MAX_RATIO)
     if (minForWidth > maxForWidth) return 0.5f
     return safeRatio.coerceIn(minForWidth, maxForWidth)
 }
@@ -255,14 +284,24 @@ internal data class SplitLayoutMetrics(
     val secondaryCollapsedToSummary: Boolean,
 )
 
-/**
- * 极简自适应分屏容器：
- * - Compact (<600dp)：默认单栏；开启分屏固定 上副 40% / 下聊 60%（无副窗顶栏、无关闭/全屏/互换按钮）
- * - Medium / Expanded (>=600dp)：左聊右副双栏，横屏吃透 `displayCutoutPadding()`，最小栏宽 >=280dp
- * - 副窗内左右滑轮换 6 面板（离左右物理边缘 16dp 内不响应，避免撞 ColorOS 侧滑返回），底部圆点指示当前页
- * - 主副中间 1dp 细分隔线 + 居中短抓手，支持拖动调比（30%..64%），双击复位 40% + 轻震动
- * - Compact 聚焦输入框/IME 弹起时上方副窗自动折成 44dp 实时摘要条（点击展开）
- */
+/** A positive offset increases the secondary pane. The secondary pane is above or at logical end. */
+internal fun splitResizeDelta(delta: Float, horizontal: Boolean, direction: LayoutDirection): Float =
+    if (horizontal || direction == LayoutDirection.Rtl) delta else -delta
+
+internal fun minimumSplitPaneWidth(fontScale: Float): Float =
+    SPLIT_MIN_PANE_WIDTH_DP + 56f * (fontScale - 1f).coerceIn(0f, 1f)
+
+internal fun splitLayoutTier(widthDp: Float, fontScale: Float): WindowWidthTier =
+    if (widthDp < SPLIT_DIVIDER_DP + 2f * minimumSplitPaneWidth(fontScale)) {
+        WindowWidthTier.COMPACT
+    } else {
+        resolveWindowWidthTier(widthDp)
+    }
+
+internal fun splitSwipeStep(dx: Float, direction: LayoutDirection): Int =
+    if ((dx < 0f) == (direction == LayoutDirection.Ltr)) 1 else -1
+
+/** Reserve the entire hit target inside layout. Never place a gesture layer over either pane. */
 @Composable
 internal fun SplitWorkspaceLayout(
     activePane: SplitSecondaryPane?,
@@ -283,7 +322,6 @@ internal fun SplitWorkspaceLayout(
     primaryContent: @Composable (SplitLayoutMetrics) -> Unit,
 ) {
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeVisible = imeBottomPx > 0
     val orderedPanes = remember(availablePanes) { orderedAvailableSplitPanes(availablePanes) }
@@ -322,22 +360,27 @@ internal fun SplitWorkspaceLayout(
 
     var swipeDirection by remember { mutableIntStateOf(1) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+    ) {
         val widthDp = maxWidth.value
         val heightDp = maxHeight.value
-        val tier = resolveWindowWidthTier(widthDp)
+        val tier = splitLayoutTier(widthDp, density.fontScale)
+        val minimumWidth = minimumSplitPaneWidth(density.fontScale)
         val splitAllowed = canShowSplitMode(widthDp)
         val compactHeight = isShortLandscapeWindow(heightDp)
         val effectivePane = if (splitAllowed) resolvedPane else null
         val effectiveSplitOpen = effectivePane != null
-        val collapsedToSummary = !blockDismissWhileWriting && scheduleNavigation.canLeavePane() &&
-            shouldCollapseSecondaryPaneToSummary(
-                tier = tier,
-                splitOpen = effectiveSplitOpen,
-                composerFocused = composerFocused,
-                imeVisible = imeVisible,
-                manualExpandedOverride = manualExpandedOverride,
-            )
+        val collapsedToSummary =
+            !blockDismissWhileWriting &&
+                scheduleNavigation.canLeavePane() &&
+                shouldCollapseSecondaryPaneToSummary(
+                    tier = tier,
+                    splitOpen = effectiveSplitOpen,
+                    composerFocused = composerFocused || compactHeight,
+                    imeVisible = imeVisible,
+                    manualExpandedOverride = manualExpandedOverride,
+                )
 
         BackHandler(enabled = effectiveSplitOpen && backEnabled) {
             if (!blockDismissWhileWriting && !scheduleNavigation.backInPane() && !onSecondaryBack()) {
@@ -355,11 +398,7 @@ internal fun SplitWorkspaceLayout(
             )
 
         if (!effectiveSplitOpen || effectivePane == null) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-            ) {
+            Box(Modifier.fillMaxSize()) {
                 primaryContent(metrics)
             }
             return@BoxWithConstraints
@@ -379,8 +418,7 @@ internal fun SplitWorkspaceLayout(
         }
 
         if (tier == WindowWidthTier.COMPACT) {
-            val dividerHeightDp = 20f
-            val totalAxisDp = (heightDp - dividerHeightDp).coerceAtLeast(1f)
+            val totalAxisDp = (heightDp - SPLIT_DIVIDER_DP).coerceAtLeast(1f)
             val clampedRatio = clampSplitSecondaryRatio(localRatio, WindowWidthTier.COMPACT, totalAxisDp)
 
             Column(modifier = Modifier.fillMaxSize()) {
@@ -411,20 +449,14 @@ internal fun SplitWorkspaceLayout(
                     )
                     SplitDividerHandle(
                         horizontal = true,
-                        onDragDeltaPx = { deltaPx ->
-                            val deltaDp = with(density) { deltaPx.toDp().value }
-                            val baseRatio = clampSplitSecondaryRatio(localRatio, WindowWidthTier.COMPACT, totalAxisDp)
-                            val updated =
-                                clampSplitSecondaryRatio(
-                                    ratio = baseRatio + deltaDp / totalAxisDp,
-                                    tier = WindowWidthTier.COMPACT,
-                                    totalAxisDp = totalAxisDp,
-                                )
-                            localRatio = updated
-                            onRatioChange(updated)
+                        ratio = clampedRatio,
+                        totalAxisDp = totalAxisDp,
+                        tier = tier,
+                        onRatioChange = {
+                            localRatio = it
+                            onRatioChange(it)
                         },
-                        onDoubleTapReset = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReset = {
                             localRatio = SPLIT_DEFAULT_RATIO
                             onResetRatio()
                         },
@@ -435,16 +467,10 @@ internal fun SplitWorkspaceLayout(
                 }
             }
         } else {
-            // Medium / Expanded (>= 600dp): 左主聊 / 右副窗，横屏严格避让前摄挖孔
-            BoxWithConstraints(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-            ) {
-                val dividerWidthDp = 16f
-                val availableAxisDp = (maxWidth.value - dividerWidthDp).coerceAtLeast(1f)
-                val clampedRatio = clampSplitSecondaryRatio(localRatio, tier, availableAxisDp)
+            // The main pane is at logical start. Respect display cutouts before dividing the width.
+            Box(Modifier.fillMaxSize()) {
+                val availableAxisDp = (widthDp - SPLIT_DIVIDER_DP).coerceAtLeast(1f)
+                val clampedRatio = clampSplitSecondaryRatio(localRatio, tier, availableAxisDp, minimumWidth)
                 val secondaryWidth = (availableAxisDp * clampedRatio).dp
 
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -453,22 +479,15 @@ internal fun SplitWorkspaceLayout(
                     }
                     SplitDividerHandle(
                         horizontal = false,
-                        onDragDeltaPx = { deltaPx ->
-                            val deltaDp = with(density) { deltaPx.toDp().value }
-                            val baseRatio = clampSplitSecondaryRatio(localRatio, tier, availableAxisDp)
-                            val updated =
-                                clampSplitSecondaryRatio(
-                                    ratio = baseRatio - deltaDp / availableAxisDp,
-                                    tier = tier,
-                                    totalAxisDp = availableAxisDp,
-                                )
-                            localRatio = updated
-                            onRatioChange(updated)
+                        ratio = clampedRatio,
+                        totalAxisDp = availableAxisDp,
+                        tier = tier,
+                        onRatioChange = {
+                            localRatio = it
+                            onRatioChange(it)
                         },
-                        onDoubleTapReset = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            val reset = clampSplitSecondaryRatio(SPLIT_DEFAULT_RATIO, tier, availableAxisDp)
-                            localRatio = reset
+                        onReset = {
+                            localRatio = SPLIT_DEFAULT_RATIO
                             onResetRatio()
                         },
                     )
@@ -507,7 +526,7 @@ private fun SplitCollapsedSummaryBar(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .height(SPLIT_SUMMARY_BAR_HEIGHT_DP.dp)
+                .heightIn(min = SPLIT_SUMMARY_BAR_HEIGHT_DP.dp)
                 .background(scheme.surfaceContainerLow)
                 .clickable(role = Role.Button, onClickLabel = "展开分屏副窗", onClick = onExpand)
                 .padding(horizontal = 16.dp),
@@ -555,7 +574,6 @@ private fun SplitSecondaryCarouselContainer(
     content: @Composable (SplitSecondaryPane) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val actionAccent = LocalActionAccent.current
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
     val edgeGuardPx = with(density) { SPLIT_EDGE_GUARD_DP.dp.toPx() }
@@ -564,10 +582,11 @@ private fun SplitSecondaryCarouselContainer(
     val currentOnStep by rememberUpdatedState(onStepPane)
     val pageIndex = orderedPanes.indexOf(pane).coerceAtLeast(0)
     val canSwipe = orderedPanes.size > 1
+    val direction = LocalLayoutDirection.current
 
     val swipeModifier =
         if (canSwipe) {
-            Modifier.pointerInput(edgeGuardPx, swipeThresholdPx, minSwipeSlopPx) {
+            Modifier.pointerInput(direction, edgeGuardPx, swipeThresholdPx, minSwipeSlopPx) {
                 val commitSlopPx = resolveSplitSwipeSlopPx(viewConfiguration.touchSlop, minSwipeSlopPx)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -584,7 +603,7 @@ private fun SplitSecondaryCarouselContainer(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
                             if (!yieldedToChild && committedHorizontal && abs(totalDx) >= swipeThresholdPx) {
-                                currentOnStep(if (totalDx < 0f) 1 else -1)
+                                currentOnStep(splitSwipeStep(totalDx, direction))
                             }
                             break
                         }
@@ -616,6 +635,7 @@ private fun SplitSecondaryCarouselContainer(
         modifier =
             modifier
                 .background(scheme.surfaceContainerLowest)
+                .testTag("split-secondary")
                 .then(swipeModifier)
                 .semantics {
                     contentDescription = "副面板：第 ${pageIndex + 1}/${orderedPanes.size.coerceAtLeast(1)} 页，${pane.label}"
@@ -643,7 +663,7 @@ private fun SplitSecondaryCarouselContainer(
                     } else {
                         val slideOffset: (Int) -> Int = { fullWidth ->
                             val distance = (fullWidth / 5).coerceAtLeast(24)
-                            if (swipeDirection >= 0) distance else -distance
+                            if ((swipeDirection >= 0) == (direction == LayoutDirection.Ltr)) distance else -distance
                         }
                         (
                             slideInHorizontally(tween(SPLIT_PAGE_ANIM_MS), initialOffsetX = slideOffset) +
@@ -663,33 +683,22 @@ private fun SplitSecondaryCarouselContainer(
         }
 
         if (orderedPanes.size > 1) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
+            val tabs = rememberLazyListState(initialFirstVisibleItemIndex = pageIndex)
+            LaunchedEffect(pageIndex) {
+                if (reducedMotion) tabs.scrollToItem(pageIndex) else tabs.animateScrollToItem(pageIndex)
+            }
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().testTag("split-panel-tabs"),
+                state = tabs,
+                horizontalArrangement = Arrangement.spacedBy(HermesDesign.dimens.spacing.sm),
+                contentPadding = PaddingValues(horizontal = HermesDesign.dimens.spacing.md),
             ) {
-                orderedPanes.forEach { item ->
-                    val active = item == pane
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (active) 14.dp else 5.dp,
-                        animationSpec = if (reducedMotion) snap() else tween(160),
-                        label = "splitDotWidth",
-                    )
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(width = dotWidth, height = 5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (active) actionAccent else scheme.outlineVariant,
-                                    CircleShape,
-                                ).clickable(
-                                    role = Role.Tab,
-                                    onClickLabel = "切换到${item.label}",
-                                ) { onSelectPane(item) },
+                items(orderedPanes, key = { it.name }) { item ->
+                    FilterChip(
+                        selected = item == pane,
+                        onClick = { onSelectPane(item) },
+                        label = { Text(item.label) },
+                        leadingIcon = { AppIcon(splitPaneIcon(item), size = 16.dp) },
                     )
                 }
             }
@@ -700,43 +709,108 @@ private fun SplitSecondaryCarouselContainer(
 @Composable
 private fun SplitDividerHandle(
     horizontal: Boolean,
-    onDragDeltaPx: (Float) -> Unit,
-    onDoubleTapReset: () -> Unit,
+    ratio: Float,
+    totalAxisDp: Float,
+    tier: WindowWidthTier,
+    onRatioChange: (Float) -> Unit,
+    onReset: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val currentDrag by rememberUpdatedState(onDragDeltaPx)
-    val currentReset by rememberUpdatedState(onDoubleTapReset)
+    val direction = LocalLayoutDirection.current
+    val haptic = LocalHapticFeedback.current
+    val minimumWidth = minimumSplitPaneWidth(LocalDensity.current.fontScale)
+    val bounds =
+        clampSplitSecondaryRatio(0f, tier, totalAxisDp, minimumWidth)..
+            clampSplitSecondaryRatio(1f, tier, totalAxisDp, minimumWidth)
+    val adjustable = bounds.start < bounds.endInclusive
+    val value = "副窗占 ${(ratio * 100).roundToInt()}%"
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val reset by rememberUpdatedState<() -> Unit> {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onReset()
+    }
 
+    fun resize(target: Float): Boolean {
+        if (!target.isFinite() || !adjustable) return false
+        val next = target.coerceIn(bounds)
+        if (next == ratio) return false
+        onRatioChange(next)
+        return true
+    }
+
+    // The local accumulator preserves input even if several motion events arrive before the next frame.
+    val currentRatio by rememberUpdatedState(ratio)
+    val change by rememberUpdatedState(onRatioChange)
     val containerModifier =
         if (horizontal) {
-            Modifier.fillMaxWidth().height(20.dp)
+            Modifier.fillMaxWidth().height(SPLIT_DIVIDER_DP.dp)
         } else {
-            Modifier.fillMaxHeight().width(16.dp)
+            Modifier.fillMaxHeight().width(SPLIT_DIVIDER_DP.dp)
         }
-
     Box(
         modifier =
             containerModifier
+                .testTag("split-divider")
                 .background(scheme.surface)
-                .pointerInput(horizontal) {
-                    detectTapGestures(onDoubleTap = { currentReset() })
-                }.pointerInput(horizontal) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        currentDrag(if (horizontal) dragAmount.y else dragAmount.x)
+                .pointerInput(horizontal, direction) {
+                    detectTapGestures(onTap = { editing = true }, onDoubleTap = { reset() })
+                }.pointerInput(horizontal, direction, totalAxisDp, tier, minimumWidth) {
+                    var position = currentRatio
+                    detectDragGestures(onDragStart = { position = currentRatio }) { event, drag ->
+                        event.consume()
+                        val distance = splitResizeDelta(if (horizontal) drag.y else drag.x, horizontal, direction)
+                        val next = (position + distance.toDp().value / totalAxisDp).coerceIn(bounds)
+                        if (next != position) {
+                            position = next
+                            change(next)
+                        }
                     }
-                }.semantics {
-                    contentDescription = "分屏分隔线，拖动调整比例，双击复位至 40%"
+                }.onFocusChanged { focused = it.isFocused }
+                .onKeyEvent { key ->
+                    if (key.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    val delta =
+                        when (key.key) {
+                            Key.DirectionLeft -> if (!horizontal) -1f else return@onKeyEvent false
+                            Key.DirectionRight -> if (!horizontal) 1f else return@onKeyEvent false
+                            Key.DirectionUp -> if (horizontal) -1f else return@onKeyEvent false
+                            Key.DirectionDown -> if (horizontal) 1f else return@onKeyEvent false
+                            Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter -> {
+                                editing = true
+                                return@onKeyEvent true
+                            }
+                            else -> return@onKeyEvent false
+                        }
+                    resize(ratio + splitResizeDelta(delta, horizontal, direction) * SPLIT_RATIO_STEP)
+                }.focusable()
+                .semantics {
+                    contentDescription = "分屏分隔线，轻点调整，双击恢复默认比例"
+                    stateDescription = value
+                    progressBarRangeInfo = ProgressBarRangeInfo(ratio, bounds)
+                    if (adjustable) setProgress { resize(it) }
+                    onClick("调整分屏比例") {
+                        editing = true
+                        true
+                    }
                     customActions =
                         listOf(
                             CustomAccessibilityAction("复位分屏比例") {
-                                currentReset()
+                                reset()
                                 true
                             },
                         )
                 },
         contentAlignment = Alignment.Center,
     ) {
+        // Continue each pane's background up to the hairline instead of painting a separate gutter.
+        val secondarySide =
+            if (horizontal) {
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height((SPLIT_DIVIDER_DP / 2).dp)
+            } else {
+                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width((SPLIT_DIVIDER_DP / 2).dp)
+            }
+        Box(secondarySide.background(scheme.surfaceContainerLowest))
+        val handleColor = if (focused) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.6f)
         if (horizontal) {
             Box(
                 modifier =
@@ -750,7 +824,7 @@ private fun SplitDividerHandle(
                     Modifier
                         .size(width = 32.dp, height = 3.dp)
                         .clip(CircleShape)
-                        .background(scheme.onSurfaceVariant.copy(alpha = 0.42f), CircleShape),
+                        .background(handleColor, CircleShape),
             )
         } else {
             Box(
@@ -765,8 +839,38 @@ private fun SplitDividerHandle(
                     Modifier
                         .size(width = 3.dp, height = 32.dp)
                         .clip(CircleShape)
-                        .background(scheme.onSurfaceVariant.copy(alpha = 0.42f), CircleShape),
+                        .background(handleColor, CircleShape),
             )
         }
+    }
+
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("调整分屏比例") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(value)
+                    if (!adjustable) Text("窗口较窄，两个区域保持等宽。")
+                    TextButton(
+                        onClick = { resize(ratio + SPLIT_RATIO_STEP) },
+                        enabled = ratio < bounds.endInclusive,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("放大副窗") }
+                    TextButton(
+                        onClick = { resize(ratio - SPLIT_RATIO_STEP) },
+                        enabled = ratio > bounds.start,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("缩小副窗") }
+                    TextButton(
+                        onClick = { reset() },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("恢复默认比例") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { editing = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成") }
+            },
+        )
     }
 }

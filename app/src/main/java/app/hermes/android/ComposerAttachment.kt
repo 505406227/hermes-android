@@ -17,8 +17,41 @@ internal data class ComposerAttachment(
     val size: Long,
     val sourceUri: String? = null,
     val processedCopy: Boolean = false,
+    val contentDigest: String? = null,
 ) {
     val isImage: Boolean get() = mime in composerImageMimes
+}
+
+private val attachmentDigest = Regex("[0-9a-f]{64}")
+
+/** A provider may serve new bytes at the same URI. Missing version evidence is not a match. */
+internal fun ComposerAttachment.sameImport(
+    other: ComposerAttachment,
+    readable: (ComposerAttachment) -> Boolean = { true },
+): Boolean =
+    id == other.id ||
+        sourceUri != null && sourceUri == other.sourceUri &&
+        name == other.name && mime == other.mime && size == other.size &&
+        contentDigest != null && contentDigest == other.contentDigest && readable(this)
+
+/** Keep every existing version in order, including selections made before digests were stored. */
+internal fun List<ComposerAttachment>.addingImports(
+    additions: List<ComposerAttachment>,
+    readable: (ComposerAttachment) -> Boolean = { true },
+): List<ComposerAttachment> =
+    buildList {
+        addAll(this@addingImports)
+        for (item in additions) {
+            if (none { it.sameImport(item, readable) }) add(item)
+        }
+    }
+
+/** Keep the original file name for export. Distinguish same-name copies in the editor. */
+internal fun List<ComposerAttachment>.selectionLabel(item: ComposerAttachment): String {
+    val matches = filter { it.name == item.name }
+    if (matches.size < 2) return item.name
+    val position = matches.indexOfFirst { it.id == item.id }
+    return if (position < 0) item.name else "第 ${position + 1} 份 · ${item.name}"
 }
 
 internal fun List<ComposerAttachment>.toAttachmentJson(): JSONArray =
@@ -31,7 +64,8 @@ internal fun List<ComposerAttachment>.toAttachmentJson(): JSONArray =
                     .put("mime", item.mime)
                     .put("size", item.size)
                     .apply { if (item.processedCopy) put("processedCopy", true) }
-                    .apply { item.sourceUri?.let { put("source", it) } },
+                    .apply { item.sourceUri?.let { put("source", it) } }
+                    .apply { item.contentDigest?.let { put("contentDigest", it) } },
             )
         }
     }
@@ -46,6 +80,7 @@ internal fun decodeComposerAttachments(array: JSONArray?): List<ComposerAttachme
         val size = (row.opt("size") as? Number)?.toString()?.toLongOrNull()
         require(id != null && composerBlobId.matches(id) && !name.isNullOrBlank() && !mime.isNullOrBlank()) { "附件记录损坏" }
         require(size != null && size in 0L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()) { "附件大小记录损坏" }
-        ComposerAttachment(id, name, mime, size, row.opt("source") as? String, row.opt("processedCopy") == true)
+        val digest = (row.opt("contentDigest") as? String)?.takeIf(attachmentDigest::matches)
+        ComposerAttachment(id, name, mime, size, row.opt("source") as? String, row.opt("processedCopy") == true, digest)
     }
 }

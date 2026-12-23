@@ -58,13 +58,18 @@ class ReportExportsTest {
     private fun service(
         server: MockWebServer,
         revokeAfterPost: Boolean = false,
+        currentReceipt: (SafeLibraryArtifact) -> Boolean = { true },
+        afterPost: () -> Unit = {},
     ): ReportExports {
         val transport =
             OkHttpClient
                 .Builder()
                 .addInterceptor { chain ->
                     chain.proceed(chain.request()).also {
-                        if (revokeAfterPost && chain.request().method == "POST") authorized = false
+                        if (chain.request().method == "POST") {
+                            if (revokeAfterPost) authorized = false
+                            afterPost()
+                        }
                     }
                 }.build()
         val files =
@@ -77,10 +82,10 @@ class ReportExportsTest {
                 },
                 { _, _ -> { authorized } },
                 DeliveryVersions(versions::get) { key, value ->
-                    versions[key] =
-                        value
+                    versions[key] = value
                     true
                 },
+                currentReceipt = currentReceipt,
             )
         val ledger =
             ReportLedger({ memory[it] }) { key, record ->
@@ -251,6 +256,80 @@ class ReportExportsTest {
         checkReply(result().apply { getJSONObject("outputs").put("docx", JSONObject()) })
         assertNull(PublishedReport.restore(item, ReportFormat.Word, "v1:../outside:0"))
     }
+
+    @Test fun identicalReportsDoNotCarryEitherConfirmedOrLateExportsAcrossOwnerChanges() =
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getLoopbackAddress(), 0)
+                val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+                fun open() = LibraryArtifactIndex(prefs, "fixture")
+                val index = open()
+                val worker = open()
+                val format = ReportFormat.Markdown
+
+                fun replaceOwner() {
+                    worker.retainProfiles(setOf("lily"))
+                    worker.verifiedProfiles(setOf("rose", "lily"))
+                }
+                fun register(): SafeLibraryArtifact {
+                    val entry = item.copy(indexOwner = requireNotNull(index.sourceOwner(item.profile)))
+                    assertTrue(index.recordDeliveries(listOf(entry)))
+                    return entry
+                }
+                suspend fun read(exports: ReportExports, entry: SafeLibraryArtifact): ReportPreview {
+                    server.file()
+                    server.enqueue(json(formats))
+                    return exports.preview(entry) { true }
+                }
+                fun output() {
+                    server.file()
+                    server.enqueue(json(result().toString()))
+                }
+
+                val first = service(server, currentReceipt = index::currentReceipt)
+                val before = read(first, register())
+                output()
+                val previous = first.export(before, format, false)
+                val path = requireNotNull(item.deliveryReference()).pathKey
+                val initialKey = "report." + phoneTextDigest("$path:${item.messageId}:$hash:${format.extension}")
+                assertEquals(previous.marker, memory[initialKey])
+
+                replaceOwner()
+                assertFalse(before.lease.current())
+                val second = service(server, currentReceipt = index::currentReceipt, afterPost = ::replaceOwner)
+                val pending = read(second, register())
+                assertEquals(before.digest, pending.digest)
+                assertNull(second.receipt(pending, format))
+                assertFalse(second.uncertain(pending, format))
+                output()
+                val late = runCatching { second.export(pending, format, false) }.exceptionOrNull()
+                assertTrue(late is ApiException && late.maybeAccepted)
+                assertFalse(pending.lease.current())
+                assertEquals(1, memory.values.count { it == "pending" })
+                assertEquals(previous.marker, memory[initialKey])
+
+                val third = service(server, currentReceipt = index::currentReceipt)
+                val active = read(third, register())
+                assertEquals(before.digest, active.digest)
+                assertNull(third.receipt(active, format))
+                assertFalse(third.uncertain(active, format))
+                output()
+                val accepted = third.export(active, format, false)
+                assertFalse(accepted.marker == previous.marker)
+                assertEquals(3, memory.size)
+                assertEquals(1, memory.values.count { it == "pending" })
+                assertEquals(3, versions.size)
+                assertEquals(30, server.requestCount)
+
+                val reopened = open()
+                val client = service(server, currentReceipt = reopened::currentReceipt)
+                val fresh = read(client, reopened.all().single())
+                assertEquals(accepted.marker, client.receipt(fresh, format)?.marker)
+                assertFalse(client.uncertain(fresh, format))
+                assertEquals(accepted.marker, client.export(fresh, format, false).marker)
+                assertEquals(35, server.requestCount)
+            }
+        }
 
     @Test fun localRevocationAfterServerSuccessAndRejectedRetryKeepTheFirstUnknown() =
         runBlocking {

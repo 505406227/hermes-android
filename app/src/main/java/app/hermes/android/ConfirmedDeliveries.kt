@@ -68,11 +68,14 @@ internal fun DeliveryLookup.confirmedResult(rows: List<ChatMsg>): ServerDelivery
 }
 
 /** Only safe, bounded, account-local references are kept between the stream and the next history refresh. */
-internal class ConfirmedDeliveries {
+internal class ConfirmedDeliveries(
+    private val owner: ((String) -> String?)? = null,
+) {
     private val resolved = mutableStateMapOf<DeliveryLookup, SafeLibraryArtifact>()
-    private val active = mutableSetOf<DeliveryLookup>()
+    private val active = mutableMapOf<DeliveryLookup, String>()
 
-    fun get(key: DeliveryLookup) = resolved[key]
+    fun get(key: DeliveryLookup): SafeLibraryArtifact? =
+        resolved[key]?.takeIf { owner == null || owner.invoke(key.profile) == it.indexOwner }
 
     fun clear() {
         active.clear()
@@ -88,24 +91,30 @@ internal class ConfirmedDeliveries {
         latest: suspend () -> List<ChatMsg>,
         expand: suspend (Long) -> ExpandedMessageResult,
         add: (List<SafeLibraryArtifact>) -> Unit,
+        onVerifiedTools: (List<Part.Tool>) -> Unit = {},
     ) {
+        val source = if (owner == null) "" else owner.invoke(profile) ?: return
         val pending = linkedMapOf<DeliveryLookup, Long>()
         for (message in messages.asReversed()) {
             for (part in message.parts) {
                 if (part !is Part.Tool) continue
                 val key = part.deliveryLookup(profile, session, message) ?: continue
-                if (key !in resolved && key !in active) pending[key] = message.sentAt
+                if (get(key) == null && active[key] != source) pending[key] = message.sentAt
             }
             if (pending.size >= 16) break
         }
         if (pending.isEmpty()) return
-        active.addAll(pending.keys)
+        pending.keys.forEach { active[it] = source }
         try {
             verify()
             val rows = if (pending.keys.any { !it.expand }) latest() else emptyList()
             val found = linkedMapOf<DeliveryLookup, SafeLibraryArtifact>()
+            // Keep raw results only during this read. Take the original tool row, never
+            // the final assistant row id, as evidence for the workspace editor.
+            val origins = mutableListOf<Part.Tool>()
             for ((key, time) in pending) {
                 verify()
+                var origin: Part.Tool? = null
                 val file =
                     if (key.expand) {
                         val actual =
@@ -126,15 +135,24 @@ internal class ConfirmedDeliveries {
                                 ?.takeIf {
                                     it.serverMessageId == key.answer && it.name == key.tool && it.callId == key.call
                                 }?.writeProof
+                        origin = part?.copy(result = actual.content, truncated = false)
                         ServerDelivery.from(actual.copy(writeProof = proof))
                     } else {
-                        key.confirmedResult(rows)
+                        key.confirmedResult(rows)?.also { result ->
+                            origin = rows.singleOrNull { it.serverId == result.row }
+                                ?.parts?.filterIsInstance<Part.Tool>()?.singleOrNull { it.callId == key.call }
+                        }
                     }
                 val timestamp = time.takeIf { it > 0L } ?: System.currentTimeMillis()
-                file?.artifact(profile, session, title, timestamp)?.let { found[key] = it }
+                file?.artifact(profile, session, title, timestamp)?.let { delivery ->
+                    found[key] = delivery.copy(indexOwner = source)
+                    origin?.takeIf {
+                        it.serverMessageId == delivery.messageId && it.name == key.tool && it.callId == key.call
+                    }?.let(origins::add)
+                }
             }
             verify()
-            if (found.isEmpty()) return
+            if (found.isEmpty() || (owner != null && owner.invoke(profile) != source)) return
             resolved.putAll(found)
             if (resolved.size > 256) {
                 resolved.entries
@@ -144,12 +162,14 @@ internal class ConfirmedDeliveries {
                     .forEach { resolved.remove(it.key) }
             }
             add(found.values.toList())
+            verify()
+            if (origins.isNotEmpty()) onVerifiedTools(origins)
         } catch (stop: CancellationException) {
             throw stop
         } catch (_: ApiException) {
             // A normal history refresh can recover lookup failures. Never promote an unconfirmed live result.
         } finally {
-            active.removeAll(pending.keys)
+            pending.keys.forEach { key -> if (active[key] == source) active.remove(key) }
         }
     }
 }

@@ -8,8 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.*
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -50,7 +55,8 @@ class UsageSettingsDeviceTest {
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.onNodeWithText("设置首页").assertIsDisplayed()
         ui.runOnIdle { shown = true }
-        ui.onNodeWithContentDescription("返回").performClick()
+        val backLabel = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.navigate_back)
+        ui.onNodeWithContentDescription(backLabel).performClick()
         ui.onNodeWithText("设置首页").assertIsDisplayed()
         assertEquals(0, exits)
     }

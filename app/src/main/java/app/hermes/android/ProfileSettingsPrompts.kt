@@ -58,7 +58,7 @@ private fun PromptPreferencesContent(
         value = next
     }
     if (reading) {
-        ReadingPresetEditor(value = value, save = ::save, onBack = { reading = false })
+        ReadingPresetEditor(value = value, save = ::save, chatContract = chatContract, onBack = { reading = false })
         return
     }
     if (editing) {

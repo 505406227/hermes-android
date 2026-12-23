@@ -150,8 +150,8 @@ class WorkspaceFileTest {
                           "locked_root": "/workspace",
                           "can_change_path": false,
                           "entries": [
-                            {"name": "src", "path": "/workspace/src", "isDirectory": true, "mtimeMs": 1000},
-                            {"name": "notes.md", "path": "/workspace/notes.md", "isDirectory": false, "size": 42, "mtimeMs": 2000, "mimeType": "text/markdown"}
+                            {"name": "src", "path": "/workspace/src", "is_directory": true, "mtime": 1.0, "size": null},
+                            {"name": "notes.md", "path": "/workspace/notes.md", "is_directory": false, "size": 42, "mtime": 2.0, "mime_type": "text/markdown"}
                           ]
                         }""",
                     ),
@@ -159,7 +159,7 @@ class WorkspaceFileTest {
                 // 2. GET /api/fs/list
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"path":"/workspace/src","entries":[{"name":"Main.kt","path":"/workspace/src/Main.kt","isDirectory":false,"size":128}]}""",
+                        """{"entries":[{"name":"Main.kt","path":"/workspace/src/Main.kt","isDirectory":false}]}""",
                     ),
                 )
                 // 3. GET /api/fs/read-text
@@ -171,11 +171,11 @@ class WorkspaceFileTest {
                 // 4. POST /api/fs/write-text
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"path":"/workspace/notes.md","byteSize":16,"mtimeMs":3000,"stamp":"v2"}""",
+                        """{"ok":true,"path":"/workspace/notes.md","byteSize":16}""",
                     ),
                 )
                 // 5. POST /api/fs/rename
-                server.enqueue(MockResponse().setBody("""{"path":"/workspace/summary.md"}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"path":"/workspace/summary.md"}"""))
                 // 6. GET /api/fs/stat
                 server.enqueue(
                     MockResponse().setBody(
@@ -183,35 +183,36 @@ class WorkspaceFileTest {
                     ),
                 )
                 // 7. POST /api/files/mkdir
-                server.enqueue(MockResponse().setBody("""{"path":"/workspace/exports"}"""))
-                // 8. POST /api/files/upload
+                server.enqueue(MockResponse().setBody("""{"ok":true,"path":"/workspace/exports","entry":{"name":"exports","path":"/workspace/exports","is_directory":true,"size":null}}"""))
+                // 8. POST /api/files/upload-stream
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"name":"photo.png","path":"/workspace/exports/photo.png","size":4,"mimeType":"image/png"}""",
+                        """{"ok":true,"path":"/workspace/exports/photo.png","entry":{"name":"photo.png","path":"/workspace/exports/photo.png","is_directory":false,"size":4,"mtime":2.0,"mime_type":"image/png"}}""",
                     ),
                 )
                 // 9. GET /api/fs/download
                 server.enqueue(
                     MockResponse()
                         .addHeader("Content-Type", "image/png")
+                        .addHeader("Content-Disposition", "attachment; filename*=UTF-8''photo.png")
                         .setBody(okio.Buffer().write(byteArrayOf(1, 2, 3, 4))),
                 )
                 // 10. DELETE /api/files (batch delete: 1 ok, 1 error)
-                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"path":"/workspace/a.txt"}"""))
                 server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"protected"}"""))
                 // 11. Report export preflight + export
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"formats":{"docx":{"available":true},"pdf":{"available":false,"reason":"LibreOffice missing"}}}""",
+                        """{"formats":{"docx":{"available":true},"pdf":{"available":false,"reason":"libreoffice_missing"},"md":{"available":true}}}""",
                     ),
                 )
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"format":"docx","output_path":"/workspace/exports/summary.docx","digest":"abc123"}""",
+                        """{"ok":true,"out_dir":"/workspace/summary-export","snapshot_sha256":"${phoneTextDigest("# Title")}","formats":{"docx":{"available":true}},"outputs":{"docx":{"verified":true,"path":"/workspace/summary-export/summary.docx"}},"requested":["docx"]}""",
                     ),
                 )
 
-                val listed = client.listFiles("rose", "/workspace", search = "notes")
+                val listed = client.listFiles("rose", "/workspace")
                 assertEquals("/workspace", listed.path)
                 assertNull(listed.parentPath) // locked at /workspace
                 assertEquals(2, listed.entries.size)
@@ -219,11 +220,16 @@ class WorkspaceFileTest {
                 val req1 = server.takeRequest()
                 assertEquals("GET", req1.method)
                 assertTrue(req1.path!!.startsWith("/api/files?"))
-                assertTrue(req1.path!!.contains("search=notes"))
+                assertFalse(req1.path!!.contains("search=")) // Search is local and keeps private queries on the phone.
+                assertEquals("notes.md", filterAndSortWorkspaceEntries(listed.entries, query = "notes").single().name)
+                assertEquals(FileArea.Managed, listed.entries.first().area)
+                assertEquals(2000L, listed.entries.last().modifiedAtMs)
 
                 val fsListed = client.listFs("rose", "/workspace/src")
                 assertEquals("/workspace", fsListed.parentPath)
                 assertEquals("Main.kt", fsListed.entries.single().name)
+                assertFalse(fsListed.entries.single().sizeKnown)
+                assertEquals(FileArea.Workspace, fsListed.entries.single().area)
                 assertTrue(server.takeRequest().path!!.startsWith("/api/fs/list?"))
 
                 val content = client.readText("rose", "/workspace/notes.md")
@@ -231,16 +237,25 @@ class WorkspaceFileTest {
                 assertFalse(content.binary)
                 assertTrue(server.takeRequest().path!!.startsWith("/api/fs/read-text?"))
 
-                val written = client.writeText("rose", "/workspace/notes.md", "hello hermes 123")
+                val written = client.writeText("rose", "/workspace/notes.md", "hello hermes 123", "s-1")
                 assertEquals(16L, written.sizeBytes)
-                assertEquals("v2", written.stamp)
+                assertEquals("/workspace/notes.md", written.path)
                 val writeReq = server.takeRequest()
                 assertEquals("POST", writeReq.method)
                 assertTrue(writeReq.path!!.startsWith("/api/fs/write-text?"))
+                val saved = JSONObject(writeReq.body.readUtf8())
+                assertEquals("hello hermes 123", saved.getString("content"))
+                assertEquals("s-1", saved.getString("session_id"))
+                assertFalse(saved.has("text"))
 
                 val renamed = client.rename("rose", "/workspace/notes.md", "/workspace/summary.md")
                 assertEquals("/workspace/summary.md", renamed)
-                assertEquals("POST", server.takeRequest().method)
+                val rename = server.takeRequest()
+                assertEquals("POST", rename.method)
+                val moved = JSONObject(rename.body.readUtf8())
+                assertEquals("/workspace/notes.md", moved.getString("path"))
+                assertEquals("summary.md", moved.getString("name"))
+                assertEquals(2, moved.length())
 
                 val stat = client.stat("rose", "/workspace/summary.md", sessionId = "s-1")
                 assertEquals(16L, stat.sizeBytes)
@@ -249,7 +264,9 @@ class WorkspaceFileTest {
 
                 val mkdirPath = client.makeDirectory("rose", "/workspace", "exports")
                 assertEquals("/workspace/exports", mkdirPath)
-                assertTrue(server.takeRequest().path!!.startsWith("/api/files/mkdir?"))
+                val mkdir = server.takeRequest()
+                assertTrue(mkdir.path!!.startsWith("/api/files/mkdir?"))
+                assertEquals(mkdirPath, JSONObject(mkdir.body.readUtf8()).getString("path"))
 
                 val uploaded =
                     client.uploadFile(
@@ -264,9 +281,18 @@ class WorkspaceFileTest {
                 assertEquals("POST", upReq.method)
                 assertTrue(upReq.headers["Content-Type"]!!.startsWith("multipart/form-data"))
 
-                val downloaded = client.downloadFile("rose", "/workspace/exports/photo.png", useFsRoute = true)
-                assertArrayEquals(byteArrayOf(1, 2, 3, 4), downloaded.bytes)
-                assertEquals("photo.png", downloaded.fileName)
+                assertTrue(upReq.path!!.startsWith("/api/files/upload-stream?"))
+                val multipart = upReq.body.readUtf8()
+                assertTrue(multipart.contains("/workspace/exports/photo.png"))
+                assertTrue(multipart.contains("name=\"overwrite\""))
+                assertTrue(multipart.contains("false"))
+                assertTrue(multipart.contains("filename=\"photo.png\""))
+
+                var downloaded: ByteArray? = null
+                client.streamDownload("rose", "/workspace/exports/photo.png", FileArea.Workspace, "s-1", 4, {}) {
+                    downloaded = it.readBytes()
+                }
+                assertArrayEquals(byteArrayOf(1, 2, 3, 4), downloaded)
                 assertTrue(server.takeRequest().path!!.startsWith("/api/fs/download?"))
 
                 val batch =
@@ -276,21 +302,35 @@ class WorkspaceFileTest {
                         lockedRoot = "/workspace",
                     )
                 assertEquals(listOf("/workspace/a.txt"), batch.deletedPaths)
-                assertEquals("protected", batch.failedPaths["/workspace/locked.txt"])
-                server.takeRequest()
+                assertEquals("没有操作权限。请核对目录和 Bot。", batch.failedPaths["/workspace/locked.txt"])
+                assertTrue(batch.unconfirmedPaths.isEmpty())
+                val deleted = server.takeRequest()
+                assertEquals("DELETE", deleted.method)
+                val removal = JSONObject(deleted.body.readUtf8())
+                assertEquals("/workspace/a.txt", removal.getString("path"))
+                assertFalse(removal.getBoolean("recursive"))
                 server.takeRequest()
 
-                val preflight = client.preflightReportExport("rose")
+                val preflight = client.reportPreflight("rose", "/workspace/summary.md", "s-1")
                 assertTrue(preflight.supported)
                 assertTrue(preflight.formats.first { it.format == "docx" }.available)
                 assertFalse(preflight.formats.first { it.format == "pdf" }.available)
-                server.takeRequest()
+                assertEquals("服务端缺少 LibreOffice", preflight.formats.first { it.format == "pdf" }.reason)
+                val query = requireNotNull(server.takeRequest().requestUrl)
+                assertEquals("/api/fs/export-report/preflight", query.encodedPath)
+                assertEquals("/workspace/summary.md", query.queryParameter("path"))
+                assertEquals("s-1", query.queryParameter("session_id"))
 
-                val exported =
-                    client.exportMarkdownReport("rose", "s-1", "/workspace/summary.md", "# Title", "docx")
+                val source = WorkspaceFileTextContent("/workspace/summary.md", "# Title", false, false, 7L)
+                val exported = client.exportReport("rose", source, ReportFormat.Word, "s-1")
                 assertEquals("summary.docx", exported.outputName)
-                assertEquals("abc123", exported.digest)
-                server.takeRequest()
+                assertEquals(phoneTextDigest("# Title"), exported.snapshotDigest)
+                val post = server.takeRequest()
+                assertEquals("POST", post.method)
+                val report = JSONObject(post.body.readUtf8())
+                assertEquals("# Title", report.getString("content"))
+                assertEquals("s-1", report.getString("session_id"))
+                assertEquals("docx", report.getJSONArray("formats").getString(0))
             }
         }
 
@@ -331,6 +371,7 @@ class WorkspaceFileTest {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         var now = 1_000L
         val tracker = ArtifactDiscoveryTracker(prefs, accountKey = "acct-main", clock = { now += 10L; now })
+        val scope = ArtifactSession("acct-main", "https://hermes.example.com", "rose", "s-1")
 
         val toolV1 =
             Part.Tool(
@@ -352,41 +393,37 @@ class WorkspaceFileTest {
 
         val found =
             tracker.recordMessage(
-                serverOrigin = "https://hermes.example.com/",
+                scope = scope,
                 serverLabel = "主工作站",
-                profile = "rose",
-                sessionId = "s-1",
                 markdown = md,
                 toolParts = listOf(toolV1),
                 messageId = 10L,
             )
         assertTrue(found.size >= 3)
         val planSlug = computeArtifactSlug("/workspace/plan.md")
-        val planV1 = requireNotNull(tracker.get("s-1", planSlug))
+        val planV1 = requireNotNull(tracker.get(scope, planSlug))
         assertEquals(1, planV1.latestVersionNumber)
         assertTrue(planV1.isCardVisible)
         assertTrue(planV1.provenanceSummary.contains("主工作站"))
         assertTrue(planV1.provenanceSummary.contains("rose"))
 
         // Dismiss the card; reload from SharedPreferences -> must STAY dismissed across restarts!
-        assertTrue(tracker.dismiss("s-1", planSlug))
+        assertTrue(tracker.setDismissed(planV1, true))
         val reloaded = ArtifactDiscoveryTracker(prefs, accountKey = "acct-main", clock = { now += 10L; now })
-        val afterRestart = requireNotNull(reloaded.get("s-1", planSlug))
+        val afterRestart = requireNotNull(reloaded.get(scope, planSlug))
         assertFalse(afterRestart.isCardVisible)
-        assertTrue(reloaded.visibleDiscoveryCards("s-1").none { it.slug == planSlug })
+        assertTrue(reloaded.visibleDiscoveryCards(scope).none { it.slug == planSlug })
 
         // Replaying the exact same hash must NOT resurrect the dismissed card or bump version.
         reloaded.recordMessage(
-            serverOrigin = "https://hermes.example.com/",
+            scope = scope,
             serverLabel = "主工作站",
-            profile = "rose",
-            sessionId = "s-1",
             markdown = "",
             toolParts = listOf(toolV1),
             messageId = 10L,
         )
-        assertFalse(reloaded.get("s-1", planSlug)!!.isCardVisible)
-        assertEquals(1, reloaded.get("s-1", planSlug)!!.latestVersionNumber)
+        assertFalse(reloaded.get(scope, planSlug)!!.isCardVisible)
+        assertEquals(1, reloaded.get(scope, planSlug)!!.latestVersionNumber)
 
         // Agent rewrites plan.md with a new digest -> version bumps to v2 and card resurfaces!
         val toolV2 =
@@ -396,15 +433,13 @@ class WorkspaceFileTest {
                 serverMessageId = 11L,
             )
         reloaded.recordMessage(
-            serverOrigin = "https://hermes.example.com/",
+            scope = scope,
             serverLabel = "主工作站",
-            profile = "rose",
-            sessionId = "s-1",
             markdown = "",
             toolParts = listOf(toolV2),
             messageId = 11L,
         )
-        val planV2 = requireNotNull(reloaded.get("s-1", planSlug))
+        val planV2 = requireNotNull(reloaded.get(scope, planSlug))
         assertEquals(2, planV2.latestVersionNumber)
         assertEquals(2, planV2.versions.size)
         assertTrue(planV2.isCardVisible)
@@ -417,9 +452,9 @@ class WorkspaceFileTest {
                     result = """{"resolved_path":"/workspace/plan.md","bytes_written":${v * 10},"digest":"hash-v$v","verified":true}""",
                     serverMessageId = v.toLong(),
                 )
-            reloaded.recordMessage("https://hermes.example.com/", "主工作站", "rose", "s-1", "", listOf(toolN), v.toLong())
+            reloaded.recordMessage(scope, "主工作站", "", listOf(toolN), v.toLong())
         }
-        val cappedVersions = requireNotNull(reloaded.get("s-1", planSlug))
+        val cappedVersions = requireNotNull(reloaded.get(scope, planSlug))
         assertEquals(MAX_VERSIONS_PER_ARTIFACT, cappedVersions.versions.size)
         assertEquals(25, cappedVersions.latestVersionNumber)
         assertEquals(6, cappedVersions.versions.first().versionNumber)
@@ -436,12 +471,12 @@ class WorkspaceFileTest {
                     contentHash = "h-$i",
                 )
             }
-        reloaded.recordCandidates("https://hermes.example.com/", "主工作站", "rose", "s-cap", manyCandidates)
-        assertEquals(MAX_ARTIFACTS_PER_SESSION, reloaded.artifactsForSession("s-cap").size)
+        reloaded.recordCandidates(scope.copy(sessionId = "s-cap"), "主工作站", manyCandidates)
+        assertEquals(MAX_ARTIFACTS_PER_SESSION, reloaded.artifactsForSession(scope.copy(sessionId = "s-cap")).size)
 
         // Account isolation: another account sees zero tracked artifacts.
         val otherAccount = ArtifactDiscoveryTracker(prefs, accountKey = "acct-other")
-        assertTrue(otherAccount.allTrackedArtifacts().isEmpty())
+        assertTrue(otherAccount.allTrackedArtifacts(allowed = { true }).isEmpty())
     }
 
     @Test
@@ -459,8 +494,8 @@ class WorkspaceFileTest {
             )
         val md =
             """
-            [文件 A](/api/files/download?path=%2Fworkspace%2Fa.md)
-            [文件 B](/api/files/download?path=%2Fworkspace%2Fb.md)
+            [文件 A](/api/fs/download?path=%2Fworkspace%2Fa.md)
+            [文件 B](/api/fs/download?path=%2Fworkspace%2Fb.md)
             ![图 C](/api/fs/download?path=%2Fworkspace%2Fc.png)
             ![图 D](/api/fs/download?path=%2Fworkspace%2Fd.png)
             """.trimIndent()

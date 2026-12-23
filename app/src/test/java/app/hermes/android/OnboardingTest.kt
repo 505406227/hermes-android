@@ -1,10 +1,19 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
+import app.hermes.android.designsystem.HermesDensity
+import app.hermes.android.designsystem.HermesFontFamilyMode
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,122 +24,242 @@ import org.junit.Test
 
 class OnboardingTest {
     @Test
-    fun onboardingPersistsProgressSkipReplayAndAccountIsolation() {
-        val prefs = InMemoryOnboardingPrefs()
-        val accountA = OnboardingStore(prefs, scopeKey = "server-a:user-1")
-        val accountB = OnboardingStore(prefs, scopeKey = "server-b:user-2")
-
-        assertTrue(accountA.state.value.shouldShowInitialFlow)
-        assertEquals(OnboardingStep.WELCOME_CONNECTION, accountA.state.value.currentStep)
-
-        accountA.selectConnection(OnboardingConnectionChoice.LOCAL_DEVICE)
-        accountA.advanceStep()
-        assertEquals(OnboardingStep.PROVIDER_SETUP, accountA.state.value.currentStep)
-        assertTrue(OnboardingStep.WELCOME_CONNECTION in accountA.state.value.completedSteps)
-
-        accountA.skipOnboarding(currentVersionCode = 47)
-        assertFalse(accountA.state.value.shouldShowInitialFlow)
-        assertTrue(accountA.state.value.skipped)
-
-        // Account B stays completely independent.
-        assertTrue(accountB.state.value.shouldShowInitialFlow)
-        assertNull(accountB.state.value.selectedConnection)
-
-        // Cold restart preserves skipped state; replay re-opens cleanly.
-        val reopenedA = OnboardingStore(prefs, scopeKey = "server-a:user-1")
-        assertFalse(reopenedA.state.value.shouldShowInitialFlow)
-        reopenedA.replayOnboarding()
-        assertTrue(reopenedA.state.value.shouldShowInitialFlow)
-        assertEquals(OnboardingStep.WELCOME_CONNECTION, reopenedA.state.value.currentStep)
-        reopenedA.dismissReplay()
-        assertFalse(reopenedA.state.value.shouldShowInitialFlow)
-
-        // Closing a replay on an already-completed onboarding preserves completed=true, skipped=false.
-        val completedStore = OnboardingStore(prefs, scopeKey = "server-c:user-3")
-        completedStore.completeOnboarding(currentVersionCode = 47)
-        assertTrue(completedStore.state.value.completed)
-        assertFalse(completedStore.state.value.skipped)
-        completedStore.replayOnboarding()
-        assertTrue(completedStore.state.value.shouldShowInitialFlow)
-        completedStore.skipOnboarding(currentVersionCode = 47)
-        assertTrue(completedStore.state.value.completed)
-        assertFalse(completedStore.state.value.skipped)
-        assertFalse(completedStore.state.value.replaying)
-        assertFalse(completedStore.state.value.shouldShowInitialFlow)
+    fun unknownNetworkStateAllowsManualReadsAndEachServiceIssueHasARecovery() {
+        assertNull(guidanceReadProblem(null))
+        val messages = ServiceIssue.entries.map { requireNotNull(guidanceReadProblem(it)) }
+        assertEquals(ServiceIssue.entries.size, messages.distinct().size)
+        assertTrue(messages.all { it.contains("。") })
     }
 
     @Test
-    fun discoveryCuesAreSceneGatedNeverClashWithOnboardingAndSupportReplay() {
+    fun repeatedUpgradesPreservePersonalDecisionsAndDoNotRearmSeenCues() {
         val prefs = InMemoryOnboardingPrefs()
-        val store = OnboardingStore(prefs, scopeKey = "default")
-
-        // While initial onboarding is active, no scene cue or What's New may interrupt.
-        assertNull(store.nextCueForScene(FeatureScene.CHAT_FIRST_OPEN))
-        assertNull(store.nextCueForScene(FeatureScene.WEB_PREVIEW_COMMENT_MODE))
-        assertFalse(store.shouldShowWhatsNew(currentVersionCode = 47))
-
-        // Finish onboarding on version 47 -> brand-new install must NOT trigger What's New for 47.
-        store.completeOnboarding(currentVersionCode = 47)
-        assertFalse(store.shouldShowWhatsNew(currentVersionCode = 47))
-
-        // Arriving at Web Preview Comment Mode triggers its cue exactly once.
-        val webCue = store.nextCueForScene(FeatureScene.WEB_PREVIEW_COMMENT_MODE)
-        assertNotNull(webCue)
-        assertEquals("cue_web_comment_mode", webCue?.id)
-        store.markCueSeen(webCue!!.id)
-        assertNull(store.nextCueForScene(FeatureScene.WEB_PREVIEW_COMMENT_MODE))
-
-        // Unvisited scene still has its cue ready.
-        val starMapCue = store.nextCueForScene(FeatureScene.MEMORY_STAR_MAP)
-        assertNotNull(starMapCue)
-        store.dismissCue(starMapCue!!.id)
-        assertNull(store.nextCueForScene(FeatureScene.MEMORY_STAR_MAP))
-
-        // Replay resets all seen/dismissed cues.
-        store.replayAllDiscovery()
-        assertNotNull(store.nextCueForScene(FeatureScene.WEB_PREVIEW_COMMENT_MODE))
-        assertNotNull(store.nextCueForScene(FeatureScene.MEMORY_STAR_MAP))
-
-        // Upgrade to version 48 triggers What's New once until acknowledged.
-        assertTrue(store.shouldShowWhatsNew(currentVersionCode = 48))
-        store.markWhatsNewSeen(48)
-        assertFalse(store.shouldShowWhatsNew(currentVersionCode = 48))
+        val original =
+            JSONObject()
+                .put("selectedAgentName", "研究")
+                .put("currentStep", "first_agent")
+                .put("skipped", true)
+                .put("seenCueIds", org.json.JSONArray().put("tip_unread_drag"))
+                .put("dismissedCueIds", org.json.JSONArray().put("tip_right_drawer"))
+                .put("lastSeenVersionCode", 47)
+        prefs.edit().putString("onboarding_state_v1:upgrade", original.toString()).apply()
+        for (code in listOf(48, 108, 107, 109)) {
+            val store = OnboardingStore(prefs, "upgrade")
+            assertFalse(store.tryShow(GuidanceCue.Activity, 1_000L))
+            assertFalse(store.tryShow(GuidanceCue.Unread, 1_000L))
+            store.markWhatsNewSeen(code)
+        }
+        val reloaded = OnboardingStore(prefs, "upgrade")
+        assertEquals(109, reloaded.state.value.lastSeenVersionCode)
+        val stored = JSONObject(requireNotNull(prefs.getString("onboarding_state_v1:upgrade", null)))
+        assertTrue(stored.getBoolean("skipped"))
+        assertEquals("研究", stored.getString("selectedAgentName"))
+        assertEquals("first_agent", stored.getString("currentStep"))
+        assertFalse(stored.has("replaying"))
     }
 
     @Test
-    fun staleRemoteReconciliationCannotClobberNewerLocalUserAction() {
-        val prefs = InMemoryOnboardingPrefs()
-        val store = OnboardingStore(prefs, scopeKey = "default")
-        val revBefore = store.state.value.localRevision
-
-        // User skips locally before slow remote onboarding.state arrives.
-        store.skipOnboarding(currentVersionCode = 47)
-
-        val staleRemote =
-            RemoteOnboardingState(
-                completed = false,
-                skipped = false,
-                activeRunId = "run-old",
-                currentBeat = OnboardingStep.PROVIDER_SETUP.id,
-                selectedThemeId = "nous",
-                selectedAccent = "preset:nous",
-                updatedAtEpochSeconds = 100L,
+    fun paletteChoiceDoesNotResetExistingStyleOrReadingSettings() {
+        val pack =
+            HermesThemePackSpec(
+                themeMode = HermesThemeMode.Dark,
+                reduceMotion = true,
+                botBubbleEnabled = true,
+                fontFamilyMode = HermesFontFamilyMode.NotoSerif,
+                density = HermesDensity.Compact,
             )
-        assertFalse(store.reconcileRemote(staleRemote, capturedRevision = revBefore))
-        assertTrue(store.state.value.skipped)
-        assertNull(store.state.value.remoteRunId)
-
-        // Fresh reconciliation at current revision succeeds and merges non-destructive fields.
-        val currentRev = store.state.value.localRevision
-        val freshRemote = staleRemote.copy(activeRunId = "run-new", selectedThemeId = "catppuccin")
-        assertTrue(store.reconcileRemote(freshRemote, capturedRevision = currentRev))
-        assertTrue(store.state.value.skipped)
-        assertEquals("run-new", store.state.value.remoteRunId)
-        assertEquals("catppuccin", store.state.value.selectedPresetId)
+        val updated = pack.withThemePack(HermesThemePack.Paper)
+        assertEquals(HermesThemePack.Paper, updated.themePack)
+        assertEquals(pack.readingSize, updated.readingSize)
+        assertEquals(pack.density, updated.density)
+        assertEquals(pack.themeMode, updated.themeMode)
+        assertEquals(pack.fontFamilyMode, updated.fontFamilyMode)
+        assertTrue(updated.botBubbleEnabled)
+        assertTrue(updated.reduceMotion)
     }
 
     @Test
-    fun rpcClientAndServerRequestParsersMatchUpstreamContracts() =
+    fun foregroundWindowsShareGrantsButNeverMixAccountsInstancesOrExplicitDecisions() {
+        val prefs = InMemoryOnboardingPrefs()
+        val a = OnboardingStore(prefs, "site-a:user-1")
+        val secondWindow = OnboardingStore(prefs, "site-a:user-1")
+        val otherAccount = OnboardingStore(prefs, "site-a:user-2")
+        val otherInstance = OnboardingStore(prefs, "site-b:user-1")
+        assertTrue(a.tryShow(GuidanceCue.Unread, 100L))
+        assertFalse(secondWindow.tryShow(GuidanceCue.Unread, 100L))
+        assertFalse(secondWindow.tryShow(GuidanceCue.Activity, 100L + 86_399_999L))
+        assertTrue(otherAccount.tryShow(GuidanceCue.Activity, 100L))
+        assertTrue(otherInstance.tryShow(GuidanceCue.Unread, 100L))
+        assertFalse(a.tryShow(GuidanceCue.Activity, 50L))
+        assertTrue(secondWindow.tryShow(GuidanceCue.Activity, 100L + 86_400_000L))
+        a.dismiss(GuidanceCue.Unread)
+        secondWindow.mastered(GuidanceCue.Activity)
+        a.setHintsEnabled(false)
+        secondWindow.markWhatsNewSeen(109)
+        val reloaded = OnboardingStore(prefs, "site-a:user-1")
+        val stored = reloaded.state.value
+        assertFalse(stored.hintsEnabled)
+        assertEquals(setOf(GuidanceCue.Unread.id, GuidanceCue.Activity.id), stored.seenCueIds)
+        assertEquals(setOf(GuidanceCue.Unread.id), stored.dismissedCueIds)
+        assertEquals(setOf(GuidanceCue.Activity.id), stored.masteredCueIds)
+        assertTrue(otherAccount.state.value.hintsEnabled)
+        reloaded.setHintsEnabled(true)
+        assertFalse(reloaded.tryShow(GuidanceCue.Unread, 1_000_000_000L))
+        assertFalse(reloaded.tryShow(GuidanceCue.Activity, 1_000_000_000L))
+    }
+
+    @Test
+    fun expertActionsAndOptOutSuppressHintsWithoutFabricatingViewsOrDismissals() {
+        val prefs = InMemoryOnboardingPrefs()
+        val store = OnboardingStore(prefs, "site")
+        store.mastered(GuidanceCue.Activity)
+        store.setHintsEnabled(false)
+        val reloaded = OnboardingStore(prefs, "site")
+        assertFalse(reloaded.tryShow(GuidanceCue.Unread, 100L))
+        reloaded.setHintsEnabled(true)
+        assertFalse(reloaded.tryShow(GuidanceCue.Activity, 100L))
+        assertTrue(reloaded.state.value.seenCueIds.isEmpty())
+        assertTrue(reloaded.state.value.dismissedCueIds.isEmpty())
+        assertTrue(reloaded.tryShow(GuidanceCue.Unread, 100L))
+    }
+
+    @Test
+    fun onlyConsecutiveFailuresOnTheSameControlWithinTheWindowCount() {
+        val first = Any()
+        val second = Any()
+        val attempts = BlockedGesture()
+        assertFalse(attempts.record(first, 100L))
+        attempts.touch()
+        assertFalse(attempts.record(second, 200L))
+        attempts.touch()
+        attempts.touch()
+        assertFalse(attempts.record(second, 300L))
+        attempts.touch()
+        assertFalse(attempts.record(second, 13_000L))
+        attempts.touch()
+        assertTrue(attempts.record(second, 13_100L))
+        attempts.touch()
+        assertFalse(attempts.record(second, 13_200L))
+        attempts.forget(second)
+        attempts.touch()
+        assertFalse(attempts.record(second, 13_300L))
+        attempts.reset()
+        assertFalse(attempts.record(second, 13_400L))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aLongWaitDoesNothingAndAQuietPeriodOnlyFollowsTwoRealFailures() =
+        runTest {
+            val store = OnboardingStore(InMemoryOnboardingPrefs(), "site")
+            val host = GuidanceHost(store, { true }, { testScheduler.currentTime }, { 100L })
+            val target = GuidanceTarget(host, GuidanceCue.Unread)
+            host.setAvailable(true)
+            advanceTimeBy(300_000L)
+            assertNull(host.pending)
+            host.touch()
+            target.missed()
+            advanceTimeBy(600)
+            assertNull(host.pending)
+            host.touch()
+            target.missed()
+            assertEquals(target, host.pending)
+            launch { host.display(target) }
+            advanceTimeBy(1_299)
+            assertEquals(GuidanceStage.Quiet, target.stage)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(GuidanceStage.Accent, target.stage)
+            advanceTimeBy(750)
+            runCurrent()
+            assertEquals(GuidanceStage.Hint, target.stage)
+            host.touch()
+            assertEquals(GuidanceStage.Quiet, target.stage)
+            assertNull(host.pending)
+            assertTrue(store.state.value.dismissedCueIds.isEmpty())
+            assertTrue(store.state.value.masteredCueIds.isEmpty())
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancellationPermissionLossAndBusinessProgressInvalidateBothStepsWithoutResume() =
+        runTest {
+            for (event in listOf("cancel", "background", "permission", "done", "switch")) {
+                val store = OnboardingStore(InMemoryOnboardingPrefs(), event)
+                var allowed = true
+                val host = GuidanceHost(store, { allowed }, { testScheduler.currentTime }, { 100L })
+                val target = GuidanceTarget(host, GuidanceCue.Activity)
+                host.setAvailable(true)
+                host.touch()
+                target.missed()
+                advanceTimeBy(300)
+                host.touch()
+                target.missed()
+                launch { host.display(target) }
+                advanceTimeBy(500)
+                when (event) {
+                    "cancel" -> target.cancel()
+                    "background" -> host.setAvailable(false)
+                    "permission" -> allowed = false
+                    "done" -> target.mastered()
+                    else -> store.setHintsEnabled(false)
+                }
+                advanceTimeBy(4_000)
+                host.setAvailable(true)
+                allowed = true
+                store.setHintsEnabled(true)
+                advanceTimeBy(4_000)
+                assertNull(event, host.pending)
+                assertTrue(event, store.state.value.seenCueIds.isEmpty())
+                assertEquals(event == "done", GuidanceCue.Activity.id in store.state.value.masteredCueIds)
+                assertEquals(GuidanceStage.Quiet, target.stage)
+            }
+        }
+
+    @Test
+    fun examplesCanOnlyTargetTheOriginalEmptyWritableDraft() {
+        val session = SessionState("A").apply { botProfile = "rose" }
+        val destination = ExampleDestination(session, 3, "rose", 8L)
+        assertNull(destination.rejection(session, 3, "rose", 8L, true))
+        assertNotNull(destination.rejection(SessionState("A"), 3, "rose", 8L, true))
+        assertNotNull(destination.rejection(session, 4, "rose", 8L, true))
+        assertNotNull(destination.rejection(session, 3, "other", 8L, true))
+        assertNotNull(destination.rejection(session, 3, "rose", 9L, true))
+        assertNotNull(destination.rejection(session, 3, "rose", null, true))
+        assertNotNull(destination.rejection(session, 3, "rose", 8L, false))
+        session.directoryViewOnly = true
+        assertNotNull(destination.rejection(session, 3, "rose", 8L, true))
+        session.directoryViewOnly = false
+        session.input = "保留内容"
+        assertNotNull(destination.rejection(session, 3, "rose", 8L, true))
+        assertEquals("保留内容", session.input)
+        session.input = ""
+        session.holdForAccessLoss()
+        assertNotNull(destination.rejection(session, 3, "rose", 8L, true))
+    }
+
+    @Test
+    fun localActivitySuppressesGuidanceDuringEditingLoadingAndErrors() {
+        val session = SessionState("guide")
+        assertTrue(session.allowsGuidance())
+        session.input = "正在编辑"
+        assertFalse(session.allowsGuidance())
+        session.input = ""
+        session.loadingMore = true
+        assertFalse(session.allowsGuidance())
+        session.loadingMore = false
+        session.historyError = "连接失败"
+        assertFalse(session.allowsGuidance())
+        session.historyError = null
+        session.approvalBusy = "decision"
+        assertFalse(session.allowsGuidance())
+        session.approvalBusy = null
+        session.groupSending = true
+        assertFalse(session.allowsGuidance())
+    }
+
+    @Test
+    fun rpcClientReadsWithoutRetiringExistingGuideAndSendsOnlyDocumentedParameters() =
         runBlocking {
             // Primary path: Gateway WS JSON-RPC transport (NativeGatewayConnection.call equivalent)
             val wsCalls = mutableListOf<Pair<String, JSONObject>>()
@@ -146,18 +275,19 @@ class OnboardingTest {
                                         .put("skipped", false)
                                         .put("run_id", "ws-run-1")
                                         .put("current_beat", "basic_preferences")
-                                        .put("theme_id", "nous")
+                                        .put("theme_id", "paper")
                                 "onboarding.skip" -> JSONObject().put("completed", false).put("skipped", true)
                                 else -> JSONObject().put("completed", false).put("skipped", false).put("run_id", "ws-run-1")
                             }
                         },
                 )
             val wsState = wsClient.fetchState()
+            assertEquals(0, wsCalls.single().second.length())
             assertEquals("ws-run-1", wsState.activeRunId)
-            assertEquals("nous", wsState.selectedThemeId)
-            wsClient.start(OnboardingConnectionChoice.LOCAL_DEVICE)
-            wsClient.setRun("ws-run-1", OnboardingStep.FIRST_AGENT)
-            assertTrue(wsClient.skip("user_skipped", sessionId = "ws-sess-1").skipped)
+            assertEquals("paper", wsState.selectedThemeId)
+            wsClient.start(OnboardingFactsSource.Local)
+            wsClient.setRun(true, OnboardingStep.Preferences)
+            assertTrue(wsClient.skip(sessionId = "ws-sess-1").skipped)
             assertEquals(
                 listOf("onboarding.state", "onboarding.start", "onboarding.set_run", "onboarding.skip"),
                 wsCalls.map { it.first },
@@ -171,7 +301,13 @@ class OnboardingTest {
                     server.enqueue(
                         MockResponse()
                             .setResponseCode(200)
-                            .setBody(JSONObject().put("jsonrpc", "2.0").put("id", "1").put("result", result).toString()),
+                            .setBody(
+                                JSONObject()
+                                    .put("jsonrpc", "2.0")
+                                    .put("id", "1")
+                                    .put("result", result)
+                                    .toString(),
+                            ),
                     )
                 }
                 enqueueResult(
@@ -180,11 +316,17 @@ class OnboardingTest {
                         .put("skipped", false)
                         .put("run_id", "run-123")
                         .put("current_beat", "basic_preferences")
-                        .put("theme_id", "nous")
-                        .put("accent", "preset:nous"),
+                        .put("theme_id", "paper")
+                        .put("accent", "preset:cyan"),
                 )
                 enqueueResult(JSONObject().put("completed", false).put("skipped", false).put("run_id", "run-123"))
-                enqueueResult(JSONObject().put("completed", false).put("skipped", false).put("run_id", "run-123").put("current_beat", "first_agent"))
+                enqueueResult(
+                    JSONObject()
+                        .put("completed", false)
+                        .put("skipped", false)
+                        .put("run_id", "run-123")
+                        .put("current_beat", "first_agent"),
+                )
                 enqueueResult(JSONObject().put("completed", false).put("skipped", true))
 
                 val client =
@@ -195,11 +337,11 @@ class OnboardingTest {
                 val fetched = client.fetchState()
                 assertEquals("run-123", fetched.activeRunId)
                 assertEquals("basic_preferences", fetched.currentBeat)
-                assertEquals("nous", fetched.selectedThemeId)
+                assertEquals("paper", fetched.selectedThemeId)
 
-                client.start(OnboardingConnectionChoice.SELF_HOSTED)
-                client.setRun("run-123", OnboardingStep.FIRST_AGENT)
-                val skipped = client.skip("user_skipped", sessionId = "sess-123")
+                client.start(OnboardingFactsSource.Remote)
+                client.setRun(true, OnboardingStep.Preferences)
+                val skipped = client.skip(sessionId = "sess-123")
                 assertTrue(skipped.skipped)
 
                 val methods = List(4) { JSONObject(server.takeRequest().body.readUtf8()).getString("method") }
@@ -208,49 +350,6 @@ class OnboardingTest {
                 server.shutdown()
             }
 
-            // Server-to-client onboarding request parsing
-            val beat =
-                parseOnboardingServerRequest(
-                    "setup_beat",
-                    JSONObject().put("beat_id", "welcome").put("title", "Hi").put("prompt", "Ready?"),
-                ) as OnboardingServerRequest.SetupBeat
-            assertEquals("welcome", beat.beatId)
-
-            val tour =
-                parseOnboardingServerRequest(
-                    "tour",
-                    JSONObject()
-                        .put("scene", "capabilities_center")
-                        .put("steps", JSONArray().put(JSONObject().put("title", "Step 1").put("body", "Details"))),
-                ) as OnboardingServerRequest.Tour
-            assertEquals(1, tour.steps.size)
-
-            val pick =
-                parseOnboardingServerRequest(
-                    "theme.pick",
-                    JSONObject().put("presets", JSONArray().put("nous").put("catppuccin")).put("allow_custom_accent", true),
-                ) as OnboardingServerRequest.ThemePick
-            assertEquals(listOf("nous", "catppuccin"), pick.suggestedPresetIds)
-
-            val apply =
-                parseOnboardingServerRequest(
-                    "theme.apply",
-                    JSONObject().put("preset_id", "everforest").put("accent", "custom:#22C55E").put("skin_etag", "v9"),
-                ) as OnboardingServerRequest.ThemeApply
-            assertEquals("everforest", apply.presetId)
-            assertEquals("v9", apply.skinEtag)
-
-            // Explicit JSON null values must decode to Kotlin null, never literal "null".
-            val nullApply =
-                parseOnboardingServerRequest(
-                    "theme.apply",
-                    JSONObject(
-                        """{"preset_id": "nous", "accent": null, "skin_etag": null}""",
-                    ),
-                ) as OnboardingServerRequest.ThemeApply
-            assertEquals("nous", nullApply.presetId)
-            assertNull(nullApply.accent)
-            assertNull(nullApply.skinEtag)
         }
 
     @Test
@@ -297,7 +396,7 @@ class OnboardingTest {
             assertTrue(liveSessionless.runDue)
             assertTrue(liveSessionless.started)
             assertFalse(liveSessionless.completed)
-            assertEquals(OnboardingStep.PROVIDER_SETUP.id, liveSessionless.currentBeat)
+            assertEquals(OnboardingStep.Model.id, liveSessionless.currentBeat)
 
             // Sessionless default step before start must not force a mid-flow beat.
             val liveSessionlessDone =
@@ -332,7 +431,7 @@ class OnboardingTest {
                             }
                         },
                 )
-            val started = client.start(OnboardingConnectionChoice.SELF_HOSTED, locale = "zh-CN")
+            val started = client.start(OnboardingFactsSource.Remote, locale = "zh-CN")
             assertEquals("s-9", started.sessionId)
             assertEquals("r-9", started.activeRunId)
             assertFalse(started.resumed)
@@ -340,7 +439,7 @@ class OnboardingTest {
             assertEquals("zh-CN", sent[0].second.getString("locale"))
             assertFalse(sent[0].second.has("connection_mode"))
 
-            client.setRun("r-9", OnboardingStep.PROVIDER_SETUP)
+            client.setRun(true, OnboardingStep.Model)
             assertTrue(sent[1].second.getBoolean("run"))
             assertEquals("model", sent[1].second.getString("step"))
             assertTrue(sent[1].second.getBoolean("sessionless"))

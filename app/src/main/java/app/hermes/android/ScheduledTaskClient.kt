@@ -122,6 +122,7 @@ internal class ScheduledTaskClient(
     val allowItemWrites: Boolean = true,
     private val writeGuard: NativeWriteGuard? = null,
     private val activation: PausedCronActivation? = null,
+    private val automaticReadAccess: WorkspaceReadAccess? = null,
     private val authorizedRoomDeliveries: () -> Set<String> = { emptySet() },
 ) {
     private val jobs = requireNotNull(origin.resolve("/api/cron/jobs"))
@@ -996,6 +997,10 @@ internal class ScheduledTaskClient(
     ): T {
         checkProfile()
         val write = method != "GET"
+        if (automaticReadAccess != null) {
+            check(!write)
+            automaticReadAccess.admit(url.encodedPath)
+        }
         if (write) checkRequestOwner()
         val body =
             if (write) {
@@ -1035,14 +1040,16 @@ internal class ScheduledTaskClient(
                         val result =
                             runCatching {
                                 response.use {
+                                    automaticReadAccess?.verify()
                                     if (!it.isSuccessful) throw responseError(it, write, creating = creating)
                                     val source = it.body.source()
                                     require(!source.request(8L * 1024 * 1024 + 1))
                                     val raw = source.readUtf8()
                                     if (method == "DELETE" && it.code != 204 && raw.isBlank()) throw taskNetworkError(true)
-                                    decode(raw)
+                                    decode(raw).also { automaticReadAccess?.verify() }
                                 }
                             }.recoverCatching { error ->
+                                if (error is CancellationException) throw error
                                 if (error is ApiException) {
                                     if (write && response.isSuccessful) {
                                         throw ApiException(
@@ -1113,6 +1120,7 @@ internal class ScheduledTaskClient(
         method: String,
         decode: (String) -> T,
     ): T {
+        check(automaticReadAccess == null)
         checkProfile()
         val write = method != "GET"
         if (write) checkRequestOwner()

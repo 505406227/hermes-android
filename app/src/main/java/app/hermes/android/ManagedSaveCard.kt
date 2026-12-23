@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.ActivityNotFoundException
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,21 +28,29 @@ internal fun ManagedSaveCard(
     actions: LibraryActions,
     allowed: DeliveryPermission,
     showTitle: Boolean,
+    onPreview: (() -> Unit)? = null,
 ) {
     val reference = file.deliveryReference()?.takeIf { it.large || it.media } ?: return
     if (!allowed()) return
-    val owner = "${actions.owner}:delivery:${file.id}:${file.messageId}"
+    val owner = file.saveOwner(actions.owner)
     key(owner) {
         val client = actions.deliveries
         Column(
             Modifier
                 .fillMaxWidth()
                 .hermesSegmentedCard(0, 1)
+                .then(if (onPreview != null) Modifier.clickable(onClickLabel = "预览文件", onClick = onPreview) else Modifier)
                 .padding(14.dp)
                 .testTag(if (reference.media) "generated-file" else "large-generated-file"),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (showTitle) Text(file.title, style = MaterialTheme.typography.titleMedium)
+            if (showTitle) {
+                if (onPreview != null) {
+                    DocumentHeading(file.title, image = reference.mime.startsWith("image/"), preview = true)
+                } else {
+                    Text(file.title, style = MaterialTheme.typography.titleMedium)
+                }
+            }
             Text(
                 "${file.profile} · ${deliverySubtitle(reference.media, reference.size)}",
                 style = MaterialTheme.typography.bodyMedium,
@@ -50,8 +59,8 @@ internal fun ManagedSaveCard(
                 when {
                     !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话核对文件。"
                     client == null -> "无法核对来源，请回到原会话检查连接。"
-                    reference.media -> "通过图片接口保存原件，服务端最多返回 25 MiB。大图可直接保存，无需打开预览。"
-                    else -> "先在手机上核实完整文件，另需 32 MiB 可用空间，再写入所选位置。请保持此页打开。"
+                    reference.media -> "可直接保存原图。服务端上限为 25 MiB。"
+                    else -> "保存原件需另留 32 MiB 空间。请保持此页打开。"
                 }
             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (reference.canStage && client != null) {
@@ -82,7 +91,17 @@ internal fun ManagedSaveActions(
         rememberDeliveryTarget(
             owner,
             allowed,
-            capture = { actions.capture(file.profile, file.sessionId) },
+            capture = {
+                val canonical = actions.resolveGenerated(file)
+                if (canonical != null) {
+                    actions.captureItem(canonical, transfer = true)
+                } else {
+                    val grant = actions.capture(file.profile, file.sessionId)
+                    val network = actions.networkGrant()
+                    val check: DeliveryPermission = { grant?.invoke() == true && network() && allowed() }
+                    check
+                }
+            },
             onJob = { job = it },
             onSaved = { saved = it },
             onMessage = { status = it },
@@ -117,25 +136,9 @@ internal fun ManagedSaveActions(
         TextButton(onClick = { job?.cancel() }) { Text("取消保存") }
         return
     }
-    saved?.let { delivery ->
-        TextButton(onClick = {
-            val intent = delivery.viewIntent()
-            if (intent == null) {
-                status = "来源已失效，请从系统文件管理器查看已保存的文件"
-                saved = null
-            } else {
-                try {
-                    context.startActivity(intent)
-                } catch (_: ActivityNotFoundException) {
-                    status = "文件已保存。请安装支持此格式的阅读器后，从文件管理器打开。"
-                } catch (_: SecurityException) {
-                    status = "无法从此处打开，请在所选保存位置查看文件"
-                }
-            }
-        }) { Text("打开已保存的文件") }
-    }
+    saved?.let { delivery -> OpenSavedDelivery(delivery) { status = it } }
     Text(
-        "保存到下载会在核对完整后显示文件。另选位置时，中断可能留下不完整文件。",
+        "下载完成后才会显示文件。另存中断可能留下不完整文件。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -146,4 +149,23 @@ internal fun ManagedSaveActions(
         onClick = { save(true) },
     )
     TextButton(onClick = { save(false) }) { Text(if (report == null) "分块另存" else "另存 ${report.label} 到其他位置") }
+}
+
+@Composable
+internal fun OpenSavedDelivery(delivery: SavedDelivery, report: (String) -> Unit) {
+    val context = LocalContext.current
+    TextButton(onClick = {
+        val intent = delivery.viewIntent()
+        if (intent == null) {
+            report("来源已失效，请从系统文件管理器查看已保存的文件")
+        } else {
+            try {
+                context.startActivity(intent)
+            } catch (_: ActivityNotFoundException) {
+                report("文件已保存。请安装支持此格式的阅读器后，从文件管理器打开。")
+            } catch (_: SecurityException) {
+                report("无法从此处打开，请在所选保存位置查看文件")
+            }
+        }
+    }) { Text("打开已保存的文件") }
 }

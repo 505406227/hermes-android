@@ -3,6 +3,8 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -26,6 +28,7 @@ internal enum class ArtifactSourceKind(
     val wireValue: String,
 ) {
     TOOL_OUTPUT("tool_output"),
+    REPORT_EXPORT("report_export"),
     MEDIA_DIRECTIVE("media_directive"),
     MARKDOWN_IMAGE("markdown_image"),
     MARKDOWN_LINK("markdown_link"),
@@ -43,17 +46,46 @@ internal data class ArtifactVersion(
     val path: String? = null,
     val url: String? = null,
     val summary: String = "",
-)
+    val originHash: String? = null,
+    val savedVersion: String? = null,
+) {
+    val edited get() = originHash != null
+}
+
+internal enum class FileArea(val label: String) {
+    Workspace("Bot 工作区"),
+    Managed("实例文件"),
+}
+
+/** A physical history is scoped by the issuer, not by the foreground conversation. */
+@Immutable
+internal data class ArtifactSession(
+    val account: String,
+    val server: String,
+    val profile: String,
+    val sessionId: String,
+) {
+    val valid: Boolean
+        get() = account.isNotBlank() && server.isNotBlank() && !server.endsWith('/') &&
+            nativeProfileName.matches(profile) && profile !in setOf("all", "current") &&
+            validatePhysicalSessionIdForMutation(sessionId) == null && sessionId.sessionProfile() == null &&
+            !sessionId.startsWith("group:")
+
+    fun ownedBy(owner: TaskOwner?): Boolean = owner != null && owner.account == account &&
+        owner.server.trimEnd('/') == server && owner.profile == profile && owner.peerRevision == null
+}
+
+internal fun TaskOwner.artifactScope(sessionId: String): ArtifactSession =
+    ArtifactSession(account, server.trimEnd('/'), profile, sessionId)
 
 @Immutable
 internal data class TrackedArtifact(
-    val sessionId: String,
+    val scope: ArtifactSession,
     val slug: String,
     val title: String,
     val kind: ArtifactFilterKind,
-    val serverOrigin: String,
     val serverLabel: String = "",
-    val profile: String,
+    val area: FileArea = FileArea.Workspace,
     val path: String? = null,
     val url: String? = null,
     val mimeType: String = "",
@@ -61,6 +93,10 @@ internal data class TrackedArtifact(
     val dismissedAtVersion: Int? = null,
     val dismissedContentHash: String? = null,
 ) {
+    val sessionId get() = scope.sessionId
+    val profile get() = scope.profile
+    val serverOrigin get() = scope.server
+    val key get() = taskKey(scope.account, serverOrigin, profile, sessionId, slug)
     val latest: ArtifactVersion get() = versions.last()
     val latestVersionNumber: Int get() = latest.versionNumber
     val updatedAtMs: Long get() = latest.timestampMs
@@ -82,7 +118,8 @@ internal data class TrackedArtifact(
         get() =
             listOfNotNull(
                 serverLabel.ifBlank { serverOrigin.removeSuffix("/") }.takeIf { it.isNotBlank() },
-                profile.takeIf { it.isNotBlank() },
+                profile,
+                path?.let { area.label },
                 path?.takeIf { it.isNotBlank() } ?: url?.takeIf { it.isNotBlank() },
             ).joinToString(" · ")
 }
@@ -99,6 +136,8 @@ internal data class DiscoveredArtifactCandidate(
     val sizeBytes: Long? = null,
     val contentHash: String,
     val summary: String = "",
+    val area: FileArea = FileArea.Workspace,
+    val sourceRow: Long? = null,
 )
 
 private val markdownImageRegex = Regex("""!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
@@ -129,7 +168,7 @@ internal fun computeArtifactSlug(rawIdentifier: String): String {
     val leaf = cleaned.substringAfterLast('/').ifBlank { cleaned }
     val normalized = nonSlugRegex.replace(leaf, "-").trim('-')
     val base = normalized.ifBlank { "artifact" }.take(48)
-    val suffix = phoneTextDigest(cleaned).take(8)
+    val suffix = phoneTextDigest(rawIdentifier.trim()).take(24)
     return "$base-$suffix"
 }
 
@@ -198,16 +237,32 @@ internal fun discoverArtifactsFromMessage(
     markdown: String,
     toolParts: List<Part.Tool> = emptyList(),
     messageId: Long? = null,
+    scope: ArtifactSession? = null,
 ): List<DiscoveredArtifactCandidate> {
     val discovered = LinkedHashMap<String, DiscoveredArtifactCandidate>()
 
     // 1. Producer tool outputs (highest fidelity: includes bytes_written / digest / resolved_path).
     for (part in toolParts) {
-        if (part.failed || part.status.lowercase(Locale.ROOT) !in setOf("completed", "done", "ok", "success")) continue
+        if (part.failed || part.truncated || part.device != null || part.awaitsDevice ||
+            part.status.lowercase(Locale.ROOT) !in setOf("completed", "done", "ok", "success")) continue
         val toolName = part.name.trim().lowercase(Locale.ROOT)
         if (toolName !in producerToolNames) continue
         val json = runCatching { StrictJsonReader(part.result.trim()).read() as? JSONObject }.getOrNull() ?: continue
-        if (json.opt("success") == false || json.opt("verified") == false) continue
+        val row = part.serverMessageId ?: messageId
+        if (json.has("device") || json.has("is_error") && json.opt("is_error") != false ||
+            json.has("ref") && json.optJSONObject("ref") == null ||
+            listOfNotNull(json, json.optJSONObject("ref")).any { node ->
+                node.has("profile") && node.opt("profile") != scope?.profile ||
+                    node.has("session_id") && node.opt("session_id") != scope?.sessionId ||
+                    node.has("message_id") && node.nativeInteger("message_id") != row ||
+                    node.has("success") && node.opt("success") != true ||
+                    node.has("ok") && node.opt("ok") != true ||
+                    node.has("verified") && node.opt("verified") != true
+            } ||
+            listOf("written", "accepted").any { key -> json.has(key) && json.opt(key) != true } ||
+            json.has("error") && !json.isNull("error") && json.opt("error") !in listOf(false, "") ||
+            json.opt("status")?.let { it !in setOf("success", "completed", "ok", "done") } == true
+        ) continue
         val paths = linkedSetOf<String>()
         listOf("resolved_path", "output_path", "path", "image", "file").forEach { key ->
             (json.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() && isValidWorkspaceRemotePath(it) }?.let(paths::add)
@@ -233,7 +288,7 @@ internal fun discoverArtifactsFromMessage(
             val kind = classifyArtifactKind(targetPath, ArtifactSourceKind.TOOL_OUTPUT)
             val hash =
                 explicitDigest ?: phoneTextDigest(
-                    "tool:$toolName:$targetPath:${bytesWritten ?: -1}:${messageId ?: 0}:${part.result}",
+                    "tool:$toolName:$targetPath:${bytesWritten ?: -1}:${row ?: 0}:${part.result}",
                 ).take(24)
             discovered[slug] =
                 DiscoveredArtifactCandidate(
@@ -246,6 +301,7 @@ internal fun discoverArtifactsFromMessage(
                     sizeBytes = bytesWritten?.takeIf { it >= 0L },
                     contentHash = hash,
                     summary = "由 $toolName 写入",
+                    sourceRow = row,
                 )
         }
     }
@@ -277,15 +333,20 @@ internal fun discoverArtifactsFromMessage(
         val target = match.groupValues[2].trim()
         if (isDangerousArtifactTarget(target)) continue
         val isApiUrl = isWorkspaceApiFileUrl(target)
+        if (isApiUrl && !matchesArtifactOwner(target, scope)) continue
         val safeUrl = if (target.startsWith("https://", ignoreCase = true)) isSafeLibraryHttpsUrl(target) else null
-        if (!isApiUrl && safeUrl == null && !isValidWorkspaceRemotePath(target)) continue
+        if (!isApiUrl && safeUrl == null && (!isValidWorkspaceRemotePath(target) || "://" in target)) continue
         val extractedPath =
             when {
                 isApiUrl -> extractApiPathParam(target)
                 safeUrl == null && !target.startsWith("http", ignoreCase = true) -> target
                 else -> null
             }
-        val slug = computeArtifactSlug(extractedPath ?: target)
+        if (isApiUrl && extractedPath == null) continue
+        val area = if (isApiUrl && "/api/files/" in target.substringBefore('?') &&
+            !target.substringBefore('?').endsWith("/stream")
+        ) FileArea.Managed else FileArea.Workspace
+        val slug = computeArtifactSlug(if (area == FileArea.Managed) "managed:$extractedPath" else extractedPath ?: target)
         if (slug in discovered) continue
         val titleSource = extractedPath ?: target.substringBefore('?')
         val title = alt.ifBlank { workspaceFileBasename(titleSource).ifBlank { "图片" } }.take(120)
@@ -296,7 +357,8 @@ internal fun discoverArtifactsFromMessage(
                 kind = ArtifactFilterKind.IMAGE,
                 sourceKind = if (isApiUrl) ArtifactSourceKind.API_FILE_URL else ArtifactSourceKind.MARKDOWN_IMAGE,
                 path = extractedPath,
-                url = safeUrl ?: target.takeIf { isApiUrl },
+                url = safeUrl.takeUnless { isApiUrl },
+                area = area,
                 mimeType = inferMimeFromTarget(titleSource, ArtifactFilterKind.IMAGE),
                 contentHash = phoneTextDigest("img:${extractedPath ?: target}:${messageId ?: 0}").take(24),
                 summary = "Markdown 图片",
@@ -309,10 +371,15 @@ internal fun discoverArtifactsFromMessage(
         val target = match.groupValues[2].trim()
         if (isDangerousArtifactTarget(target)) continue
         val isApiUrl = isWorkspaceApiFileUrl(target)
+        if (isApiUrl && !matchesArtifactOwner(target, scope)) continue
         val safeUrl = if (target.startsWith("https://", ignoreCase = true)) isSafeLibraryHttpsUrl(target) else null
         if (!isApiUrl && safeUrl == null) continue
         val extractedPath = if (isApiUrl) extractApiPathParam(target) else null
-        val slug = computeArtifactSlug(extractedPath ?: target)
+        if (isApiUrl && extractedPath == null) continue
+        val area = if (isApiUrl && "/api/files/" in target.substringBefore('?') &&
+            !target.substringBefore('?').endsWith("/stream")
+        ) FileArea.Managed else FileArea.Workspace
+        val slug = computeArtifactSlug(if (area == FileArea.Managed) "managed:$extractedPath" else extractedPath ?: target)
         if (slug in discovered) continue
         val sourceKind = if (isApiUrl) ArtifactSourceKind.API_FILE_URL else ArtifactSourceKind.MARKDOWN_LINK
         val kind = classifyArtifactKind(extractedPath ?: target, sourceKind)
@@ -326,7 +393,8 @@ internal fun discoverArtifactsFromMessage(
                 kind = kind,
                 sourceKind = sourceKind,
                 path = extractedPath,
-                url = safeUrl ?: target.takeIf { isApiUrl },
+                url = safeUrl.takeUnless { isApiUrl },
+                area = area,
                 mimeType = inferMimeFromTarget(extractedPath ?: target, kind),
                 contentHash = phoneTextDigest("link:${extractedPath ?: target}:${messageId ?: 0}").take(24),
                 summary = if (isApiUrl) "工作区文件" else "外部链接",
@@ -334,6 +402,32 @@ internal fun discoverArtifactsFromMessage(
     }
 
     return discovered.values.toList()
+}
+
+private fun matchesArtifactOwner(url: String, scope: ArtifactSession?): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    if (uri.rawAuthority != null || uri.scheme != null) {
+        val server = scope?.let { runCatching { URI(it.server) }.getOrNull() } ?: return false
+        if (uri.scheme != server.scheme || uri.host != server.host || uri.port != server.port) return false
+    }
+    val path = uri.rawPath
+    val route = path.removePrefix("/p/${scope?.profile}")
+    if (route !in setOf("/api/files/read", "/api/files/download", "/api/files/stream",
+            "/api/fs/read-text", "/api/fs/download", "/api/fs/read-data-url")
+    ) return false
+    val seen = mutableSetOf<String>()
+    for (pair in uri.rawQuery.orEmpty().split('&')) {
+        val key = pair.substringBefore('=')
+        val value = runCatching { java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8") }.getOrNull() ?: return false
+        if (!seen.add(key)) return false
+        when (key) {
+            "path" -> if (!isValidWorkspaceRemotePath(value)) return false
+            "profile" -> if (value != scope?.profile) return false
+            "session_id" -> if (value != scope?.sessionId) return false
+            else -> return false
+        }
+    }
+    return "path" in seen
 }
 
 private fun extractApiPathParam(rawUrl: String): String? {
@@ -351,172 +445,243 @@ private fun extractApiPathParam(rawUrl: String): String? {
 }
 
 /**
- * Account-isolated in-chat Artifact discovery & versioned history tracker:
- * - Keyed by `(sessionId, slug)`
- * - Caps: 24 artifacts/session, 20 versions/artifact, 40 sessions
- * - Persistent dismiss-until-rewritten memory across restarts
+ * Old session-only records could contain another Bot's versions. Keep that input intact, but
+ * rebuild from authorized history instead of assigning its contents to the last person who wrote.
+ * The cache contains discovery metadata only. A retained result lives in LibraryArtifactIndex.
  */
 internal class ArtifactDiscoveryTracker internal constructor(
     private val prefs: SharedPreferences,
     private val accountKey: String,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val evidence: DeliveryEvidence? = null,
+    private val reviews: DeliveryEvidence? = null,
 ) {
     constructor(context: Context, accountKey: String) : this(
         prefs = context.accountPreferences("artifact_discovery", accountKey),
         accountKey = accountKey,
+        evidence = DeliveryEvidence(context, accountKey, "artifact-sessions"),
+        reviews = DeliveryEvidence(context, accountKey, "library-owners"),
     )
 
-    private val lock = Any()
-    private val storageKey = botPreferencePrefix(accountKey) + "tracked_artifacts_v1"
-    private val bySession = LinkedHashMap<String, LinkedHashMap<String, TrackedArtifact>>()
+    private val storageKey = botPreferencePrefix(accountKey) + "tracked_artifacts_v2"
+    private val bySession = LinkedHashMap<ArtifactSession, LinkedHashMap<String, TrackedArtifact>>()
+    private val receipts = mutableMapOf<ArtifactSession, String>()
+    private val changes = ArtifactStoreRevision.of(prefs, storageKey)
+    private var loaded = -1L
+    val revision get() = changes.observable
 
-    init {
-        loadLocked()
+    private fun ArtifactSession.evidenceKey() = taskKey(server, profile, sessionId)
+
+    private inline fun <T> withTracker(block: () -> T): T = synchronized(prefs) {
+        if (loaded != changes.value) {
+            val old = bySession.toMap()
+            val grants = receipts.toMap()
+            bySession.clear()
+            receipts.clear()
+            loadLocked()
+            // Do not invalidate unrelated, still-open editors when a different
+            // profile disappears. Never reuse a reference across a new receipt.
+            for ((scope, entries) in bySession) {
+                val previous = old[scope] ?: continue
+                if (receipts[scope] != grants[scope]) continue
+                for ((slug, row) in entries) previous[slug]?.takeIf { it == row }?.let { entries[slug] = it }
+            }
+            loaded = changes.value
+        }
+        block()
+    }
+
+    private fun pending(scope: ArtifactSession) = reviews?.matches("review:${scope.profile}", "v1") == true
+
+    fun reviewChanged(server: String, profile: String) = synchronized(prefs) {
+        changes.readers.remove(server.trimEnd('/') to profile)
+        changes.invalidate()
+    }
+
+    fun capture(scope: ArtifactSession): DeliveryPermission = synchronized(prefs) {
+        val key = scope.server to scope.profile
+        val ticket = changes.readers.getOrPut(key) { Any() }
+        return@synchronized { synchronized(prefs) { changes.readers[key] === ticket } }
+    }
+
+    private data class Discovery(
+        val candidates: List<DiscoveredArtifactCandidate>,
+        val messageId: Long?,
+        val timestampMs: Long,
+    )
+
+    /** Parse outside composition, commit only if this exact activity, grant and history survived. */
+    suspend fun observe(
+        scope: ArtifactSession,
+        serverLabel: String,
+        messages: List<ChatMsg>,
+        current: DeliveryPermission,
+    ): List<TrackedArtifact> {
+        if (scope.account != accountKey || !scope.valid || !current()) return emptyList()
+        val retained = capture(scope)
+        val changes = withContext(Dispatchers.Default) {
+            messages.mapNotNull { row ->
+                if (row.role != "assistant" || row.nativeFailure != null || !row.completedReply) return@mapNotNull null
+                val messageId = row.serverId?.takeIf { it > 0 }
+                val tools = row.parts.filterIsInstance<Part.Tool>().filter {
+                    (it.serverMessageId ?: 0L) > 0L && it.serverMessageId == messageId
+                }
+                val candidates = discoverArtifactsFromMessage(if (messageId == null) "" else row.plainText, tools, messageId, scope)
+                if (candidates.isEmpty()) null else Discovery(candidates, messageId, row.sentAt.coerceAtLeast(0L))
+            }
+        }
+        if (changes.isEmpty() || !current()) return emptyList()
+        return record(scope, serverLabel, changes, fromHistory = true, retained = retained)
+    }
+
+    fun recordVerifiedTools(
+        scope: ArtifactSession,
+        label: String,
+        tools: List<Part.Tool>,
+        retained: DeliveryPermission = { true },
+    ): List<TrackedArtifact> {
+        val rows = tools.mapNotNull { part ->
+            val id = part.serverMessageId?.takeIf { it > 0L } ?: return@mapNotNull null
+            Discovery(discoverArtifactsFromMessage("", listOf(part), id, scope), id, clock())
+        }
+        return record(scope, label, rows, fromHistory = true, retained = retained)
     }
 
     fun recordMessage(
-        serverOrigin: String,
+        scope: ArtifactSession,
         serverLabel: String,
-        profile: String,
-        sessionId: String,
         markdown: String,
         toolParts: List<Part.Tool> = emptyList(),
         messageId: Long? = null,
         timestampMs: Long = clock(),
-    ): List<TrackedArtifact> {
-        if (sessionId.isBlank() || !nativeProfileName.matches(profile)) return emptyList()
-        val candidates = discoverArtifactsFromMessage(markdown, toolParts, messageId)
-        if (candidates.isEmpty()) return emptyList()
-        return recordCandidates(
-            serverOrigin = serverOrigin,
-            serverLabel = serverLabel,
-            profile = profile,
-            sessionId = sessionId,
-            candidates = candidates,
-            messageId = messageId,
-            timestampMs = timestampMs,
-        )
-    }
+    ): List<TrackedArtifact> = recordCandidates(
+        scope, serverLabel, discoverArtifactsFromMessage(markdown, toolParts, messageId, scope), messageId, timestampMs,
+    )
 
     fun recordCandidates(
-        serverOrigin: String,
+        scope: ArtifactSession,
         serverLabel: String,
-        profile: String,
-        sessionId: String,
         candidates: List<DiscoveredArtifactCandidate>,
         messageId: Long? = null,
         timestampMs: Long = clock(),
-    ): List<TrackedArtifact> =
-        synchronized(lock) {
-            if (sessionId.isBlank() || candidates.isEmpty()) return emptyList()
-            val sessionMap = bySession.getOrPut(sessionId) { LinkedHashMap() }
-            val updated = mutableListOf<TrackedArtifact>()
+        retained: DeliveryPermission = { true },
+    ): List<TrackedArtifact> = record(scope, serverLabel, listOf(Discovery(candidates, messageId, timestampMs)), fromHistory = false, retained = retained)
+
+    private fun record(
+        scope: ArtifactSession,
+        serverLabel: String,
+        changes: List<Discovery>,
+        fromHistory: Boolean,
+        retained: DeliveryPermission,
+    ): List<TrackedArtifact> = withTracker {
+        if (scope.account != accountKey || !scope.valid || pending(scope) || !retained()) return emptyList()
+        val sessionMap = bySession.getOrPut(scope) { LinkedHashMap() }
+        val updated = linkedMapOf<String, TrackedArtifact>()
+        for ((candidates, messageId, timestampMs) in changes) {
             for (candidate in candidates) {
+                if (candidate.slug.isBlank() || candidate.contentHash.isBlank()) continue
+                val sourceRow = candidate.sourceRow ?: messageId
                 val existing = sessionMap[candidate.slug]
-                val nextArtifact =
-                    if (existing == null) {
-                        val v1 =
-                            ArtifactVersion(
-                                versionNumber = 1,
-                                contentHash = candidate.contentHash,
-                                timestampMs = timestampMs,
-                                sizeBytes = candidate.sizeBytes,
-                                messageId = messageId,
-                                sourceKind = candidate.sourceKind,
-                                path = candidate.path,
-                                url = candidate.url,
-                                summary = candidate.summary,
-                            )
-                        TrackedArtifact(
-                            sessionId = sessionId,
-                            slug = candidate.slug,
-                            title = candidate.title,
-                            kind = candidate.kind,
-                            serverOrigin = serverOrigin,
-                            serverLabel = serverLabel,
-                            profile = profile,
-                            path = candidate.path,
-                            url = candidate.url,
-                            mimeType = candidate.mimeType,
-                            versions = listOf(v1),
-                        )
-                    } else if (existing.latest.contentHash == candidate.contentHash) {
-                        // Identical content rewrite: do not inflate version history or revive dismissed card.
-                        existing
-                    } else {
-                        val nextNum = existing.latestVersionNumber + 1
-                        val nextVersion =
-                            ArtifactVersion(
-                                versionNumber = nextNum,
-                                contentHash = candidate.contentHash,
-                                timestampMs = timestampMs,
-                                sizeBytes = candidate.sizeBytes ?: existing.latest.sizeBytes,
-                                messageId = messageId,
-                                sourceKind = candidate.sourceKind,
-                                path = candidate.path ?: existing.path,
-                                url = candidate.url ?: existing.url,
-                                summary = candidate.summary.ifBlank { "第 $nextNum 版更新" },
-                            )
-                        val trimmedVersions = (existing.versions + nextVersion).takeLast(MAX_VERSIONS_PER_ARTIFACT)
-                        // Rewriting automatically clears the previous dismissal so the discovery card resurfaces.
-                        existing.copy(
-                            title = candidate.title.ifBlank { existing.title },
-                            kind = candidate.kind,
-                            serverOrigin = serverOrigin,
-                            serverLabel = serverLabel,
-                            profile = profile,
-                            path = candidate.path ?: existing.path,
-                            url = candidate.url ?: existing.url,
-                            mimeType = candidate.mimeType.ifBlank { existing.mimeType },
-                            versions = trimmedVersions,
-                            dismissedAtVersion = null,
-                            dismissedContentHash = null,
-                        )
+                if (existing != null) {
+                    if (existing.latest.contentHash == candidate.contentHash ||
+                        existing.area != candidate.area || existing.path != candidate.path || existing.url != candidate.url
+                    ) continue
+                    // A later assistant answer often points at the same file. A link
+                    // cannot replace a verified tool receipt, export or phone edit.
+                    val tool = candidate.sourceKind == ArtifactSourceKind.TOOL_OUTPUT
+                    val receipt = existing.latest.sourceKind == ArtifactSourceKind.TOOL_OUTPUT
+                    val output = candidate.sourceKind == ArtifactSourceKind.REPORT_EXPORT
+                    val published = existing.latest.sourceKind == ArtifactSourceKind.REPORT_EXPORT
+                    if (!tool && !output && (receipt || published || existing.latest.edited)) continue
+                    val stronger = tool && !receipt && !published && !existing.latest.edited &&
+                        existing.versions.none { it.sourceKind == ArtifactSourceKind.TOOL_OUTPUT }
+                    if (fromHistory && !stronger) {
+                        // A pull of the same or an older page must never revive a dismissed card.
+                        val lastRow = existing.versions.asReversed().firstNotNullOfOrNull { it.messageId }
+                        if (lastRow != null && sourceRow != null && sourceRow <= lastRow) continue
+                        if (existing.latest.messageId == null && timestampMs <= existing.updatedAtMs) continue
                     }
-                sessionMap[candidate.slug] = nextArtifact
-                updated.add(nextArtifact)
+                }
+                val next = (existing?.latestVersionNumber ?: 0) + 1
+                val version = ArtifactVersion(
+                    next, candidate.contentHash, timestampMs, candidate.sizeBytes, sourceRow, candidate.sourceKind,
+                    candidate.path, candidate.url, candidate.summary,
+                )
+                val item = TrackedArtifact(
+                    scope = scope,
+                    slug = candidate.slug,
+                    title = candidate.title,
+                    kind = candidate.kind,
+                    serverLabel = serverLabel,
+                    area = candidate.area,
+                    path = candidate.path,
+                    url = candidate.url,
+                    mimeType = candidate.mimeType,
+                    versions = (existing?.versions.orEmpty() + version).takeLast(MAX_VERSIONS_PER_ARTIFACT),
+                )
+                sessionMap[candidate.slug] = item
+                updated[candidate.slug] = item
             }
+        }
+        if (updated.isNotEmpty()) {
             enforceCapsLocked()
             persistLocked()
-            updated
-        }
+        } else if (sessionMap.isEmpty()) bySession.remove(scope)
+        updated.values.filter { get(scope, it.slug) === it }
+    }
 
-    fun dismiss(
-        sessionId: String,
-        slug: String,
-    ): Boolean =
-        synchronized(lock) {
-            val sessionMap = bySession[sessionId] ?: return false
-            val existing = sessionMap[slug] ?: return false
-            sessionMap[slug] =
-                existing.copy(
-                    dismissedAtVersion = existing.latestVersionNumber,
-                    dismissedContentHash = existing.latest.contentHash,
-                )
-            persistLocked()
-            true
-        }
+    /** Keep the original message proof for authorization and a digest for the
+     * verified phone edit. Never persist editor text, local URIs or a draft. */
+    fun recordEdit(
+        item: TrackedArtifact,
+        digest: String,
+        size: Long,
+        savedVersion: String?,
+    ): TrackedArtifact? = withTracker {
+        if (pending(item.scope)) return null
+        val map = bySession[item.scope] ?: return null
+        if (map[item.slug] !== item || item.path == null || item.latest.messageId == null ||
+            item.latest.sourceKind == ArtifactSourceKind.REPORT_EXPORT || digest.isBlank() || size < 0 || savedVersion == null
+        ) return null
+        val version = item.latest.copy(
+            versionNumber = item.latestVersionNumber + 1,
+            timestampMs = clock(),
+            sizeBytes = size,
+            contentHash = digest,
+            originHash = item.latest.originHash ?: item.latest.contentHash,
+            savedVersion = savedVersion,
+            summary = "在手机上编辑",
+        )
+        val next = item.copy(
+            versions = (item.versions + version).takeLast(MAX_VERSIONS_PER_ARTIFACT),
+            dismissedAtVersion = null,
+            dismissedContentHash = null,
+        )
+        map[item.slug] = next
+        persistLocked()
+        next
+    }
 
-    fun restoreDismissed(
-        sessionId: String,
-        slug: String,
-    ): Boolean =
-        synchronized(lock) {
-            val sessionMap = bySession[sessionId] ?: return false
-            val existing = sessionMap[slug] ?: return false
-            if (existing.dismissedAtVersion == null) return false
-            sessionMap[slug] = existing.copy(dismissedAtVersion = null, dismissedContentHash = null)
-            persistLocked()
-            true
-        }
+    /** A late tap must not dismiss a replacement version. */
+    fun setDismissed(item: TrackedArtifact, hidden: Boolean): Boolean = withTracker {
+        if (pending(item.scope)) return false
+        val map = bySession[item.scope] ?: return false
+        if (map[item.slug] !== item || item.isDismissedForCurrentVersion == hidden) return false
+        map[item.slug] = item.copy(
+            dismissedAtVersion = item.latestVersionNumber.takeIf { hidden },
+            dismissedContentHash = item.latest.contentHash.takeIf { hidden },
+        )
+        persistLocked(durable = true)
+    }
 
     fun artifactsForSession(
-        sessionId: String,
+        scope: ArtifactSession,
         filter: ArtifactFilterKind = ArtifactFilterKind.ALL,
         visibleOnly: Boolean = false,
     ): List<TrackedArtifact> =
-        synchronized(lock) {
-            bySession[sessionId]
+        withTracker {
+            if (pending(scope)) return emptyList()
+            bySession[scope]
                 ?.values
                 ?.asSequence()
                 ?.filter { filter == ArtifactFilterKind.ALL || it.kind == filter }
@@ -526,18 +691,20 @@ internal class ArtifactDiscoveryTracker internal constructor(
                 .orEmpty()
         }
 
-    fun visibleDiscoveryCards(sessionId: String): List<TrackedArtifact> =
-        artifactsForSession(sessionId, filter = ArtifactFilterKind.ALL, visibleOnly = true)
+    fun visibleDiscoveryCards(scope: ArtifactSession): List<TrackedArtifact> =
+        artifactsForSession(scope, filter = ArtifactFilterKind.ALL, visibleOnly = true)
 
     fun allTrackedArtifacts(
+        allowed: (ArtifactSession) -> Boolean,
         filter: ArtifactFilterKind = ArtifactFilterKind.ALL,
         query: String = "",
     ): List<TrackedArtifact> {
         val needle = query.trim().lowercase(Locale.ROOT)
-        return synchronized(lock) {
-            bySession.values
+        return withTracker {
+            bySession.entries
                 .asSequence()
-                .flatMap { it.values.asSequence() }
+                .filter { !pending(it.key) && allowed(it.key) }
+                .flatMap { it.value.values.asSequence() }
                 .filter { filter == ArtifactFilterKind.ALL || it.kind == filter }
                 .filter { item ->
                     needle.isEmpty() ||
@@ -550,21 +717,38 @@ internal class ArtifactDiscoveryTracker internal constructor(
         }
     }
 
-    fun get(
-        sessionId: String,
-        slug: String,
-    ): TrackedArtifact? = synchronized(lock) { bySession[sessionId]?.get(slug) }
-
-    fun removeSession(sessionId: String) {
-        synchronized(lock) {
-            if (bySession.remove(sessionId) != null) persistLocked()
-        }
+    fun get(scope: ArtifactSession, slug: String): TrackedArtifact? = withTracker {
+        if (pending(scope)) null else bySession[scope]?.get(slug)
     }
 
-    fun clearAll() {
-        synchronized(lock) {
-            bySession.clear()
-            persistLocked()
+    fun current(item: TrackedArtifact, owner: TaskOwner?): Boolean =
+        item.scope.ownedBy(owner) && get(item.scope, item.slug) === item
+
+    fun removeSessions(server: String, profile: String, sessionIds: Set<String>) =
+        removeMatching { it.server == server.trimEnd('/') && it.profile == profile && it.sessionId in sessionIds }
+
+    fun retainProfiles(server: String, profiles: Set<String>) = withTracker {
+        val origin = server.trimEnd('/')
+        changes.readers.keys.removeAll { it.first == origin && it.second !in profiles }
+        removeMatching { it.server == origin && it.profile !in profiles }
+    }
+
+    fun revoke(server: String, profile: String, sessionId: String?) = withTracker {
+        val origin = server.trimEnd('/')
+        if (sessionId == null) changes.readers.remove(origin to profile)
+        removeMatching { it.server == origin && it.profile == profile && (sessionId == null || it.sessionId == sessionId) }
+    }
+
+    private fun removeMatching(matches: (ArtifactSession) -> Boolean) {
+        withTracker {
+            val removed = bySession.keys.filter(matches)
+            if (removed.isEmpty() && !changes.retryRevocation) return
+            removed.forEach { scope ->
+                bySession.remove(scope)
+                receipts.remove(scope)
+                evidence?.revoke(scope.evidenceKey())
+            }
+            persistLocked(durable = true)
         }
     }
 
@@ -588,12 +772,21 @@ internal class ArtifactDiscoveryTracker internal constructor(
                     .take(MAX_TRACKED_ARTIFACT_SESSIONS)
                     .mapTo(HashSet()) { it.key }
             bySession.entries.removeAll { it.key !in keepSessions }
+            receipts.keys.filter { it !in keepSessions }.forEach {
+                receipts.remove(it)
+                evidence?.revoke(it.evidenceKey())
+            }
         }
     }
 
-    private fun persistLocked() {
+    private fun persistLocked(durable: Boolean = false): Boolean {
         val sessionsArr = JSONArray()
-        for ((sessionId, map) in bySession) {
+        var persisted = true
+        for ((scope, map) in bySession) {
+            val receipt = receipts[scope] ?: java.util.UUID.randomUUID().toString().also { value ->
+                if (evidence?.grant(scope.evidenceKey(), value) == false) persisted = false
+                else receipts[scope] = value
+            }
             val artifactsArr = JSONArray()
             for (artifact in map.values) {
                 val versionsArr = JSONArray()
@@ -602,6 +795,8 @@ internal class ArtifactDiscoveryTracker internal constructor(
                         JSONObject()
                             .put("v", v.versionNumber)
                             .put("hash", v.contentHash)
+                            .apply { v.originHash?.let { put("origin_hash", it) } }
+                            .apply { v.savedVersion?.let { put("saved_version", it) } }
                             .put("ts", v.timestampMs)
                             .apply { v.sizeBytes?.let { put("size", it) } }
                             .apply { v.messageId?.let { put("msg_id", it) } }
@@ -616,9 +811,8 @@ internal class ArtifactDiscoveryTracker internal constructor(
                         .put("slug", artifact.slug)
                         .put("title", artifact.title)
                         .put("kind", artifact.kind.wireValue)
-                        .put("origin", artifact.serverOrigin)
+                        .put("area", artifact.area.name)
                         .put("server_label", artifact.serverLabel)
-                        .put("profile", artifact.profile)
                         .apply { artifact.path?.let { put("path", it) } }
                         .apply { artifact.url?.let { put("url", it) } }
                         .put("mime", artifact.mimeType)
@@ -629,11 +823,22 @@ internal class ArtifactDiscoveryTracker internal constructor(
             }
             sessionsArr.put(
                 JSONObject()
-                    .put("session_id", sessionId)
+                    .put("origin", scope.server)
+                    .put("profile", scope.profile)
+                    .put("session_id", scope.sessionId)
+                    .put("receipt", receipt)
                     .put("artifacts", artifactsArr),
             )
         }
-        prefs.edit().putString(storageKey, sessionsArr.toString()).apply()
+        val json = sessionsArr.toString()
+        if (durable || changes.retryRevocation) {
+            changes.retryRevocation = !prefs.commitRevocation { putString(storageKey, json) }
+        } else {
+            prefs.edit().putString(storageKey, json).apply()
+        }
+        changes.invalidate()
+        loaded = changes.value
+        return !changes.retryRevocation && persisted
     }
 
     private fun loadLocked() {
@@ -642,14 +847,18 @@ internal class ArtifactDiscoveryTracker internal constructor(
         for (sIdx in 0 until sessionsArr.length()) {
             val sObj = sessionsArr.optJSONObject(sIdx) ?: continue
             val sessionId = sObj.optString("session_id").trim()
-            if (sessionId.isEmpty()) continue
+            val profile = sObj.optString("profile")
+            val scope = ArtifactSession(accountKey, sObj.optString("origin"), profile, sessionId)
+            val receipt = sObj.optString("receipt")
+            if (!scope.valid || receipt.isBlank() || evidence?.matches(scope.evidenceKey(), receipt) == false) continue
+            receipts[scope] = receipt
             val artifactsArr = sObj.optJSONArray("artifacts") ?: continue
             val map = LinkedHashMap<String, TrackedArtifact>()
             for (aIdx in 0 until artifactsArr.length()) {
                 val aObj = artifactsArr.optJSONObject(aIdx) ?: continue
                 val slug = aObj.optString("slug").trim()
-                val profile = aObj.optString("profile").trim()
-                if (slug.isEmpty() || profile.isEmpty()) continue
+                if (slug.isEmpty()) continue
+                val area = FileArea.entries.singleOrNull { it.name == aObj.optString("area") } ?: continue
                 val vArr = aObj.optJSONArray("versions") ?: continue
                 val versions =
                     buildList {
@@ -661,11 +870,13 @@ internal class ArtifactDiscoveryTracker internal constructor(
                             val srcWire = vObj.optString("src")
                             val src =
                                 ArtifactSourceKind.entries.firstOrNull { it.wireValue == srcWire }
-                                    ?: ArtifactSourceKind.TOOL_OUTPUT
+                                    ?: continue
                             add(
                                 ArtifactVersion(
                                     versionNumber = num,
                                     contentHash = hash,
+                                    originHash = (vObj.opt("origin_hash") as? String)?.takeIf(String::isNotBlank),
+                                    savedVersion = (vObj.opt("saved_version") as? String)?.takeIf(String::isNotBlank),
                                     timestampMs = vObj.optLong("ts", 0L),
                                     sizeBytes = if (vObj.has("size")) vObj.optLong("size") else null,
                                     messageId = if (vObj.has("msg_id")) vObj.optLong("msg_id") else null,
@@ -678,28 +889,35 @@ internal class ArtifactDiscoveryTracker internal constructor(
                         }
                     }.takeLast(MAX_VERSIONS_PER_ARTIFACT)
                 if (versions.isEmpty()) continue
+                val storedPath = aObj.optString("path").takeIf { it.isNotBlank() }
+                val storedUrl = aObj.optString("url").takeIf { it.isNotBlank() }
+                if (storedPath == null && storedUrl == null || storedPath != null && storedUrl != null ||
+                    storedPath != null && !isValidWorkspaceRemotePath(storedPath) ||
+                    storedUrl != null && isSafeLibraryHttpsUrl(storedUrl) != storedUrl ||
+                    versions.any { it.path != storedPath || it.url != storedUrl } ||
+                    versions.zipWithNext().any { (old, new) -> old.versionNumber >= new.versionNumber }
+                ) continue
                 val kindWire = aObj.optString("kind")
                 val kind =
                     ArtifactFilterKind.entries.firstOrNull { it.wireValue == kindWire }
                         ?: ArtifactFilterKind.FILE
                 map[slug] =
                     TrackedArtifact(
-                        sessionId = sessionId,
+                        scope = scope,
                         slug = slug,
                         title = aObj.optString("title", slug),
                         kind = kind,
-                        serverOrigin = aObj.optString("origin", ""),
+                        area = area,
                         serverLabel = aObj.optString("server_label", ""),
-                        profile = profile,
-                        path = aObj.optString("path").takeIf { it.isNotBlank() },
-                        url = aObj.optString("url").takeIf { it.isNotBlank() },
+                        path = storedPath,
+                        url = storedUrl,
                         mimeType = aObj.optString("mime", ""),
                         versions = versions,
                         dismissedAtVersion = if (aObj.has("dismissed_v")) aObj.optInt("dismissed_v") else null,
                         dismissedContentHash = aObj.optString("dismissed_hash").takeIf { it.isNotBlank() },
                     )
             }
-            if (map.isNotEmpty()) bySession[sessionId] = map
+            if (map.isNotEmpty()) bySession[scope] = map
         }
         enforceCapsLocked()
     }

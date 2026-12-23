@@ -64,6 +64,8 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         host = host,
         risk = risk,
         toolName = toolName,
+        // Never infer a destination from command text, paths, hostnames or a prompt id.
+        device = toolName?.let { deviceFromArguments(it, payload.toolArguments()) },
     )
 }
 
@@ -142,19 +144,14 @@ internal suspend fun NativeGatewayConnection.pollDesktopApprovals(
     sessionId: String,
     turn: LiveTurn,
 ) {
-    val acknowledged = mutableSetOf<String>()
     val params = JSONObject().put("session_id", sessionId)
     while (true) {
         try {
             val rows = call("approval.pending", params).optJSONArray("approvals") ?: return
             for (index in 0 until rows.length()) {
                 val approval = rows.optJSONObject(index)?.let(::desktopApproval) ?: continue
+                if (turn.finished || turn.native?.connection !== this || subscription?.sessionId != sessionId) return
                 turn.addApproval(approval)
-                if (approval.requestId !in acknowledged) {
-                    val response =
-                        call("approval.received", JSONObject().put("session_id", sessionId).put("request_id", approval.requestId))
-                    if (response.optBoolean("acknowledged")) acknowledged += approval.requestId
-                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -169,9 +166,33 @@ internal suspend fun NativeGatewayConnection.pollDesktopApprovals(
 
 internal const val TEMPORARY_HOLD_NOTICE = "已暂停，但暂停状态未保存。Hermes 重启后，排队消息可能自动发出。"
 
-internal fun JSONObject.temporaryQueueHold(sessionId: String, generation: Long?): Boolean =
-    generation != null && opt("hold_stored") == false &&
-        optJSONObject("ref")?.opt("session_id") == sessionId && nativeInteger("execution_generation") == generation
+internal fun JSONObject.temporaryQueueHold(
+    sessionId: String,
+    generation: Long?,
+): Boolean =
+    generation != null &&
+        opt("hold_stored") == false &&
+        optJSONObject("ref")?.opt("session_id") == sessionId &&
+        nativeInteger("execution_generation") == generation
+
+/** A desktop acknowledgement uses status, an authority acknowledgement identifies a generation. */
+internal fun JSONObject.acknowledgesInterrupt(
+    contract: NativeChatContract,
+    profile: String,
+    sessionId: String,
+    generation: Long?,
+): Boolean {
+    if (!matchesActionOwner(profile, sessionId) ||
+        listOf("accepted", "success", "interrupted").any { has(it) && opt(it) != true } ||
+        has("status") && opt("status") == "not_interrupted"
+    ) return false
+    return when (contract) {
+        NativeChatContract.PlainDesktop -> opt("status") == "interrupted"
+        NativeChatContract.SessionAuthority ->
+            generation != null && generation >= 0 && optJSONObject("ref")?.opt("session_id") == sessionId &&
+                nativeInteger("execution_generation") == generation
+    }
+}
 
 /** True only when this owner explicitly reported a volatile queue hold for this turn. */
 internal suspend fun NativeGatewayConnection.interruptTurn(
@@ -186,13 +207,7 @@ internal suspend fun NativeGatewayConnection.interruptTurn(
         if (holdQueue) params.put("hold_queue", true)
     }
     val result = call("session.interrupt", params, beforeSend)
-    if (contract == NativeChatContract.SessionAuthority &&
-        (
-            result.hasReceiptError() ||
-                result.optJSONObject("ref")?.opt("session_id") != sessionId ||
-                result.nativeInteger("execution_generation") != generation
-        )
-    ) {
+    if (!result.acknowledgesInterrupt(contract, profile, sessionId, generation)) {
         throw NativeTurnUnconfirmed()
     }
     return contract == NativeChatContract.SessionAuthority && holdQueue && result.temporaryQueueHold(sessionId, generation)
@@ -647,8 +662,11 @@ internal fun nativeSingleClarification(payload: JSONObject): Part.Clarify? {
     val id = payload.clean("prompt_id")
     val question = payload.toClarifyQuestion(id) ?: return null
     return Part.Clarify(
-        id, listOf(question), batch = false,
-        expiresAt = payload.promptDeadline(), restored = payload.opt("restored") == true,
+        id,
+        listOf(question),
+        batch = false,
+        expiresAt = payload.promptDeadline(),
+        restored = payload.opt("restored") == true,
     )
 }
 
@@ -762,24 +780,82 @@ internal fun LiveTurn.showClarification(prompt: Part.Clarify) {
             resolveClarification(prompt.requestId, "expired")
             return
         }
-        val updated = prompt.copy(
-            lockedAnswers = previous.lockedAnswers + prompt.lockedAnswers,
-            expiresAt = listOfNotNull(previous.expiresAt, prompt.expiresAt).minOrNull(),
-            restored = previous.restored || prompt.restored,
-        )
+        val updated =
+            prompt.copy(
+                lockedAnswers = previous.lockedAnswers + prompt.lockedAnswers,
+                expiresAt = listOfNotNull(previous.expiresAt, prompt.expiresAt).minOrNull(),
+                restored = previous.restored || prompt.restored,
+            )
         parts = parts.map { if (it === previous) updated else it }
     }
 }
 
 // The gateway supplies choices, but no reliable tool or device ID. Never infer scope from text.
-internal fun Part.Approval.canRespond(choice: String, contract: NativeChatContract?): Boolean =
-    resolved == null && !promptExpired() && choice in choices && when (choice) {
-        "deny" -> true
-        "once" -> !editUnavailable
-        "session" -> contract == NativeChatContract.SessionAuthority && edit == null && !editUnavailable
-        "always" -> allowPermanent && edit == null && !editUnavailable
-        else -> false
+internal fun Part.Approval.canRespond(
+    choice: String,
+    contract: NativeChatContract?,
+): Boolean =
+    resolved == null &&
+        !promptExpired() &&
+        choice in choices &&
+        when (choice) {
+            "deny" -> true
+            "once" -> !editUnavailable
+            "session" -> contract == NativeChatContract.SessionAuthority && edit == null && !editUnavailable
+            "always" -> allowPermanent && edit == null && !editUnavailable
+            else -> false
+        }
+
+// Session Authority v1.0.8 gateway/session_controls.py accepts exactly four response fields.
+// A denial explanation is a separate Desktop capability for access and network cards.
+internal fun Part.Approval.offersDenialReason(contract: NativeChatContract?): Boolean =
+    contract == NativeChatContract.PlainDesktop && kind?.lowercase() in setOf("access", "network")
+
+private fun JSONObject.resolvedFlag(): Boolean =
+    when (opt("resolved")) {
+        true, 1, 1L -> true
+        false, 0, 0L -> false
+        else -> throw invalidPromptReply()
     }
+
+/** Neither contract requires a ref or echoed decision. Every supplied echo must describe this action. */
+private fun JSONObject.checkPromptReceipt(
+    profile: String,
+    session: String,
+    id: String,
+    generation: Long?,
+    status: String,
+    choice: String? = null,
+    reason: String? = null,
+    answer: Any? = null,
+    question: String? = null,
+) {
+    val ref = optJSONObject("ref")
+    if (!matchesActionOwner(profile, session) || !actionSignalsAgree() ||
+        has("ref") && ref?.opt("session_id") != session || ref?.has("ref") == true
+    ) throw invalidPromptReply()
+    val resolved = when (status) {
+        "resolved", "already_resolved" -> true
+        "expired" -> false
+        "ok" -> question != null && optJSONArray("remaining")?.length() == 0
+        else -> throw invalidPromptReply()
+    }
+    for (row in listOfNotNull(this, ref)) {
+        if (row.has("execution_generation") && (generation == null || row.nativeInteger("execution_generation") != generation) ||
+            row.has("request_id") && row.opt("request_id") != id ||
+            row.has("prompt_id") && row.opt("prompt_id") != id ||
+            row.has("question_id") && (question == null || row.opt("question_id") != question) ||
+            row.has("acknowledged") && row.opt("acknowledged") != true ||
+            row.has("status") && row.opt("status") != status ||
+            row.has("resolved") && row.resolvedFlag() != resolved ||
+            row.has("choice") && (choice == null || row.opt("choice") != choice) ||
+            row.has("reason") && row.opt("reason") != reason ||
+            row.has("answer") && (answer == null || row.opt("answer") != answer) ||
+            row.has("remaining") && (question == null ||
+                row.optJSONArray("remaining")?.toString() != optJSONArray("remaining")?.toString())
+        ) throw invalidPromptReply()
+    }
+}
 
 internal suspend fun NativeGatewayConnection.respondNativeApproval(
     sessionId: String,
@@ -787,11 +863,13 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
     prompt: Part.Approval,
     choice: String,
     reason: String? = null,
+    beforeSend: () -> Unit = {},
 ): NativePromptStatus {
     require(prompt.canRespond(choice, contract))
+    require(reason.isNullOrBlank() || choice == "deny" && prompt.offersDenialReason(contract))
     val cleanReason =
         if (choice == "deny") {
-            reason?.trim()?.takeIf(String::isNotEmpty)?.take(500)
+            reason.checkedDenialReason()
         } else {
             null
         }
@@ -802,12 +880,13 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
                 .put("request_id", prompt.requestId)
                 .put("choice", choice)
                 .apply { if (cleanReason != null) put("reason", cleanReason) }
-        val result = call("approval.respond", params)
-        return when (result.opt("resolved")) {
-            true, 1 -> NativePromptStatus.Resolved
-            false, 0 -> NativePromptStatus.Expired
-            else -> throw invalidPromptReply()
-        }
+        val result = call("approval.respond", params, beforeSend)
+        val resolved = result.resolvedFlag()
+        result.checkPromptReceipt(
+            profile, sessionId, prompt.requestId, generation, if (resolved) "resolved" else "expired",
+            choice = choice, reason = cleanReason,
+        )
+        return if (resolved) NativePromptStatus.Resolved else NativePromptStatus.Expired
     }
     return respondToPrompt(
         "approval.respond",
@@ -816,7 +895,7 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
         prompt.requestId,
         "choice",
         choice,
-        reason = cleanReason,
+        beforeSend = beforeSend,
     )
 }
 
@@ -837,14 +916,16 @@ internal suspend fun NativeGatewayConnection.submitNativeClarification(
         val question = prompt.questions.single()
         val answer = if (skipAll) null else question.normalizeAnswer(answers[question.qid])
         val status =
-            respondToPrompt("clarify.respond", sessionId, generation, prompt.requestId, "answer", question.encodeAnswer(answer).orEmpty())
+            respondToPrompt(
+                "clarify.respond", sessionId, generation, prompt.requestId, "answer",
+                question.encodeAnswer(answer).orEmpty(), beforeSend = beforeLock,
+            )
         if (status == NativePromptStatus.Resolved) onLocked(question.qid, answer)
         return status
     }
     if (skipAll) {
         if (!ownsClarificationBatch(prompt.requestId, sessionId, generation)) return NativePromptStatus.Expired
-        beforeLock()
-        skipClarificationBatch(prompt.requestId, sessionId, generation)
+        skipClarificationBatch(prompt.requestId, sessionId, generation, beforeLock)
         return NativePromptStatus.AwaitingSettlement
     }
     // The last unanswered question settles the batch immediately. Send intentional revisions first.
@@ -853,19 +934,22 @@ internal suspend fun NativeGatewayConnection.submitNativeClarification(
     for (question in updates) {
         val answer = question.normalizeAnswer(answers[question.qid])
         if (!ownsClarificationBatch(prompt.requestId, sessionId, generation)) return NativePromptStatus.Expired
+        val encoded = question.encodeAnswer(answer) ?: JSONObject.NULL
         val reply =
             call(
                 "clarify.lock",
                 JSONObject()
                     .put("request_id", prompt.requestId)
                     .put("question_id", question.qid)
-                    .put("answer", question.encodeAnswer(answer) ?: JSONObject.NULL),
+                    .put("answer", encoded),
                 beforeSend = beforeLock,
             )
-        if (reply.clean("status") == "expired") return NativePromptStatus.Expired
+        val status = reply.opt("status") as? String ?: throw invalidPromptReply()
+        reply.checkPromptReceipt(profile, sessionId, prompt.requestId, generation, status, answer = encoded, question = question.qid)
+        if (status == "expired") return NativePromptStatus.Expired
         val remaining = reply.optJSONArray("remaining") ?: throw invalidPromptReply()
         val ids = remaining.promptStrings()
-        if (reply.clean("status") != "ok" ||
+        if (status != "ok" ||
             ids.size != remaining.length() ||
             ids.distinct().size != ids.size ||
             ids.any { it !in expected || it == question.qid }
@@ -888,7 +972,7 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
     id: String,
     field: String,
     value: String,
-    reason: String? = null,
+    beforeSend: () -> Unit = {},
 ): NativePromptStatus {
     require(sessionId.isNotBlank() && generation >= 0 && id.isNotBlank())
     val params =
@@ -897,18 +981,23 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
             .put("execution_generation", generation)
             .put("prompt_id", id)
             .put(field, value)
-            .apply { if (reason != null) put("reason", reason) }
     val reply =
         try {
-            call(method, params)
+            call(method, params, beforeSend)
         } catch (error: NativeGatewayRpcException) {
             if (error.reason == "stale_generation" || error.reason == "not_found") {
                 return NativePromptStatus.Expired
             }
             throw error
         }
-    if (reply.clean("prompt_id") != id) throw invalidPromptReply()
-    return when (reply.clean("status")) {
+    val status = reply.opt("status") as? String ?: throw invalidPromptReply()
+    if (reply.opt("prompt_id") != id) throw invalidPromptReply()
+    reply.checkPromptReceipt(
+        profile, sessionId, id, generation, status,
+        choice = value.takeIf { field == "choice" },
+        answer = value.takeIf { field == "answer" },
+    )
+    return when (status) {
         "resolved" -> NativePromptStatus.Resolved
         "already_resolved" -> NativePromptStatus.AlreadyResolved
         else -> throw invalidPromptReply()

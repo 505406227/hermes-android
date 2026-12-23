@@ -35,6 +35,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesSegmentedControl
 
 /**
  * Cross-server, cross-agent, cross-session Command Center & Unified Inbox screen (Section J).
@@ -50,8 +52,11 @@ internal fun CommandCenterScreen(
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     initialFilter: CommandCenterFilter = CommandCenterFilter.ALL,
+    title: String = "指挥中心",
     initialServerId: String? = null,
     initialProfile: String? = null,
+    receipt: String? = null,
+    onUndo: (() -> Unit)? = null,
 ) {
     var filterName by rememberSaveable { mutableStateOf(initialFilter.name) }
     var groupByName by rememberSaveable { mutableStateOf(CommandCenterGroupBy.PRIORITY.name) }
@@ -59,7 +64,6 @@ internal fun CommandCenterScreen(
     var selectedProfile by rememberSaveable { mutableStateOf(initialProfile.orEmpty()) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pendingStop by remember { mutableStateOf<CommandCenterItem?>(null) }
-    var undoReadItem by remember { mutableStateOf<Pair<CommandCenterItem, Boolean>?>(null) }
 
     val activeFilter = CommandCenterFilter.entries.firstOrNull { it.name == filterName } ?: CommandCenterFilter.ALL
     val activeGroupBy = CommandCenterGroupBy.entries.firstOrNull { it.name == groupByName } ?: CommandCenterGroupBy.PRIORITY
@@ -87,7 +91,7 @@ internal fun CommandCenterScreen(
                 .testTag("command-center-screen"),
     ) {
         HermesPageTopBar(
-            title = "指挥中心",
+            title = title,
             onBack = onBack,
             action = {
                 if (onRefresh != null) {
@@ -95,6 +99,12 @@ internal fun CommandCenterScreen(
                 }
             },
         )
+        if (receipt != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(receipt, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                if (onUndo != null) HermesButton("撤销", onUndo, style = HermesButtonStyle.Text)
+            }
+        }
         RefreshableContent(
             refreshing = refreshing,
             onRefresh = onRefresh,
@@ -116,37 +126,6 @@ internal fun CommandCenterScreen(
                                 val label = snapshot.servers.firstOrNull { it.first == serverId }?.second ?: serverId
                                 SettingsNoticeCard("$label：$err", tone = HermesBadgeTone.Warning)
                             }
-                        }
-                    }
-                }
-
-                undoReadItem?.let { (item, markedRead) ->
-                    item(key = "undo-read") {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = if (markedRead) "已标为已读：${item.title}" else "已标为未读：${item.title}",
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            HermesButton(
-                                text = "撤销",
-                                style = HermesButtonStyle.Text,
-                                onClick = {
-                                    onAction(CommandCenterAction.MarkRead(item, !markedRead))
-                                    undoReadItem = null
-                                },
-                            )
                         }
                     }
                 }
@@ -236,10 +215,14 @@ internal fun CommandCenterScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            EmptyStateArt(size = 96.dp)
+                            HermesEmptyStateArt(size = 96.dp)
                             Text(
                                 text =
-                                    if (searchQuery.isNotBlank()) {
+                                    if (refreshing) {
+                                        "正在读取任务…"
+                                    } else if (snapshot.errorsByServer.isNotEmpty()) {
+                                        "部分任务未能加载。请检查连接后刷新。"
+                                    } else if (searchQuery.isNotBlank()) {
                                         "没有匹配的任务记录"
                                     } else {
                                         "当前筛选下暂无「${activeFilter.label}」项目"
@@ -251,7 +234,7 @@ internal fun CommandCenterScreen(
                     }
                 } else {
                     grouped.forEach { (sectionTitle, sectionItems) ->
-                        item(key = "header-$sectionTitle") {
+                        item(key = "header-" + sectionItems.first().id) {
                             SettingsSectionHeader("$sectionTitle · ${sectionItems.size}")
                         }
                         items(sectionItems, key = { it.id }) { item ->
@@ -259,10 +242,9 @@ internal fun CommandCenterScreen(
                                 item = item,
                                 onAction = { action ->
                                     when (action) {
-                                        is CommandCenterAction.StopTask -> pendingStop = action.item
-                                        is CommandCenterAction.MarkRead -> {
-                                            undoReadItem = action.item to action.read
-                                            onAction(action)
+                                        is CommandCenterAction.StopTask -> {
+                                            if (action.item.category == CommandCenterCategory.ACTIVE_RUN) onAction(action)
+                                            else pendingStop = action.item
                                         }
                                         else -> onAction(action)
                                     }
@@ -279,7 +261,7 @@ internal fun CommandCenterScreen(
         }
     }
 
-    pendingStop?.let { target ->
+    pendingStop?.takeIf { target -> snapshot.items.any { it.id == target.id && it.source == target.source && it.canStop } }?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingStop = null },
             title = { Text("停止这项任务？") },
@@ -435,21 +417,21 @@ private fun CommandCenterItemCard(
             }
             if (item.canJumpToSource) {
                 HermesButton(
-                    text = "直达来源",
+                    text = if (item.source.owner?.peerRevision != null) "查看原站" else "查看详情",
                     style = HermesButtonStyle.Tonal,
                     onClick = { onAction(CommandCenterAction.JumpToSource(item)) },
                 )
             }
             if (item.canContinue) {
                 HermesButton(
-                    text = "继续",
+                    text = "进入对话",
                     style = HermesButtonStyle.Text,
                     onClick = { onAction(CommandCenterAction.ContinueTask(item)) },
                 )
             }
             if (item.canModify) {
                 HermesButton(
-                    text = "干预",
+                    text = "在对话中处理",
                     style = HermesButtonStyle.Text,
                     onClick = { onAction(CommandCenterAction.ModifyTask(item)) },
                 )
