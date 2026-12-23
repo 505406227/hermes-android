@@ -2,7 +2,7 @@
 
 > **使用范围**　本文索引 Android 14 及以上的 Compose 组件、设计令牌和原始决策。`50ad32f` 记录初版。核对当前实现时，首启与帮助看[首启文案](plain-language.md)和[按需提示](guidance.md)，授权看[产品规则](../product-philosophy.md)，验证范围看[覆盖矩阵](../feature-coverage.md)。
 >
-> **变更说明**　早期的抽屉首页、两步配置、三步走查和八个自动提示保留为设计沿革。当前按对话、动态、资料、管理组织功能。连接后可进入有权限的对话，按需打开「使用指南」。每项操作仍需按实际入口、授权、服务范围和异常恢复分别验证。
+> **变更说明**　遵循 2026-12-23 Option A 产品与设计拍板：全应用严格对齐 `design/frontend`（`50ad32f`）纯哑光 Material 3 Expressive 层次（零 `GlassTrack`、零 `glassSurface`、按钮/芯片视觉高 40dp/32dp 匹配 48dp 触控热区），窄屏（`<600dp`）恢复 `D-02` 聊天优先单栏主屏（无底部 Tab 栏），左抽屉「历史」承接服务器切换、统一搜索、私聊/群聊/项目分段、Bot Edge-Peek 筛选、132dp 左滑归档/删除、可拖消绿勾未读角标、全局工作台快捷入口（动态/资料/定时/看板）与底部 Bot/设置栏，右抽屉「当前会话」以纯左滑手势承接 4 色上下文拆解 + `/compact`、子任务、产出与定时任务；中宽屏（`>=600dp`）以纯哑光导航轨与 `SplitWorkspaceLayout` 自适应展开。每项操作仍需按实际入口、授权、服务范围和异常恢复分别验证。
 
 ---
 
@@ -43,7 +43,7 @@
 | [`01-foundations.md`](./01-foundations.md) | 色彩体系与 72 组 WCAG 2.1 对比度矩阵、全新单一 `HermesThemePackSpec`（`D-05`）、CJK+Latin 排版与 `tabular-nums`、4dp 网格 / 48dp 触控热区 / 5 类窗口形态、圆角/海拔/遮罩、全量图标审计 |
 | [`02-components-and-states.md`](02-components-and-states.md) | 控件、状态、极端内容和气泡规格。旧引导层次已由 [guidance.md](guidance.md) 更新。 |
 | [`03-motion-gestures-responsive.md`](03-motion-gestures-responsive.md) | 动效、减弱动效、返回、手势与多窗口。旧向导的返回顺序只对应原型。 |
-| [`04-conflict-audit-and-resolutions.md`](./04-conflict-audit-and-resolutions.md) | 18 项双向冲突深度审计（`C-01`–`C-18`：`10 P0 / 7 P1 / 1 P2`）、13 个生产子模块的逐模块设计系统接入蓝图、全部 6 项产品权衡已拍板决议（`D-01`–`D-06` · `6 Locked / 0 Pending`） |
+| [`04-conflict-audit-and-resolutions.md`](./04-conflict-audit-and-resolutions.md) | 18 项双向冲突深度审计（`C-01`–`C-18`：`10 P0 / 7 P1 / 1 P2`）、13 个生产子模块的逐模块设计系统接入蓝图、初版六项决议（`6 Locked / 0 Pending` 为当时统计）。`D-02` 与 `D-06` 的入口已调整，当前规则见第 5 节 |
 | [`plain-language.md`](plain-language.md) | 首次使用、关于页与操作文案 |
 | [`guidance.md`](guidance.md) | 使用帮助、按需提示、桌面端请求和复验入口 |
 
@@ -85,7 +85,7 @@
 3. 按已拍板 **`D-04`** 保持 `UsageMode.Minimal` 中文名称为 `极简`，并将 `foldedHeader` 约束为 `≤10%` 极淡点缀（减弱动效/极简模式自动关闭，`C-05`）。
 4. 核对 `PhoneContextPrompt.kt` 与 `MobileReadingPreset.kt`：沿用原单 Bot 真相源与预览一致性硬性约束，仅升级编辑器与预览卡视觉层（`C-15`）。
 
-### Phase C · 导航壳层、聊天核心、12 种弹性态与 9 类极端内容（`D-02` 已拍板）
+### Phase C · 导航壳层、聊天核心、12 种弹性态与 9 类极端内容（`D-02` 入口已调整，见第 5 节）
 1. `D-02` 原方案优先从聊天抽屉进入其他功能。当前按对话、动态、资料、管理四栏检查窄屏导航、会话侧栏和宽屏布局，保留未读、更新和任务入口。
 2. 在 `ChatScreen.kt`、`ChatComposer.kt`、`InlineRewrite.kt`、`ChatPromptDock.kt`、`AssistantCodeFence.kt`、`AssistantTableView.kt` 接入 `HermesTopBar`、`HermesStateBanner`、`HermesPartialBatchCard`、`HermesBoundedCodeBlock`、`HermesWideTableContainer`、`HermesPeekHorizontalRow` 与 `HermesGestures`（9 层 `HermesPredictiveBackHandler`、`hermesUnreadDragToRead`、`hermesEdgeSwipeDrawer`）。
 3. 严格保留 `DraftReplacement` (`R01`)、`TargetedReplacement` (`U15`)、`ImageSteerDialog` (`R13`/`U05`)、`ServerQueueDialog` (`U02`)、`EditApprovalPreview`、`ClarificationConflict`、`ManagedSave` (`R22`) 与 `ReportExports` (`U10`) 全部安全协议（`C-07`–`C-11`）。
@@ -100,13 +100,13 @@
 
 ## 5. 原始设计决策与当前适用范围
 
-[冲突审计](04-conflict-audit-and-resolutions.md)记录初版设计决策与整合时的调整。
+[冲突审计](04-conflict-audit-and-resolutions.md)记录初版设计决策与整合时的调整。设置入口「使用指南」（`ParitySettingsHub.kt`）与页面标题「使用帮助」（`ParityWorkspaceRoutes.kt`）指向同一 `OnboardingReplay`，用词待统一。
 
 | 决策 ID | 当前适用情况 | 涉及冲突 | 冲突焦点 | 决策及演进 |
 |---|---|---|---|---|
 | **D-01** | **已拍板 (Locked)** | `C-13` | 设备标签（`R20`/`R27` vs 全局剥离 `· 这台手机`） | 移除全局 `stripDeviceSuffix()`；在审批卡与工具步骤对非服务端设备渲染克制描边 `DeviceBadge`，悬浮气泡正文保持纯净无后缀 |
-| **D-02** | 入口已更新 | `C-01` | 聊天优先与全局导航 | 初版将其他入口放进聊天抽屉。当前四栏组织对话、动态、资料、管理，保留对话内的会话与活动侧栏。 |
+| **D-02** | **已拍板并恢复 (Locked)** | `C-01` | 聊天优先与全局导航 | 2026-12-23 Option A 明确拍板恢复 `design/frontend`（`50ad32f`）窄屏聊天优先单栏根布局（无底部玻璃 Tab 栏）：左抽屉「历史」承载服务器下拉、搜索、私聊/群聊/项目、Bot Edge-Peek 筛选、全局工作台入口（动态/资料/定时/看板）与底部默认 Bot/设置；右抽屉「当前会话」纯左滑（无顶栏入口、无 `×` 按钮）承载 4 色上下文拆解 + `/compact`、子任务、产出与定时任务；中宽屏（`>=600dp`）自适应显示纯哑光导航轨与 `SplitWorkspaceLayout`。 |
 | **D-03** | **已拍板 (Locked)** | `C-12` | 悬浮气泡交互深度（浮层内直点审批/听写 vs `FLAG_SECURE` 前台承载 `R26`） | 采纳 `2/3` 边界、零头像/零 `×`、拖底删除与自动贴边待机；审批确认与 IME/听写保留在前台 `SessionReplyActivity`（气泡内轻点提示条直达） |
-| **D-04** | **已拍板 (Locked)** | `C-05` | 极简模式中文命名（`极简` vs `精简`）与 `foldedHeader`/`GlassTrack` | 文案全线统一为线上已发布的 **`极简`**（`HermesUsageMode.Minimal`）；`foldedHeader` 保留为 `≤10%` 极淡点缀并在减弱动效/极简模式下关闭 |
+| **D-04** | **已拍板 (Locked)** | `C-05` | 极简模式中文命名（`极简` vs `精简`）与 `foldedHeader`/零玻璃材质 | 文案全线统一为线上已发布的 **`极简`**（`HermesUsageMode.Minimal`）；彻底移除 `GlassTrack` 与 `glassSurface`；`foldedHeader` 仅限 Window 主题顶栏 `≤10%` 极淡点缀并在减弱动效/极简模式下关闭 |
 | **D-05** | **已拍板 (Locked)** | `C-04` | `ThemePack.kt` 主题包归档格式 | **拒绝 v1/v2 双格式兼容**；全面替换为单一全新设计系统格式 `HermesThemePackSpec`（`FORMAT_ID = "hermes-compose-theme-pack"`、`SPEC_VERSION = 1`，零旧版兼容层；旧版导入展示简明中文不支持提示） |
 | **D-06** | 入口已更新 | `C-14`、`C-17` | 首次使用与设备权限 | 初版从三步缩为两步，去掉第三步权限页。现在连接后直接进入可用对话，原第二步的 Bot 和外观改为按需选择。授权取决于当前能力和用户选择。 |
