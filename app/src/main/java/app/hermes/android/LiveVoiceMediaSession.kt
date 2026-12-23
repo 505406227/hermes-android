@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -350,6 +352,7 @@ internal class LiveVoiceMediaSession(
             .build()
 
     private val controllerLock = Any()
+    private val webRtcMuteMutex = Mutex()
     private val mutedFlag = AtomicBoolean(false)
     private val speakerphoneFlag = AtomicBoolean(true)
     private val transportConnectedFlag = AtomicBoolean(false)
@@ -761,7 +764,9 @@ internal class LiveVoiceMediaSession(
                 runCatching { rtc.sendText(frame.toString()) }
             }
             webRtcScopeRef.get()?.launch(Dispatchers.IO) {
-                runCatching { rtc.setMicrophoneMuted(mutedFlag.get()) }
+                webRtcMuteMutex.withLock {
+                    runCatching { rtc.setMicrophoneMuted(mutedFlag.get()) }
+                }
             }
         }
         synchronized(controllerLock) {
