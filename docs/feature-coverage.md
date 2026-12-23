@@ -1,5 +1,13 @@
 # Hermes Android 全量能力覆盖矩阵
 
+> **版次说明**　下表主体 248 项对应 `04fa925`（`3983fcd`）整合前基线，保留完整可追溯性。**2026-12-23 `/boost` 推进与 Option A 回归最新增量实测如下**（详见证据见[开发交接](handoff.md#当前状态)）：
+> - **L01–L04 静态与单元门禁**：`:app:lintDebug` **0 错误**、`:app:ktlintCheck` **0 错误**（不修改只读基线）、`:app:testDebugUnitTest` **272 套件 / 2,013 项全绿**、Python 四套单测 **170 / 170 全绿**（含 `scripts/remote_validation` PSI 护栏 16/16 与 `scripts/feature_audit` 53/53）。
+> - **L05 真 Android 14（API 34）全量模拟器实跑**：**92 / 92 套件、437 / 437 项测试 100% 通过**（含 Option A 纯哑光界面 8 张 API 34 截图核验、真 GeckoView 162 `WebCommentModeDeviceTest` 1/1 & `BrowserDeviceTest` 5/5、`GptLiveWebRtcDeviceTest` 4/4、9 项实测抓出的生产边界缺陷修复）。
+> - **L07 真实大模型端到端自主执行（隔离原版 Hermes `v1.0.8` + 官方连接器 `2.0.4` + `deepseek-v4.1-flash:1214`）**：`V4-01`、`V4-02`、`V4-04`、`V4-05`、`V4-06`、`V4-07` 与 `L-05`（真实多文件网页改码热重载）均 **PASS（额外交互 0 次）**；`V4-03` **部分通过**（准确读取联系人与日程并提出无冲突时段建议，但未在用户确认前擅自写入日程，如实登记）。
+> - **`docs/feature-audit` 事实与索引**：150 / 150 组任务事实补全（5,095 条、`incomplete: 0`、`service-inventory` `review: 0`）；`matrix.py --strict` 仍待隔离上下文独立盲审代理签核（`independentScope: 0`）。
+> - **未覆盖门禁（严格单列）**：L08 真实外部三方服务、L09 物理 ARM64 真机（Android 14/15/16）、L10 真机从 `v1.0.8-47` 覆盖升级与 `isMinifyEnabled = true` R8 独立验证、隔离上下文独立盲审签核。
+> - 旧 ThemePack v2 和 X 节提到的六步、两步向导仅供追溯。主题格式、纯哑光 `D-02` 对话优先架构与首启按[设计索引](design-system/README.md)的 D-01..D-06 核对。
+
 > **不可变范围基线**：[全量能力对齐任务书](desktop-feature-parity.md)（`main` 提交 `501ce46`，含《架构、技术栈与历史对账补充》）。本矩阵是全量工程的唯一活体进度台账；**禁止用本文件进度覆盖或删减 `desktop-feature-parity.md`**。
 > **维护方式**　同一时间由一位指定负责人更新本文件与 [开发交接](handoff.md)。不存储真实凭据、个人隐私、原始日志或测试现场。
 
