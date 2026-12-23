@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,7 +26,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.HermesThemePackSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -162,5 +167,251 @@ class ComposerViewportDeviceTest {
             assertTrue(lastClicked)
             assertEquals("保留我的输入", session.input)
         }
+    }
+
+    @Test
+    fun firstInteractiveFrameAndIntermediateClockFramesKeepDraftVisibleAndStableOn390dpLight() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = ChatState()
+        val intake = AttachmentIntake(owner, ComposerAttachmentStore(context)) { _, _ -> false }
+        val session = SessionState("cold-draft")
+        val sent = mutableListOf<String>()
+        var allowSend by mutableStateOf(false)
+        var choices by mutableStateOf<SessionChoiceControls?>(null)
+        val checkingChoices =
+            SessionChoiceControls(
+                state = SessionParameterState().withRestrictions(ControlIssue.Checking, ControlIssue.Checking),
+                menu = null,
+                catalog = null,
+                summary = null,
+                busy = false,
+                open = {},
+                dismiss = {},
+                selectModel = { _, _ -> },
+                selectEffort = {},
+                resetFirstTurn = {},
+                firstTurn = true,
+            )
+        val settledChoices =
+            SessionChoiceControls(
+                state = SessionParameterState(),
+                menu = null,
+                catalog = null,
+                summary = null,
+                busy = false,
+                open = {},
+                dismiss = {},
+                selectModel = { _, _ -> },
+                selectEffort = {},
+            )
+        ui.setContent {
+            val density = LocalDensity.current.density
+            HermesTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalDensity provides Density(density, 1f)) {
+                    Box(Modifier.width(390.dp).height(640.dp).padding(horizontal = 20.dp)) {
+                        ChatComposer(
+                            p = LocalPalette.current,
+                            session = session,
+                            queue = session.queue,
+                            actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                            runningInput = RunningInput.Queue,
+                            attachmentIntake = intake,
+                            allowSend = allowSend,
+                            allowDraft = true,
+                            sessionChoices = choices,
+                            availableHeight = 640.dp,
+                            onSend = { sent += it },
+                            onStop = { error("Unexpected stop") },
+                        )
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("保存草稿").assertIsDisplayed()
+        ui.onNodeWithTag("composer-action").assertIsDisplayed().assertIsNotEnabled()
+        ui.runOnIdle { assertTrue(sent.isEmpty()) }
+
+        val draftText = "首屏原草稿第一行\n首屏原草稿第二行"
+        try {
+            ui.mainClock.autoAdvance = false
+            ui.runOnUiThread {
+                session.input = draftText
+                allowSend = true
+                choices = checkingChoices
+            }
+            for (stepMs in listOf(0L, 16L, 64L, 140L, 260L, 400L)) {
+                if (stepMs == 0L) ui.mainClock.advanceTimeByFrame() else ui.mainClock.advanceTimeBy(stepMs)
+                ui.onNodeWithTag("composer-action").assertIsDisplayed().assertIsEnabled()
+                ui.onNodeWithText(draftText).assertIsDisplayed()
+                val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+                val editor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+                val model =
+                    ui
+                        .onNodeWithTag("session-model")
+                        .assertIsDisplayed()
+                        .fetchSemanticsNode()
+                        .boundsInRoot
+                val reasoning =
+                    ui
+                        .onNodeWithTag("session-reasoning")
+                        .assertIsDisplayed()
+                        .fetchSemanticsNode()
+                        .boundsInRoot
+                assertTrue("Draft clipped above composer at ${stepMs}ms: $editor vs $surface", editor.top >= surface.top - 1f)
+                assertTrue("Draft covered by model choice at ${stepMs}ms: $editor vs $model", editor.bottom <= model.top + 1f)
+                assertTrue("Draft covered by reasoning choice at ${stepMs}ms: $editor vs $reasoning", editor.bottom <= reasoning.top + 1f)
+            }
+
+            ui.runOnUiThread { choices = null }
+            ui.mainClock.advanceTimeByFrame()
+            val surfaceWithoutChoices = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+            val editorWithoutChoices = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+
+            for (next in listOf(checkingChoices, settledChoices)) {
+                ui.runOnUiThread { choices = next }
+                for (stepMs in listOf(0L, 48L, 240L)) {
+                    if (stepMs == 0L) ui.mainClock.advanceTimeByFrame() else ui.mainClock.advanceTimeBy(stepMs)
+                    val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+                    val editor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+                    val model =
+                        ui
+                            .onNodeWithTag("session-model")
+                            .assertIsDisplayed()
+                            .fetchSemanticsNode()
+                            .boundsInRoot
+                    assertTrue(
+                        "Parameter load jumped composer height: ${surfaceWithoutChoices.height} -> ${surface.height}",
+                        kotlin.math.abs(surface.height - surfaceWithoutChoices.height) <= 1f,
+                    )
+                    assertTrue(
+                        "Parameter load shifted draft editor: $editorWithoutChoices -> $editor",
+                        kotlin.math.abs(editor.top - editorWithoutChoices.top) <= 1f &&
+                            kotlin.math.abs(editor.bottom - editorWithoutChoices.bottom) <= 1f,
+                    )
+                    assertTrue(editor.bottom <= model.top + 1f)
+                }
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.waitForIdle()
+        ui.onNodeWithTag("composer-action").performClick()
+        ui.runOnIdle { assertEquals(listOf(draftText), sent) }
+    }
+
+    @Test
+    fun narrowDoubleTypeSizeAndReducedMotionKeepMultiLineDraftUnclippedAcrossParameterLoad() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = ChatState()
+        val intake = AttachmentIntake(owner, ComposerAttachmentStore(context)) { _, _ -> false }
+        val draftText = "大字草稿一\n大字草稿二\n大字草稿三"
+        val session = SessionState("narrow-large").apply { input = draftText }
+        var availableHeight by mutableStateOf(560.dp)
+        var reduceMotion by mutableStateOf(false)
+        var openMenu by mutableStateOf<SessionMenu?>(null)
+        var choicesShown by mutableStateOf(false)
+        var checking by mutableStateOf(true)
+        ui.setContent {
+            val density = LocalDensity.current.density
+            HermesTheme(
+                spec = HermesThemePackSpec(reduceMotion = reduceMotion),
+                darkTheme = false,
+            ) {
+                CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                    Box(Modifier.width(320.dp).height(availableHeight)) {
+                        ChatComposer(
+                            p = LocalPalette.current,
+                            session = session,
+                            queue = session.queue,
+                            actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                            runningInput = RunningInput.Queue,
+                            attachmentIntake = intake,
+                            sessionChoices =
+                                if (!choicesShown) {
+                                    null
+                                } else {
+                                    SessionChoiceControls(
+                                        state =
+                                            if (checking) {
+                                                SessionParameterState().withRestrictions(ControlIssue.Checking, ControlIssue.Checking)
+                                            } else {
+                                                SessionParameterState()
+                                            },
+                                        menu = openMenu,
+                                        catalog = null,
+                                        summary = null,
+                                        busy = false,
+                                        open = { openMenu = it },
+                                        dismiss = {},
+                                        selectModel = { _, _ -> },
+                                        selectEffort = {},
+                                    )
+                                },
+                            availableHeight = availableHeight,
+                            onSend = { error("Unexpected send") },
+                            onStop = { error("Unexpected stop") },
+                        )
+                    }
+                }
+            }
+        }
+        val initialEditorHeight =
+            ui
+                .onNodeWithTag("composer-text")
+                .fetchSemanticsNode()
+                .boundsInRoot.height
+        try {
+            ui.mainClock.autoAdvance = false
+            ui.runOnUiThread { choicesShown = true }
+            for (stepMs in listOf(0L, 64L, 240L)) {
+                if (stepMs == 0L) ui.mainClock.advanceTimeByFrame() else ui.mainClock.advanceTimeBy(stepMs)
+                val surface = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+                val editor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+                val model =
+                    ui
+                        .onNodeWithTag("session-model")
+                        .assertIsDisplayed()
+                        .fetchSemanticsNode()
+                        .boundsInRoot
+                val action =
+                    ui
+                        .onNodeWithTag("composer-action")
+                        .assertIsDisplayed()
+                        .fetchSemanticsNode()
+                        .boundsInRoot
+                assertTrue(editor.top >= surface.top - 1f)
+                assertTrue(editor.height >= initialEditorHeight - 1f)
+                assertTrue(editor.bottom <= model.top + 1f)
+                assertTrue(model.bottom <= action.top + 1f)
+            }
+            ui.runOnUiThread {
+                checking = false
+                reduceMotion = true
+            }
+            ui.mainClock.advanceTimeByFrame()
+            val settledEditor = ui.onNodeWithTag("composer-text").fetchSemanticsNode().boundsInRoot
+            assertTrue(settledEditor.height >= initialEditorHeight - 1f)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.runOnIdle {
+            openMenu = SessionMenu.Models
+            availableHeight = 220.dp
+        }
+        val shortEditor =
+            ui
+                .onNodeWithTag("composer-text")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val shortModel =
+            ui
+                .onNodeWithTag("session-model")
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        ui.onNodeWithTag("composer-action").assertIsDisplayed()
+        assertTrue(shortEditor.bottom <= shortModel.top + 1f)
+        assertEquals(draftText, session.input)
     }
 }

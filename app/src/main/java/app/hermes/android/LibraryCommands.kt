@@ -28,7 +28,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /** Match LibraryDraft.place: a downloaded file stays an attachment even when its preview is text. */
-internal enum class LibraryDraftAction(val label: String, val icon: AppIconName, val destination: String) {
+internal enum class LibraryDraftAction(
+    val label: String,
+    val icon: AppIconName,
+    val destination: String,
+) {
     Attach("添加附件", AppIconName.Paperclip, "将附件加入草稿"),
     Insert("加入草稿", AppIconName.Add, "将文字加入草稿"),
 }
@@ -65,7 +69,11 @@ internal class LibraryCommands(
 
     fun keep() {
         if (!available) return changed()
-        if (item.manual) remove(item) else if (!current().setKept(item, !item.kept)) changed()
+        if (item.manual) {
+            remove(item)
+        } else if (!current().setKept(item, !item.kept)) {
+            changed()
+        }
     }
 
     fun discard() {
@@ -163,8 +171,10 @@ internal fun LibraryMore(
     val commands = rememberLibraryCommands(item, actions, onDismiss)
     Box {
         HermesIconButton(AppIconName.More, "更多操作，${item.title}", onClick = { menu = true }, compact = true)
-        if (menu) ContextActionMenu(true, { menu = false }) {
-            LibraryMenu(item, commands) { menu = false }
+        if (menu) {
+            ContextActionMenu(true, { menu = false }) {
+                LibraryMenu(item, commands) { menu = false }
+            }
         }
     }
 }
@@ -200,8 +210,10 @@ internal fun LibraryPreviewToolbar(
                 }
                 Box {
                     HermesIconButton(AppIconName.More, "更多操作", { menu = true })
-                    if (menu) ContextActionMenu(true, { menu = false }) {
-                        LibraryMenu(item, commands, preview = true) { menu = false }
+                    if (menu) {
+                        ContextActionMenu(true, { menu = false }) {
+                            LibraryMenu(item, commands, preview = true) { menu = false }
+                        }
                     }
                 }
                 HermesIconButton(AppIconName.Close, "关闭预览", onDismiss)
@@ -214,7 +226,11 @@ internal fun LibraryPreviewToolbar(
 }
 
 @Composable
-private fun DraftButton(action: LibraryDraftAction, modifier: Modifier, onClick: () -> Unit) {
+private fun DraftButton(
+    action: LibraryDraftAction,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
     HermesButton(
         action.label,
         onClick,

@@ -92,23 +92,28 @@ class AboutHermesTest {
 
     @Test
     fun refreshSeparatesPriorObservationFromCurrentFailureAndIndependentCooldowns() {
-        val cached = current.copy(
-            health = ServerHealthSnapshot(current.originKey, ServerHealthState.DEGRADED, secret, checkedAt = 1_800_000_000_000L),
-            authProviders = listOf(DashboardAuthProviderOption(secret, secret, false)),
-        )
-        val pending = build.diagnostics(
-            "14", true,
-            cached.copy(healthCheck = ServerCheck(checking = true), discoveryPending = true), now = 1000L,
-        )
+        val cached =
+            current.copy(
+                health = ServerHealthSnapshot(current.originKey, ServerHealthState.DEGRADED, secret, checkedAt = 1_800_000_000_000L),
+                authProviders = listOf(DashboardAuthProviderOption(secret, secret, false)),
+            )
+        val pending =
+            build.diagnostics(
+                "14",
+                true,
+                cached.copy(healthCheck = ServerCheck(checking = true), discoveryPending = true),
+                now = 1000L,
+            )
         assertTrue(pending.contains("上次站点检测　服务受限"))
         assertTrue(pending.contains("正在检查连接"))
         assertTrue(pending.contains("上次已获取登录方式"))
         assertTrue(pending.contains("正在获取登录方式"))
-        val failed = cached.copy(
-            healthCheck = ServerCheck(issue = ServiceIssue.RATE_LIMITED, retryAtMs = 3_501L),
-            discoveryError = "Bearer $secret",
-            loginCheck = ServerCheck(issue = ServiceIssue.PERMISSION, retryAtMs = 61_000L),
-        )
+        val failed =
+            cached.copy(
+                healthCheck = ServerCheck(issue = ServiceIssue.RATE_LIMITED, retryAtMs = 3_501L),
+                discoveryError = "Bearer $secret",
+                loginCheck = ServerCheck(issue = ServiceIssue.PERMISSION, retryAtMs = 61_000L),
+            )
         val text = build.diagnostics("14", true, failed, now = 1_000L)
         assertTrue(text.contains("上次站点检测　服务受限"))
         assertTrue(text.contains("检测时间"))
@@ -134,5 +139,25 @@ class AboutHermesTest {
         assertFalse(summary.contains("正式构建"))
         assertEquals("1.0.0（23） · 正式构建", ClientBuild("1.0.0", 23, false).version)
         assertEquals("1.0.0（23） · Debug", ClientBuild("1.0.0", 23, true).version)
+    }
+
+    @Test
+    fun offlineLinkNoticeIsSharedAndCopyLabelsAreDistinctPerDestination() {
+        assertTrue(shouldShareOfflineLinkNotice(ServiceIssue.OFFLINE))
+        for (nonOffline in listOf(null, ServiceIssue.APP_RESTRICTED, ServiceIssue.DNS, ServiceIssue.TIMEOUT, ServiceIssue.CAPTIVE_PORTAL)) {
+            assertFalse(shouldShareOfflineLinkNotice(nonOffline))
+        }
+        val repo = "https://github.com/505406227/hermes-android"
+        val all = aboutExternalLinks(repo, includeLatestRelease = true)
+        assertEquals(7, all.size)
+        assertEquals(all.size, all.map { it.copyLabel }.distinct().size)
+        assertEquals(all.size, all.map { it.url }.distinct().size)
+        for (entry in all) {
+            assertTrue(entry.copyLabel, entry.copyLabel.startsWith("复制") && entry.copyLabel.endsWith("链接"))
+            assertFalse(entry.copyLabel, entry.copyLabel == "复制链接" || entry.copyLabel.contains("离线"))
+        }
+        val withUpdater = aboutExternalLinks(repo, includeLatestRelease = false)
+        assertEquals(6, withUpdater.size)
+        assertTrue(withUpdater.none { it.url.endsWith("/releases/latest") })
     }
 }

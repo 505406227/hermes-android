@@ -1,0 +1,1397 @@
+package app.hermes.android
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Environment
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private const val GRANT_PERMISSION_PROMPT_HISTORY_PREFS = "mobile_grant_perm_prompt_history_v1"
+
+internal enum class RuntimePermissionState {
+    GRANTED,
+    NOT_REQUESTED,
+    DENIED_RETRYABLE,
+    PERMANENTLY_DENIED,
+    UNAVAILABLE,
+}
+
+internal fun classifyRuntimePermissionState(
+    granted: Boolean,
+    shouldShowRationale: Boolean,
+    previouslyRequested: Boolean,
+    available: Boolean = true,
+): RuntimePermissionState =
+    when {
+        !available -> RuntimePermissionState.UNAVAILABLE
+        granted -> RuntimePermissionState.GRANTED
+        shouldShowRationale -> RuntimePermissionState.DENIED_RETRYABLE
+        previouslyRequested -> RuntimePermissionState.PERMANENTLY_DENIED
+        else -> RuntimePermissionState.NOT_REQUESTED
+    }
+
+internal sealed interface GrantPermissionActionKind {
+    data object None : GrantPermissionActionKind
+
+    data class RequestRuntimePermissions(
+        val permissions: List<String>,
+    ) : GrantPermissionActionKind
+
+    data class RequestHealthConnectPermissions(
+        val permissions: Set<String>,
+    ) : GrantPermissionActionKind
+
+    data class OpenSystemSettings(
+        val request: SystemPermissionRequest,
+    ) : GrantPermissionActionKind
+
+    data object OpenLocationSettings : GrantPermissionActionKind
+}
+
+@Immutable
+internal data class GrantPermissionItem(
+    val id: String,
+    val title: String,
+    val state: RuntimePermissionState,
+    val statusLabel: String,
+    val detail: String,
+    val actionLabel: String? = null,
+    val action: GrantPermissionActionKind = GrantPermissionActionKind.None,
+    val fallbackGuidance: String? = null,
+    val requiredForSelectedConfig: Boolean = true,
+)
+
+@Immutable
+internal data class MobileGrantOsPermissionSnapshot(
+    val calendarReadGranted: Boolean = false,
+    val calendarWriteGranted: Boolean = false,
+    val contactsReadGranted: Boolean = false,
+    val locationServiceEnabled: Boolean = true,
+    val locationCoarseGranted: Boolean = false,
+    val locationFineGranted: Boolean = false,
+    val postNotificationsGranted: Boolean = false,
+    val reminderChannelEnabled: Boolean = true,
+    val exactAlarmGranted: Boolean = false,
+    val allFilesAccessGranted: Boolean = false,
+    val healthConnectAvailability: HealthConnectAvailability = HealthConnectAvailability.Unavailable,
+    val healthConnectGrantedPermissions: Set<String> = emptySet(),
+    val healthConnectPermissionsLoaded: Boolean = false,
+    val rationalePermissions: Set<String> = emptySet(),
+    val requestedPermissions: Set<String> = emptySet(),
+)
+
+internal fun contactFieldLabelZh(field: String): String =
+    when (field.trim().lowercase()) {
+        "phone" -> "电话"
+        "email" -> "邮箱"
+        "birthday" -> "生日"
+        "address" -> "地址"
+        else -> field
+    }
+
+internal fun healthMetricLabelZh(metric: String): String =
+    when (metric.trim().lowercase()) {
+        "steps" -> "步数"
+        "walking_running_distance" -> "步行/跑步距离"
+        "cycling_distance" -> "骑行距离"
+        "flights_climbed" -> "已爬楼层"
+        "active_energy" -> "活动能量"
+        "resting_energy" -> "静息能量"
+        "exercise_minutes" -> "锻炼时长"
+        "stand_minutes" -> "站立分钟"
+        "heart_rate" -> "心率"
+        "resting_heart_rate" -> "静息心率"
+        "walking_heart_rate" -> "步行心率"
+        "heart_rate_variability" -> "心率变异性 (HRV)"
+        "vo2_max" -> "最大摄氧量"
+        "respiratory_rate" -> "呼吸频率"
+        "blood_oxygen" -> "血氧饱和度"
+        "blood_pressure" -> "血压"
+        "blood_glucose" -> "血糖"
+        "wrist_temperature" -> "皮肤温度"
+        "weight" -> "体重"
+        "body_fat" -> "体脂率"
+        "lean_body_mass" -> "去脂体重"
+        "body_mass_index" -> "身体质量指数 (BMI)"
+        "height" -> "身高"
+        "sleep" -> "睡眠"
+        "mindful_minutes" -> "正念冥想"
+        "workouts" -> "运动记录"
+        "dietary_energy" -> "膳食热量"
+        "protein" -> "蛋白质"
+        "carbohydrates" -> "碳水化合物"
+        "fat" -> "脂肪"
+        "sugar" -> "糖分"
+        "fiber" -> "膳食纤维"
+        "sodium" -> "钠"
+        "caffeine" -> "咖啡因"
+        "water" -> "饮水量"
+        else -> metric
+    }
+
+internal fun evaluateCapabilityPermissionItems(
+    capability: MobileCapability,
+    selectedOperations: Set<MobileOperationType>,
+    dataScope: MobileDataScope,
+    allowBackground: Boolean,
+    snapshot: MobileGrantOsPermissionSnapshot,
+    availableFolderRootsCount: Int = 0,
+): List<GrantPermissionItem> =
+    when (capability) {
+        MobileCapability.CALENDAR -> evaluateCalendarPermissions(selectedOperations, snapshot)
+        MobileCapability.CONTACTS -> evaluateContactsPermissions(selectedOperations, snapshot)
+        MobileCapability.LOCATION -> evaluateLocationPermissions(dataScope, snapshot)
+        MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
+        MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot)
+        MobileCapability.FILES -> evaluateFilesPermissions(dataScope, snapshot, availableFolderRootsCount)
+        MobileCapability.NOTIFICATIONS,
+        MobileCapability.DEVICE_EXECUTION,
+        -> emptyList()
+    }
+
+private fun evaluateCalendarPermissions(
+    selectedOperations: Set<MobileOperationType>,
+    snapshot: MobileGrantOsPermissionSnapshot,
+): List<GrantPermissionItem> =
+    buildList {
+        val readState =
+            classifyRuntimePermissionState(
+                granted = snapshot.calendarReadGranted,
+                shouldShowRationale = Manifest.permission.READ_CALENDAR in snapshot.rationalePermissions,
+                previouslyRequested = Manifest.permission.READ_CALENDAR in snapshot.requestedPermissions,
+            )
+        add(
+            GrantPermissionItem(
+                id = "calendar.read",
+                title = "日历读取权限",
+                state = readState,
+                statusLabel = runtimeStatusLabel(readState),
+                detail =
+                    when (readState) {
+                        RuntimePermissionState.GRANTED -> "已获系统许可，可列出设备日历并按授权范围读取。"
+                        RuntimePermissionState.PERMANENTLY_DENIED -> "系统不再弹出日历授权提示，请前往应用系统设置中手动开启日历权限，返回后将自动刷新。"
+                        RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许日历读取，可重新按需申请。"
+                        else -> "读取日历列表与日程需要 Android 日历读取权限。"
+                    },
+                actionLabel =
+                    when (readState) {
+                        RuntimePermissionState.GRANTED -> null
+                        RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
+                        RuntimePermissionState.DENIED_RETRYABLE -> "重新申请日历读取"
+                        else -> "申请日历读取权限"
+                    },
+                action =
+                    when (readState) {
+                        RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
+                        RuntimePermissionState.PERMANENTLY_DENIED ->
+                            GrantPermissionActionKind.OpenSystemSettings(
+                                SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
+                            )
+                        else ->
+                            GrantPermissionActionKind.RequestRuntimePermissions(
+                                listOf(Manifest.permission.READ_CALENDAR),
+                            )
+                    },
+                fallbackGuidance =
+                    if (readState == RuntimePermissionState.GRANTED) {
+                        null
+                    } else {
+                        "替代方式：也可在对话中手动说明日程安排，或通过日程卡片打开系统日历查看。"
+                    },
+            ),
+        )
+
+        if (selectedOperations.any { it.isMutating }) {
+            val writeGranted = snapshot.calendarReadGranted && snapshot.calendarWriteGranted
+            val writeRationale =
+                Manifest.permission.WRITE_CALENDAR in snapshot.rationalePermissions ||
+                    (!snapshot.calendarReadGranted && Manifest.permission.READ_CALENDAR in snapshot.rationalePermissions)
+            val writeRequested = Manifest.permission.WRITE_CALENDAR in snapshot.requestedPermissions
+            val writeState =
+                classifyRuntimePermissionState(
+                    granted = writeGranted,
+                    shouldShowRationale = writeRationale,
+                    previouslyRequested = writeRequested,
+                )
+            add(
+                GrantPermissionItem(
+                    id = "calendar.write",
+                    title = "日历写入权限",
+                    state = writeState,
+                    statusLabel = runtimeStatusLabel(writeState),
+                    detail =
+                        when (writeState) {
+                            RuntimePermissionState.GRANTED -> "已获系统许可，可向所选可写日历创建日程。"
+                            RuntimePermissionState.PERMANENTLY_DENIED -> "日历写入权限已被永久拒绝，请在应用系统设置中手动开启日历权限后返回。"
+                            RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许日历写入，可重新按需申请。"
+                            else -> "创建或修改日程需要 Android 日历读写权限。"
+                        },
+                    actionLabel =
+                        when (writeState) {
+                            RuntimePermissionState.GRANTED -> null
+                            RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
+                            RuntimePermissionState.DENIED_RETRYABLE -> "重新申请日历写入"
+                            else -> "申请日历读写权限"
+                        },
+                    action =
+                        when (writeState) {
+                            RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
+                            RuntimePermissionState.PERMANENTLY_DENIED ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
+                                )
+                            else ->
+                                GrantPermissionActionKind.RequestRuntimePermissions(
+                                    listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+                                )
+                        },
+                    fallbackGuidance =
+                        if (writeState == RuntimePermissionState.GRANTED) {
+                            null
+                        } else {
+                            "替代方式：可仅保留日历读取授权，或通过聊天日程卡片拉起系统日历编辑器手动保存。"
+                        },
+                ),
+            )
+        }
+    }
+
+private fun evaluateContactsPermissions(
+    selectedOperations: Set<MobileOperationType>,
+    snapshot: MobileGrantOsPermissionSnapshot,
+): List<GrantPermissionItem> {
+    if (selectedOperations.isEmpty()) return emptyList()
+    val state =
+        classifyRuntimePermissionState(
+            granted = snapshot.contactsReadGranted,
+            shouldShowRationale = Manifest.permission.READ_CONTACTS in snapshot.rationalePermissions,
+            previouslyRequested = Manifest.permission.READ_CONTACTS in snapshot.requestedPermissions,
+        )
+    return listOf(
+        GrantPermissionItem(
+            id = "contacts.read",
+            title = "通讯录读取权限",
+            state = state,
+            statusLabel = runtimeStatusLabel(state),
+            detail =
+                when (state) {
+                    RuntimePermissionState.GRANTED -> "已获系统许可，仅按关键词查询并返回下方勾选的最小字段。"
+                    RuntimePermissionState.PERMANENTLY_DENIED -> "通讯录权限已被拒绝且不再弹窗，请前往应用系统设置中手动开启通讯录权限，返回后自动刷新。"
+                    RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许读取通讯录，可重新按需申请。"
+                    else -> "按条件查询联系人需要 Android 通讯录读取权限（不会导出完整通讯录）。"
+                },
+            actionLabel =
+                when (state) {
+                    RuntimePermissionState.GRANTED -> null
+                    RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
+                    RuntimePermissionState.DENIED_RETRYABLE -> "重新申请通讯录权限"
+                    else -> "申请通讯录权限"
+                },
+            action =
+                when (state) {
+                    RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
+                    RuntimePermissionState.PERMANENTLY_DENIED ->
+                        GrantPermissionActionKind.OpenSystemSettings(
+                            SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
+                        )
+                    else ->
+                        GrantPermissionActionKind.RequestRuntimePermissions(
+                            listOf(Manifest.permission.READ_CONTACTS),
+                        )
+                },
+            fallbackGuidance =
+                if (state == RuntimePermissionState.GRANTED) {
+                    null
+                } else {
+                    "替代方式：无需开放通讯录，可直接在对话中粘贴所需的联系人姓名、电话或邮箱。"
+                },
+        ),
+    )
+}
+
+private fun evaluateLocationPermissions(
+    dataScope: MobileDataScope,
+    snapshot: MobileGrantOsPermissionSnapshot,
+): List<GrantPermissionItem> =
+    buildList {
+        if (!snapshot.locationServiceEnabled) {
+            add(
+                GrantPermissionItem(
+                    id = "location.source",
+                    title = "系统定位服务开关",
+                    state = RuntimePermissionState.UNAVAILABLE,
+                    statusLabel = "系统定位已关闭",
+                    detail = "设备的位置信息总开关当前已关闭，关闭期间无法采集城市或精确位置。",
+                    actionLabel = "打开系统定位设置",
+                    action = GrantPermissionActionKind.OpenLocationSettings,
+                    fallbackGuidance = "替代方式：也可直接在对话中告知所在城市或地址。",
+                ),
+            )
+        }
+        val wantPrecise = dataScope.locationPrecision == LocationScopePrecision.PRECISE
+        if (wantPrecise) {
+            val partialCoarseOnly = !snapshot.locationFineGranted && snapshot.locationCoarseGranted
+            val state =
+                classifyRuntimePermissionState(
+                    granted = snapshot.locationFineGranted,
+                    shouldShowRationale = Manifest.permission.ACCESS_FINE_LOCATION in snapshot.rationalePermissions,
+                    previouslyRequested = Manifest.permission.ACCESS_FINE_LOCATION in snapshot.requestedPermissions,
+                )
+            add(
+                GrantPermissionItem(
+                    id = "location.access",
+                    title = "精确位置权限（仅前台）",
+                    state = state,
+                    statusLabel = if (partialCoarseOnly) "仅获大致位置" else runtimeStatusLabel(state),
+                    detail =
+                        when {
+                            state == RuntimePermissionState.GRANTED ->
+                                "已获系统精确位置许可（仅前台且解锁可用）。"
+                            partialCoarseOnly && state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                "系统当前仅允许大致位置，需在应用系统设置中开启「精确位置」，或改选「城市 / 大约位置」。"
+                            partialCoarseOnly ->
+                                "系统当前仅允许大致位置，可按需申请精确位置，或直接改选「城市 / 大约位置」。"
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                "位置权限已被拒绝且不再弹窗，请前往应用系统设置中开启位置权限后返回。"
+                            state == RuntimePermissionState.DENIED_RETRYABLE ->
+                                "上次未允许精确位置，可重新申请或改选「城市 / 大约位置」。"
+                            else ->
+                                "共享精确位置需要 Android 精确位置权限（仅前台解锁可用）。"
+                        },
+                    actionLabel =
+                        when (state) {
+                            RuntimePermissionState.GRANTED -> null
+                            RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
+                            RuntimePermissionState.DENIED_RETRYABLE -> "重新申请精确位置"
+                            else -> "申请精确位置权限"
+                        },
+                    action =
+                        when (state) {
+                            RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
+                            RuntimePermissionState.PERMANENTLY_DENIED ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
+                                )
+                            else ->
+                                GrantPermissionActionKind.RequestRuntimePermissions(
+                                    listOf(
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                    ),
+                                )
+                        },
+                    fallbackGuidance =
+                        if (state == RuntimePermissionState.GRANTED) {
+                            null
+                        } else {
+                            "替代方式：可改选「城市 / 大约位置」，或直接在对话中手动输入位置。"
+                        },
+                ),
+            )
+        } else {
+            val coarseGranted = snapshot.locationCoarseGranted || snapshot.locationFineGranted
+            val state =
+                classifyRuntimePermissionState(
+                    granted = coarseGranted,
+                    shouldShowRationale = Manifest.permission.ACCESS_COARSE_LOCATION in snapshot.rationalePermissions,
+                    previouslyRequested = Manifest.permission.ACCESS_COARSE_LOCATION in snapshot.requestedPermissions,
+                )
+            add(
+                GrantPermissionItem(
+                    id = "location.access",
+                    title = "大致位置权限（仅前台）",
+                    state = state,
+                    statusLabel = runtimeStatusLabel(state),
+                    detail =
+                        when (state) {
+                            RuntimePermissionState.GRANTED -> "已获系统位置许可，仅共享城市级别位置（仅前台且解锁可用）。"
+                            RuntimePermissionState.PERMANENTLY_DENIED -> "位置权限已被拒绝且不再弹窗，请前往应用系统设置中手动开启位置权限后返回。"
+                            RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许位置读取，可重新按需申请。"
+                            else -> "共享城市级别位置仅需申请 Android 大致位置权限，不会索要精确坐标。"
+                        },
+                    actionLabel =
+                        when (state) {
+                            RuntimePermissionState.GRANTED -> null
+                            RuntimePermissionState.PERMANENTLY_DENIED -> "前往系统设置恢复"
+                            RuntimePermissionState.DENIED_RETRYABLE -> "重新申请大致位置"
+                            else -> "申请大致位置权限"
+                        },
+                    action =
+                        when (state) {
+                            RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
+                            RuntimePermissionState.PERMANENTLY_DENIED ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
+                                )
+                            else ->
+                                GrantPermissionActionKind.RequestRuntimePermissions(
+                                    listOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+                                )
+                        },
+                    fallbackGuidance =
+                        if (state == RuntimePermissionState.GRANTED) {
+                            null
+                        } else {
+                            "替代方式：不开启定位权限时，可直接在对话中告知所在城市。"
+                        },
+                ),
+            )
+        }
+    }
+
+private fun evaluateRemindersPermissions(snapshot: MobileGrantOsPermissionSnapshot): List<GrantPermissionItem> =
+    buildList {
+        val channelBlocked = snapshot.postNotificationsGranted && !snapshot.reminderChannelEnabled
+        val notifState =
+            if (channelBlocked) {
+                RuntimePermissionState.PERMANENTLY_DENIED
+            } else {
+                classifyRuntimePermissionState(
+                    granted = snapshot.postNotificationsGranted && snapshot.reminderChannelEnabled,
+                    shouldShowRationale = Manifest.permission.POST_NOTIFICATIONS in snapshot.rationalePermissions,
+                    previouslyRequested = Manifest.permission.POST_NOTIFICATIONS in snapshot.requestedPermissions,
+                )
+            }
+        add(
+            GrantPermissionItem(
+                id = "reminders.notifications",
+                title = "应用提醒通知权限",
+                state = notifState,
+                statusLabel = if (channelBlocked) "通知渠道已关闭" else runtimeStatusLabel(notifState),
+                detail =
+                    when {
+                        notifState == RuntimePermissionState.GRANTED ->
+                            "已获系统通知与「应用计时与提醒」渠道许可，定时提醒与倒计时到期可弹出通知。"
+                        channelBlocked ->
+                            "「应用计时与提醒」通知渠道已在系统中关闭，请打开该通知渠道后返回。"
+                        notifState == RuntimePermissionState.PERMANENTLY_DENIED ->
+                            "通知权限已被拒绝且不再弹窗，请前往系统通知设置中手动开启后返回。"
+                        notifState == RuntimePermissionState.DENIED_RETRYABLE ->
+                            "上次未允许发送通知，可重新按需申请。"
+                        else ->
+                            "定时闹钟与倒计时通过本应用通知提醒，需开启通知权限（私有提醒清单无需此权限）。"
+                    },
+                actionLabel =
+                    when {
+                        notifState == RuntimePermissionState.GRANTED -> null
+                        channelBlocked -> "开启提醒通知渠道"
+                        notifState == RuntimePermissionState.PERMANENTLY_DENIED -> "前往通知设置恢复"
+                        notifState == RuntimePermissionState.DENIED_RETRYABLE -> "重新申请通知权限"
+                        else -> "申请通知权限"
+                    },
+                action =
+                    when {
+                        notifState == RuntimePermissionState.GRANTED -> GrantPermissionActionKind.None
+                        channelBlocked ->
+                            GrantPermissionActionKind.OpenSystemSettings(
+                                SystemPermissionRequest(
+                                    destination = SystemPermissionDestination.NOTIFICATION_CHANNEL,
+                                    channelId = MOBILE_REMINDER_CHANNEL,
+                                ),
+                            )
+                        notifState == RuntimePermissionState.PERMANENTLY_DENIED ->
+                            GrantPermissionActionKind.OpenSystemSettings(
+                                SystemPermissionRequest(SystemPermissionDestination.APP_NOTIFICATIONS),
+                            )
+                        else ->
+                            GrantPermissionActionKind.RequestRuntimePermissions(
+                                listOf(Manifest.permission.POST_NOTIFICATIONS),
+                            )
+                    },
+                fallbackGuidance =
+                    if (notifState == RuntimePermissionState.GRANTED) {
+                        null
+                    } else {
+                        "替代方式：未开启通知时，本应用私有提醒清单仍可管理；定时闹钟与倒计时可直接在系统时钟设置。"
+                    },
+            ),
+        )
+
+        val alarmState =
+            if (snapshot.exactAlarmGranted) {
+                RuntimePermissionState.GRANTED
+            } else {
+                RuntimePermissionState.DENIED_RETRYABLE
+            }
+        add(
+            GrantPermissionItem(
+                id = "reminders.exact_alarm",
+                title = "闹钟与提醒精确调度权限",
+                state = alarmState,
+                statusLabel = if (snapshot.exactAlarmGranted) "已授予" else "未开启",
+                detail =
+                    if (snapshot.exactAlarmGranted) {
+                        "已允许按准确时间触发本应用的定时提醒与倒计时。"
+                    } else {
+                        "Android 14+ 要求在系统「闹钟和提醒」页单独开启精确调度，返回后自动刷新状态。"
+                    },
+                actionLabel = if (snapshot.exactAlarmGranted) null else "开启闹钟与提醒权限",
+                action =
+                    if (snapshot.exactAlarmGranted) {
+                        GrantPermissionActionKind.None
+                    } else {
+                        GrantPermissionActionKind.OpenSystemSettings(
+                            SystemPermissionRequest(SystemPermissionDestination.EXACT_ALARM),
+                        )
+                    },
+                fallbackGuidance =
+                    if (snapshot.exactAlarmGranted) {
+                        null
+                    } else {
+                        "替代方式：未开启精确闹钟时，私有提醒清单仍正常读写；闹钟与倒计时可在系统时钟手动设置。"
+                    },
+            ),
+        )
+    }
+
+private fun evaluateHealthPermissions(
+    selectedOperations: Set<MobileOperationType>,
+    dataScope: MobileDataScope,
+    allowBackground: Boolean,
+    snapshot: MobileGrantOsPermissionSnapshot,
+): List<GrantPermissionItem> {
+    when (snapshot.healthConnectAvailability) {
+        HealthConnectAvailability.Unavailable ->
+            return listOf(
+                GrantPermissionItem(
+                    id = "health.sdk",
+                    title = "Health Connect 服务",
+                    state = RuntimePermissionState.UNAVAILABLE,
+                    statusLabel = "系统不可用",
+                    detail = "当前设备不支持 Health Connect，无法读写系统健康数据。",
+                    actionLabel = null,
+                    action = GrantPermissionActionKind.None,
+                    fallbackGuidance = "替代方式：可直接在对话中手动告知步数、睡眠、体重或饮水等记录。",
+                ),
+            )
+        HealthConnectAvailability.ProviderUpdateRequired ->
+            return listOf(
+                GrantPermissionItem(
+                    id = "health.sdk",
+                    title = "Health Connect 服务",
+                    state = RuntimePermissionState.UNAVAILABLE,
+                    statusLabel = "需要更新",
+                    detail = "当前设备的 Health Connect 需要更新后才能申请或读写健康权限。",
+                    actionLabel = "打开 Health Connect",
+                    action =
+                        GrantPermissionActionKind.OpenSystemSettings(
+                            SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+                        ),
+                    fallbackGuidance = "替代方式：更新前可直接在对话中手动提供健康数值。",
+                ),
+            )
+        HealthConnectAvailability.Available -> Unit
+    }
+
+    return buildList {
+        val wantRead = MobileOperationType.READ in selectedOperations
+        val wantWrite = MobileOperationType.CREATE in selectedOperations
+        val selectedRead = dataScope.healthReadMetrics.intersect(ANDROID_HEALTH_CONNECT_METRICS)
+        val selectedWrite = dataScope.healthWriteMetrics.intersect(UPSTREAM_HEALTH_WRITE_METRICS)
+
+        if (wantRead && selectedRead.isNotEmpty()) {
+            val baselineRead = HealthConnectPermissionCatalog.missingReadPermissions(selectedRead, emptySet())
+            val missingRead =
+                if (snapshot.healthConnectPermissionsLoaded) {
+                    HealthConnectPermissionCatalog.missingReadPermissions(
+                        metrics = selectedRead,
+                        grantedPermissions = snapshot.healthConnectGrantedPermissions,
+                    )
+                } else {
+                    baselineRead
+                }
+            val totalRead = baselineRead.size.coerceAtLeast(missingRead.size)
+            val grantedCount = (totalRead - missingRead.size).coerceAtLeast(0)
+            val allGranted = snapshot.healthConnectPermissionsLoaded && missingRead.isEmpty() && baselineRead.isNotEmpty()
+            val previouslyAsked = missingRead.isNotEmpty() && missingRead.all { it in snapshot.requestedPermissions }
+            val state =
+                when {
+                    allGranted -> RuntimePermissionState.GRANTED
+                    previouslyAsked -> RuntimePermissionState.PERMANENTLY_DENIED
+                    else -> RuntimePermissionState.NOT_REQUESTED
+                }
+            add(
+                GrantPermissionItem(
+                    id = "health.read",
+                    title = "Health Connect 读取权限（已选 ${selectedRead.size} 项指标）",
+                    state = state,
+                    statusLabel =
+                        when {
+                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                            allGranted -> "已全部授予"
+                            else -> "已授 $grantedCount / $totalRead 项许可"
+                        },
+                    detail =
+                        when {
+                            allGranted -> "已勾选的健康读取指标均已获得 Health Connect 系统许可。"
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                "仍有 ${missingRead.size} 项读取许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
+                            else ->
+                                "按需仅申请当前已勾选读取指标对应的 ${missingRead.size} 项 Health Connect 许可（不含 stand_minutes）。"
+                        },
+                    actionLabel =
+                        when {
+                            allGranted -> null
+                            state == RuntimePermissionState.PERMANENTLY_DENIED -> "前往 Health Connect 恢复"
+                            else -> "申请所选健康读取权限"
+                        },
+                    action =
+                        when {
+                            allGranted -> GrantPermissionActionKind.None
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+                                )
+                            else -> GrantPermissionActionKind.RequestHealthConnectPermissions(missingRead)
+                        },
+                    fallbackGuidance =
+                        if (allGranted) {
+                            null
+                        } else {
+                            "替代方式：未授权的指标将不会返回，也可直接在对话中手动告知相关数据。"
+                        },
+                ),
+            )
+        }
+
+        if (wantWrite && selectedWrite.isNotEmpty()) {
+            val requiredWrite = HealthConnectPermissionCatalog.requiredWritePermissions(selectedWrite)
+            val missingWrite =
+                if (snapshot.healthConnectPermissionsLoaded) {
+                    requiredWrite - snapshot.healthConnectGrantedPermissions
+                } else {
+                    requiredWrite
+                }
+            val grantedCount = requiredWrite.size - missingWrite.size
+            val allGranted = snapshot.healthConnectPermissionsLoaded && missingWrite.isEmpty() && requiredWrite.isNotEmpty()
+            val previouslyAsked = missingWrite.isNotEmpty() && missingWrite.all { it in snapshot.requestedPermissions }
+            val state =
+                when {
+                    allGranted -> RuntimePermissionState.GRANTED
+                    previouslyAsked -> RuntimePermissionState.PERMANENTLY_DENIED
+                    else -> RuntimePermissionState.NOT_REQUESTED
+                }
+            add(
+                GrantPermissionItem(
+                    id = "health.write",
+                    title = "Health Connect 写入权限（已选 ${selectedWrite.size} 项指标）",
+                    state = state,
+                    statusLabel =
+                        when {
+                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                            allGranted -> "已全部授予"
+                            else -> "已授 $grantedCount / ${requiredWrite.size} 项许可"
+                        },
+                    detail =
+                        when {
+                            allGranted -> "已勾选的健康写入指标均已获得 Health Connect 写入许可（写入通常需应用在前台）。"
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                "仍有 ${missingWrite.size} 项写入许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
+                            else ->
+                                "按需仅申请当前已勾选写入指标对应的 ${missingWrite.size} 项 Health Connect 写入许可。"
+                        },
+                    actionLabel =
+                        when {
+                            allGranted -> null
+                            state == RuntimePermissionState.PERMANENTLY_DENIED -> "前往 Health Connect 恢复"
+                            else -> "申请所选健康写入权限"
+                        },
+                    action =
+                        when {
+                            allGranted -> GrantPermissionActionKind.None
+                            state == RuntimePermissionState.PERMANENTLY_DENIED ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+                                )
+                            else -> GrantPermissionActionKind.RequestHealthConnectPermissions(missingWrite)
+                        },
+                    fallbackGuidance =
+                        if (allGranted) {
+                            null
+                        } else {
+                            "替代方式：未开启写入时可仅保留健康读取，或在健康应用中手动记录。"
+                        },
+                ),
+            )
+        }
+
+        if (allowBackground && wantRead) {
+            val bgPerm = HealthConnectPermissionCatalog.backgroundReadPermission
+            val bgGranted = snapshot.healthConnectPermissionsLoaded && bgPerm in snapshot.healthConnectGrantedPermissions
+            val bgAsked = !bgGranted && bgPerm in snapshot.requestedPermissions
+            val bgState =
+                when {
+                    bgGranted -> RuntimePermissionState.GRANTED
+                    bgAsked -> RuntimePermissionState.PERMANENTLY_DENIED
+                    else -> RuntimePermissionState.NOT_REQUESTED
+                }
+            add(
+                GrantPermissionItem(
+                    id = "health.background",
+                    title = "Health Connect 后台读取权限",
+                    state = bgState,
+                    statusLabel =
+                        when {
+                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                            bgGranted -> "已授予"
+                            bgAsked -> "需在系统页开启"
+                            else -> "未授予"
+                        },
+                    detail =
+                        if (bgGranted) {
+                            "已允许在后台按授权范围读取健康汇总（写入仍受系统前台限制）。"
+                        } else {
+                            "Android 14+ 后台读取健康数据需要 Health Connect 专用后台读取权限；未开启时后台请求将被系统拦截。"
+                        },
+                    actionLabel =
+                        when {
+                            bgGranted -> null
+                            bgAsked -> "前往 Health Connect 开启"
+                            else -> "申请后台健康读取权限"
+                        },
+                    action =
+                        when {
+                            bgGranted -> GrantPermissionActionKind.None
+                            bgAsked ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+                                )
+                            else -> GrantPermissionActionKind.RequestHealthConnectPermissions(setOf(bgPerm))
+                        },
+                    fallbackGuidance =
+                        if (bgGranted) {
+                            null
+                        } else {
+                            "替代方式：关闭下方后台开关后，可在应用前台正常读取健康汇总。"
+                        },
+                ),
+            )
+        }
+
+        if (wantRead) {
+            val histPerm = HealthConnectPermissionCatalog.historyReadPermission
+            val histGranted = snapshot.healthConnectPermissionsLoaded && histPerm in snapshot.healthConnectGrantedPermissions
+            val histAsked = !histGranted && histPerm in snapshot.requestedPermissions
+            val histState =
+                when {
+                    histGranted -> RuntimePermissionState.GRANTED
+                    histAsked -> RuntimePermissionState.PERMANENTLY_DENIED
+                    else -> RuntimePermissionState.NOT_REQUESTED
+                }
+            add(
+                GrantPermissionItem(
+                    id = "health.history",
+                    title = "Health Connect 超过 30 天历史读取（可选）",
+                    state = histState,
+                    statusLabel =
+                        when {
+                            !snapshot.healthConnectPermissionsLoaded -> "正在检查"
+                            histGranted -> "已授予"
+                            else -> "未开启（仅限近 30 天）"
+                        },
+                    detail =
+                        if (histGranted) {
+                            "可按需查询超过 30 天的历史健康汇总数据。"
+                        } else {
+                            "Android 默认仅允许读取近 30 天健康数据；如需查询更早记录，可按需单项申请此权限。"
+                        },
+                    actionLabel =
+                        when {
+                            histGranted -> null
+                            histAsked -> "前往 Health Connect 开启"
+                            else -> "按需申请历史读取"
+                        },
+                    action =
+                        when {
+                            histGranted -> GrantPermissionActionKind.None
+                            histAsked ->
+                                GrantPermissionActionKind.OpenSystemSettings(
+                                    SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+                                )
+                            else -> GrantPermissionActionKind.RequestHealthConnectPermissions(setOf(histPerm))
+                        },
+                    requiredForSelectedConfig = false,
+                ),
+            )
+        }
+    }
+}
+
+private fun evaluateFilesPermissions(
+    dataScope: MobileDataScope,
+    snapshot: MobileGrantOsPermissionSnapshot,
+    availableFolderRootsCount: Int,
+): List<GrantPermissionItem> =
+    when (dataScope.fileAccessTier) {
+        FileAccessTier.ALL_FILES ->
+            listOf(
+                GrantPermissionItem(
+                    id = "files.all_files",
+                    title = "所有文件访问权限",
+                    state =
+                        if (snapshot.allFilesAccessGranted) {
+                            RuntimePermissionState.GRANTED
+                        } else {
+                            RuntimePermissionState.DENIED_RETRYABLE
+                        },
+                    statusLabel = if (snapshot.allFilesAccessGranted) "已授予" else "未开启",
+                    detail =
+                        if (snapshot.allFilesAccessGranted) {
+                            "系统已开启所有文件访问；远端文件桥仍遵循当前共享文件夹与锁屏即停约束。"
+                        } else {
+                            "需在 Android 系统「所有文件访问」页手动开启，返回后将自动刷新状态。"
+                        },
+                    actionLabel = if (snapshot.allFilesAccessGranted) null else "前往所有文件权限",
+                    action =
+                        if (snapshot.allFilesAccessGranted) {
+                            GrantPermissionActionKind.None
+                        } else {
+                            GrantPermissionActionKind.OpenSystemSettings(
+                                SystemPermissionRequest(SystemPermissionDestination.ALL_FILES_ACCESS),
+                            )
+                        },
+                    fallbackGuidance =
+                        if (snapshot.allFilesAccessGranted) {
+                            null
+                        } else {
+                            "替代方式：推荐使用「指定文件夹」，仅向此伙伴开放单个或多个明确目录。"
+                        },
+                ),
+            )
+        FileAccessTier.SPECIFIC_FOLDERS ->
+            if (availableFolderRootsCount == 0 && dataScope.fileRoots.isEmpty()) {
+                listOf(
+                    GrantPermissionItem(
+                        id = "files.folders",
+                        title = "指定共享文件夹",
+                        state = RuntimePermissionState.NOT_REQUESTED,
+                        statusLabel = "尚未选择文件夹",
+                        detail = "请先在「管理本机配对与手机共享 → 共享文件夹」中添加一个或多个授权目录。",
+                        action = GrantPermissionActionKind.None,
+                        fallbackGuidance = "替代方式：也可在对话附件面板中按次主动发送单个文件。",
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+        FileAccessTier.DENIED -> emptyList()
+    }
+
+internal fun summarizeCapabilityOsReadiness(
+    capability: MobileCapability,
+    grant: MobileCapabilityGrant?,
+    snapshot: MobileGrantOsPermissionSnapshot,
+    availableFolderRootsCount: Int = 0,
+): String? {
+    if (grant == null || grant.duration == MobileGrantDuration.DENY) return null
+    val items =
+        evaluateCapabilityPermissionItems(
+            capability = capability,
+            selectedOperations = grant.allowedOperations,
+            dataScope = grant.dataScope,
+            allowBackground = grant.allowBackground,
+            snapshot = snapshot,
+            availableFolderRootsCount = availableFolderRootsCount,
+        ).filter { it.requiredForSelectedConfig }
+    val unavailable = items.firstOrNull { it.state == RuntimePermissionState.UNAVAILABLE }
+    if (unavailable != null) return unavailable.statusLabel
+    val missing = items.filter { it.state != RuntimePermissionState.GRANTED }
+    if (missing.isEmpty()) return null
+    return when {
+        missing.size == 1 -> "缺系统许可：${missing.first().title}"
+        else -> "缺 ${missing.size} 项系统许可"
+    }
+}
+
+private fun runtimeStatusLabel(state: RuntimePermissionState): String =
+    when (state) {
+        RuntimePermissionState.GRANTED -> "已授予"
+        RuntimePermissionState.NOT_REQUESTED -> "未授予"
+        RuntimePermissionState.DENIED_RETRYABLE -> "上次未允许"
+        RuntimePermissionState.PERMANENTLY_DENIED -> "已永久拒绝"
+        RuntimePermissionState.UNAVAILABLE -> "系统不可用"
+    }
+
+internal tailrec fun Context.findGrantHostActivityOrNull(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findGrantHostActivityOrNull()
+        else -> null
+    }
+
+private fun readPromptHistory(context: Context): Set<String> =
+    runCatching {
+        context.applicationContext
+            .getSharedPreferences(GRANT_PERMISSION_PROMPT_HISTORY_PREFS, Context.MODE_PRIVATE)
+            .all
+            .filterValues { it == true }
+            .keys
+            .toSet()
+    }.getOrDefault(emptySet())
+
+private fun recordPromptHistory(
+    context: Context,
+    addKeys: Collection<String> = emptyList(),
+    clearKeys: Collection<String> = emptyList(),
+) {
+    if (addKeys.isEmpty() && clearKeys.isEmpty()) return
+    runCatching {
+        val editor =
+            context.applicationContext
+                .getSharedPreferences(GRANT_PERMISSION_PROMPT_HISTORY_PREFS, Context.MODE_PRIVATE)
+                .edit()
+        for (key in addKeys) editor.putBoolean(key, true)
+        for (key in clearKeys) editor.remove(key)
+        editor.apply()
+    }
+}
+
+internal fun readAndroidGrantOsPermissionSnapshot(
+    context: Context,
+    activity: Activity?,
+    healthGrantedPermissions: Set<String> = emptySet(),
+    healthPermissionsLoaded: Boolean = false,
+): MobileGrantOsPermissionSnapshot {
+    val app = context.applicationContext
+
+    fun hasPerm(permission: String): Boolean = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    val calendarRead = hasPerm(Manifest.permission.READ_CALENDAR)
+    val calendarWrite = hasPerm(Manifest.permission.WRITE_CALENDAR)
+    val contactsRead = hasPerm(Manifest.permission.READ_CONTACTS)
+    val locationCoarse = hasPerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+    val locationFine = hasPerm(Manifest.permission.ACCESS_FINE_LOCATION)
+    val postNotif = hasPerm(Manifest.permission.POST_NOTIFICATIONS)
+    val locationEnabled =
+        runCatching {
+            app.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+        }.getOrDefault(false)
+    val reminderChannelEnabled =
+        runCatching {
+            if (!postNotif) {
+                false
+            } else {
+                val manager = app.getSystemService(NotificationManager::class.java)
+                val existingChannel = manager?.getNotificationChannel(MOBILE_REMINDER_CHANNEL)
+                if (existingChannel == null) {
+                    manager?.areNotificationsEnabled() == true
+                } else {
+                    notificationAvailable(app, MOBILE_REMINDER_CHANNEL)
+                }
+            }
+        }.getOrDefault(false)
+    val exactAlarm =
+        runCatching {
+            app.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+        }.getOrDefault(false)
+    val allFiles =
+        runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+    val hcAvailability =
+        runCatching {
+            when (HealthConnectClient.getSdkStatus(app)) {
+                HealthConnectClient.SDK_AVAILABLE -> HealthConnectAvailability.Available
+                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
+                    HealthConnectAvailability.ProviderUpdateRequired
+                else -> HealthConnectAvailability.Unavailable
+            }
+        }.getOrDefault(HealthConnectAvailability.Unavailable)
+
+    val trackedRuntime =
+        listOf(
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
+    val rationales =
+        buildSet {
+            if (activity != null) {
+                for (perm in trackedRuntime) {
+                    if (!hasPerm(perm) && runCatching { activity.shouldShowRequestPermissionRationale(perm) }.getOrDefault(false)) {
+                        add(perm)
+                    }
+                }
+            }
+        }
+    val grantedRuntime = trackedRuntime.filter(::hasPerm)
+    val clearKeys =
+        buildSet {
+            addAll(grantedRuntime)
+            if (healthPermissionsLoaded) addAll(healthGrantedPermissions)
+        }
+    val existingHistory = readPromptHistory(app)
+    val toClear = existingHistory.intersect(clearKeys)
+    if (toClear.isNotEmpty()) {
+        recordPromptHistory(app, clearKeys = toClear)
+    }
+    val requestedHistory = existingHistory - toClear
+
+    return MobileGrantOsPermissionSnapshot(
+        calendarReadGranted = calendarRead,
+        calendarWriteGranted = calendarWrite,
+        contactsReadGranted = contactsRead,
+        locationServiceEnabled = locationEnabled,
+        locationCoarseGranted = locationCoarse,
+        locationFineGranted = locationFine,
+        postNotificationsGranted = postNotif,
+        reminderChannelEnabled = reminderChannelEnabled,
+        exactAlarmGranted = exactAlarm,
+        allFilesAccessGranted = allFiles,
+        healthConnectAvailability = hcAvailability,
+        healthConnectGrantedPermissions = healthGrantedPermissions,
+        healthConnectPermissionsLoaded = healthPermissionsLoaded,
+        rationalePermissions = rationales,
+        requestedPermissions = requestedHistory,
+    )
+}
+
+internal class MobileGrantPermissionController(
+    val snapshot: MobileGrantOsPermissionSnapshot,
+    val lastNotice: String?,
+    val dispatch: (GrantPermissionItem) -> Unit,
+    val refresh: () -> Unit,
+)
+
+/**
+ * Read-only on-mount and `ON_RESUME` OS permission observer with single-item, user-initiated
+ * on-demand permission launchers. Never batch-prompts on startup and never auto-replays any action
+ * when permissions are granted or restored.
+ */
+@Composable
+internal fun rememberMobileGrantPermissionController(
+    probeHealthConnect: Boolean,
+    snapshotOverride: MobileGrantOsPermissionSnapshot? = null,
+    onActionOverride: ((GrantPermissionItem) -> Unit)? = null,
+): MobileGrantPermissionController {
+    val context = LocalContext.current
+    val activity = LocalActivity.current ?: context.findGrantHostActivityOrNull()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var lastNotice by remember { mutableStateOf<String?>(null) }
+    var healthGranted by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var healthLoaded by remember { mutableStateOf(false) }
+    var pendingRuntimeRequested by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingHealthRequested by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val settingsLauncher = remember(context) { AndroidSystemPermissionLauncher(context) }
+
+    val runtimeLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val asked = pendingRuntimeRequested.ifEmpty { results.keys.toList() }
+            pendingRuntimeRequested = emptyList()
+            val denied = asked.filter { perm -> results[perm] != true }
+            val granted = asked.filter { perm -> results[perm] == true }
+            recordPromptHistory(context, addKeys = denied, clearKeys = granted)
+            lastNotice =
+                when {
+                    denied.isEmpty() && granted.isNotEmpty() -> "系统许可已更新，已刷新状态（不会自动补发旧请求）。"
+                    denied.isNotEmpty() -> "未授予所选系统许可，可重新申请或前往系统设置开启。"
+                    else -> null
+                }
+            refreshTick++
+        }
+
+    val healthConnectLauncher =
+        rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { grantedSet ->
+            val asked = pendingHealthRequested
+            pendingHealthRequested = emptySet()
+            healthGranted = grantedSet
+            healthLoaded = true
+            val missing = asked - grantedSet
+            recordPromptHistory(context, addKeys = missing, clearKeys = grantedSet)
+            lastNotice =
+                when {
+                    asked.isNotEmpty() && missing.isEmpty() -> "Health Connect 许可已更新，已刷新状态（不会自动补发旧请求）。"
+                    missing.isNotEmpty() -> "仍有 ${missing.size} 项 Health Connect 许可未开启，可前往 Health Connect 管理页手动开启。"
+                    else -> null
+                }
+            refreshTick++
+        }
+
+    DisposableEffect(lifecycle, snapshotOverride) {
+        if (snapshotOverride != null) return@DisposableEffect onDispose {}
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    refreshTick++
+                }
+            }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(context, probeHealthConnect, refreshTick, snapshotOverride) {
+        if (snapshotOverride != null || !probeHealthConnect) return@LaunchedEffect
+        val status =
+            runCatching { HealthConnectClient.getSdkStatus(context.applicationContext) }
+                .getOrDefault(HealthConnectClient.SDK_UNAVAILABLE)
+        if (status != HealthConnectClient.SDK_AVAILABLE) {
+            healthGranted = emptySet()
+            healthLoaded = true
+            return@LaunchedEffect
+        }
+        val fetched =
+            withContext(Dispatchers.IO) {
+                try {
+                    HealthConnectClient.getOrCreate(context.applicationContext).permissionController.getGrantedPermissions()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        if (fetched != null) {
+            healthGranted = fetched
+            healthLoaded = true
+        } else {
+            healthLoaded = true
+        }
+    }
+
+    val liveSnapshot =
+        snapshotOverride
+            ?: remember(context, activity, refreshTick, healthGranted, healthLoaded) {
+                readAndroidGrantOsPermissionSnapshot(
+                    context = context,
+                    activity = activity,
+                    healthGrantedPermissions = healthGranted,
+                    healthPermissionsLoaded = healthLoaded,
+                )
+            }
+
+    fun launchLocationSettings() {
+        val candidates =
+            listOf(
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        for (intent in candidates) {
+            try {
+                context.applicationContext.startActivity(intent)
+                lastNotice = "已打开系统定位设置，开启后返回将自动刷新状态。"
+                return
+            } catch (_: ActivityNotFoundException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
+        }
+        lastNotice = "设备未提供系统定位设置入口，请在手机系统设置中手动开启位置信息。"
+    }
+
+    val dispatch: (GrantPermissionItem) -> Unit = { item ->
+        if (onActionOverride != null) {
+            onActionOverride(item)
+        } else {
+            lastNotice = null
+            when (val action = item.action) {
+                GrantPermissionActionKind.None -> Unit
+                is GrantPermissionActionKind.RequestRuntimePermissions -> {
+                    if (action.permissions.isNotEmpty()) {
+                        if (Manifest.permission.POST_NOTIFICATIONS in action.permissions) {
+                            runCatching { MobileReminders(context).prepareChannel() }
+                        }
+                        pendingRuntimeRequested = action.permissions
+                        try {
+                            runtimeLauncher.launch(action.permissions.toTypedArray())
+                        } catch (_: RuntimeException) {
+                            pendingRuntimeRequested = emptyList()
+                            val fallback =
+                                settingsLauncher.launch(
+                                    SystemPermissionRouter.planIntents(
+                                        context.packageName,
+                                        SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS),
+                                    ),
+                                )
+                            if (fallback is SystemPermissionLaunchResult.Failed) {
+                                lastNotice = fallback.reason
+                            }
+                        }
+                    }
+                }
+                is GrantPermissionActionKind.RequestHealthConnectPermissions -> {
+                    if (action.permissions.isNotEmpty()) {
+                        pendingHealthRequested = action.permissions
+                        try {
+                            healthConnectLauncher.launch(action.permissions)
+                        } catch (_: RuntimeException) {
+                            pendingHealthRequested = emptySet()
+                            val fallback =
+                                settingsLauncher.launch(
+                                    SystemPermissionRouter.planIntents(
+                                        context.packageName,
+                                        SystemPermissionRequest(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS),
+                                    ),
+                                )
+                            if (fallback is SystemPermissionLaunchResult.Failed) {
+                                lastNotice = fallback.reason
+                            }
+                        }
+                    }
+                }
+                is GrantPermissionActionKind.OpenSystemSettings -> {
+                    if (action.request.destination == SystemPermissionDestination.NOTIFICATION_CHANNEL ||
+                        action.request.destination == SystemPermissionDestination.APP_NOTIFICATIONS
+                    ) {
+                        runCatching { MobileReminders(context).prepareChannel() }
+                    }
+                    val plan = SystemPermissionRouter.planIntents(context.packageName, action.request)
+                    when (val result = settingsLauncher.launch(plan)) {
+                        is SystemPermissionLaunchResult.Launched ->
+                            lastNotice = "已前往「${action.request.destination.titleZh}」，调整后返回将自动刷新状态。"
+                        is SystemPermissionLaunchResult.Failed ->
+                            lastNotice = result.reason
+                    }
+                }
+                GrantPermissionActionKind.OpenLocationSettings -> launchLocationSettings()
+            }
+        }
+    }
+
+    return MobileGrantPermissionController(
+        snapshot = liveSnapshot,
+        lastNotice = lastNotice,
+        dispatch = dispatch,
+        refresh = { refreshTick++ },
+    )
+}
+
+@Composable
+internal fun CapabilitySystemPermissionsSection(
+    items: List<GrantPermissionItem>,
+    onAction: (GrantPermissionItem) -> Unit,
+    notice: String? = null,
+) {
+    if (items.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Android 系统许可（按需单项申请）", style = MaterialTheme.typography.labelLarge)
+        notice?.takeIf { it.isNotBlank() }?.let { msg ->
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        for (item in items) {
+            val containerColor =
+                when (item.state) {
+                    RuntimePermissionState.GRANTED -> MaterialTheme.colorScheme.surfaceVariant
+                    RuntimePermissionState.UNAVAILABLE,
+                    RuntimePermissionState.PERMANENTLY_DENIED,
+                    -> MaterialTheme.colorScheme.errorContainer
+                    RuntimePermissionState.NOT_REQUESTED,
+                    RuntimePermissionState.DENIED_RETRYABLE,
+                    -> MaterialTheme.colorScheme.secondaryContainer
+                }
+            val contentColor =
+                when (item.state) {
+                    RuntimePermissionState.GRANTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    RuntimePermissionState.UNAVAILABLE,
+                    RuntimePermissionState.PERMANENTLY_DENIED,
+                    -> MaterialTheme.colorScheme.onErrorContainer
+                    RuntimePermissionState.NOT_REQUESTED,
+                    RuntimePermissionState.DENIED_RETRYABLE,
+                    -> MaterialTheme.colorScheme.onSecondaryContainer
+                }
+            Surface(
+                color = containerColor,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = contentColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            item.statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = contentColor,
+                        )
+                    }
+                    Text(
+                        item.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = contentColor,
+                    )
+                    item.fallbackGuidance?.takeIf { it.isNotBlank() }?.let { fallback ->
+                        Text(
+                            fallback,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor,
+                        )
+                    }
+                    val label = item.actionLabel
+                    if (label != null && item.action != GrantPermissionActionKind.None) {
+                        OutlinedButton(
+                            onClick = { onAction(item) },
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "${item.title}：$label" },
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

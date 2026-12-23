@@ -59,9 +59,20 @@ internal data class ServiceDecision(
     val useCache: Boolean,
 )
 
+internal data class ServiceAdmission(
+    val allowed: Boolean,
+    val revoked: Boolean = false,
+    val epochChanged: Boolean = false,
+    val issue: ServiceIssue? = null,
+    val retryAtMs: Long? = null,
+    val blockingTarget: ServiceTarget? = null,
+)
+
 /** A single operation can first open a stream and later fail. No exception or content is retained. */
 internal class ServiceObservation(
     private val publish: (ServiceStatus, ServiceIssue?, Long?) -> Unit,
+    private val clearTransient: () -> Unit = {},
+    private val detachIfEmpty: () -> Unit = {},
 ) {
     fun success() = publish(ServiceStatus.AVAILABLE, null, null)
 
@@ -73,6 +84,12 @@ internal class ServiceObservation(
         issue: ServiceIssue,
         retryAfterMs: Long? = null,
     ) = publish(ServiceStatus.UNAVAILABLE, issue, retryAfterMs)
+
+    /** Explicit business reply proved reachability without a service fault; never records failure or backoff. */
+    fun settledWithoutFault() = clearTransient()
+
+    /** Caller cancellation or external close drops an empty slot without mutating prior observations. */
+    fun abandon() = detachIfEmpty()
 }
 
 /**
@@ -161,60 +178,98 @@ internal class ServiceAvailability(
 
     /** The relay captured its result before the UI read it. Do not renew that
      * result for another full TTL, or lose a longer explicit Retry-After. */
-    internal fun beginRelayResult(target: ServiceTarget, remainingMs: () -> Long): ServiceObservation {
+    internal fun beginRelayResult(
+        target: ServiceTarget,
+        remainingMs: () -> Long,
+    ): ServiceObservation {
         require(target.service == ServiceId.MODEL_CHAT && target.path == ServicePath.LOCAL_HERMES)
         return beginSample(target, remainingMs)
     }
 
-    private fun beginSample(target: ServiceTarget, remainingMs: (() -> Long)?): ServiceObservation {
+    private fun beginSample(
+        target: ServiceTarget,
+        remainingMs: (() -> Long)?,
+    ): ServiceObservation {
         val epoch = routeEpoch
         val slot =
             synchronized(lock) {
-                if (!permitted(target)) return ServiceObservation { _, _, _ -> }
+                if (!permitted(target)) return ServiceObservation(publish = { _, _, _ -> })
                 val previous = entries.remove(target)?.latest
                 if (entries.size >= MAX_ENTRIES) {
-                    // Loading a long file list must not silently clear a server-specified wait.
+                    // Prefer recycling expired entries; loading a long list must never silently clear a server-specified wait.
                     val now = elapsed()
-                    val victim = entries.entries.firstOrNull { (_, entry) ->
-                        val sample = entry.latest
-                        sample == null || sample.state.retryAtMs?.let { it <= now } != false ||
-                            (sample.state.issue != ServiceIssue.RATE_LIMITED && !sample.serverDelay)
-                    } ?: return ServiceObservation { _, _, _ -> }
+                    val victim =
+                        entries.entries.firstOrNull { (_, entry) ->
+                            val sample = entry.latest
+                            sample == null || now >= sample.expires
+                        } ?: entries.entries.firstOrNull { (_, entry) ->
+                            val sample = entry.latest
+                            sample == null ||
+                                sample.state.retryAtMs?.let { it <= now } != false ||
+                                (sample.state.issue != ServiceIssue.RATE_LIMITED && !sample.serverDelay)
+                        } ?: return ServiceObservation(publish = { _, _, _ -> })
                     entries.remove(victim.key)
                     revision.value++
                 }
                 Slot(previous).also { entries[target] = it }
             }
-        return ServiceObservation { status, issue, retryAfterMs ->
-            synchronized(lock) {
-                if (entries[target] !== slot || (target.path != ServicePath.LOOPBACK && routeEpoch != epoch)) {
-                    return@synchronized
-                }
-                val ttl = remainingMs?.invoke()?.coerceIn(0L, TTL_MS) ?: TTL_MS
-                if (ttl == 0L) return@synchronized
-                val now = elapsed()
-                val previous = slot.previous?.takeIf { it.epoch == epoch && now < it.expires + MAX_BACKOFF_MS }
-                val failures = if (issue == null) 0 else ((previous?.failures ?: 0) + 1).coerceAtMost(6)
-                val backoff = if (issue == null) 0L else (3_000L shl (failures - 1)).coerceAtMost(MAX_BACKOFF_MS)
-                val retry =
-                    when (issue) {
-                        ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION, ServiceIssue.UNSUPPORTED -> TTL_MS
-                        ServiceIssue.RATE_LIMITED, ServiceIssue.SERVER ->
-                            maxOf(backoff, retryAfterMs?.coerceIn(0L, MAX_RETRY_MS) ?: 0L)
-                        else -> backoff
+        return ServiceObservation(
+            publish = { status, issue, retryAfterMs ->
+                synchronized(lock) {
+                    if (entries[target] !== slot || (target.path != ServicePath.LOOPBACK && routeEpoch != epoch)) {
+                        return@synchronized
                     }
-                val waitMs = if (remainingMs == null) retry else {
-                    // Only a delay explicitly reported by the service can outlive
-                    // a relay sample. A local exponential wait must not do so.
-                    maxOf(retry.coerceAtMost(ttl), retryAfterMs?.coerceIn(0L, MAX_RETRY_MS) ?: 0L)
+                    val ttl = remainingMs?.invoke()?.coerceIn(0L, TTL_MS) ?: TTL_MS
+                    if (ttl == 0L) return@synchronized
+                    val now = elapsed()
+                    val previous = slot.previous?.takeIf { it.epoch == epoch && now < it.expires + MAX_BACKOFF_MS }
+                    val failures = if (issue == null) 0 else ((previous?.failures ?: 0) + 1).coerceAtMost(6)
+                    val backoff = if (issue == null) 0L else (3_000L shl (failures - 1)).coerceAtMost(MAX_BACKOFF_MS)
+                    val retry =
+                        when (issue) {
+                            ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION, ServiceIssue.UNSUPPORTED -> TTL_MS
+                            ServiceIssue.RATE_LIMITED, ServiceIssue.SERVER ->
+                                maxOf(backoff, retryAfterMs?.coerceIn(0L, MAX_RETRY_MS) ?: 0L)
+                            else -> backoff
+                        }
+                    val waitMs =
+                        if (remainingMs == null) {
+                            retry
+                        } else {
+                            // Only a delay explicitly reported by the service can outlive
+                            // a relay sample. A local exponential wait must not do so.
+                            maxOf(retry.coerceAtMost(ttl), retryAfterMs?.coerceIn(0L, MAX_RETRY_MS) ?: 0L)
+                        }
+                    val expires = now + maxOf(ttl, waitMs)
+                    val state = ServiceState(status, issue, (now + waitMs).takeIf { waitMs > 0 })
+                    val serverDelay = issue == ServiceIssue.SERVER && retryAfterMs != null && retryAfterMs > 0L
+                    slot.latest = Sample(state, epoch, expires, failures, serverDelay)
+                    revision.value++
                 }
-                val expires = now + maxOf(ttl, waitMs)
-                val state = ServiceState(status, issue, (now + waitMs).takeIf { waitMs > 0 })
-                val serverDelay = issue == ServiceIssue.SERVER && retryAfterMs != null && retryAfterMs > 0L
-                slot.latest = Sample(state, epoch, expires, failures, serverDelay)
-                revision.value++
-            }
-        }
+            },
+            clearTransient = {
+                synchronized(lock) {
+                    if (entries[target] !== slot) return@synchronized
+                    val latest = slot.latest
+                    when {
+                        latest == null -> entries.remove(target)
+                        latest.state.issue != null &&
+                            latest.state.issue !in routeIndependentIssues &&
+                            !latest.serverDelay -> {
+                            entries.remove(target)
+                            revision.value++
+                        }
+                    }
+                }
+            },
+            detachIfEmpty = {
+                synchronized(lock) {
+                    if (entries[target] === slot && slot.latest == null) {
+                        entries.remove(target)
+                    }
+                }
+            },
+        )
     }
 
     private fun sample(
@@ -281,6 +336,60 @@ internal class ServiceAvailability(
             throw ServiceReadDeferred(sample.issue ?: ServiceIssue.CONNECTION, sample.retryAtMs)
         }
     }
+
+    /** Atomic revocation, availability, and route-epoch evaluation across required targets. */
+    internal fun evaluateTargets(
+        targets: Collection<ServiceTarget>,
+        manual: Boolean = false,
+        expectedEpoch: Long? = null,
+    ): ServiceAdmission =
+        synchronized(lock) {
+            for (target in targets) {
+                if (!permitted(target)) {
+                    return ServiceAdmission(
+                        allowed = false,
+                        revoked = true,
+                        issue = if (retired) ServiceIssue.AUTHENTICATION else ServiceIssue.PERMISSION,
+                        blockingTarget = target,
+                    )
+                }
+            }
+            for (target in targets) {
+                if (!mayRead(target, manual)) {
+                    val current = state(target)
+                    return ServiceAdmission(
+                        allowed = false,
+                        issue = current.issue ?: ServiceIssue.CONNECTION,
+                        retryAtMs = current.retryAtMs,
+                        blockingTarget = target,
+                    )
+                }
+            }
+            if (expectedEpoch != null) {
+                for (target in targets) {
+                    if (epochFor(target) != expectedEpoch) {
+                        return ServiceAdmission(
+                            allowed = false,
+                            epochChanged = true,
+                            issue = ServiceIssue.INTERRUPTED,
+                            blockingTarget = target,
+                        )
+                    }
+                }
+            }
+            ServiceAdmission(allowed = true)
+        }
+
+    internal fun revocationIssue(target: ServiceTarget): ServiceIssue? =
+        synchronized(lock) {
+            if (permitted(target)) {
+                null
+            } else if (retired) {
+                ServiceIssue.AUTHENTICATION
+            } else {
+                ServiceIssue.PERMISSION
+            }
+        }
 
     /** Only call from a lifecycle-bound loop of already authorized, read-only business actions. */
     suspend fun awaitRead(target: ServiceTarget) {

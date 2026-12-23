@@ -118,8 +118,14 @@ class OnboardingTest {
         assertFalse(reloaded.tryShow(GuidanceCue.Unread, 100L))
         reloaded.setHintsEnabled(true)
         assertFalse(reloaded.tryShow(GuidanceCue.Activity, 100L))
-        assertTrue(reloaded.state.value.seenCueIds.isEmpty())
-        assertTrue(reloaded.state.value.dismissedCueIds.isEmpty())
+        assertTrue(
+            reloaded.state.value.seenCueIds
+                .isEmpty(),
+        )
+        assertTrue(
+            reloaded.state.value.dismissedCueIds
+                .isEmpty(),
+        )
         assertTrue(reloaded.tryShow(GuidanceCue.Unread, 100L))
     }
 
@@ -176,8 +182,14 @@ class OnboardingTest {
             host.touch()
             assertEquals(GuidanceStage.Quiet, target.stage)
             assertNull(host.pending)
-            assertTrue(store.state.value.dismissedCueIds.isEmpty())
-            assertTrue(store.state.value.masteredCueIds.isEmpty())
+            assertTrue(
+                store.state.value.dismissedCueIds
+                    .isEmpty(),
+            )
+            assertTrue(
+                store.state.value.masteredCueIds
+                    .isEmpty(),
+            )
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -210,7 +222,11 @@ class OnboardingTest {
                 store.setHintsEnabled(true)
                 advanceTimeBy(4_000)
                 assertNull(event, host.pending)
-                assertTrue(event, store.state.value.seenCueIds.isEmpty())
+                assertTrue(
+                    event,
+                    store.state.value.seenCueIds
+                        .isEmpty(),
+                )
                 assertEquals(event == "done", GuidanceCue.Activity.id in store.state.value.masteredCueIds)
                 assertEquals(GuidanceStage.Quiet, target.stage)
             }
@@ -349,7 +365,6 @@ class OnboardingTest {
             } finally {
                 server.shutdown()
             }
-
         }
 
     @Test

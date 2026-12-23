@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import android.graphics.RuntimeShader
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
@@ -8,22 +7,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.LocalHermesReducedMotion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -31,61 +28,33 @@ class GlassTrackDeviceTest {
     @get:Rule val ui = createComposeRule()
 
     @Test
-    fun draggingBothWaysDoesNotNavigateUntilReleaseAndTapsCanInterrupt() {
-        RuntimeShader(LensSource)
-        var tab by mutableStateOf(HomeTab.Conversations)
-        val changes = mutableListOf<HomeTab>()
-        ui.mainClock.autoAdvance = false
+    fun matteSegmentedControlSelectsTabsCleanlyWithZeroGlassChrome() {
+        var active by mutableStateOf(0)
+        val changes = mutableListOf<Int>()
         ui.setContent {
             HermesTheme {
-                HomeNavigationBar(tab, {
-                    tab = it
-                    changes.add(it)
-                }, motion = rememberSlidingMotion(tab.ordinal))
+                HermesSegmentedControl(
+                    options = listOf("私聊", "群聊", "项目"),
+                    selectedIndex = active,
+                    onSelect = {
+                        active = it
+                        changes.add(it)
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("matte-segmented"),
+                )
             }
         }
-        try {
-            ui.mainClock.advanceTimeBy(100)
-            val rail = ui.onNodeWithTag("home-navigation")
-            val thumb = ui.onNodeWithTag("home-indicator", useUnmergedTree = true)
-
-            fun x() =
-                thumb
-                    .fetchSemanticsNode()
-                    .boundsInRoot.center.x
-            val first = x()
-            rail.performTouchInput {
-                down(Offset(width * .18f, centerY))
-                moveTo(Offset(width * .60f, centerY), 200)
-            }
-            ui.mainClock.advanceTimeBy(32)
-            val forward = x()
-            rail.performTouchInput { moveTo(Offset(width * .38f, centerY), 170) }
-            ui.mainClock.advanceTimeBy(32)
-            assertTrue("drag must follow the finger in reverse", x() in first + 1f..forward - 1f)
-            assertTrue(changes.isEmpty())
-            rail.performTouchInput {
-                moveTo(Offset(width * .83f, centerY), 150)
-                up()
-            }
-            ui.mainClock.advanceTimeBy(570)
-            assertEquals(listOf(HomeTab.Management), changes)
-            val last = x()
-            ui.onNodeWithTag("home-Conversations").performClick()
-            ui.mainClock.advanceTimeBy(96)
-            val midway = x()
-            assertTrue("no jump: $first $midway $last", midway in first + 1f..last - 1f)
-            ui.onNodeWithTag("home-Activity").performClick()
-            ui.mainClock.advanceTimeBy(560)
-            assertEquals(first + (last - first) / 3f, x(), 2f)
-            ui.onNodeWithTag("home-Activity").assertIsSelected()
-        } finally {
-            ui.mainClock.autoAdvance = true
-        }
+        ui.onNodeWithTag("matte-segmented").assertIsDisplayed()
+        ui.onNodeWithText("私聊").assertIsSelected()
+        ui.onNodeWithText("群聊").performClick()
+        ui.onNodeWithText("群聊").assertIsSelected()
+        ui.onNodeWithText("项目").performClick()
+        ui.onNodeWithText("项目").assertIsSelected()
+        assertEquals(listOf(1, 2), changes)
     }
 
     @Test
-    fun upperStripDragsAndReducedMotionKeepsTheInteraction() {
+    fun upperStripSelectsUnderReducedMotion() {
         var active by mutableStateOf(0)
         ui.setContent {
             HermesTheme {
@@ -99,11 +68,7 @@ class GlassTrackDeviceTest {
                 }
             }
         }
-        ui.onNodeWithTag("test-strip").performTouchInput {
-            down(Offset(width * .25f, centerY))
-            moveTo(Offset(width * .79f, centerY), 220)
-            up()
-        }
+        ui.onNodeWithText("群聊").performClick()
         ui.onNodeWithText("群聊").assertIsSelected()
     }
 

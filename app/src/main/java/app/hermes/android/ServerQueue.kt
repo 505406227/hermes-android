@@ -3,17 +3,35 @@ package app.hermes.android
 import org.json.JSONObject
 
 /** A ref can carry the owner and repeat wire fields. Never let it contradict the reviewed admission. */
-internal fun JSONObject.matchesQueueScope(parent: String, epoch: String): Boolean {
+internal fun JSONObject.matchesQueueScope(
+    parent: String,
+    epoch: String,
+): Boolean {
     val ref = optJSONObject("ref") ?: return false
-    if (!actionSignalsAgree() || ref.opt("session_id") != parent ||
-        has("session_id") && opt("session_id") != parent ||
+    if (!actionSignalsAgree() ||
+        ref.opt("session_id") != parent ||
+        has("session_id") &&
+        opt("session_id") != parent ||
         listOf(this, ref).any { it.has("replay_epoch") && it.opt("replay_epoch") != epoch }
-    ) return false
+    ) {
+        return false
+    }
     if (has("profile_id") && ref.has("profile_id") && opt("profile_id") != ref.opt("profile_id")) return false
     if (has("profile") && ref.has("profile") && opt("profile") != ref.opt("profile")) return false
     return listOf(
-        "admission_id", "input_id", "submission_id", "sequence", "authority_epoch", "execution_generation",
-        "status", "outcome", "instance_id", "execution_state", "revision", "queue_held", "automation",
+        "admission_id",
+        "input_id",
+        "submission_id",
+        "sequence",
+        "authority_epoch",
+        "execution_generation",
+        "status",
+        "outcome",
+        "instance_id",
+        "execution_state",
+        "revision",
+        "queue_held",
+        "automation",
     ).all { field -> !ref.has(field) || has(field) && ref.opt(field) == opt(field) }
 }
 
@@ -31,10 +49,15 @@ internal data class QueueIdentity(
             val sequence = row.nativeInteger("sequence")?.takeIf { it >= 0 } ?: return null
             val authority = row.nativeInteger("authority_epoch")?.takeIf { it >= 0 } ?: return null
             val generation = row.nativeInteger("execution_generation")?.takeIf { it >= 0 }
-            if (row.opt("status") in setOf("started", "unknown") && generation == null ||
-                !row.isNull("execution_generation") && generation == null ||
-                row.has("automation") && row.opt("automation") !is Boolean
-            ) return null
+            if (row.opt("status") in setOf("started", "unknown") &&
+                generation == null ||
+                !row.isNull("execution_generation") &&
+                generation == null ||
+                row.has("automation") &&
+                row.opt("automation") !is Boolean
+            ) {
+                return null
+            }
             return QueueIdentity(phoneTextDigest(profile), sequence, authority, generation, row.opt("automation") == true)
         }
     }
@@ -53,9 +76,10 @@ internal data class ServerQueueRow(
     val identity: QueueIdentity? = null,
 ) {
     val fingerprint: String?
-        get() = identity?.let {
-            phoneTextDigest(taskKey(id, inputId, text, it.profile, it.sequence.toString(), it.authorityEpoch.toString()))
-        }
+        get() =
+            identity?.let {
+                phoneTextDigest(taskKey(id, inputId, text, it.profile, it.sequence.toString(), it.authorityEpoch.toString()))
+            }
 
     val label: String
         get() =
@@ -81,9 +105,12 @@ internal data class ServerQueue(
     val hiddenUnknown: Boolean = false,
 ) {
     val verified: Boolean
-        get() = authorityEpoch != null && generation != null &&
-            rows.all { it.identity != null && it.inputId.isNotBlank() } && hidden.values.none { it == null } &&
-            (rows.map { it.identity?.profile } + hidden.values.map { it?.profile }).distinct().size <= 1
+        get() =
+            authorityEpoch != null &&
+                generation != null &&
+                rows.all { it.identity != null && it.inputId.isNotBlank() } &&
+                hidden.values.none { it == null } &&
+                (rows.map { it.identity?.profile } + hidden.values.map { it?.profile }).distinct().size <= 1
 
     val lostUnknownRows: List<ServerQueueRow>
         get() = rows.filter { it.isLostUnknown }
@@ -115,8 +142,11 @@ internal data class ServerQueue(
     }
 
     fun sameAuthority(other: ServerQueue): Boolean =
-        sessionId == other.sessionId && epoch == other.epoch && authorityEpoch == other.authorityEpoch &&
-            verified && other.verified
+        sessionId == other.sessionId &&
+            epoch == other.epoch &&
+            authorityEpoch == other.authorityEpoch &&
+            verified &&
+            other.verified
 
     fun canRelease(): Boolean = verified && supportsHold && held && !hasLostUnknownRows && rows.none { it.transferring }
 
@@ -128,12 +158,13 @@ internal data class ServerQueue(
         // A grouped claim is one execution. Never settle an undisclosed member on a user's behalf.
         if (hidden.values.any { it?.generation == claim } ||
             rows.any { it.identity?.generation == claim && (it.identity.automation || it.transferring) }
-        ) return false
+        ) {
+            return false
+        }
         return row.isLostUnknown || row.status == "started" && row.canCancel && generation == claim
     }
 
-    fun acceptsResume(request: QueueResumeRequest): Boolean =
-        sessionId == request.sessionId && epoch == request.epoch && canRelease()
+    fun acceptsResume(request: QueueResumeRequest): Boolean = sessionId == request.sessionId && epoch == request.epoch && canRelease()
 
     fun acceptsCancel(request: QueueCancelRequest): Boolean {
         if (sessionId != request.sessionId || epoch != request.epoch) return false
@@ -203,10 +234,16 @@ internal fun NativeAttachment.serverQueue(): ServerQueue? {
             }
         }
     return ServerQueue(
-        sessionId, epoch, active, queueHeld, rows,
+        sessionId,
+        epoch,
+        active,
+        queueHeld,
+        rows,
         snapshot.nativeInteger("authority_epoch")?.takeIf { it >= 0 },
         snapshot.nativeInteger("execution_generation")?.takeIf { it >= 0 },
-        supportsHoldQueue, hidden.toMap(), hiddenUnknown,
+        supportsHoldQueue,
+        hidden.toMap(),
+        hiddenUnknown,
     )
 }
 
@@ -299,7 +336,8 @@ internal data class QueueChange(
                 reply.matchesExpectedSubmissionId("input_id", edit.submissionId) &&
                 reply.matchesExpectedSubmissionId("submission_id", edit.submissionId)
         } else {
-            id == row.id && actual.sequence == expected.sequence &&
+            id == row.id &&
+                actual.sequence == expected.sequence &&
                 running != null &&
                 reply.nativeInteger("execution_generation") == running.generation &&
                 (status == "started" || status == "terminal" && reply.opt("outcome") == "steered")

@@ -2,26 +2,23 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -31,13 +28,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
@@ -110,11 +105,12 @@ internal class GatewayBusyInputModeClient(
     private val rpc: suspend (method: String, params: JSONObject) -> JSONObject,
 ) : BusyInputModeGateway {
     private fun JSONObject.validBusyScope(profile: String?) =
-        actionSignalsAgree() && listOfNotNull(this, optJSONObject("ref")).all { part ->
-            (!part.has("key") || part.opt("key") == "busy") &&
-                (!part.has("profile") || part.opt("profile") == profile) &&
-                (!part.has("value") || part.opt("value") == opt("value"))
-        }
+        actionSignalsAgree() &&
+            listOfNotNull(this, optJSONObject("ref")).all { part ->
+                (!part.has("key") || part.opt("key") == "busy") &&
+                    (!part.has("profile") || part.opt("profile") == profile) &&
+                    (!part.has("value") || part.opt("value") == opt("value"))
+            }
 
     override suspend fun read(profile: String?): BusyInputMode {
         val params =
@@ -140,9 +136,12 @@ internal class GatewayBusyInputModeClient(
                     if (clean != null) put("profile", clean)
                 }
         val reply = rpc("config.set", params)
-        if (!reply.validBusyScope(profile) || reply.opt("key") != "busy" ||
+        if (!reply.validBusyScope(profile) ||
+            reply.opt("key") != "busy" ||
             BusyInputMode.fromWire(reply.opt("value") as? String) != mode
-        ) throw NativeTurnUnconfirmed()
+        ) {
+            throw NativeTurnUnconfirmed()
+        }
         return mode
     }
 }
@@ -298,7 +297,6 @@ internal class QueueExecutionController(
             }
         }
     }
-
 }
 
 @Composable
@@ -353,8 +351,11 @@ internal fun QueueExecutionPanel(
 ) {
     val queue = session.queue
     var confirm by remember(target, queue, route, server) { mutableStateOf<LocalQueueAction?>(null) }
-    fun request(kind: LocalQueueOperation, entry: QueuedPrompt? = null) =
-        LocalQueueAction(target, queue, kind, entry, route, server)
+
+    fun request(
+        kind: LocalQueueOperation,
+        entry: QueuedPrompt? = null,
+    ) = LocalQueueAction(target, queue, kind, entry, route, server)
     val canSend = serverReady && server?.isPausedOrHeld != true && canSubmit
     SettingsControlSection("手机队列 · ${queue.entries.size}") {
         if (notice != null) Text(notice, color = MaterialTheme.colorScheme.primary)
@@ -362,15 +363,18 @@ internal fun QueueExecutionPanel(
         if (queue.entries.isEmpty()) {
             Text("没有等待发送的消息。")
         } else {
-            if (queue.awaitingReview) Text("请在输入框上方核对草稿和发送状态。")
-            else if (queue.paused && !canSend) Text(
-                when {
-                    server?.isPausedOrHeld == true -> "请先核对服务器队列。"
-                    !serverReady && server == null -> "请先连接并查看服务器队列。"
-                    !serverReady -> "请刷新服务器队列。"
-                    else -> "请检查会话权限和连接。"
-                },
-            )
+            if (queue.awaitingReview) {
+                Text("请在输入框上方核对草稿和发送状态。")
+            } else if (queue.paused && !canSend) {
+                Text(
+                    when {
+                        server?.isPausedOrHeld == true -> "请先核对服务器队列。"
+                        !serverReady && server == null -> "请先连接并查看服务器队列。"
+                        !serverReady -> "请刷新服务器队列。"
+                        else -> "请检查会话权限和连接。"
+                    },
+                )
+            }
             val head = session.resumableQueueHead()
             val command = if (queue.paused) request(LocalQueueOperation.Continue, head) else request(LocalQueueOperation.Pause)
             TextButton(
@@ -383,12 +387,14 @@ internal fun QueueExecutionPanel(
                 var expanded by remember(entry) { mutableStateOf(false) }
                 var overflow by remember(entry) { mutableStateOf(false) }
                 Text(
-                    text = "${index + 1} · " + when {
-                        entry.uncertain -> "收件待核对"
-                        entry.draftOnly -> "仅保留草稿"
-                        queue.paused -> "已暂停"
-                        else -> "等待发送"
-                    },
+                    text =
+                        "${index + 1} · " +
+                            when {
+                                entry.uncertain -> "收件待核对"
+                                entry.draftOnly -> "仅保留草稿"
+                                queue.paused -> "已暂停"
+                                else -> "等待发送"
+                            },
                     style = MaterialTheme.typography.labelLarge,
                 )
                 if (entry.text.isNotBlank()) {
@@ -399,11 +405,12 @@ internal fun QueueExecutionPanel(
                         onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow },
                     )
                 }
-                val metadata = listOfNotNull(
-                    entry.attachments.takeIf { it.isNotEmpty() }?.let { "${it.size} 个附件" },
-                    if (entry.reply != null) "回复消息" else null,
-                    if (entry.references != null) "含会话引用" else null,
-                )
+                val metadata =
+                    listOfNotNull(
+                        entry.attachments.takeIf { it.isNotEmpty() }?.let { "${it.size} 个附件" },
+                        if (entry.reply != null) "回复消息" else null,
+                        if (entry.references != null) "含会话引用" else null,
+                    )
                 if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 androidx.compose.foundation.layout.FlowRow {
                     if (overflow || expanded) {
@@ -413,8 +420,13 @@ internal fun QueueExecutionPanel(
                         val single = request(LocalQueueOperation.SendOne, entry)
                         TextButton(
                             modifier = Modifier.testTag("queue.local.single.$index"),
-                            enabled = canSend && !busy && single.matches(session) &&
-                                server?.running == null && server?.rows.orEmpty().isEmpty() && server?.hidden.orEmpty().isEmpty(),
+                            enabled =
+                                canSend &&
+                                    !busy &&
+                                    single.matches(session) &&
+                                    server?.running == null &&
+                                    server?.rows.orEmpty().isEmpty() &&
+                                    server?.hidden.orEmpty().isEmpty(),
                             onClick = { confirm = single },
                         ) { Text("只发这条") }
                     }
@@ -430,12 +442,13 @@ internal fun QueueExecutionPanel(
         }
     }
     confirm?.let { choice ->
-        val label = when (choice.operation) {
-            LocalQueueOperation.SendOne -> "只发这条"
-            LocalQueueOperation.Continue -> "按顺序继续发送"
-            LocalQueueOperation.Remove -> "移除这条消息"
-            LocalQueueOperation.Pause -> "暂停"
-        }
+        val label =
+            when (choice.operation) {
+                LocalQueueOperation.SendOne -> "只发这条"
+                LocalQueueOperation.Continue -> "按顺序继续发送"
+                LocalQueueOperation.Remove -> "移除这条消息"
+                LocalQueueOperation.Pause -> "暂停"
+            }
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text("$label？") },

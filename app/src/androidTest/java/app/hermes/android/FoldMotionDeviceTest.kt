@@ -19,6 +19,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
 import app.hermes.android.designsystem.LocalHermesReducedMotion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,7 +38,7 @@ class FoldMotionDeviceTest {
         var group by mutableStateOf(false)
         ui.mainClock.autoAdvance = false
         ui.setContent {
-            HermesTheme {
+            HermesTheme(HermesThemePackSpec(themePack = HermesThemePack.Window)) {
                 CompositionLocalProvider(LocalHermesReducedMotion provides reduce) {
                     Column(Modifier.fillMaxWidth().testTag("fold").foldedHeader({ drag })) {
                         Text("对话")
@@ -53,7 +55,7 @@ class FoldMotionDeviceTest {
         }
         ui.mainClock.advanceTimeBy(64)
         val fold = ui.onNodeWithTag("fold")
-        val lens = ui.onNodeWithTag("choice-indicator", useUnmergedTree = true)
+        val lens = ui.onNodeWithTag("hermes-segmented-indicator", useUnmergedTree = true)
 
         fun x() =
             lens

@@ -15,35 +15,40 @@ class BotProfileRetirementTest {
     private val differentUser = original.copy(accountIdentity = "acct-b")
     private val otherSite = original.copy(serverOrigin = "https://b.example/")
     private val removed = MobileProfileExit(original.normalizedOrigin, original.accountIdentity) { it == original.botProfile }
-    private val unlocked = object : PhoneLock {
-        override fun unlocked() = true
-        override fun observe(onLock: () -> Unit) = AutoCloseable {}
-    }
+    private val unlocked =
+        object : PhoneLock {
+            override fun unlocked() = true
 
-    private fun grant(subject: MobileGrantSubject) = MobileCapabilityGrant(
-        subject = subject,
-        capability = MobileCapability.CALENDAR,
-        allowedOperations = setOf(MobileOperationType.CREATE, MobileOperationType.READ),
-        dataScope = MobileDataScope(calendarIds = setOf("7"), allCalendars = false),
-        confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
-        duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
-        allowBackground = true,
-        createdAtWallMs = now,
-    )
+            override fun observe(onLock: () -> Unit) = AutoCloseable {}
+        }
 
-    private fun request(subject: MobileGrantSubject) = MobileActionAccessRequest(
-        subject = subject,
-        capability = MobileCapability.CALENDAR,
-        operation = MobileOperationType.CREATE,
-        actionName = "calendar.create",
-        requestId = "same-request-id",
-        nowWallMs = now,
-        requestedCalendarIds = setOf("7"),
-    )
+    private fun grant(subject: MobileGrantSubject) =
+        MobileCapabilityGrant(
+            subject = subject,
+            capability = MobileCapability.CALENDAR,
+            allowedOperations = setOf(MobileOperationType.CREATE, MobileOperationType.READ),
+            dataScope = MobileDataScope(calendarIds = setOf("7"), allCalendars = false),
+            confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+            duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+            allowBackground = true,
+            createdAtWallMs = now,
+        )
+
+    private fun request(subject: MobileGrantSubject) =
+        MobileActionAccessRequest(
+            subject = subject,
+            capability = MobileCapability.CALENDAR,
+            operation = MobileOperationType.CREATE,
+            actionName = "calendar.create",
+            requestId = "same-request-id",
+            nowWallMs = now,
+            requestedCalendarIds = setOf("7"),
+        )
 
     private class LocalTransport : ConnectorBackgroundTransport {
         var claims = 0
         val registrations = mutableListOf<ConnectorWireRegistration>()
+
         override suspend fun syncRegistration(registration: ConnectorWireRegistration) {
             registrations += registration
         }
@@ -64,7 +69,10 @@ class BotProfileRetirementTest {
         return MobileGrantStore(object : MobileGrantStorage by disk {})
     }
 
-    private fun assertColdWakeRejected(store: MobileGrantStore, metadata: ConnectorBindingMetadataStore) {
+    private fun assertColdWakeRejected(
+        store: MobileGrantStore,
+        metadata: ConnectorBindingMetadataStore,
+    ) {
         // The OS killed the app before it could delete its stale background metadata.
         assertTrue(metadata.save(ConnectorPersistedBindingMeta.fromSubject(original, original.deviceId)))
         assertNull(
@@ -85,80 +93,93 @@ class BotProfileRetirementTest {
     }
 
     @Test
-    fun removingAnIdentityCancelsOtherComponentsAndNewBotCannotInheritOrReplayAfterColdStart() = runTest {
-        val disk = InMemoryMobileGrantStorage()
-        val panel = MobileGrantStore(disk)
-        val roster = MobileGrantStore(disk)
-        val metadata = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
-        val initialGeneration = panel.subjectGenerationFor(original)
-        val old = panel.upsert(grant(original))
-        val unaffected = listOf(sibling, differentUser, otherSite).associateWith { panel.upsert(grant(it)) }
-        val observed = mutableListOf<MobileGrantSubject?>()
-        val watch = panel.addListener { observed.add(it) }
-        val chat = MobileExecutionCoordinator(panel)
-        val background = MobileExecutionCoordinator(roster)
-        var stops = 0
-        val task = requireNotNull(chat.begin(request(original), old, true, "日历") { stops++ })
-        val other = requireNotNull(chat.begin(request(sibling), unaffected.getValue(sibling), true, "日历"))
-        val transport = LocalTransport()
-        val binding = ConnectorBackgroundBinding(
-            original, original.deviceId, panel, chat, transport, unlocked, availableCalendarIds = { setOf("7") },
-        )
-        val poller = ConnectorBackgroundRuntime(binding, this)
-        val ended = MobileProfileSessions.capture(original.serverOrigin, original.accountIdentity, original.botProfile)
-        try {
-            MobileConnectorBackgroundRegistry.attachBinding(binding, metadataStore = metadata)
-            assertEquals(0, poller.pollOnce())
-            assertEquals(1, transport.claims)
-            assertTrue(transport.registrations.single().grants.isNotEmpty())
-            assertEquals(1, background.activeEntriesFor(original).size)
-            retireMobileSubjects(removed, roster, metadata)
-            assertFalse(ended.current)
-            assertFalse(binding.current)
-            assertTrue(observed.any { it?.matches(original) == true })
-            assertTrue(observed.none { it?.matches(sibling) == true })
-            assertEquals(1, stops)
-            assertFalse(chat.isHandleValid(task))
-            assertTrue(background.isHandleValid(other))
-            assertEquals(1, background.activeCount())
-            assertEquals(MobileExecutionStatus.CANCELLED_BY_REVOCATION, background.entriesFor(original).single().status)
-            assertNull(MobileConnectorBackgroundRegistry.currentBinding())
-            assertNull(metadata.load())
-            assertTrue(panel.activeGrantsFor(original).isEmpty())
-            assertTrue(runCatching { panel.upsert(grant(original), initialGeneration) }.isFailure)
-            val restarted = coldStore(disk)
-            assertTrue(restarted.isRetired(original))
-            assertColdWakeRejected(restarted, metadata)
-            assertTrue(restarted.resetRetiredPairing(original, retiredRegistration = true))
-            val generation = restarted.subjectGenerationFor(original)
-            val registration = ConnectorWireRegistration.fromActiveGrants(restarted.activeGrantsFor(original), setOf("7"))
-            assertTrue(registration.grants.isEmpty())
-            assertTrue(registration.calendarAliases.isEmpty())
-            restarted.pairedEmpty(original, generation)
-            assertFalse(restarted.isRetired(original))
-            assertTrue(restarted.activeGrantsFor(original).isEmpty())
-            assertTrue(runCatching { panel.upsert(old, initialGeneration) }.isFailure)
-            val sameName = coldStore(disk)
-            assertColdWakeRejected(sameName, metadata)
-            val fresh = sameName.upsert(grant(original))
-            val newCoordinator = MobileExecutionCoordinator(sameName)
-            assertNull(newCoordinator.begin(request(original), fresh, true, "日历"))
-            val next = request(original).copy(requestId = "new-request")
-            assertTrue(MobileGrantPolicyEngine(sameName, newCoordinator).evaluate(next) is MobileGrantDecision.AllowAutonomous)
-            assertTrue(runCatching { MobileConnectorBackgroundRegistry.attachBinding(binding, metadataStore = metadata) }.isFailure)
-            assertEquals(0, poller.pollOnce())
-            assertEquals(1, transport.claims)
-            assertEquals(1, transport.registrations.size)
-            unaffected.forEach { (subject, grant) ->
-                assertTrue(sameName.isGrantStillActive(subject, grant.grantId))
-                assertFalse(sameName.isRequestRevoked(subject, request(subject).requestId))
+    fun removingAnIdentityCancelsOtherComponentsAndNewBotCannotInheritOrReplayAfterColdStart() =
+        runTest {
+            val disk = InMemoryMobileGrantStorage()
+            val panel = MobileGrantStore(disk)
+            val roster = MobileGrantStore(disk)
+            val metadata = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val initialGeneration = panel.subjectGenerationFor(original)
+            val old = panel.upsert(grant(original))
+            val unaffected = listOf(sibling, differentUser, otherSite).associateWith { panel.upsert(grant(it)) }
+            val observed = mutableListOf<MobileGrantSubject?>()
+            val watch = panel.addListener { observed.add(it) }
+            val chat = MobileExecutionCoordinator(panel)
+            val background = MobileExecutionCoordinator(roster)
+            var stops = 0
+            val task = requireNotNull(chat.begin(request(original), old, true, "日历") { stops++ })
+            val other = requireNotNull(chat.begin(request(sibling), unaffected.getValue(sibling), true, "日历"))
+            val transport = LocalTransport()
+            val binding =
+                ConnectorBackgroundBinding(
+                    original,
+                    original.deviceId,
+                    panel,
+                    chat,
+                    transport,
+                    unlocked,
+                    availableCalendarIds = { setOf("7") },
+                )
+            val poller = ConnectorBackgroundRuntime(binding, this)
+            val ended = MobileProfileSessions.capture(original.serverOrigin, original.accountIdentity, original.botProfile)
+            try {
+                MobileConnectorBackgroundRegistry.attachBinding(binding, metadataStore = metadata)
+                assertEquals(0, poller.pollOnce())
+                assertEquals(1, transport.claims)
+                assertTrue(
+                    transport.registrations
+                        .single()
+                        .grants
+                        .isNotEmpty(),
+                )
+                assertEquals(1, background.activeEntriesFor(original).size)
+                retireMobileSubjects(removed, roster, metadata)
+                assertFalse(ended.current)
+                assertFalse(binding.current)
+                assertTrue(observed.any { it?.matches(original) == true })
+                assertTrue(observed.none { it?.matches(sibling) == true })
+                assertEquals(1, stops)
+                assertFalse(chat.isHandleValid(task))
+                assertTrue(background.isHandleValid(other))
+                assertEquals(1, background.activeCount())
+                assertEquals(MobileExecutionStatus.CANCELLED_BY_REVOCATION, background.entriesFor(original).single().status)
+                assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                assertNull(metadata.load())
+                assertTrue(panel.activeGrantsFor(original).isEmpty())
+                assertTrue(runCatching { panel.upsert(grant(original), initialGeneration) }.isFailure)
+                val restarted = coldStore(disk)
+                assertTrue(restarted.isRetired(original))
+                assertColdWakeRejected(restarted, metadata)
+                assertTrue(restarted.resetRetiredPairing(original, retiredRegistration = true))
+                val generation = restarted.subjectGenerationFor(original)
+                val registration = ConnectorWireRegistration.fromActiveGrants(restarted.activeGrantsFor(original), setOf("7"))
+                assertTrue(registration.grants.isEmpty())
+                assertTrue(registration.calendarAliases.isEmpty())
+                restarted.pairedEmpty(original, generation)
+                assertFalse(restarted.isRetired(original))
+                assertTrue(restarted.activeGrantsFor(original).isEmpty())
+                assertTrue(runCatching { panel.upsert(old, initialGeneration) }.isFailure)
+                val sameName = coldStore(disk)
+                assertColdWakeRejected(sameName, metadata)
+                val fresh = sameName.upsert(grant(original))
+                val newCoordinator = MobileExecutionCoordinator(sameName)
+                assertNull(newCoordinator.begin(request(original), fresh, true, "日历"))
+                val next = request(original).copy(requestId = "new-request")
+                assertTrue(MobileGrantPolicyEngine(sameName, newCoordinator).evaluate(next) is MobileGrantDecision.AllowAutonomous)
+                assertTrue(runCatching { MobileConnectorBackgroundRegistry.attachBinding(binding, metadataStore = metadata) }.isFailure)
+                assertEquals(0, poller.pollOnce())
+                assertEquals(1, transport.claims)
+                assertEquals(1, transport.registrations.size)
+                unaffected.forEach { (subject, grant) ->
+                    assertTrue(sameName.isGrantStillActive(subject, grant.grantId))
+                    assertFalse(sameName.isRequestRevoked(subject, request(subject).requestId))
+                }
+            } finally {
+                watch.close()
+                poller.close()
+                MobileConnectorBackgroundRegistry.clearBinding(subject = original, metadataStore = metadata)
             }
-        } finally {
-            watch.close()
-            poller.close()
-            MobileConnectorBackgroundRegistry.clearBinding(subject = original, metadataStore = metadata)
         }
-    }
 
     @Test
     fun logoutCoversOnlyThatAccountAndSiteEvenWhenDeviceProfileAndRequestNamesCoincide() {
@@ -196,10 +217,15 @@ class BotProfileRetirementTest {
     @Test
     fun failedPolicyWriteStopsInFlightAndRegistrationMarkerForcesEmptyRepairAfterRestart() {
         val disk = InMemoryMobileGrantStorage()
-        val unreliable = object : MobileGrantStorage by disk {
-            var fail = false
-            override fun write(namespace: String, payload: String) = !fail && disk.write(namespace, payload)
-        }
+        val unreliable =
+            object : MobileGrantStorage by disk {
+                var fail = false
+
+                override fun write(
+                    namespace: String,
+                    payload: String,
+                ) = !fail && disk.write(namespace, payload)
+            }
         val store = MobileGrantStore(unreliable)
         val metadata = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
         val old = store.upsert(grant(original))
@@ -209,9 +235,10 @@ class BotProfileRetirementTest {
         var marked = false
         requireNotNull(chat.begin(request(original), old, true, "日历") { cancelled = true })
         unreliable.fail = true
-        val result = runCatching {
-            retireMobileSubjects(removed, store, metadata, listOf(original)) { marked = true }
-        }
+        val result =
+            runCatching {
+                retireMobileSubjects(removed, store, metadata, listOf(original)) { marked = true }
+            }
         assertTrue(result.isFailure)
         assertTrue(marked)
         assertTrue(cancelled)
@@ -231,9 +258,12 @@ class BotProfileRetirementTest {
         val grantStore = MobileGrantStore(InMemoryMobileGrantStorage())
         grantStore.upsert(grant(original))
         val disk = InMemoryConnectorBindingMetadataStorage()
-        val metadata = ConnectorBindingMetadataStore(object : ConnectorBindingMetadataStorage by disk {
-            override fun clear() = false
-        })
+        val metadata =
+            ConnectorBindingMetadataStore(
+                object : ConnectorBindingMetadataStorage by disk {
+                    override fun clear() = false
+                },
+            )
         metadata.save(ConnectorPersistedBindingMeta.fromSubject(original, original.deviceId))
         assertTrue(runCatching { retireMobileSubjects(removed, grantStore, metadata) }.isFailure)
         assertTrue(grantStore.isRetired(original))

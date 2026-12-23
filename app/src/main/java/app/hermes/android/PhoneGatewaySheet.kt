@@ -3,16 +3,18 @@ package app.hermes.android
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.displayCutoutPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
@@ -20,6 +22,7 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -39,28 +42,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
+import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.gateway.AccountProvider
 import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun DashboardSessions.phoneSettingsEntry(): List<SettingsServerEntry> {
@@ -101,6 +110,21 @@ internal fun PhoneServerRow(
     }
 }
 
+/** Give port help only if removing the empty port makes the complete address valid. */
+internal fun phoneEntryAddressProblem(
+    address: String,
+    fallback: String,
+): String {
+    val raw = address.trim()
+    val authority = raw.substringAfter("://", "").substringBefore('/')
+    if (!authority.endsWith(':')) return fallback
+    val host = authority.dropLast(1)
+    if (':' in host && !host.endsWith(']')) return fallback
+    val corrected = raw.replaceFirst("://$authority", "://$host")
+    if (PhoneProtocol.endpoint(corrected) == null) return fallback
+    return "冒号后输入端口号，或删除主机名后的冒号。"
+}
+
 private fun phoneFailure(reason: String) =
     when (reason) {
         "storage" -> "可用空间不足，请至少留出 500 MB。"
@@ -125,19 +149,108 @@ internal fun ConnectionHeader(
     enabled: Boolean,
     switch: (() -> Unit)?,
 ) {
+    ConnectionHeader(local = local, enabled = enabled, onAbout = null, switch = switch)
+}
+
+@Composable
+internal fun ConnectionHeader(
+    local: Boolean,
+    enabled: Boolean,
+    onAbout: (() -> Unit)?,
+    switch: (() -> Unit)?,
+) {
+    val dimens = HermesDesign.dimens
+    val space = dimens.spacing
+    val sizes = dimens.sizes
+    val styles = HermesDesign.typography
+    val colors = HermesDesign.colors
+    val fontScale = LocalDensity.current.fontScale
     Column(
         Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(space.messageGap),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            LauncherArtwork(36.dp)
-            Column {
-                Text("Hermes Android", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "非官方客户端",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val avatarSize = sizes.iconButtonCompact
+            val stackAvatar = fontScale >= 1.25f && maxWidth < 320.dp
+            val identityText: @Composable (Modifier) -> Unit = { textModifier ->
+                Column(textModifier) {
+                    Text(
+                        "Hermes Android",
+                        style = styles.titleLarge,
+                        color = colors.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "非官方客户端",
+                        style = styles.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            val identityBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+                if (stackAvatar) {
+                    Column(blockModifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(space.xs)) {
+                        LauncherArtwork(avatarSize)
+                        identityText(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(
+                        blockModifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(space.md),
+                    ) {
+                        LauncherArtwork(avatarSize)
+                        identityText(Modifier.weight(1f))
+                    }
+                }
+            }
+            if (onAbout == null) {
+                identityBlock(Modifier.fillMaxWidth())
+            } else {
+                val hGap = space.sm
+                val vGap = space.xs
+                Layout(
+                    content = {
+                        Box { identityBlock(Modifier) }
+                        Box {
+                            TextButton(
+                                onClick = onAbout,
+                                enabled = enabled,
+                                modifier = Modifier.heightIn(min = sizes.minTouchTarget).testTag("connection-about"),
+                            ) {
+                                AboutClientLabel()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { measurables, constraints ->
+                    val gapPx = hGap.roundToPx()
+                    val wrapGapPx = vGap.roundToPx()
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val aboutPlaceable = measurables[1].measure(loose)
+                    val identityNeeded = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+                    if (!stackAvatar && identityNeeded + gapPx + aboutPlaceable.width <= constraints.maxWidth) {
+                        val remaining = (constraints.maxWidth - aboutPlaceable.width - gapPx).coerceAtLeast(0)
+                        val identityPlaceable = measurables[0].measure(loose.copy(minWidth = remaining, maxWidth = remaining))
+                        val height = maxOf(identityPlaceable.height, aboutPlaceable.height)
+                        layout(constraints.maxWidth, height) {
+                            identityPlaceable.placeRelative(0, (height - identityPlaceable.height) / 2)
+                            aboutPlaceable.placeRelative(
+                                constraints.maxWidth - aboutPlaceable.width,
+                                (height - aboutPlaceable.height) / 2,
+                            )
+                        }
+                    } else {
+                        val fullWidth = constraints.copy(minWidth = constraints.maxWidth, maxWidth = constraints.maxWidth, minHeight = 0)
+                        val identityPlaceable = measurables[0].measure(fullWidth)
+                        val height = identityPlaceable.height + wrapGapPx + aboutPlaceable.height
+                        layout(constraints.maxWidth, height) {
+                            identityPlaceable.placeRelative(0, 0)
+                            aboutPlaceable.placeRelative(0, identityPlaceable.height + wrapGapPx)
+                        }
+                    }
+                }
             }
         }
         if (switch != null) {
@@ -193,6 +306,7 @@ internal fun PhoneGatewaySheet(
                     ?.phone
                     ?.binding !== binding
             ) {
+                dashboard.clearPhoneStartupHandoff()
                 binding.close()
             }
         }
@@ -207,6 +321,7 @@ internal fun PhoneGatewaySheet(
     val key = secret.text.toString().trim()
 
     fun eraseInput() = secret.edit { replace(0, length, "") }
+
     fun updateForm(next: PhoneSetupForm) {
         form = next
         draft?.form = next
@@ -216,6 +331,8 @@ internal fun PhoneGatewaySheet(
     var phase by remember(binding) { mutableStateOf<PhoneStartupPhase?>(PhoneStartupPhase.BIND) }
     var operation by remember(binding) { mutableStateOf<Job?>(null) }
     val busy = phase != null
+    var editingPreview by remember(binding) { mutableStateOf(false) }
+    var readyForChat by remember(binding) { mutableStateOf(false) }
     var problem by remember(binding) { mutableStateOf<String?>(null) }
     var confirmForget by remember { mutableStateOf(false) }
     val active = form.active
@@ -229,26 +346,40 @@ internal fun PhoneGatewaySheet(
     val account = selected?.account
     val reuse = phoneCanReuseKey(selected, endpoint, key)
     val knownServiceLabel = localServiceTemplates.firstOrNull { it.baseUrl == endpoint?.toString() }?.label
-    val name = label.trim().ifEmpty {
-        knownServiceLabel
-            ?: endpoint?.let(PhoneProtocol::label)
-            ?: "自定义"
-    }
+    val name =
+        label.trim().ifEmpty {
+            knownServiceLabel
+                ?: endpoint?.let(PhoneProtocol::label)
+                ?: "自定义"
+        }
     val missing = phoneAddressProblem(endpoint, key, reuse)
+    val addressProblem =
+        if (account == null && details && endpoint == null && missing != null) {
+            phoneEntryAddressProblem(base, missing)
+        } else {
+            null
+        }
 
-    fun pick(item: SavedService?, address: String = PhoneProtocol.OLLAMA) {
+    fun pick(
+        item: SavedService?,
+        address: String = PhoneProtocol.OLLAMA,
+    ) {
         eraseInput()
         problem = null
-        val next = if (item != null) {
-            form.pickSaved(item)
-        } else {
-            val templateMode = localServiceTemplates.firstOrNull { it.baseUrl == address }?.apiMode
-            form.pickTemplate(address, templateMode)
-        }
+        val next =
+            if (item != null) {
+                form.pickSaved(item)
+            } else {
+                val templateMode = localServiceTemplates.firstOrNull { it.baseUrl == address }?.apiMode
+                form.pickTemplate(address, templateMode)
+            }
         updateForm(next)
     }
 
-    suspend fun guarded(initial: PhoneStartupPhase, block: suspend () -> Unit) {
+    suspend fun guarded(
+        initial: PhoneStartupPhase,
+        block: suspend () -> Unit,
+    ) {
         if (operation != null) return
         val job = currentCoroutineContext().job
         operation = job
@@ -280,16 +411,34 @@ internal fun PhoneGatewaySheet(
         val access = binding.start { phase = phoneStartupPhase(it) }
         currentCoroutineContext().ensureActive()
         phase = PhoneStartupPhase.VERIFY
-        dashboard.enterPhone(access, source)
+        dashboard.enterPhone(access, source) {
+            readyForChat = true
+            binding.onLost = { editingPreview = false }
+            try {
+                if (binding.alive) snapshotFlow { editingPreview }.first { !it }
+            } finally {
+                binding.onLost = null
+                readyForChat = false
+            }
+        }
     }
 
-    fun cancelStart() {
+    fun cancelStart(openRemote: Boolean = false) {
         if (phase?.canCancel != true || dashboard.account !== source) return
         val bindingOnly = phase == PhoneStartupPhase.BIND
         operation?.cancel()
         operation = null
         phase = null
-        if (source == null) dashboard.cancelPhoneResume()
+        dashboard.clearPhoneStartupHandoff()
+        if (source == null) {
+            if (openRemote) {
+                binding.close()
+                settings = null
+                dashboard.dismissPhone()
+                return
+            }
+            dashboard.cancelPhoneResume()
+        }
         if (bindingOnly) {
             binding.close()
             settings = null
@@ -321,7 +470,11 @@ internal fun PhoneGatewaySheet(
             } else {
                 pick(saved.profiles.firstOrNull())
             }
-            if (attempt == 0 && saved.configured && saved.home == dashboard.resumeHome) open()
+            if (attempt == 0 && saved.configured && saved.home == dashboard.resumeHome) {
+                open()
+            } else {
+                dashboard.clearPhoneStartupHandoff()
+            }
         }
     }
 
@@ -357,7 +510,7 @@ internal fun PhoneGatewaySheet(
                 else -> dashboard.dismissPhone()
             }
         },
-    ) {
+    ) { openAbout ->
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -366,7 +519,17 @@ internal fun PhoneGatewaySheet(
             if (!standalone) {
                 Text("在本机运行", style = MaterialTheme.typography.headlineSmall)
             } else if (!resuming) {
-                ConnectionHeader(true, !busy && authorizing == null) {
+                ConnectionHeader(
+                    local = true,
+                    enabled = !busy && authorizing == null,
+                    onAbout =
+                        openAbout?.let { open ->
+                            {
+                                focus.clearFocus()
+                                open()
+                            }
+                        },
+                ) {
                     focus.clearFocus()
                     dashboard.dismissPhone()
                 }
@@ -377,6 +540,7 @@ internal fun PhoneGatewaySheet(
                     provider = provider,
                     signIn = { service, onCode ->
                         val target = service.serviceTarget(ServiceAction.CONNECT)
+
                         fun accessFailure(issue: ServiceIssue) =
                             GatewayIssue(if (issue == ServiceIssue.APP_RESTRICTED) "network_restricted" else "offline")
                         services.network.accessIssue?.let { throw accessFailure(it) }
@@ -413,16 +577,49 @@ internal fun PhoneGatewaySheet(
                 )
             } else if (busy) {
                 val current = phase ?: return@Column
-                PhoneStartupStatus(current, resuming, ::cancelStart)
-                val home = settings?.home
-                if (source == null && home != null && home == dashboard.resumeHome) {
-                    PhoneStartupPreview(home) {
-                        binding.alive && dashboard.phoneSheet && dashboard.resumeHome == home && dashboard.account == null
+                PhoneStartupStatus(current, resuming, readyForChat) { cancelStart() }
+                val previewHome =
+                    if (source == null) {
+                        val expected = dashboard.resumeHome?.takeIf(PhoneProtocol.instance::matches)
+                        val bound = settings?.home
+                        if (expected != null && (bound == null || bound == expected)) expected else null
+                    } else {
+                        null
+                    }
+                if (previewHome != null) {
+                    PhoneStartupPreview(
+                        home = previewHome,
+                        authorized = { dashboard.phoneStartupBots?.contains(it) != false },
+                        // Never stamp a provider-list head onto an arbitrary Bot or session preview.
+                        configuredModel = null,
+                        canSwitchRemote = current.canCancel,
+                        onSwitchRemote = { cancelStart(openRemote = true) },
+                        questions = questions,
+                        onHandoffChanged = { handoff ->
+                            editingPreview = handoff?.editing == true
+                            dashboard.updatePhoneStartupHandoff(handoff)
+                        },
+                        onEnterChat =
+                            if (readyForChat) {
+                                {
+                                    focus.clearFocus()
+                                    editingPreview = false
+                                }
+                            } else {
+                                null
+                            },
+                    ) {
+                        phase != null &&
+                            dashboard.phoneSheet &&
+                            dashboard.account == null &&
+                            dashboard.resumeHome == previewHome &&
+                            (settings == null || (settings?.home == previewHome && binding.alive))
                     }
                 }
             } else {
-                val error = problem?.let(::phoneFailure)
-                    ?: "本机服务已停止。请重新启动。".takeIf { dashboard.lostPhone }
+                val error =
+                    problem?.let(::phoneFailure)
+                        ?: "本机服务已停止。请重新启动。".takeIf { dashboard.lostPhone }
                 if (error != null) {
                     Text(
                         error,
@@ -462,9 +659,10 @@ internal fun PhoneGatewaySheet(
                         OutlinedTextField(
                             value = base,
                             onValueChange = {
-                                val (next, clearSecret) = form.editAddress(it, selected) { url ->
-                                    localServiceTemplates.firstOrNull { template -> template.baseUrl == url.toString() }?.apiMode
-                                }
+                                val (next, clearSecret) =
+                                    form.editAddress(it, selected) { url ->
+                                        localServiceTemplates.firstOrNull { template -> template.baseUrl == url.toString() }?.apiMode
+                                    }
                                 if (clearSecret) eraseInput()
                                 updateForm(next)
                                 problem = null
@@ -473,6 +671,10 @@ internal fun PhoneGatewaySheet(
                             placeholder = { Text("https://example.com/v1") },
                             singleLine = true,
                             isError = base.isNotEmpty() && endpoint == null,
+                            supportingText =
+                                addressProblem?.let { message ->
+                                    { Text(message, Modifier.testTag("local-requirement")) }
+                                },
                             shape = shape,
                             modifier = Modifier.fillMaxWidth().testTag("local-url"),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
@@ -505,7 +707,7 @@ internal fun PhoneGatewaySheet(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         )
                     }
-                    if (missing != null) {
+                    if (missing != null && addressProblem == null) {
                         Text(
                             missing,
                             Modifier.testTag("local-requirement"),
@@ -513,9 +715,10 @@ internal fun PhoneGatewaySheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    val catalog = remember(active, endpoint, mode, account) {
-                        account?.serviceTarget(ServiceAction.DISCOVER) ?: catalogTarget(active, endpoint, mode)
-                    }
+                    val catalog =
+                        remember(active, endpoint, mode, account) {
+                            account?.serviceTarget(ServiceAction.DISCOVER) ?: catalogTarget(active, endpoint, mode)
+                        }
                     val catalogState = rememberServiceState(services, catalog)
                     val disabled = phoneStartRequirement(missing, model, catalogState.issue)
                     // A correction invalidates a refusal for the previous secret only. Respect rate limits.
@@ -556,9 +759,14 @@ internal fun PhoneGatewaySheet(
                                 guarded(PhoneStartupPhase.CONFIGURE) {
                                     val current = settings
                                     val targetId = phoneConfigureProfileId(active, selected, endpoint, key)
-                                    if (selected == null || targetId != selected.id || selected != current?.profiles?.firstOrNull() ||
-                                        key.isNotEmpty() || endpoint.toString() != selected.address ||
-                                        model.trim() != selected.model || name != selected.label || mode != selected.apiMode
+                                    if (selected == null ||
+                                        targetId != selected.id ||
+                                        selected != current?.profiles?.firstOrNull() ||
+                                        key.isNotEmpty() ||
+                                        endpoint.toString() != selected.address ||
+                                        model.trim() != selected.model ||
+                                        name != selected.label ||
+                                        mode != selected.apiMode
                                     ) {
                                         binding.configure(targetId, name, base, model, key, reuse, mode)
                                         eraseInput()
@@ -584,36 +792,185 @@ internal fun PhoneGatewaySheet(
     }
 }
 
+internal fun phoneStartupStatusNote(
+    phase: PhoneStartupPhase,
+    resuming: Boolean,
+    readyForChat: Boolean,
+): String =
+    when {
+        readyForChat -> "返回仍保留配置和会话。"
+        phase == PhoneStartupPhase.UNPACK && !resuming -> "首次启动较慢，取消保留配置和会话。"
+        phase == PhoneStartupPhase.CONFIGURE -> "保存后将立即启动本机服务。"
+        phase == PhoneStartupPhase.FORGET -> "本机会话记录会保留。"
+        phase == PhoneStartupPhase.CANCEL -> "配置和会话会保留在本机。"
+        else -> "取消后会保留配置和会话。"
+    }
+
 @Composable
 internal fun PhoneStartupStatus(
     phase: PhoneStartupPhase,
     resuming: Boolean = false,
+    readyForChat: Boolean = false,
+    onEnterChat: (() -> Unit)? = null,
     cancel: () -> Unit,
 ) {
-    var waiting by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(12_000)
-        waiting = true
-    }
-    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(
-            Modifier.fillMaxWidth().testTag("local-progress").padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                phase.label,
-                Modifier.testTag("local-stage-${phase.name.lowercase()}").semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.titleMedium,
-            )
-            if (waiting && phase in setOf(PhoneStartupPhase.UNPACK, PhoneStartupPhase.START, PhoneStartupPhase.VERIFY)) {
-                Text(
-                    if (resuming) "取消后会保留配置和会话。" else "首次启动可能需要几分钟。取消后会保留配置和会话。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+    val colors = HermesDesign.colors
+    val dimens = HermesDesign.dimens
+    val space = dimens.spacing
+    val sizes = dimens.sizes
+    val styles = HermesDesign.typography
+    val headline = if (readyForChat) "本机已就绪" else phase.label
+    val note = phoneStartupStatusNote(phase, resuming, readyForChat)
+    val showCancel = phase.canCancel || readyForChat
+    val showEnter = readyForChat && onEnterChat != null
+
+    Surface(
+        shape = HermesDesign.shapes.large,
+        color = colors.surfaceContainerLow,
+    ) {
+        val hGap = space.sm
+        val actionGap = space.xs
+        val vGap = space.xs
+        val minRowHeight = sizes.minTouchTarget
+        Layout(
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(space.xxs)) {
+                    Text(
+                        headline,
+                        Modifier
+                            .testTag("local-stage-${phase.name.lowercase()}")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        style = styles.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (readyForChat) colors.primary else colors.onSurface,
+                    )
+                    Text(
+                        note,
+                        Modifier.testTag("local-progress-note"),
+                        style = styles.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                if (showCancel) {
+                    TextButton(
+                        onClick = cancel,
+                        contentPadding = PaddingValues(horizontal = space.sm, vertical = space.xs),
+                        colors =
+                            ButtonDefaults.textButtonColors(
+                                contentColor = if (readyForChat) colors.onSurfaceVariant else colors.primary,
+                            ),
+                        modifier = Modifier.heightIn(min = minRowHeight).testTag("local-cancel"),
+                    ) {
+                        Text(
+                            when {
+                                readyForChat -> "返回配置"
+                                phase == PhoneStartupPhase.BIND -> "取消读取"
+                                else -> "取消启动"
+                            },
+                            style = styles.labelLarge,
+                        )
+                    }
+                }
+                if (showEnter) {
+                    Button(
+                        onClick = onEnterChat,
+                        contentPadding = PaddingValues(horizontal = space.md, vertical = space.xs),
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
+                            ),
+                        modifier = Modifier.heightIn(min = minRowHeight).testTag("local-status-enter"),
+                    ) {
+                        Text("进入对话", style = styles.labelLarge)
+                    }
+                }
+            },
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("local-progress")
+                    .padding(horizontal = space.lg, vertical = space.sm),
+        ) { measurables, constraints ->
+            val gapPx = hGap.roundToPx()
+            val actionGapPx = actionGap.roundToPx()
+            val wrapGapPx = vGap.roundToPx()
+            val minHeightPx = minRowHeight.roundToPx()
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            var nextIdx = 1
+            val cancelPlaceable = if (showCancel) measurables[nextIdx++].measure(loose) else null
+            val enterPlaceable = if (showEnter) measurables[nextIdx].measure(loose) else null
+            val actionsInline =
+                cancelPlaceable == null ||
+                    enterPlaceable == null ||
+                    cancelPlaceable.width + actionGapPx + enterPlaceable.width <= constraints.maxWidth
+            val actionsWidth =
+                when {
+                    cancelPlaceable != null && enterPlaceable != null ->
+                        if (actionsInline) {
+                            cancelPlaceable.width + actionGapPx + enterPlaceable.width
+                        } else {
+                            maxOf(cancelPlaceable.width, enterPlaceable.width)
+                        }
+                    cancelPlaceable != null -> cancelPlaceable.width
+                    enterPlaceable != null -> enterPlaceable.width
+                    else -> 0
+                }
+            val actionsHeight =
+                when {
+                    cancelPlaceable != null && enterPlaceable != null ->
+                        if (actionsInline) {
+                            maxOf(cancelPlaceable.height, enterPlaceable.height)
+                        } else {
+                            enterPlaceable.height + wrapGapPx + cancelPlaceable.height
+                        }
+                    cancelPlaceable != null -> cancelPlaceable.height
+                    enterPlaceable != null -> enterPlaceable.height
+                    else -> 0
+                }
+            val hasActions = actionsWidth > 0
+            val textNeeded = measurables[0].maxIntrinsicWidth(constraints.maxHeight)
+
+            fun androidx.compose.ui.layout.Placeable.PlacementScope.placeActions(
+                topY: Int,
+                rowHeight: Int,
+            ) {
+                if (cancelPlaceable != null && enterPlaceable != null) {
+                    if (actionsInline) {
+                        val startX = (constraints.maxWidth - actionsWidth).coerceAtLeast(0)
+                        cancelPlaceable.placeRelative(startX, topY + (rowHeight - cancelPlaceable.height) / 2)
+                        enterPlaceable.placeRelative(
+                            startX + cancelPlaceable.width + actionGapPx,
+                            topY + (rowHeight - enterPlaceable.height) / 2,
+                        )
+                    } else {
+                        enterPlaceable.placeRelative((constraints.maxWidth - enterPlaceable.width).coerceAtLeast(0), topY)
+                        cancelPlaceable.placeRelative(
+                            (constraints.maxWidth - cancelPlaceable.width).coerceAtLeast(0),
+                            topY + enterPlaceable.height + wrapGapPx,
+                        )
+                    }
+                } else {
+                    val only = cancelPlaceable ?: enterPlaceable ?: return
+                    only.placeRelative((constraints.maxWidth - only.width).coerceAtLeast(0), topY + (rowHeight - only.height) / 2)
+                }
             }
-            if (phase.canCancel) {
-                TextButton(onClick = cancel, modifier = Modifier.testTag("local-cancel")) {
-                    Text(if (phase == PhoneStartupPhase.BIND) "取消读取" else "取消启动")
+
+            if (!hasActions || (actionsInline && textNeeded + gapPx + actionsWidth <= constraints.maxWidth)) {
+                val textMaxWidth = if (hasActions) (constraints.maxWidth - actionsWidth - gapPx).coerceAtLeast(0) else constraints.maxWidth
+                val textPlaceable = measurables[0].measure(loose.copy(minWidth = textMaxWidth, maxWidth = textMaxWidth))
+                val height = maxOf(minHeightPx, textPlaceable.height, actionsHeight)
+                layout(constraints.maxWidth, height) {
+                    textPlaceable.placeRelative(0, (height - textPlaceable.height) / 2)
+                    if (hasActions) placeActions(0, height)
+                }
+            } else {
+                val fullWidth = constraints.copy(minWidth = constraints.maxWidth, maxWidth = constraints.maxWidth, minHeight = 0)
+                val textPlaceable = measurables[0].measure(fullWidth)
+                val height = maxOf(minHeightPx, textPlaceable.height + wrapGapPx + actionsHeight)
+                layout(constraints.maxWidth, height) {
+                    textPlaceable.placeRelative(0, 0)
+                    placeActions(textPlaceable.height + wrapGapPx, actionsHeight)
                 }
             }
         }
@@ -622,33 +979,40 @@ internal fun PhoneStartupStatus(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhoneEntrySurface(
+internal fun PhoneEntrySurface(
     standalone: Boolean,
     showAbout: Boolean,
     leave: () -> Unit,
-    content: @Composable () -> Unit,
+    links: ProjectLinks = rememberProjectLinks(),
+    content: @Composable (openAbout: (() -> Unit)?) -> Unit,
 ) {
     if (standalone) {
-        var about by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var about by androidx.compose.runtime.saveable
+            .rememberSaveable { mutableStateOf(false) }
         if (about) {
-            Box(Modifier.fillMaxSize().systemBarsPadding()) { AboutHermes(onBack = { about = false }, signedIn = false) }
+            Box(Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding()) {
+                AboutHermes(onBack = { about = false }, signedIn = false, links = links)
+            }
             return
         }
         BackHandler(onBack = leave)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Box(
-                Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding().imePadding(),
+                Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .displayCutoutPadding()
+                    .imePadding(),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Column(
-                    Modifier.widthIn(max = 584.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    Modifier
+                        .widthIn(max = 584.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
                 ) {
-                    content()
-                    if (showAbout) {
-                        TextButton(onClick = { about = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            AboutClientLabel()
-                        }
-                    }
+                    content { if (showAbout) about = true }
                 }
             }
         }
@@ -659,7 +1023,7 @@ private fun PhoneEntrySurface(
             containerColor = MaterialTheme.colorScheme.surface,
             properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
         ) {
-            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) { content() }
+            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) { content(null) }
         }
     }
 }

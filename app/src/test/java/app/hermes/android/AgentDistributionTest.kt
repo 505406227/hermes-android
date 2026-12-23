@@ -17,67 +17,75 @@ class AgentDistributionTest {
     private val httpClient = OkHttpClient()
 
     @Test
-    fun uiPreferencesSortOrderHideAndAccentColorUseCasConfigure() = runTest {
-        val calls = mutableListOf<Triple<String, String, JSONObject>>()
-        val client =
-            BotProfileClient { profile, method, params ->
-                calls += Triple(profile, method, params)
-                JSONObject()
-                    .put("ok", true)
-                    .put("applied", JSONObject().put("ui_meta", true))
-            }
-        val summary =
-            BotProfileSummary(
-                name = "researcher",
-                displayName = "Researcher",
-                title = "研究助手",
-                hasAvatar = false,
-                revision = 4L,
-                botMetadata = """{"title":"研究助手"}""",
+    fun uiPreferencesSortOrderHideAndAccentColorUseCasConfigure() =
+        runTest {
+            val calls = mutableListOf<Triple<String, String, JSONObject>>()
+            val client =
+                BotProfileClient { profile, method, params ->
+                    calls += Triple(profile, method, params)
+                    JSONObject()
+                        .put("ok", true)
+                        .put("applied", JSONObject().put("ui_meta", true))
+                }
+            val summary =
+                BotProfileSummary(
+                    name = "researcher",
+                    displayName = "Researcher",
+                    title = "研究助手",
+                    hasAvatar = false,
+                    revision = 4L,
+                    botMetadata = """{"title":"研究助手"}""",
+                )
+
+            client.setHidden(summary, true)
+            client.setSortOrder(summary, 2)
+            client.setAccentColor(summary, "#2f80ed")
+
+            assertEquals(3, calls.size)
+            val hiddenPayload = calls[0].third
+            assertEquals("profiles.configure", calls[0].second)
+            assertEquals(4L, hiddenPayload.getJSONObject("ui_meta_expected_revisions").getLong("hermes-bots"))
+            assertTrue(hiddenPayload.getJSONObject("ui_meta").getJSONObject("hermes-bots").getBoolean("hidden"))
+
+            val orderPayload = calls[1].third
+            assertEquals(2, orderPayload.getJSONObject("ui_meta").getJSONObject("hermes-bots").getInt("sort_order"))
+
+            val accentPayload = calls[2].third
+            assertEquals("custom:#2F80ED", accentPayload.getJSONObject("ui_meta").getJSONObject("hermes-bots").getString("accent_color"))
+
+            val prefs =
+                mapOf(
+                    "alpha" to BotProfileUiPreferences(sortOrder = 2),
+                    "beta" to BotProfileUiPreferences(hidden = true, sortOrder = 0),
+                    "gamma" to BotProfileUiPreferences(sortOrder = 1),
+                    "delta" to BotProfileUiPreferences(),
+                )
+            assertEquals(
+                listOf("gamma", "alpha", "delta"),
+                sortBotProfileIds(listOf("alpha", "beta", "gamma", "delta"), prefs, includeHidden = false),
             )
-
-        client.setHidden(summary, true)
-        client.setSortOrder(summary, 2)
-        client.setAccentColor(summary, "#2f80ed")
-
-        assertEquals(3, calls.size)
-        val hiddenPayload = calls[0].third
-        assertEquals("profiles.configure", calls[0].second)
-        assertEquals(4L, hiddenPayload.getJSONObject("ui_meta_expected_revisions").getLong("hermes-bots"))
-        assertTrue(hiddenPayload.getJSONObject("ui_meta").getJSONObject("hermes-bots").getBoolean("hidden"))
-
-        val orderPayload = calls[1].third
-        assertEquals(2, orderPayload.getJSONObject("ui_meta").getJSONObject("hermes-bots").getInt("sort_order"))
-
-        val accentPayload = calls[2].third
-        assertEquals("custom:#2F80ED", accentPayload.getJSONObject("ui_meta").getJSONObject("hermes-bots").getString("accent_color"))
-
-        val prefs =
-            mapOf(
-                "alpha" to BotProfileUiPreferences(sortOrder = 2),
-                "beta" to BotProfileUiPreferences(hidden = true, sortOrder = 0),
-                "gamma" to BotProfileUiPreferences(sortOrder = 1),
-                "delta" to BotProfileUiPreferences(),
+            assertEquals(
+                listOf("beta", "gamma", "alpha", "delta"),
+                sortBotProfileIds(listOf("alpha", "beta", "gamma", "delta"), prefs, includeHidden = true),
             )
-        assertEquals(listOf("gamma", "alpha", "delta"), sortBotProfileIds(listOf("alpha", "beta", "gamma", "delta"), prefs, includeHidden = false))
-        assertEquals(listOf("beta", "gamma", "alpha", "delta"), sortBotProfileIds(listOf("alpha", "beta", "gamma", "delta"), prefs, includeHidden = true))
-        assertEquals("violet", normalizeAgentAccentColor("VIOLET"))
-        assertEquals("custom:#AABBCC", normalizeAgentAccentColor("#aabbcc"))
-        assertNull(normalizeAgentAccentColor("not-a-color"))
-    }
+            assertEquals("violet", normalizeAgentAccentColor("VIOLET"))
+            assertEquals("custom:#AABBCC", normalizeAgentAccentColor("#aabbcc"))
+            assertNull(normalizeAgentAccentColor("not-a-color"))
+        }
 
     @Test
-    fun uiPreferencesConflictRaisesProblem() = runTest {
-        val client =
-            BotProfileClient { _, _, _ ->
-                JSONObject()
-                    .put("ok", true)
-                    .put("applied", JSONObject().put("ui_meta_conflicts", JSONArray().put("hermes-bots")))
-            }
-        val summary = BotProfileSummary("coder", "Coder", "", false, revision = 1L, botMetadata = null)
-        val failure = runCatching { client.setHidden(summary, true) }.exceptionOrNull()
-        assertTrue(failure is BotProfileProblem)
-    }
+    fun uiPreferencesConflictRaisesProblem() =
+        runTest {
+            val client =
+                BotProfileClient { _, _, _ ->
+                    JSONObject()
+                        .put("ok", true)
+                        .put("applied", JSONObject().put("ui_meta_conflicts", JSONArray().put("hermes-bots")))
+                }
+            val summary = BotProfileSummary("coder", "Coder", "", false, revision = 1L, botMetadata = null)
+            val failure = runCatching { client.setHidden(summary, true) }.exceptionOrNull()
+            assertTrue(failure is BotProfileProblem)
+        }
 
     @Test
     fun secretScrubberMasksEnvelopesTokensAndAssignmentLines() {
@@ -122,7 +130,11 @@ class AgentDistributionTest {
             TarGzCodec.writeTarGz(
                 listOf(
                     TarArchiveEntry("analyst/SOUL.md", '0'.code.toByte(), "You are a sharp analyst.".encodeToByteArray()),
-                    TarArchiveEntry("analyst/config.yaml", '0'.code.toByte(), "api_key: sk-1234567890abcdefghijklmnop\nmodel: gpt-5".encodeToByteArray()),
+                    TarArchiveEntry(
+                        "analyst/config.yaml",
+                        '0'.code.toByte(),
+                        "api_key: sk-1234567890abcdefghijklmnop\nmodel: gpt-5".encodeToByteArray(),
+                    ),
                     TarArchiveEntry("analyst/auth.json", '0'.code.toByte(), """{"token":"secret"}""".encodeToByteArray()),
                     TarArchiveEntry("analyst/.env", '0'.code.toByte(), "OPENAI_API_KEY=sk-secret".encodeToByteArray()),
                     TarArchiveEntry("analyst/state.db", '0'.code.toByte(), "sqlite".encodeToByteArray()),
@@ -213,7 +225,11 @@ class AgentDistributionTest {
                 listOf(
                     TarArchiveEntry("code-reviewer/distribution.yaml", '0'.code.toByte(), yaml.encodeToByteArray()),
                     TarArchiveEntry("code-reviewer/SOUL.md", '0'.code.toByte(), "# Reviewer".encodeToByteArray()),
-                    TarArchiveEntry("code-reviewer/desktop.json", '0'.code.toByte(), """{"theme":"nous","accent_color":"violet"}""".encodeToByteArray()),
+                    TarArchiveEntry(
+                        "code-reviewer/desktop.json",
+                        '0'.code.toByte(),
+                        """{"theme":"nous","accent_color":"violet"}""".encodeToByteArray(),
+                    ),
                     TarArchiveEntry("code-reviewer/cron/jobs.json", '0'.code.toByte(), "[]".encodeToByteArray()),
                     TarArchiveEntry("code-reviewer/.env", '0'.code.toByte(), "LEAK=1".encodeToByteArray()),
                 ),
@@ -326,190 +342,201 @@ class AgentDistributionTest {
     }
 
     @Test
-    fun restLifecycleExportImportAndPostImportVerificationWorkEndToEnd() = runTest {
-        MockWebServer().use { server ->
-            val client = AgentDistributionClient(server.url("/"), httpClient)
+    fun restLifecycleExportImportAndPostImportVerificationWorkEndToEnd() =
+        runTest {
+            MockWebServer().use { server ->
+                val client = AgentDistributionClient(server.url("/"), httpClient)
 
-            // 1. Delete `default` is blocked client-side with 0 HTTP requests.
-            assertTrue(runCatching { client.deleteProfile("default") }.exceptionOrNull() is ApiException)
-            assertEquals(0, server.requestCount)
+                // 1. Delete `default` is blocked client-side with 0 HTTP requests.
+                assertTrue(runCatching { client.deleteProfile("default") }.exceptionOrNull() is ApiException)
+                assertEquals(0, server.requestCount)
 
-            // 2. Rename, SOUL.md, Description, Model, Describe-Auto, Delete with settlement_pending.
-            server.enqueue(MockResponse().setBody("""{"ok":true,"name":"coder-v2","path":"/home/u/.hermes/profiles/coder-v2"}"""))
-            val renamed = client.renameProfile("coder", "coder-v2")
-            assertEquals("coder-v2", renamed.name)
-            val renameReq = server.takeRequest()
-            assertEquals("PATCH", renameReq.method)
-            assertEquals("/api/profiles/coder", renameReq.path)
-            assertEquals("coder-v2", JSONObject(renameReq.body.readUtf8()).getString("new_name"))
+                // 2. Rename, SOUL.md, Description, Model, Describe-Auto, Delete with settlement_pending.
+                server.enqueue(MockResponse().setBody("""{"ok":true,"name":"coder-v2","path":"/home/u/.hermes/profiles/coder-v2"}"""))
+                val renamed = client.renameProfile("coder", "coder-v2")
+                assertEquals("coder-v2", renamed.name)
+                val renameReq = server.takeRequest()
+                assertEquals("PATCH", renameReq.method)
+                assertEquals("/api/profiles/coder", renameReq.path)
+                assertEquals("coder-v2", JSONObject(renameReq.body.readUtf8()).getString("new_name"))
 
-            server.enqueue(MockResponse().setBody("""{"content":"# Coder Soul","exists":true}"""))
-            assertEquals("# Coder Soul", client.getSoul("coder-v2").content)
-            assertEquals("/api/profiles/coder-v2/soul", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"content":"# Coder Soul","exists":true}"""))
+                assertEquals("# Coder Soul", client.getSoul("coder-v2").content)
+                assertEquals("/api/profiles/coder-v2/soul", server.takeRequest().path)
 
-            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
-            client.updateSoul("coder-v2", "# Updated Soul")
-            val putSoulReq = server.takeRequest()
-            assertEquals("PUT", putSoulReq.method)
-            assertEquals("# Updated Soul", JSONObject(putSoulReq.body.readUtf8()).getString("content"))
+                server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+                client.updateSoul("coder-v2", "# Updated Soul")
+                val putSoulReq = server.takeRequest()
+                assertEquals("PUT", putSoulReq.method)
+                assertEquals("# Updated Soul", JSONObject(putSoulReq.body.readUtf8()).getString("content"))
 
-            server.enqueue(MockResponse().setBody("""{"ok":true,"description":"Backend specialist","description_auto":false}"""))
-            assertEquals("Backend specialist", client.updateDescription("coder-v2", "Backend specialist"))
-            assertEquals("PUT", server.takeRequest().method)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"description":"Backend specialist","description_auto":false}"""))
+                assertEquals("Backend specialist", client.updateDescription("coder-v2", "Backend specialist"))
+                assertEquals("PUT", server.takeRequest().method)
 
-            server.enqueue(MockResponse().setBody("""{"ok":true,"provider":"anthropic","model":"claude-sonnet-4-6"}"""))
-            client.updateModel("coder-v2", "anthropic", "claude-sonnet-4-6")
-            val modelReq = server.takeRequest()
-            assertEquals("/api/profiles/coder-v2/model", modelReq.path)
-            assertEquals("anthropic", JSONObject(modelReq.body.readUtf8()).getString("provider"))
+                server.enqueue(MockResponse().setBody("""{"ok":true,"provider":"anthropic","model":"claude-sonnet-4-6"}"""))
+                client.updateModel("coder-v2", "anthropic", "claude-sonnet-4-6")
+                val modelReq = server.takeRequest()
+                assertEquals("/api/profiles/coder-v2/model", modelReq.path)
+                assertEquals("anthropic", JSONObject(modelReq.body.readUtf8()).getString("provider"))
 
-            server.enqueue(MockResponse().setBody("""{"ok":true,"reason":null,"description":"Auto summary","description_auto":true}"""))
-            val autoDesc = client.describeAuto("coder-v2", overwrite = true)
-            assertTrue(autoDesc.ok)
-            assertEquals("Auto summary", autoDesc.description)
-            assertEquals("/api/profiles/coder-v2/describe-auto", server.takeRequest().path)
+                server.enqueue(MockResponse().setBody("""{"ok":true,"reason":null,"description":"Auto summary","description_auto":true}"""))
+                val autoDesc = client.describeAuto("coder-v2", overwrite = true)
+                assertTrue(autoDesc.ok)
+                assertEquals("Auto summary", autoDesc.description)
+                assertEquals("/api/profiles/coder-v2/describe-auto", server.takeRequest().path)
 
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"ok":true,"path":"/tmp/x","identity_settled":false,"settlement_pending":true,"retry_command":"hermes profile delete coder-v2"}""",
-                ),
-            )
-            val deleted = client.deleteProfile("coder-v2")
-            assertTrue(deleted.ok)
-            assertTrue(deleted.settlementPending)
-            assertEquals("hermes profile delete coder-v2", deleted.retryCommand)
-            assertEquals("DELETE", server.takeRequest().method)
-
-            // 3. Export download + scrub + distribution bundle.
-            val rawTar =
-                TarGzCodec.writeTarGz(
-                    listOf(
-                        TarArchiveEntry("researcher/SOUL.md", '0'.code.toByte(), "# Researcher".encodeToByteArray()),
-                        TarArchiveEntry("researcher/.env", '0'.code.toByte(), "SECRET=1".encodeToByteArray()),
-                        TarArchiveEntry("researcher/memories/MEMORY.md", '0'.code.toByte(), "Private".encodeToByteArray()),
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"path":"/tmp/x","identity_settled":false,"settlement_pending":true,"retry_command":"hermes profile delete coder-v2"}""",
                     ),
                 )
-            server.enqueue(MockResponse().setHeader("Content-Type", "application/gzip").setBody(Buffer().write(rawTar)))
-            val bundle =
-                client.exportDistributionBundle(
-                    name = "researcher",
-                    manifest = DistributionManifest(name = "researcher", version = "1.0.0", hermesRequires = ">=1.0.8"),
-                    desktopOverlay = DesktopAppearanceOverlay(theme = "nous", accentColor = "cyan"),
-                )
-            val exportPaths = TarGzCodec.readTarGz(bundle.archiveBytes).map { it.path }.toSet()
-            assertTrue("researcher/SOUL.md" in exportPaths)
-            assertTrue("researcher/distribution.yaml" in exportPaths)
-            assertTrue("researcher/desktop.json" in exportPaths)
-            assertFalse("researcher/.env" in exportPaths)
-            assertFalse("researcher/memories/MEMORY.md" in exportPaths)
-            assertEquals("/api/profiles/researcher/export/download", server.takeRequest().path)
+                val deleted = client.deleteProfile("coder-v2")
+                assertTrue(deleted.ok)
+                assertTrue(deleted.settlementPending)
+                assertEquals("hermes profile delete coder-v2", deleted.retryCommand)
+                assertEquals("DELETE", server.takeRequest().method)
 
-            // 4. Import & Post-Import Verification.
-            assertTrue(runCatching { client.importProfileArchive("/tmp/a.tar.gz", overrideName = "default") }.exceptionOrNull() is ApiException)
-            server.enqueue(MockResponse().setBody("""{"ok":true,"name":"imported-bot","desktop":{"theme":"catppuccin","accent_color":"pink"}}"""))
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"profiles":[{"name":"imported-bot","is_default":false,"model":"gpt-5","provider":"openai-api","has_env":false,"skill_count":2,"gateway_running":false,"description":"Imported","description_auto":false,"display_name":"Imported Bot","bot_title":"","ui_meta":{}}],"unfinished_deletes":[]}""",
-                ),
-            )
-            server.enqueue(MockResponse().setBody("""{"content":"# Imported Soul","exists":true}"""))
-            server.enqueue(MockResponse().setBody("""{"exists":true,"desktop":{"theme":"catppuccin","accent_color":"pink"}}"""))
+                // 3. Export download + scrub + distribution bundle.
+                val rawTar =
+                    TarGzCodec.writeTarGz(
+                        listOf(
+                            TarArchiveEntry("researcher/SOUL.md", '0'.code.toByte(), "# Researcher".encodeToByteArray()),
+                            TarArchiveEntry("researcher/.env", '0'.code.toByte(), "SECRET=1".encodeToByteArray()),
+                            TarArchiveEntry("researcher/memories/MEMORY.md", '0'.code.toByte(), "Private".encodeToByteArray()),
+                        ),
+                    )
+                server.enqueue(MockResponse().setHeader("Content-Type", "application/gzip").setBody(Buffer().write(rawTar)))
+                val bundle =
+                    client.exportDistributionBundle(
+                        name = "researcher",
+                        manifest = DistributionManifest(name = "researcher", version = "1.0.0", hermesRequires = ">=1.0.8"),
+                        desktopOverlay = DesktopAppearanceOverlay(theme = "nous", accentColor = "cyan"),
+                    )
+                val exportPaths = TarGzCodec.readTarGz(bundle.archiveBytes).map { it.path }.toSet()
+                assertTrue("researcher/SOUL.md" in exportPaths)
+                assertTrue("researcher/distribution.yaml" in exportPaths)
+                assertTrue("researcher/desktop.json" in exportPaths)
+                assertFalse("researcher/.env" in exportPaths)
+                assertFalse("researcher/memories/MEMORY.md" in exportPaths)
+                assertEquals("/api/profiles/researcher/export/download", server.takeRequest().path)
 
-            val verified =
-                client.importAndVerifyProfile(
-                    archivePath = "/tmp/imported-bot.tar.gz",
-                    overrideName = "imported-bot",
-                    expectSoul = true,
-                    requiredEnvVars = listOf(DistributionEnvRequirement("OPENAI_API_KEY", required = true)),
-                    availableEnvKeys = setOf("OPENAI_API_KEY"),
+                // 4. Import & Post-Import Verification.
+                assertTrue(
+                    runCatching {
+                        client.importProfileArchive(
+                            "/tmp/a.tar.gz",
+                            overrideName = "default",
+                        )
+                    }.exceptionOrNull() is ApiException,
                 )
-            assertTrue(verified.verified)
-            assertTrue(verified.profilePresent)
-            assertTrue(verified.soulReadable)
-            assertEquals("pink", verified.desktopOverlay?.accentColor)
-            assertTrue(verified.missingRequiredEnvVars.isEmpty())
-            assertEquals("/api/profiles/import", server.takeRequest().path)
-            assertEquals("/api/profiles", server.takeRequest().path)
-            assertEquals("/api/profiles/imported-bot/soul", server.takeRequest().path)
-            assertEquals("/api/profiles/imported-bot/desktop-overlay", server.takeRequest().path)
+                server.enqueue(
+                    MockResponse().setBody("""{"ok":true,"name":"imported-bot","desktop":{"theme":"catppuccin","accent_color":"pink"}}"""),
+                )
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"profiles":[{"name":"imported-bot","is_default":false,"model":"gpt-5","provider":"openai-api","has_env":false,"skill_count":2,"gateway_running":false,"description":"Imported","description_auto":false,"display_name":"Imported Bot","bot_title":"","ui_meta":{}}],"unfinished_deletes":[]}""",
+                    ),
+                )
+                server.enqueue(MockResponse().setBody("""{"content":"# Imported Soul","exists":true}"""))
+                server.enqueue(MockResponse().setBody("""{"exists":true,"desktop":{"theme":"catppuccin","accent_color":"pink"}}"""))
+
+                val verified =
+                    client.importAndVerifyProfile(
+                        archivePath = "/tmp/imported-bot.tar.gz",
+                        overrideName = "imported-bot",
+                        expectSoul = true,
+                        requiredEnvVars = listOf(DistributionEnvRequirement("OPENAI_API_KEY", required = true)),
+                        availableEnvKeys = setOf("OPENAI_API_KEY"),
+                    )
+                assertTrue(verified.verified)
+                assertTrue(verified.profilePresent)
+                assertTrue(verified.soulReadable)
+                assertEquals("pink", verified.desktopOverlay?.accentColor)
+                assertTrue(verified.missingRequiredEnvVars.isEmpty())
+                assertEquals("/api/profiles/import", server.takeRequest().path)
+                assertEquals("/api/profiles", server.takeRequest().path)
+                assertEquals("/api/profiles/imported-bot/soul", server.takeRequest().path)
+                assertEquals("/api/profiles/imported-bot/desktop-overlay", server.takeRequest().path)
+            }
         }
-    }
 
     @Test
-    fun subagentControlClientDispatchesSteerInterruptAndProcessStopKill() = runTest {
-        val calls = mutableListOf<Triple<String, String, JSONObject>>()
-        val control =
-            SubagentControlClient { profile, method, params ->
-                calls += Triple(profile, method, params)
-                when (method) {
-                    "subagent.steer" ->
-                        JSONObject()
-                            .put("status", "queued")
-                            .put("subagent_id", params.getString("subagent_id"))
-                            .put("text", params.getString("text"))
-                    "subagent.interrupt" ->
-                        JSONObject()
-                            .put("found", true)
-                            .put("subagent_id", params.getString("subagent_id"))
-                    "process.list" ->
-                        JSONObject().put(
-                            "processes",
-                            JSONArray().put(
-                                JSONObject()
-                                    .put("session_id", "s1")
-                                    .put("process_id", "proc-9")
-                                    .put("started_at", "2026-10-06T14:10:09")
-                                    .put("pid", 123)
-                                    .put("command", "pytest /Users/alice/secret/tests")
-                                    .put("cwd", "/Users/alice/workspace/hermes")
-                                    .put("status", "running")
-                                    .put("uptime_seconds", 42)
-                                    .put("output_preview", "running in /Users/alice/workspace"),
-                            ),
-                        )
-                    "process.kill" ->
-                        JSONObject()
-                            .put("status", "killed")
-                            .put("session_id", params.getString("process_id"))
-                            .put("command", "pytest /Users/alice/secret/tests")
-                            .put("exit_code", 137)
-                    "process.stop" ->
-                        JSONObject()
-                            .put("killed", 2)
-                            .put("delegations", 1)
-                    else -> error("unexpected method $method")
+    fun subagentControlClientDispatchesSteerInterruptAndProcessStopKill() =
+        runTest {
+            val calls = mutableListOf<Triple<String, String, JSONObject>>()
+            val control =
+                SubagentControlClient { profile, method, params ->
+                    calls += Triple(profile, method, params)
+                    when (method) {
+                        "subagent.steer" ->
+                            JSONObject()
+                                .put("status", "queued")
+                                .put("subagent_id", params.getString("subagent_id"))
+                                .put("text", params.getString("text"))
+                        "subagent.interrupt" ->
+                            JSONObject()
+                                .put("found", true)
+                                .put("subagent_id", params.getString("subagent_id"))
+                        "process.list" ->
+                            JSONObject().put(
+                                "processes",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("session_id", "s1")
+                                        .put("process_id", "proc-9")
+                                        .put("started_at", "2026-10-06T14:10:09")
+                                        .put("pid", 123)
+                                        .put("command", "pytest /Users/alice/secret/tests")
+                                        .put("cwd", "/Users/alice/workspace/hermes")
+                                        .put("status", "running")
+                                        .put("uptime_seconds", 42)
+                                        .put("output_preview", "running in /Users/alice/workspace"),
+                                ),
+                            )
+                        "process.kill" ->
+                            JSONObject()
+                                .put("status", "killed")
+                                .put("session_id", params.getString("process_id"))
+                                .put("command", "pytest /Users/alice/secret/tests")
+                                .put("exit_code", 137)
+                        "process.stop" ->
+                            JSONObject()
+                                .put("killed", 2)
+                                .put("delegations", 1)
+                        else -> error("unexpected method $method")
+                    }
                 }
-            }
 
-        val steer = control.steerSubagent("default", "s1", "sub-1", "Focus on auth tests")
-        assertEquals(SubagentSteerStatus.QUEUED, steer.status)
-        assertEquals("subagent.steer", calls[0].second)
-        assertEquals("s1", calls[0].third.getString("session_id"))
-        assertEquals("sub-1", calls[0].third.getString("subagent_id"))
+            val steer = control.steerSubagent("default", "s1", "sub-1", "Focus on auth tests")
+            assertEquals(SubagentSteerStatus.QUEUED, steer.status)
+            assertEquals("subagent.steer", calls[0].second)
+            assertEquals("s1", calls[0].third.getString("session_id"))
+            assertEquals("sub-1", calls[0].third.getString("subagent_id"))
 
-        val interrupt = control.interruptSubagent("default", "s1", "sub-1")
-        assertTrue(interrupt.found)
-        assertEquals("subagent.interrupt", calls[1].second)
+            val interrupt = control.interruptSubagent("default", "s1", "sub-1")
+            assertTrue(interrupt.found)
+            assertEquals("subagent.interrupt", calls[1].second)
 
-        val procs = control.listProcesses("default", "s1")
-        assertEquals(1, procs.size)
-        assertEquals("proc-9", procs[0].processId)
-        assertEquals("hermes", procs[0].cwdShortName)
-        assertFalse(procs[0].outputPreview.contains("/Users/alice"))
+            val procs = control.listProcesses("default", "s1")
+            assertEquals(1, procs.size)
+            assertEquals("proc-9", procs[0].processId)
+            assertEquals("hermes", procs[0].cwdShortName)
+            assertFalse(procs[0].outputPreview.contains("/Users/alice"))
 
-        val kill = requireNotNull(control.killProcess("default", "s1", procs.single(), { true }))
-        assertEquals(ProcessKillStatus.KILLED, kill.status)
-        assertEquals(137, kill.exitCode)
-        assertEquals("process.list", calls[3].second)
-        assertEquals("process.kill", calls[4].second)
+            val kill = requireNotNull(control.killProcess("default", "s1", procs.single(), { true }))
+            assertEquals(ProcessKillStatus.KILLED, kill.status)
+            assertEquals(137, kill.exitCode)
+            assertEquals("process.list", calls[3].second)
+            assertEquals("process.kill", calls[4].second)
 
-        val stop = control.killSelectedProcesses("default", "s1", procs) { true }
-        assertEquals(1, stop.killed)
-        assertEquals(0, stop.unconfirmed)
-        assertEquals("process.list", calls[5].second)
-        assertEquals("process.kill", calls[6].second)
-        assertEquals("s1", calls[6].third.getString("session_id"))
-        assertEquals("proc-9", calls[6].third.getString("process_id"))
-        assertTrue(calls.none { it.second == "process.stop" })
-    }
+            val stop = control.killSelectedProcesses("default", "s1", procs) { true }
+            assertEquals(1, stop.killed)
+            assertEquals(0, stop.unconfirmed)
+            assertEquals("process.list", calls[5].second)
+            assertEquals("process.kill", calls[6].second)
+            assertEquals("s1", calls[6].third.getString("session_id"))
+            assertEquals("proc-9", calls[6].third.getString("process_id"))
+            assertTrue(calls.none { it.second == "process.stop" })
+        }
 }

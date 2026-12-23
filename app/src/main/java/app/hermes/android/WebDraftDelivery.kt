@@ -26,13 +26,23 @@ internal class WebDraftDelivery(
     private val state: ChatState,
 ) {
     private val epoch = editor.historyEpoch
-    private val binding = taskKey(
-        editor.webScopeId, location.owner.login.toString(), location.owner.authentication.toString(),
-        location.owner.grant.toString(), location.owner.profileEpoch.toString(),
-        location.sessionEpoch.toString(), location.accessRevision.toString(), location.historySessionId, epoch.toString(),
-    )
+    private val binding =
+        taskKey(
+            editor.webScopeId,
+            location.owner.login.toString(),
+            location.owner.authentication.toString(),
+            location.owner.grant.toString(),
+            location.owner.profileEpoch.toString(),
+            location.sessionEpoch.toString(),
+            location.accessRevision.toString(),
+            location.historySessionId,
+            epoch.toString(),
+        )
 
-    fun scopeFor(page: WebPreviewProvenance, tabId: String) = page.scopeForTab(binding + tabId)
+    fun scopeFor(
+        page: WebPreviewProvenance,
+        tabId: String,
+    ) = page.scopeForTab(binding + tabId)
 
     suspend fun accept(
         store: WebCommentSessionStore,
@@ -42,9 +52,16 @@ internal class WebDraftDelivery(
         if (page.provenance?.sessionScopeKey?.let { it != provenance.sessionScopeKey } == true) return null
         val selection = PasteTarget(editor)
         val original = store.stateFor(scope)
-        fun current() = scope.tabId.startsWith(binding) && scope.sessionKey == provenance.sessionScopeKey &&
-            state.current === editor && editor.historyEpoch == epoch && access.resolve(location) === editor &&
-            attachments.owns(owner) && selection.current(editor) && store.stateFor(scope) === original
+
+        fun current() =
+            scope.tabId.startsWith(binding) &&
+                scope.sessionKey == provenance.sessionScopeKey &&
+                state.current === editor &&
+                editor.historyEpoch == epoch &&
+                access.resolve(location) === editor &&
+                attachments.owns(owner) &&
+                selection.current(editor) &&
+                store.stateFor(scope) === original
         if (!current()) return null
         val preview = store.prepareComposerHandoff(scope, page) ?: return null
         if (preview.attachments.size > attachments.remainingPhotoSlots(editor)) return null
@@ -54,18 +71,28 @@ internal class WebDraftDelivery(
             for (crop in preview.attachments) {
                 if (!current() || !SmartPastePolicy.isSupportedImageMime(crop.mime)) return null
                 withContext(Dispatchers.IO) {
-                    staged += attachments.store.importFile(
-                        crop.fileName, crop.mime, crop.bytes.size.toLong(), crop.bytes, "web-comment:${crop.pinNumber}",
-                    )
+                    staged +=
+                        attachments.store.importFile(
+                            crop.fileName,
+                            crop.mime,
+                            crop.bytes.size.toLong(),
+                            crop.bytes,
+                            "web-comment:${crop.pinNumber}",
+                        )
                 }
             }
             if (!current()) return null
             return store.handoffToComposer(
                 scope,
                 WebCommentComposerPorts { payload ->
-                    saved = current() && preview == payload && staged.all { it.isImage } &&
+                    saved = current() &&
+                        preview == payload &&
+                        staged.all { it.isImage } &&
                         editor.addPreparedDraft(
-                            payload.promptText, staged, attachments.remainingPhotoSlots(editor), allowGroup = true,
+                            payload.promptText,
+                            staged,
+                            attachments.remainingPhotoSlots(editor),
+                            allowGroup = true,
                         )
                     saved
                 },
@@ -107,7 +134,12 @@ internal fun rememberWebDraftDelivery(
         val owner = location.owner
         WebDraftDelivery(
             WebPreviewProvenance(owner.server, accountKey, owner.profile, source),
-            session, access, location, attachments, target, state,
+            session,
+            access,
+            location,
+            attachments,
+            target,
+            state,
         )
     }
 }
@@ -126,16 +158,20 @@ internal fun rememberCommentSubmit(
         if (busy) return@submit
         busy = true
         jobs.launch {
-            val result = try {
-                if (ports != null) store.handoffToComposer(scope, ports, page)
-                else recipient?.accept(store, scope, page)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            } finally {
-                busy = false
-            }
+            val result =
+                try {
+                    if (ports != null) {
+                        store.handoffToComposer(scope, ports, page)
+                    } else {
+                        recipient?.accept(store, scope, page)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    busy = false
+                }
             if (result != null) {
                 accepted(result)
             } else {

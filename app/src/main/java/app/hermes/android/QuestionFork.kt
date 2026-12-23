@@ -19,8 +19,14 @@ internal class QuestionFork(
 )
 
 internal fun SessionState.acceptsForkDraft() =
-    !hasComposerDraft && pendingText.isBlank() && nativePending == null && !running &&
-        !directoryViewOnly && !previewUnavailable && !placeholderSid && !stale
+    !hasComposerDraft &&
+        pendingText.isBlank() &&
+        nativePending == null &&
+        !running &&
+        !directoryViewOnly &&
+        !previewUnavailable &&
+        !placeholderSid &&
+        !stale
 
 @Composable
 internal fun QuestionForkDialog(
@@ -36,15 +42,20 @@ internal fun QuestionForkDialog(
                 if (valid) {
                     Text(
                         review.message.timelineDisplayBody(),
-                        maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text("新分支包含这次提问和之前的对话，不含之后的回复。原会话不变。")
                     if (review.draft != null) {
                         Text("修改的文字另存为新分支草稿，不会发送。")
-                        if (review.message.replyTo != null || review.message.attachmentNames.isNotEmpty() ||
-                            review.message.attachmentIds.isNotEmpty() || review.message.hasHiddenOriginalAttachments
-                        ) Text("草稿不重复添加原提问的附件或引用。")
+                        if (review.message.replyTo != null ||
+                            review.message.attachmentNames.isNotEmpty() ||
+                            review.message.attachmentIds.isNotEmpty() ||
+                            review.message.hasHiddenOriginalAttachments
+                        ) {
+                            Text("草稿不重复添加原提问的附件或引用。")
+                        }
                     }
                 } else {
                     Text("原会话或连接已变化。请重新选择。")

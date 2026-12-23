@@ -85,12 +85,18 @@ internal class UnreadAccess(
     private var rows: List<MessageFeedRow> = emptyList()
     private var visible = UnreadSnapshot()
 
-    fun update(rows: List<MessageFeedRow>, visible: UnreadSnapshot) {
+    fun update(
+        rows: List<MessageFeedRow>,
+        visible: UnreadSnapshot,
+    ) {
         this.rows = rows
         this.visible = visible
     }
 
-    fun capture(snapshot: UnreadSnapshot, results: List<TaskResult>): DeliveryPermission? {
+    fun capture(
+        snapshot: UnreadSnapshot,
+        results: List<TaskResult>,
+    ): DeliveryPermission? {
         if (!visible.includes(snapshot)) return null
         val sessions = mutableMapOf<String, MutableSet<String>>()
         val guards = mutableListOf<DeliveryPermission>()
@@ -98,7 +104,10 @@ internal class UnreadAccess(
         val matchedNotices = mutableSetOf<String>()
         val matchedMarks = mutableSetOf<String>()
 
-        fun room(profile: String, key: String): Boolean {
+        fun room(
+            profile: String,
+            key: String,
+        ): Boolean {
             val current = groups.rooms.singleOrNull { it.key == key && it.profile == profile && it.members.isNotEmpty() } ?: return false
             relevant += profile
             val retained = groups.captureRoomRead(current)
@@ -121,8 +130,11 @@ internal class UnreadAccess(
                 val bot = local.botProfile
                 val slot = local.composerSlot
                 guards.add {
-                    local.accessRevision == access && local.botProfile == bot && local.composerSlot == slot &&
-                        !local.previewUnavailable && !local.stale
+                    local.accessRevision == access &&
+                        local.botProfile == bot &&
+                        local.composerSlot == slot &&
+                        !local.previewUnavailable &&
+                        !local.stale
                 }
             }
             val group = row.room
@@ -281,7 +293,9 @@ internal class ConversationReads(
     fun prepareMark(snapshot: UnreadSnapshot): PendingRead? {
         if (!active()) return null
         val generation = store.generation
-        val results = store.state.value.entries.filter { it.unread && it.key in snapshot.results }
+        val results =
+            store.state.value.entries
+                .filter { it.unread && it.key in snapshot.results }
         if (results.size != snapshot.results.size) return null
         val grant = authorize(snapshot, results) ?: return null
         if (!grant()) return null
@@ -298,7 +312,8 @@ internal class ConversationReads(
                     generation == store.generation &&
                     snapshot.notices.all(markers::hasRead) &&
                     snapshot.marks.none(markers::marked) &&
-                    store.state.value.entries.none { it.unread && it.key in snapshot.results }
+                    store.state.value.entries
+                        .none { it.unread && it.key in snapshot.results }
             if (confirmed) onMarked()
             confirmed
         }

@@ -26,13 +26,15 @@ class ActivationStateTest {
 
     @Test
     fun restoreOnlyAnExplicitDestinationWithCurrentGrantsAndItsOwnEditor() {
-        val item = SavedSession(
-            "session",
-            historySid = "origin",
-            confirmedSid = "continued",
-            botProfile = "bot",
-            sourceChannel = "local",
-        )
+        val item =
+            SavedSession(
+                "session",
+                historySid = "origin",
+                confirmedSid = "continued",
+                botProfile = "bot",
+                sourceChannel = "local",
+            )
+
         fun visible(
             saved: SavedSession = item,
             allowed: Set<String> = setOf("bot"),
@@ -43,7 +45,14 @@ class ActivationStateTest {
             directory: Boolean = false,
             current: String? = saved.localSlot,
         ) = phoneResumeDestination(
-            allowed, initial, editor, room, current, listOf(saved), { directory }, { it == denied },
+            allowed,
+            initial,
+            editor,
+            room,
+            current,
+            listOf(saved),
+            { directory },
+            { it == denied },
         )
         val result = requireNotNull(visible())
         assertTrue(result.editable)
@@ -84,16 +93,17 @@ class ActivationStateTest {
     @Test
     fun setupSnapshotExcludesMalformedAddressesAndOnlyRetainsRecognizedSteps() {
         for (badUrl in listOf("https://user:secret@catalog.invalid/api", "https://catalog.invalid/api?key=secret")) {
-            val collapsed = PhoneEntryDraft(
-                PhoneSetupForm(
-                    active = "a".repeat(32),
-                    label = "Example",
-                    base = badUrl,
-                    model = "sample",
-                    mode = Provider.API_MODE_CODEX_RESPONSES,
-                    details = false,
-                ),
-            )
+            val collapsed =
+                PhoneEntryDraft(
+                    PhoneSetupForm(
+                        active = "a".repeat(32),
+                        label = "Example",
+                        base = badUrl,
+                        model = "sample",
+                        mode = Provider.API_MODE_CODEX_RESPONSES,
+                        details = false,
+                    ),
+                )
             assertTrue(badUrl, collapsed.snapshot().isEmpty())
 
             val expanded = PhoneEntryDraft(requireNotNull(collapsed.form).copy(details = true))
@@ -108,15 +118,16 @@ class ActivationStateTest {
             assertEquals(badUrl, PhoneSetupForm(mode = Provider.API_MODE_CODEX_RESPONSES, details = true), restored)
         }
 
-        val step = PhoneEntryDraft(
-            PhoneSetupForm(
-                label = "Example",
-                base = "https://catalog.invalid/v1/chat/completions",
-                model = "sample",
-                mode = Provider.API_MODE_CODEX_RESPONSES,
-                details = true,
-            ),
-        )
+        val step =
+            PhoneEntryDraft(
+                PhoneSetupForm(
+                    label = "Example",
+                    base = "https://catalog.invalid/v1/chat/completions",
+                    model = "sample",
+                    mode = Provider.API_MODE_CODEX_RESPONSES,
+                    details = true,
+                ),
+            )
         assertEquals(
             listOf("", "Example", "https://catalog.invalid/v1", "sample", Provider.API_MODE_CODEX_RESPONSES, "true", "false", "false"),
             step.snapshot(),
@@ -183,41 +194,67 @@ class ActivationStateTest {
     }
 
     @Test
-    fun noSensitiveOperationDuringOfflineRateLimitRecoveryOrHttpDiscovery() = runTest {
-        val routes = MutableStateFlow(NetworkEnvironment(RouteKind.NONE))
-        var now = 10L
-        val services = ServiceAvailability(routes = routes, elapsed = { now })
-        val server = DashboardServer("https://example.invalid/".toHttpUrl())
-        val lan = DashboardServer("http://192.168.1.12/".toHttpUrl())
-        var requests = 0
-        val client = OkHttpClient.Builder().addInterceptor {
-            requests++
-            error("No external request")
-        }.build()
-        val login = LoginRequests(client, services)
-        var sends = 0
-        try {
-            val discovery = runCatching { login.discover(lan) }.exceptionOrNull()
-            assertEquals(HTTPS_LOGIN_REQUIRED, discovery?.message)
-            assertEquals(HTTPS_LOGIN_REQUIRED, login.signIn(lan) { sends++; null })
-            assertTrue(login.signIn(server) { sends++; null } != null)
-            assertEquals(0, sends)
-            routes.value = routes.value.transition(NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true, metered = false), true)
-            assertEquals(0, sends)
-            login.signIn(server) { report ->
-                sends++
-                report(NativeSignInException("limited", 429, retryAfterMs = 15_000L))
-                "limited"
+    fun noSensitiveOperationDuringOfflineRateLimitRecoveryOrHttpDiscovery() =
+        runTest {
+            val routes = MutableStateFlow(NetworkEnvironment(RouteKind.NONE))
+            var now = 10L
+            val services = ServiceAvailability(routes = routes, elapsed = { now })
+            val server = DashboardServer("https://example.invalid/".toHttpUrl())
+            val lan = DashboardServer("http://192.168.1.12/".toHttpUrl())
+            var requests = 0
+            val client =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor {
+                        requests++
+                        error("No external request")
+                    }.build()
+            val login = LoginRequests(client, services)
+            var sends = 0
+            try {
+                val discovery = runCatching { login.discover(lan) }.exceptionOrNull()
+                assertEquals(HTTPS_LOGIN_REQUIRED, discovery?.message)
+                assertEquals(
+                    HTTPS_LOGIN_REQUIRED,
+                    login.signIn(lan) {
+                        sends++
+                        null
+                    },
+                )
+                assertTrue(
+                    login.signIn(server) {
+                        sends++
+                        null
+                    } != null,
+                )
+                assertEquals(0, sends)
+                routes.value =
+                    routes.value.transition(NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true, metered = false), true)
+                assertEquals(0, sends)
+                login.signIn(server) { report ->
+                    sends++
+                    report(NativeSignInException("limited", 429, retryAfterMs = 15_000L))
+                    "limited"
+                }
+                assertTrue(
+                    login.signIn(server) {
+                        sends++
+                        null
+                    } != null,
+                )
+                assertEquals(1, sends)
+                now += 100_000
+                assertEquals(1, sends)
+                assertNull(
+                    login.signIn(server) {
+                        sends++
+                        null
+                    },
+                )
+                assertEquals(2, sends)
+                assertEquals(0, requests)
+            } finally {
+                login.close()
             }
-            assertTrue(login.signIn(server) { sends++; null } != null)
-            assertEquals(1, sends)
-            now += 100_000
-            assertEquals(1, sends)
-            assertNull(login.signIn(server) { sends++; null })
-            assertEquals(2, sends)
-            assertEquals(0, requests)
-        } finally {
-            login.close()
         }
-    }
 }

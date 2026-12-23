@@ -32,6 +32,7 @@ class WorkspaceReadPollingTest {
                 val roster = services.rest("/api/profiles")
                 val active = services.rest("/api/profiles/active")
                 var calls = 0
+
                 fun foreground() =
                     launch {
                         pollWorkspaceReads(0, 60_000, { error("wrong logout") }, services, { listOf(roster, active) }) {

@@ -36,20 +36,23 @@ class TranscriptMediaDeviceTest {
 
     private fun silence(): ByteArray {
         val size = 8_000 * 2 * 15
-        return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".encodeToByteArray())
-            putInt(size + 36)
-            put("WAVEfmt ".encodeToByteArray())
-            putInt(16)
-            putShort(1)
-            putShort(1)
-            putInt(8_000)
-            putInt(16_000)
-            putShort(2)
-            putShort(16)
-            put("data".encodeToByteArray())
-            putInt(size)
-        }.array()
+        return ByteBuffer
+            .allocate(44 + size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .apply {
+                put("RIFF".encodeToByteArray())
+                putInt(size + 36)
+                put("WAVEfmt ".encodeToByteArray())
+                putInt(16)
+                putShort(1)
+                putShort(1)
+                putInt(8_000)
+                putInt(16_000)
+                putShort(2)
+                putShort(16)
+                put("data".encodeToByteArray())
+                putInt(size)
+            }.array()
     }
 
     @Test
@@ -57,10 +60,12 @@ class TranscriptMediaDeviceTest {
         val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val keys = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
-        val transport = OkHttpClient.Builder()
-            .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .build()
+        val transport =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .build()
         val waveform = silence()
         val valid = AtomicBoolean(true)
         val owner = ServiceAvailability(routes = MutableStateFlow(NetworkEnvironment(RouteKind.WIFI, validated = true)))
@@ -70,32 +75,42 @@ class TranscriptMediaDeviceTest {
         val client = RichEmbedMetadataClient(consent, transport, allowLoopbackForTest = true, services = owner)
         MockWebServer().use { server ->
             server.useHttps(keys.sslSocketFactory(), false)
-            server.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse {
-                    val start = request.getHeader("Range")?.removePrefix("bytes=")?.removeSuffix("-")?.toIntOrNull()
-                    if (request.method != "GET" || request.path != "/voice.wav" ||
-                        start == null || start !in waveform.indices || request.getHeader("Authorization") != null ||
-                        request.getHeader("Cookie") != null
-                    ) {
-                        valid.set(false)
-                        return MockResponse().setResponseCode(400)
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val start =
+                            request
+                                .getHeader("Range")
+                                ?.removePrefix("bytes=")
+                                ?.removeSuffix("-")
+                                ?.toIntOrNull()
+                        if (request.method != "GET" ||
+                            request.path != "/voice.wav" ||
+                            start == null ||
+                            start !in waveform.indices ||
+                            request.getHeader("Authorization") != null ||
+                            request.getHeader("Cookie") != null
+                        ) {
+                            valid.set(false)
+                            return MockResponse().setResponseCode(400)
+                        }
+                        return MockResponse()
+                            .setResponseCode(206)
+                            .setHeader("Content-Type", "audio/wav")
+                            .setHeader("Content-Range", "bytes $start-" + waveform.lastIndex + "/" + waveform.size)
+                            .setBody(Buffer().write(waveform, start, waveform.size - start))
                     }
-                    return MockResponse()
-                        .setResponseCode(206)
-                        .setHeader("Content-Type", "audio/wav")
-                        .setHeader("Content-Range", "bytes $start-" + waveform.lastIndex + "/" + waveform.size)
-                        .setBody(Buffer().write(waveform, start, waveform.size - start))
                 }
-            }
             server.start(InetAddress.getByName("127.0.0.1"), 0)
-            val media = TranscriptMediaItem(
-                id = "synthetic",
-                kind = TranscriptMediaKind.AUDIO,
-                title = "测试音频",
-                sourceUri = "https://127.0.0.1:" + server.port + "/voice.wav",
-                mimeType = "audio/wav",
-                isRemote = true,
-            )
+            val media =
+                TranscriptMediaItem(
+                    id = "synthetic",
+                    kind = TranscriptMediaKind.AUDIO,
+                    title = "测试音频",
+                    sourceUri = "https://127.0.0.1:" + server.port + "/voice.wav",
+                    mimeType = "audio/wav",
+                    isRemote = true,
+                )
             ui.setContent {
                 HermesTheme {
                     TranscriptMediaCard(LocalPalette.current, media, "account", memory, consent, client, "default", grant)

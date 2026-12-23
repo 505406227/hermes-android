@@ -27,14 +27,15 @@ class AgentPanelDeviceTest {
             HermesTheme {
                 AgentQuickPanelSheet(
                     owner = original,
-                    actions = AgentQuickPanelNavigationActions(
-                        ownerForBot = { active.value },
-                        modelFor = { AgentQuickPanelModel(it.profile, "原始作者") },
-                        onSwitchModel = {
-                            requests.add(it)
-                            "请先完成当前编辑。"
-                        },
-                    ),
+                    actions =
+                        AgentQuickPanelNavigationActions(
+                            ownerForBot = { active.value },
+                            modelFor = { AgentQuickPanelModel(it.profile, "原始作者") },
+                            onSwitchModel = {
+                                requests.add(it)
+                                "请先完成当前编辑。"
+                            },
+                        ),
                     onDismiss = { dismissed++ },
                 )
             }
@@ -66,14 +67,15 @@ class AgentPanelDeviceTest {
             HermesTheme {
                 AgentQuickPanelSheet(
                     owner = original,
-                    actions = AgentQuickPanelNavigationActions(
-                        ownerForBot = { if (it == "b") original else original.copy(profile = "a") },
-                        modelFor = { AgentQuickPanelModel(it.profile, "同名角色") },
-                        onOpenMemory = {
-                            requests.add(it)
-                            null
-                        },
-                    ),
+                    actions =
+                        AgentQuickPanelNavigationActions(
+                            ownerForBot = { if (it == "b") original else original.copy(profile = "a") },
+                            modelFor = { AgentQuickPanelModel(it.profile, "同名角色") },
+                            onOpenMemory = {
+                                requests.add(it)
+                                null
+                            },
+                        ),
                     onDismiss = { dismissed++ },
                 )
             }

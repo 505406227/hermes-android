@@ -26,40 +26,59 @@ internal class SessionControlReview(
     private val fast = params.serviceTier.equals("fast", ignoreCase = true)
 
     fun current(now: SessionParameterState?): Boolean {
-        if (now == null || now.applying || !now.visible || params.model != now.model || params.provider != now.provider ||
-            session.botProfile != profile || sid == null || session.sessionId != sid || session.composerSlot != slot ||
-            session.accessRevision != epoch || session.live !== turn || turn?.finished == false || session.previewUnavailable || session.stale ||
-            session.directoryViewOnly || session.hostedRoomKey != null || !authorized()
-        ) return false
+        if (now == null ||
+            now.applying ||
+            !now.visible ||
+            params.model != now.model ||
+            params.provider != now.provider ||
+            session.botProfile != profile ||
+            sid == null ||
+            session.sessionId != sid ||
+            session.composerSlot != slot ||
+            session.accessRevision != epoch ||
+            session.live !== turn ||
+            turn?.finished == false ||
+            session.previewUnavailable ||
+            session.stale ||
+            session.directoryViewOnly ||
+            session.hostedRoomKey != null ||
+            !authorized()
+        ) {
+            return false
+        }
         if (command != null && (command.id != id || command.draft.session !== session || command.issue() != null)) return false
         return if (compact) {
             session.appliedHistory == history && session.messages === messages
         } else {
-            id == SlashCommandId.Fast && now.canToggleFast && params.serviceTier == now.serviceTier &&
+            id == SlashCommandId.Fast &&
+                now.canToggleFast &&
+                params.serviceTier == now.serviceTier &&
                 (if (fast) "normal" else "fast") in now.supportedServiceTiers
         }
     }
 
     val needsConfirmation get() = compact || !fast
 
-    val action get() = when {
-        compact -> "压缩上下文"
-        fast -> "恢复普通速度"
-        else -> "开启极速模式"
-    }
-
-    val description get() = buildString {
-        append(session.displayTitle)
-        listOfNotNull(profile, params.provider, params.model).filter(String::isNotBlank).forEach {
-            append(" · ").append(it)
-        }
-        append("\n\n")
+    val action get() =
         when {
-            compact -> append("Hermes 会用摘要替代部分上下文。模型可能不再看到早期细节。生成摘要可能产生费用。")
-            fast -> append("本会话后续请求将使用普通速度。")
-            else -> append("本会话后续请求将使用极速模式。供应商可能收取额外费用。")
+            compact -> "压缩上下文"
+            fast -> "恢复普通速度"
+            else -> "开启极速模式"
         }
-    }
+
+    val description get() =
+        buildString {
+            append(session.displayTitle)
+            listOfNotNull(profile, params.provider, params.model).filter(String::isNotBlank).forEach {
+                append(" · ").append(it)
+            }
+            append("\n\n")
+            when {
+                compact -> append("Hermes 会用摘要替代部分上下文。模型可能不再看到早期细节。生成摘要可能产生费用。")
+                fast -> append("本会话后续请求将使用普通速度。")
+                else -> append("本会话后续请求将使用极速模式。供应商可能收取额外费用。")
+            }
+        }
 }
 
 @Composable
@@ -75,7 +94,9 @@ internal fun rememberSessionControlReview(
     var pending by remember(session, auth, route, session.botProfile, session.sessionId, session.accessRevision) {
         mutableStateOf<SessionControlReview?>(null)
     }
+
     fun action(id: SlashCommandId) = if (id == SlashCommandId.Fast) toggleFast else compact
+
     fun changed() {
         session.queueNotice = "会话、模型或连接已变化。请重新核对。"
     }

@@ -16,7 +16,10 @@ internal class SessionModelCommands(
 
     /** Keep the same write path and checks as the chat picker, including server warnings.
      * A null selection opens that picker. A missing/expired owner never targets a fallback Bot. */
-    fun execute(scope: CommandPaletteScope, selection: CommandPaletteTarget.SelectModel?): String? {
+    fun execute(
+        scope: CommandPaletteScope,
+        selection: CommandPaletteTarget.SelectModel?,
+    ): String? {
         val stale = "对话或权限已变。请重新选择模型。"
         if (scope.modelOwner !== owner) return stale
         val controls = current() ?: return stale
@@ -31,11 +34,16 @@ internal class SessionModelCommands(
         val provider = selection.providerSlug ?: return stale
         if (selection.scope != CommandPaletteModelScope.CURRENT_SESSION ||
             controls.catalog?.offers(provider, selection.modelId) != true
-        ) return stale
+        ) {
+            return stale
+        }
         if (!controls.accepts(SessionMenu.Models)) return "当前无法切换。请稍后重试。"
-        if (controls.state.provider.equals(provider, true) && controls.state.model == selection.modelId &&
+        if (controls.state.provider.equals(provider, true) &&
+            controls.state.model == selection.modelId &&
             controls.pending?.menu != SessionMenu.Models
-        ) return "当前已在使用这个模型。"
+        ) {
+            return "当前已在使用这个模型。"
+        }
         controls.selectModel(provider, selection.modelId)
         return null
     }
@@ -61,11 +69,18 @@ internal fun BindSessionModelCommands(
         remember(parity, state, session, sid, slot, project, profile, profiles, auth, grant) {
             SessionModelCommands {
                 latest.value.takeIf {
-                    state.logged && state.authGeneration == auth &&
-                        state.current === session && session.sessionId == sid && session.composerSlot == slot &&
-                        session.projectStart === project && session.botProfile == profile &&
-                        !session.previewUnavailable && !session.directoryViewOnly && session.hostedRoomKey == null &&
-                        parity.navigation.page == HomePage.Chat && parity.navigation.workspace == null &&
+                    state.logged &&
+                        state.authGeneration == auth &&
+                        state.current === session &&
+                        session.sessionId == sid &&
+                        session.composerSlot == slot &&
+                        session.projectStart === project &&
+                        session.botProfile == profile &&
+                        !session.previewUnavailable &&
+                        !session.directoryViewOnly &&
+                        session.hostedRoomKey == null &&
+                        parity.navigation.page == HomePage.Chat &&
+                        parity.navigation.workspace == null &&
                         profiles.canReceiveChat(profile, grant)
                 }
             }

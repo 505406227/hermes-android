@@ -85,9 +85,13 @@ internal fun buildBranchFromMessageParams(
 // ============================================================================
 
 internal fun DirectorySession.branchMeta(profile: String): SessionBranchMeta? {
-    if (sessionId.sessionProfile() != profile || storedSessionId.sessionProfile() != profile ||
-        allKnownKeys().any { it.sessionProfile() != profile } || !isVerifiedDirectSource(source)
-    ) return null
+    if (sessionId.sessionProfile() != profile ||
+        storedSessionId.sessionProfile() != profile ||
+        allKnownKeys().any { it.sessionProfile() != profile } ||
+        !isVerifiedDirectSource(source)
+    ) {
+        return null
+    }
     return SessionBranchMeta(
         sessionId = storedSessionId.rawSessionId(),
         profile = profile,
@@ -369,10 +373,11 @@ internal fun SiblingBranchSwitcherSheet(
                     val selected = idx == group.currentIndex
                     HermesListRow(
                         title = branch.title.ifBlank { if (idx == 0) "主线会话" else "分支 #$idx" },
-                        subtitle = listOfNotNull(
-                            if (idx == 0) "主线会话" else "分支 $idx",
-                            branch.firstBranchMessage?.take(80)?.ifBlank { null },
-                        ).joinToString(" · "),
+                        subtitle =
+                            listOfNotNull(
+                                if (idx == 0) "主线会话" else "分支 $idx",
+                                branch.firstBranchMessage?.take(80)?.ifBlank { null },
+                            ).joinToString(" · "),
                         selected = selected,
                         onClick = {
                             onSelectBranch(branch)

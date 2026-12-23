@@ -21,8 +21,11 @@ internal data class ImageSteerRequest(
     val caption: String = input,
 ) {
     fun sameDraft(session: SessionState): Boolean =
-        session.live === turn && session.accessRevision == accessRevision && !session.previewUnavailable &&
-            !session.directoryViewOnly && (location == null || location.sameTurn(session)) &&
+        session.live === turn &&
+            session.accessRevision == accessRevision &&
+            !session.previewUnavailable &&
+            !session.directoryViewOnly &&
+            (location == null || location.sameTurn(session)) &&
             !turn.finished &&
             session.input == input &&
             files == session.draftAttachments &&
@@ -70,8 +73,10 @@ internal class NativeComposerActions(
         val target = request.target ?: return false
         val connection = request.connection ?: return false
         val location = request.location ?: return false
-        return state.current === session && access.actionable(location) === session &&
-            request.route == access.routeEpoch && access.canReachTarget(location, "session.steer") &&
+        return state.current === session &&
+            access.actionable(location) === session &&
+            request.route == access.routeEpoch &&
+            access.canReachTarget(location, "session.steer") &&
             owner.allowed() &&
             supported.mediaInput &&
             request.sameDraft(session) &&
@@ -146,14 +151,22 @@ internal class NativeComposerActions(
                 if (state.logged &&
                     state.authGeneration == auth &&
                     state.sessions[session.key] === session &&
-                    session.accessRevision == request.accessRevision && session.botProfile == target.profile &&
+                    session.accessRevision == request.accessRevision &&
+                    session.botProfile == target.profile &&
                     session.sessionId == target.sessionId &&
                     session.queue.steering === (if (submitted) dispatched else transfer)
                 ) {
                     // A late response cannot clear the next editor, append to another turn, or release the queue.
-                    if (submitted && (request.route != access.routeEpoch || access.actionable(request.location) !== session ||
-                            !owner.retainsAccess() || !target.matches(session, turn, connection))
-                    ) status = SteerDelivery.Unknown
+                    if (submitted &&
+                        (
+                            request.route != access.routeEpoch ||
+                                access.actionable(request.location) !== session ||
+                                !owner.retainsAccess() ||
+                                !target.matches(session, turn, connection)
+                        )
+                    ) {
+                        status = SteerDelivery.Unknown
+                    }
                     val delivered = status == SteerDelivery.Accepted
                     val unchanged =
                         session.input.isEmpty() &&

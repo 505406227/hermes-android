@@ -9,7 +9,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 
 @Composable
-internal fun ModelMixtures(state: AdvancedModelWorkspace, current: MoaConfigSnapshot) {
+internal fun ModelMixtures(
+    state: AdvancedModelWorkspace,
+    current: MoaConfigSnapshot,
+) {
     ModelSettingNote("多模型协作（MoA）会将任务发给多个参考模型，再由一个模型汇总。每次调用都可能收费。")
     val editable = state.writable && !current.readOnly
     if (current.readOnly) {
@@ -29,9 +32,12 @@ internal fun ModelMixtures(state: AdvancedModelWorkspace, current: MoaConfigSnap
     current.presets.forEach { (name, preset) ->
         val active = current.activePreset == name
         val default = current.defaultPreset == name
-        val flags = listOfNotNull(
-            "默认".takeIf { default }, "已标记".takeIf { active }, "已停用".takeIf { !preset.enabled },
-        )
+        val flags =
+            listOfNotNull(
+                "默认".takeIf { default },
+                "已标记".takeIf { active },
+                "已停用".takeIf { !preset.enabled },
+            )
         SettingsControlSection((listOf(name) + flags).joinToString(" · ")) {
             Text("汇总 · ${preset.aggregator.provider} / ${preset.aggregator.model}")
             preset.referenceModels.forEachIndexed { i, ref ->
@@ -52,7 +58,8 @@ internal fun ModelMixtures(state: AdvancedModelWorkspace, current: MoaConfigSnap
                             if (active) "取消“$name”的标记。当前对话不变。" else "在实例中标记“$name”。当前对话不变。",
                             if (active) "取消标记" else "标记",
                         ) { state.replaceMix(current, current.copy(activePreset = if (active) "" else name)) }
-                    }, enabled = editable && (preset.enabled || active),
+                    },
+                    enabled = editable && (preset.enabled || active),
                 ) { Text(if (active) "取消标记" else "标记") }
                 if (!active && !default) {
                     TextButton(
@@ -60,7 +67,8 @@ internal fun ModelMixtures(state: AdvancedModelWorkspace, current: MoaConfigSnap
                             state.confirm("删除预设", "将删除“$name”和它的协作设置。", "删除", true) {
                                 state.replaceMix(current, current.copy(presets = current.presets - name))
                             }
-                        }, enabled = editable,
+                        },
+                        enabled = editable,
                     ) { Text("删除") }
                 }
             }
@@ -92,8 +100,9 @@ private fun AdvancedModelWorkspace.editMoaPrivacy(initial: MoaPrivacySettings) {
                 TextButton(onClick = {
                     reconcile {
                         val actual = readBack { client.getMoaPrivacy(profile) }
-                        if (actual == desired) "已核对记录与隐私设置。"
-                        else {
+                        if (actual == desired) {
+                            "已核对记录与隐私设置。"
+                        } else {
                             val previous = original
                             original = actual
                             // Rebase only the fields the user did not change.
@@ -115,10 +124,16 @@ private fun AdvancedModelWorkspace.editMoaPrivacy(initial: MoaPrivacySettings) {
     }
 }
 
-private fun AdvancedModelWorkspace.editPreset(current: MoaConfigSnapshot, id: String?) {
-    val initial = id?.let { current.presets[it] } ?: MoaPresetConfig(
-        listOf(MoaModelSlotConfig("", "")), MoaModelSlotConfig("", ""), fanout = "user_turn",
-    )
+private fun AdvancedModelWorkspace.editPreset(
+    current: MoaConfigSnapshot,
+    id: String?,
+) {
+    val initial =
+        id?.let { current.presets[it] } ?: MoaPresetConfig(
+            listOf(MoaModelSlotConfig("", "")),
+            MoaModelSlotConfig("", ""),
+            fanout = "user_turn",
+        )
     open {
         var name by remember { mutableStateOf(id.orEmpty()) }
         var enabled by remember { mutableStateOf(initial.enabled) }
@@ -128,7 +143,14 @@ private fun AdvancedModelWorkspace.editPreset(current: MoaConfigSnapshot, id: St
         var refTemp by remember { mutableStateOf(initial.referenceTemperature?.toString().orEmpty()) }
         var aggTemp by remember { mutableStateOf(initial.aggregatorTemperature?.toString().orEmpty()) }
         var policy by remember { mutableStateOf(initial.degradedReferencePolicy) }
-        var cadence by remember { mutableStateOf(initial.fanout.orEmpty().substringBefore(':').ifEmpty { "user_turn" }) }
+        var cadence by remember {
+            mutableStateOf(
+                initial.fanout
+                    .orEmpty()
+                    .substringBefore(':')
+                    .ifEmpty { "user_turn" },
+            )
+        }
         var step by remember { mutableStateOf(initial.fanout.orEmpty().substringAfter(':', "2")) }
         var advanced by remember { mutableStateOf(false) }
         val editing = writable
@@ -153,19 +175,31 @@ private fun AdvancedModelWorkspace.editPreset(current: MoaConfigSnapshot, id: St
             SettingsSectionHeader("汇总模型")
             ModelSlotEditor(aggregator, editing) { aggregator = it }
             TextButton({ advanced = !advanced }) { Text(if (advanced) "收起调用选项" else "调用选项") }
+
             fun validNumber(text: String) = text.isBlank() || text.toDoubleOrNull()?.isFinite() == true
-            val validNumbers = validNumber(refTemp) && validNumber(aggTemp) && validNumber(timeout) &&
-                (timeout.isBlank() || (timeout.toDoubleOrNull() ?: 0.0) > 0)
+            val validNumbers =
+                validNumber(refTemp) &&
+                    validNumber(aggTemp) &&
+                    validNumber(timeout) &&
+                    (timeout.isBlank() || (timeout.toDoubleOrNull() ?: 0.0) > 0)
             val validCadence = cadence != "every_n" || (step.toIntOrNull() ?: 0) >= 2
             if (advanced) {
                 ModelSettingField("参考模型温度", refTemp, editing, number = true) { refTemp = it }
                 ModelSettingField("汇总模型温度", aggTemp, editing, number = true) { aggTemp = it }
                 ModelSettingField("等待参考回复的秒数", timeout, editing, number = true) { timeout = it }
                 ModelSettingNote("留空使用默认值。")
-                ModelSettingChoices("参考回复不完整时", listOf("loud", "silent"), policy, editing,
+                ModelSettingChoices(
+                    "参考回复不完整时",
+                    listOf("loud", "silent"),
+                    policy,
+                    editing,
                     { if (it == "loud") "提示缺失" else "静默继续" },
                 ) { policy = it }
-                ModelSettingChoices("向参考模型提问", listOf("user_turn", "per_iteration", "every_n"), cadence, editing,
+                ModelSettingChoices(
+                    "向参考模型提问",
+                    listOf("user_turn", "per_iteration", "every_n"),
+                    cadence,
+                    editing,
                     {
                         when (it) {
                             "user_turn" -> "每条消息一次"
@@ -183,21 +217,35 @@ private fun AdvancedModelWorkspace.editPreset(current: MoaConfigSnapshot, id: St
             val recursive = (refs + aggregator).any { it.provider.trim().equals("moa", true) }
             if (!complete) ModelSettingNote("请为每个模型填写服务商和模型 ID。")
             if (recursive) ModelFeedback("预设中的模型不能再使用多模型协作。", true)
+
             fun clean(row: MoaModelSlotConfig) = row.copy(provider = row.provider.trim(), model = row.model.trim())
-            val next = initial.copy(
-                referenceModels = refs.map(::clean), aggregator = clean(aggregator),
-                referenceTemperature = refTemp.toDoubleOrNull(), aggregatorTemperature = aggTemp.toDoubleOrNull(),
-                referenceTimeout = timeout.toDoubleOrNull(), degradedReferencePolicy = policy, enabled = enabled,
-                fanout = if (cadence == "every_n") "every_n:${step.toIntOrNull()}" else cadence,
-            )
-            ModelSettingActions(
-                this@editPreset, valid = name.isNotBlank() && complete && !recursive && !duplicate && validNumbers && validCadence &&
-                    (id == null || initial != next),
-            ) {
-                val updated = current.copy(
-                    presets = current.presets + (name.trim() to next),
-                    defaultPreset = if (current.presets.isEmpty()) name.trim() else current.defaultPreset,
+            val next =
+                initial.copy(
+                    referenceModels = refs.map(::clean),
+                    aggregator = clean(aggregator),
+                    referenceTemperature = refTemp.toDoubleOrNull(),
+                    aggregatorTemperature = aggTemp.toDoubleOrNull(),
+                    referenceTimeout = timeout.toDoubleOrNull(),
+                    degradedReferencePolicy = policy,
+                    enabled = enabled,
+                    fanout = if (cadence == "every_n") "every_n:${step.toIntOrNull()}" else cadence,
                 )
+            ModelSettingActions(
+                this@editPreset,
+                valid =
+                    name.isNotBlank() &&
+                        complete &&
+                        !recursive &&
+                        !duplicate &&
+                        validNumbers &&
+                        validCadence &&
+                        (id == null || initial != next),
+            ) {
+                val updated =
+                    current.copy(
+                        presets = current.presets + (name.trim() to next),
+                        defaultPreset = if (current.presets.isEmpty()) name.trim() else current.defaultPreset,
+                    )
                 submit { replaceMix(current, updated) }
             }
         }

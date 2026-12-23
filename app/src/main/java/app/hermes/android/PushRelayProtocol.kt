@@ -189,7 +189,10 @@ internal class PushRelay(
     private val http: OkHttpClient = isolatedHttp,
     private val services: ServiceAvailability = ServiceAvailability(),
 ) {
-    private fun target(operation: String, event: String?): ServiceTarget =
+    private fun target(
+        operation: String,
+        event: String?,
+    ): ServiceTarget =
         ServiceTarget(
             ServiceId.RELAY_CONTROL,
             ServiceAction.POST,
@@ -303,13 +306,15 @@ internal class PushRelay(
 
     private var requestAssociations = true
 
-    private suspend fun syncPage(after: Long, omittingRejectedKey: Boolean = false) =
-        call("sync", 3, omittingRejectedKey = omittingRejectedKey) {
-            withFlags()
-            put("fid", registration.fid ?: JSONObject.NULL)
-            put("after", after)
-            if (requestAssociations) put("associations", true)
-        }
+    private suspend fun syncPage(
+        after: Long,
+        omittingRejectedKey: Boolean = false,
+    ) = call("sync", 3, omittingRejectedKey = omittingRejectedKey) {
+        withFlags()
+        put("fid", registration.fid ?: JSONObject.NULL)
+        put("after", after)
+        if (requestAssociations) put("associations", true)
+    }
 
     suspend fun sync(after: Long = 0): RelayPage {
         val response =

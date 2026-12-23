@@ -6,13 +6,18 @@ import kotlinx.coroutines.ensureActive
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-internal fun groupPeerNotice(error: Exception, service: String = "对端"): String =
+internal fun groupPeerNotice(
+    error: Exception,
+    service: String = "对端",
+): String =
     when {
         error is GroupPeerProblem -> error.notice
         error is ServiceReadDeferred -> "$service · ${connectionProblem(error.issue)}"
         error is ApiException && error.httpCode == 401 -> "请重新登录${service}服务器，再核对成员。"
-        error is ApiException && error.httpCode == 403 ||
-            error is NativeGatewayRpcException && error.reason == "permission_denied" -> "无权操作。请检查${service}账号与 Bot 权限。"
+        error is ApiException &&
+            error.httpCode == 403 ||
+            error is NativeGatewayRpcException &&
+            error.reason == "permission_denied" -> "无权操作。请检查${service}账号与 Bot 权限。"
         error is ApiException && error.httpCode == 429 -> "${service}请求过多。请稍后刷新。"
         error is ApiException && error.httpCode >= 500 -> "${service}服务异常。请稍后刷新。"
         error is NativeGatewayRpcException && error.reason == "peer_unreachable" ->
@@ -27,7 +32,10 @@ internal fun groupPeerNotice(error: Exception, service: String = "对端"): Stri
         else -> "未能核对${service}状态。请检查连接和登录账号。"
     }
 
-internal data class GroupPeerDirectory(val owner: GroupPeerAccount, val names: List<String>)
+internal data class GroupPeerDirectory(
+    val owner: GroupPeerAccount,
+    val names: List<String>,
+)
 
 /** Local reads are opt-in. A peer's login fault never signs the owner out. */
 internal class GroupPeerCoordinator(
@@ -46,9 +54,14 @@ internal class GroupPeerCoordinator(
     }
 
     val valid: Boolean get() =
-        account != null && dashboard.account === account && account.api === primary &&
-            dashboard.credentialRevision == revision && primary.nativeGateway.authenticationGeneration == homeAuth &&
-            dashboard.switching == null && primary.origin.isHttps && current()
+        account != null &&
+            dashboard.account === account &&
+            account.api === primary &&
+            dashboard.credentialRevision == revision &&
+            primary.nativeGateway.authenticationGeneration == homeAuth &&
+            dashboard.switching == null &&
+            primary.origin.isHttps &&
+            current()
 
     val servers: List<DashboardServer> get() =
         if (!valid) emptyList() else dashboard.servers.filter { it.origin.isHttps && it.origin != primary.origin }
@@ -71,7 +84,9 @@ internal class GroupPeerCoordinator(
             val owner = GroupPeerAccount(server, api.taskAccountKey() ?: throw GroupPeerProblem("请先登录对端服务器。"), revision)
             val auth = api.nativeGateway.authenticationGeneration
             val active = {
-                server in servers && api.origin == server.origin && api.taskAccountKey() == owner.account &&
+                server in servers &&
+                    api.origin == server.origin &&
+                    api.taskAccountKey() == owner.account &&
                     auth == api.nativeGateway.authenticationGeneration
             }
             checkAccess(active() && (expected == null || expected == owner))
@@ -90,7 +105,10 @@ internal class GroupPeerCoordinator(
     suspend fun directory(server: DashboardServer): GroupPeerDirectory =
         withPeer(server) { _, owner, names, _ -> GroupPeerDirectory(owner, names) }
 
-    suspend fun inspect(owner: GroupPeerAccount, profile: String): GroupPeerChoice =
+    suspend fun inspect(
+        owner: GroupPeerAccount,
+        profile: String,
+    ): GroupPeerChoice =
         withPeer(owner.server, owner, profile) { api, _, _, retained ->
             api.nativeGateway.withProfile(profile).withGroupConnection(beforeSend = { checkAccess(retained()) }) { call ->
                 val caps = call("groups.capabilities", org.json.JSONObject())
@@ -107,13 +125,16 @@ internal class GroupPeerCoordinator(
         onResult: (GroupPeerChoice, String) -> Unit,
     ) {
         val grants = draft.members.filter { it.isLocal }.associate { it.profile to profiles.profileGrant(it.profile) }
+
         fun permitted() = valid && profiles.directoryVerified && grants.all { (id, grant) -> profiles.avatarGrant(id) == grant }
         checkAccess(permitted())
-        val pairs = draft.members.filter { it.isRemote }.map { member ->
-            val target = choices.singleOrNull { member.pin == it.pin && member.profile == it.profile }
-                ?: throw GroupPeerProblem("请重新选择每个对端成员。")
-            member to target
-        }
+        val pairs =
+            draft.members.filter { it.isRemote }.map { member ->
+                val target =
+                    choices.singleOrNull { member.pin == it.pin && member.profile == it.profile }
+                        ?: throw GroupPeerProblem("请重新选择每个对端成员。")
+                member to target
+            }
         if (!verifyOnly) {
             for ((_, target) in pairs) {
                 checkAccess(permitted())
@@ -131,25 +152,35 @@ internal class GroupPeerCoordinator(
         for ((member, choice) in pairs) {
             currentCoroutineContext().ensureActive()
             checkAccess(permitted())
-            val result = try {
-                change(room, member, choice, PeerGrantAction.Authorize)
-                "已连接"
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                "未确认连接。${groupPeerNotice(error)}"
-            }
+            val result =
+                try {
+                    change(room, member, choice, PeerGrantAction.Authorize)
+                    "已连接"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    "未确认连接。${groupPeerNotice(error)}"
+                }
             checkAccess(permitted())
             onResult(choice, result)
         }
     }
 
-    fun expires(room: HostedGroupRoom, member: HostedGroupMember, choice: GroupPeerChoice): PeerGrantDeadline? =
-        if (valid && choice.account.revision == revision) groups.peerExpiry(room, member, choice) else null
+    fun expires(
+        room: HostedGroupRoom,
+        member: HostedGroupMember,
+        choice: GroupPeerChoice,
+    ): PeerGrantDeadline? = if (valid && choice.account.revision == revision) groups.peerExpiry(room, member, choice) else null
 
-    suspend fun change(room: HostedGroupRoom, member: HostedGroupMember, choice: GroupPeerChoice, action: PeerGrantAction) {
+    suspend fun change(
+        room: HostedGroupRoom,
+        member: HostedGroupMember,
+        choice: GroupPeerChoice,
+        action: PeerGrantAction,
+    ) {
         val actor = profiles.profileGrant(room.profile)
         val permission = groups.captureDownload(room)
+
         fun allowed() = valid && profiles.directoryVerified && profiles.avatarGrant(room.profile) == actor && permission()
         checkAccess(allowed())
         withPeer(choice.account.server, choice.account, member.profile) { api, _, _, retained ->

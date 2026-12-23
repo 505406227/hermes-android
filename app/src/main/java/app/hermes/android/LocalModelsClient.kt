@@ -257,8 +257,11 @@ private val numberedGguf = Regex("""-([0-9]{5})-of-([0-9]{5})\.gguf$""", RegexOp
 private fun safeModelPaths(paths: List<String>): Boolean {
     if (paths.isEmpty() || paths.map { it.substringAfterLast('/').lowercase() }.distinct().size != paths.size) return false
     return paths.all { path ->
-        path == path.trim() && path.endsWith(".gguf", true) && path.none(Char::isISOControl) &&
-            '\\' !in path && path.split('/').none { it.isBlank() || it == "." || it == ".." }
+        path == path.trim() &&
+            path.endsWith(".gguf", true) &&
+            path.none(Char::isISOControl) &&
+            '\\' !in path &&
+            path.split('/').none { it.isBlank() || it == "." || it == ".." }
     }
 }
 
@@ -273,13 +276,14 @@ internal fun validModelParts(paths: List<String>): Boolean {
     return matches.indices.all { index ->
         val part = matches[index] ?: return@all false
         paths[index].substring(0, part.range.first) == base &&
-            part.groupValues[1].toInt() == index + 1 && part.groupValues[2].toInt() == paths.size
+            part.groupValues[1].toInt() == index + 1 &&
+            part.groupValues[2].toInt() == paths.size
     }
 }
 
 private fun invalidLocalList(): Nothing = throw ApiException("实例返回的模型列表不完整。请刷新。", 502)
-private fun missingLocalReceipt(): Nothing =
-    throw ApiException("未收到有效回执。请先核对任务。", 502, maybeAccepted = true)
+
+private fun missingLocalReceipt(): Nothing = throw ApiException("未收到有效回执。请先核对任务。", 502, maybeAccepted = true)
 
 private fun JSONObject.jobReceipt(): String {
     if (has("ok") && opt("ok") != true) missingLocalReceipt()
@@ -348,7 +352,9 @@ internal class LocalModelsClient(
     }
 
     private class SingleDispatch {
-        val sent = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sent =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
     }
 
     private val http =
@@ -366,27 +372,34 @@ internal class LocalModelsClient(
                     throw IOException("Model operation needs a fresh confirmation")
                 }
                 chain.proceed(chain.request())
-            }
-            .callTimeout(30, TimeUnit.SECONDS)
+            }.callTimeout(30, TimeUnit.SECONDS)
             .build()
 
     // Upstream web_routers/local_models.py calls bootstrap.adopt_legacy_models
     // during GET /status. It can rename GGUFs from profile folders into the
     // shared machine directory. This must never be used as a passive probe.
     suspend fun readStatusAndAdoptLegacyModels(beforeSend: () -> Unit = {}): LocalModelsStatus {
-        val raw = getJsonOrNullIfUnsupported("/api/local-models/status", beforeSend = beforeSend)
-            ?: return LocalModelsStatus(supported = false)
-        if (raw.opt("runtime_installed") !is Boolean || raw.opt("server_running") !is Boolean ||
+        val raw =
+            getJsonOrNullIfUnsupported("/api/local-models/status", beforeSend = beforeSend)
+                ?: return LocalModelsStatus(supported = false)
+        if (raw.opt("runtime_installed") !is Boolean ||
+            raw.opt("server_running") !is Boolean ||
             raw.optJSONArray("models") == null
-        ) invalidLocalList()
+        ) {
+            invalidLocalList()
+        }
         val parsed = parseLocalModelsStatus(raw)
         if (parsed.models.withIndex().any { (index, item) ->
                 raw.getJSONArray("models").optJSONObject(index)?.opt("id") != item.id
             }
-        ) invalidLocalList()
+        ) {
+            invalidLocalList()
+        }
         if (parsed.models.any { !isValidLocalModelId(it.id) } ||
             parsed.models.distinctBy { it.id }.size != raw.getJSONArray("models").length()
-        ) invalidLocalList()
+        ) {
+            invalidLocalList()
+        }
         return parsed
     }
 
@@ -694,7 +707,12 @@ internal class LocalModelsClient(
             )
         val receipt = raw.downloadReceipt()
         val name = paths.first().substringAfterLast('/')
-        val expected = numberedGguf.find(name)?.range?.first?.let { name.substring(0, it) } ?: name.dropLast(5)
+        val expected =
+            numberedGguf
+                .find(name)
+                ?.range
+                ?.first
+                ?.let { name.substring(0, it) } ?: name.dropLast(5)
         if (receipt.modelId != expected) missingLocalReceipt()
         return receipt
     }
@@ -789,11 +807,13 @@ internal class LocalModelsClient(
                 .header("Cache-Control", "no-store")
                 .method(method, requestBody)
                 .apply { if (!readOnly) tag(SingleDispatch::class.java, SingleDispatch()) }
-                .tag(NativeWriteGuard::class.java, NativeWriteGuard {
-                    access?.verify()
-                    beforeSend()
-                })
-                .build()
+                .tag(
+                    NativeWriteGuard::class.java,
+                    NativeWriteGuard {
+                        access?.verify()
+                        beforeSend()
+                    },
+                ).build()
         access?.beforeRequest(request)
         beforeSend()
         return access.withAccess {
@@ -847,14 +867,22 @@ internal class LocalModelsClient(
                                     }
                                 }.recoverCatching { error ->
                                     when (error) {
-                                        is ApiException -> if (method != "GET" && error.httpCode >= 500) {
-                                            missingLocalReceipt()
-                                        } else throw error
+                                        is ApiException ->
+                                            if (method != "GET" && error.httpCode >= 500) {
+                                                missingLocalReceipt()
+                                            } else {
+                                                throw error
+                                            }
                                         is JSONException,
                                         is IllegalArgumentException,
                                         is CharacterCodingException,
                                         -> throw ApiException("本地模型响应格式无效", 502, maybeAccepted = !readOnly)
-                                        is IOException -> throw ApiException("读取本地模型响应失败", 503, retryable = readOnly, maybeAccepted = !readOnly)
+                                        is IOException -> throw ApiException(
+                                            "读取本地模型响应失败",
+                                            503,
+                                            retryable = readOnly,
+                                            maybeAccepted = !readOnly,
+                                        )
                                         else -> throw error
                                     }
                                 }
@@ -1071,8 +1099,7 @@ private fun JSONObject.optStringOrNull(key: String): String? {
     return optString(key).trim().takeIf { it.isNotEmpty() }
 }
 
-private fun JSONObject.optIntOrNull(key: String): Int? =
-    if (isNull(key) || !has(key)) null else opt(key)?.let { (it as? Number)?.toInt() }
+private fun JSONObject.optIntOrNull(key: String): Int? = if (isNull(key) || !has(key)) null else opt(key)?.let { (it as? Number)?.toInt() }
 
 private fun JSONObject.optLongOrNull(key: String): Long? =
     if (isNull(key) || !has(key)) null else opt(key)?.let { (it as? Number)?.toLong() }

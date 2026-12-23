@@ -1,5 +1,6 @@
 package app.hermes.android.designsystem
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -51,6 +53,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +66,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,17 +86,16 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import app.hermes.android.GlassTrack
-import app.hermes.android.rememberSlidingMotion
-import app.hermes.android.slideSelection
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 // =============================================================================
 // 1. 核心组件状态模型与枚举（对齐 docs/design-system/02-components-and-states.md）
@@ -234,9 +239,9 @@ enum class HermesWallpaperArea(
     val label: String,
 ) {
     Chat("chat", "会话页"),
-    Messages("messages", "对话列表"),
-    Workbench("workbench", "动态与资料"),
-    Settings("settings", "管理页"),
+    Messages("messages", "历史列表"),
+    Workbench("workbench", "当前会话"),
+    Settings("settings", "设置页"),
 }
 
 @Immutable
@@ -431,7 +436,12 @@ fun HermesTopBar(
     }
 }
 
-/** A single moving lens. The tab hit targets never move with the lens. */
+/**
+ * 胶囊分段控制器（对齐 `design/frontend` `.m3-seg`）：
+ * - 外轨 `surfaceContainer`，选中项抬升为 `surface` + 1dp 柔和投影，零玻璃色散；
+ * - 触控热区满足 `>= 48dp` 垂直最小高；
+ * - 大字号（`fontScale >= 1.15x`）自动启用圆角 `22dp` 并允许标签折行防裁切。
+ */
 @Composable
 fun HermesSegmentedControl(
     options: List<String>,
@@ -445,48 +455,173 @@ fun HermesSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val colors = HermesDesign.colors
-    val motion = rememberSlidingMotion(selectedIndex, position)
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    GlassTrack(
-        motion = motion,
-        count = options.size,
-        modifier = modifier,
-        selected = selectedIndex in options.indices,
-        pressed = pressed,
-    ) {
-        Row(
-            Modifier.selectableGroup().slideSelection(motion, options.size, selectedIndex, enabled, onSelect),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            options.forEachIndexed { index, label ->
-                val active = selectedIndex == index
-                val strength = (1f - abs(motion.value - index)).coerceIn(0f, 1f)
-                val ink = lerp(colors.onSurfaceVariant, colors.primary, strength)
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .selectable(
-                            selected = active,
-                            enabled = enabled,
-                            role = Role.Tab,
-                            interactionSource = interactions,
-                            indication = null,
-                        ) {
-                            motion.releaseToSource()
-                            if (!active || index == reselect) onSelect(index)
-                        }.heightIn(min = if (large) 52.dp else HermesDesign.dimens.sizes.minTouchTarget)
-                        .padding(horizontal = if (options.size >= 4) 3.dp else 7.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        color = ensureMinimumContrast(ink, colors.surface).copy(alpha = if (enabled) 1f else .5f),
-                        style = if (large) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = if (HermesDesign.windowProfile.metrics.isFontScaled) 3 else 2,
-                        overflow = TextOverflow.Ellipsis,
+    val styles = HermesDesign.textStyles
+    val dimens = HermesDesign.dimens
+    val reducedMotion = rememberHermesReducedMotion()
+    val layoutDirection = LocalLayoutDirection.current
+    val isFontScaled = HermesDesign.windowProfile.metrics.isFontScaled
+    val trackShape = if (isFontScaled) RoundedCornerShape(dimens.radii.segmentedOuter) else CircleShape
+    val itemShape = if (isFontScaled) RoundedCornerShape(18.dp) else CircleShape
+    val safeSelected = selectedIndex.takeIf { it in options.indices } ?: -1
+    val isDark = colors.surface.luminance() < 0.25f
+    val activePillColor = if (isDark) colors.surfaceContainerHighest else colors.surface
+    val minItemHeight = if (large) 44.dp else dimens.sizes.buttonHeight
+
+    var dragPosition by remember(options.size) { mutableStateOf<Float?>(null) }
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestSelected by rememberUpdatedState(safeSelected)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestReselect by rememberUpdatedState(reselect)
+
+    val animatedIndex by animateFloatAsState(
+        targetValue = safeSelected.coerceAtLeast(0).toFloat(),
+        animationSpec = HermesDesign.motion.tweenOrSnap(HermesMotionTokens.Durations.TabPositionMs),
+        label = "hermesSegPos",
+    )
+
+    val maxIndex = (options.size - 1).coerceAtLeast(0).toFloat()
+    val effectivePosition: () -> Float = {
+        when {
+            safeSelected < 0 && dragPosition == null && position == null -> 0f
+            reducedMotion -> safeSelected.coerceAtLeast(0).toFloat()
+            dragPosition != null -> dragPosition!!.coerceIn(0f, maxIndex)
+            position != null -> position().coerceIn(0f, maxIndex)
+            else -> animatedIndex.coerceIn(0f, maxIndex)
+        }
+    }
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = if (large) 52.dp else dimens.sizes.minTouchTarget)
+                .clip(trackShape)
+                .background(colors.surfaceContainer, trackShape)
+                .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), trackShape)
+                .pointerInput(options.size, layoutDirection) {
+                    if (options.size < 2) return@pointerInput
+                    var dragged = 0f
+                    var startSlot = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            if (!latestEnabled) return@detectHorizontalDragGestures
+                            startSlot = latestSelected.coerceAtLeast(0).toFloat()
+                            dragged = 0f
+                            dragPosition = startSlot
+                        },
+                        onDragCancel = { dragPosition = null },
+                        onDragEnd = {
+                            val current = dragPosition
+                            dragPosition = null
+                            if (!latestEnabled || current == null) return@detectHorizontalDragGestures
+                            val delta = current - startSlot
+                            val target =
+                                when {
+                                    delta >= 0.25f -> ceil(startSlot + 0.01f).toInt()
+                                    delta <= -0.25f -> floor(startSlot - 0.01f).toInt()
+                                    else -> current.roundToInt()
+                                }.coerceIn(0, options.lastIndex)
+                            if (target != latestSelected || target == latestReselect) {
+                                latestOnSelect(target)
+                            }
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (!latestEnabled || dragPosition == null) return@detectHorizontalDragGestures
+                            val slotWidth = (size.width.toFloat() / options.size).coerceAtLeast(1f)
+                            val signed = if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                            dragged += signed / slotWidth
+                            dragPosition = (startSlot + dragged).coerceIn(0f, maxIndex)
+                        },
                     )
+                }.padding(dimens.spacing.xs)
+                .selectableGroup(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val gap = 3.dp
+        Layout(
+            content = {
+                // Child 0: Pure matte active pill indicator (zero glass chrome).
+                Box(
+                    modifier =
+                        Modifier
+                            .testTag("hermes-segmented-indicator")
+                            .then(
+                                if (safeSelected >= 0 && enabled) {
+                                    Modifier.shadow(elevation = dimens.elevation.subtle, shape = itemShape, clip = false)
+                                } else {
+                                    Modifier
+                                },
+                            ).clip(itemShape)
+                            .background(if (safeSelected >= 0 || dragPosition != null) activePillColor else Color.Transparent, itemShape)
+                            .then(
+                                if ((safeSelected >= 0 || dragPosition != null) && isDark) {
+                                    Modifier.border(1.dp, colors.outlineVariant.copy(alpha = 0.7f), itemShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                )
+                // Children 1..N: Tab options.
+                options.forEachIndexed { index, label ->
+                    val isSelected = index == safeSelected
+                    val contentColor by animateColorAsState(
+                        targetValue =
+                            when {
+                                !enabled -> colors.onSurfaceVariant.copy(alpha = 0.42f)
+                                isSelected -> colors.onSurface
+                                else -> colors.onSurfaceVariant
+                            },
+                        animationSpec = HermesDesign.motion.tweenOrSnap(HermesMotionTokens.Durations.StateHoverMs),
+                        label = "hermesSegText",
+                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(itemShape)
+                                .selectable(
+                                    selected = isSelected,
+                                    enabled = enabled,
+                                    role = Role.Tab,
+                                    onClick = {
+                                        if (!isSelected || index == reselect) onSelect(index)
+                                    },
+                                ).padding(horizontal = if (options.size >= 4) 4.dp else 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = if (large) MaterialTheme.typography.titleSmall else styles.buttonSmallLabel,
+                            color = ensureMinimumContrast(contentColor, if (isSelected) activePillColor else colors.surfaceContainer),
+                            textAlign = TextAlign.Center,
+                            maxLines = if (isFontScaled) 2 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { measurables, constraints ->
+            val gapPx = gap.roundToPx()
+            val count = options.size
+            val totalGap = gapPx * (count - 1).coerceAtLeast(0)
+            val slotWidth = ((constraints.maxWidth - totalGap) / count).coerceAtLeast(1)
+            val minHeightPx = minItemHeight.roundToPx()
+            val tabConstraints =
+                Constraints(
+                    minWidth = slotWidth,
+                    maxWidth = slotWidth,
+                    minHeight = minHeightPx,
+                    maxHeight = constraints.maxHeight,
+                )
+            val tabs = measurables.drop(1).map { it.measure(tabConstraints) }
+            val rowHeight = tabs.maxOfOrNull { it.height }?.coerceAtLeast(minHeightPx) ?: minHeightPx
+            val indicator = measurables.first().measure(Constraints.fixed(slotWidth, rowHeight))
+            val totalWidth = (slotWidth * count + totalGap).coerceAtLeast(constraints.minWidth)
+            layout(totalWidth, rowHeight) {
+                val indicatorX = (effectivePosition() * (slotWidth + gapPx)).roundToInt()
+                indicator.placeRelative(indicatorX, 0)
+                tabs.forEachIndexed { index, placeable ->
+                    placeable.placeRelative(index * (slotWidth + gapPx), (rowHeight - placeable.height) / 2)
                 }
             }
         }

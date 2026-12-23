@@ -62,14 +62,16 @@ internal data class PhoneSetupForm(
         templateApiMode: String? = null,
     ): PhoneSetupForm {
         val keepModel = manualModel && model.isNotBlank()
-        val nextModel = when {
-            keepModel -> model
-            address == PhoneProtocol.OLLAMA -> PhoneProtocol.SUGGESTED_MODEL
-            else -> ""
-        }
-        val nextMode = templateApiMode
-            ?: PhoneProtocol.endpoint(address)?.let(Provider::detectApiMode)
-            ?: Provider.API_MODE_CHAT_COMPLETIONS
+        val nextModel =
+            when {
+                keepModel -> model
+                address == PhoneProtocol.OLLAMA -> PhoneProtocol.SUGGESTED_MODEL
+                else -> ""
+            }
+        val nextMode =
+            templateApiMode
+                ?: PhoneProtocol.endpoint(address)?.let(Provider::detectApiMode)
+                ?: Provider.API_MODE_CHAT_COMPLETIONS
         return PhoneSetupForm(
             base = address,
             model = nextModel,
@@ -88,19 +90,26 @@ internal data class PhoneSetupForm(
         val nextEndpoint = PhoneProtocol.endpoint(nextBase)
         val endpointChanged = nextEndpoint != currentEndpoint
         val leftSaved = selected != null && nextEndpoint != null && nextEndpoint.toString() != selected.address
-        val clearModel = !manualModel && (
-            leftSaved || (selected == null && (nextBase.isBlank() || (nextEndpoint != null && nextEndpoint.toString() != PhoneProtocol.OLLAMA)))
-        )
-        val nextMode = if (endpointChanged) {
-            if (!leftSaved && selected != null && nextEndpoint?.toString() == selected.address) {
-                selected.apiMode
+        val clearModel =
+            !manualModel &&
+                (
+                    leftSaved ||
+                        (
+                            selected == null &&
+                                (nextBase.isBlank() || (nextEndpoint != null && nextEndpoint.toString() != PhoneProtocol.OLLAMA))
+                        )
+                )
+        val nextMode =
+            if (endpointChanged) {
+                if (!leftSaved && selected != null && nextEndpoint?.toString() == selected.address) {
+                    selected.apiMode
+                } else {
+                    nextEndpoint?.let { templateApiMode(it) ?: Provider.detectApiMode(it) }
+                        ?: Provider.API_MODE_CHAT_COMPLETIONS
+                }
             } else {
-                nextEndpoint?.let { templateApiMode(it) ?: Provider.detectApiMode(it) }
-                    ?: Provider.API_MODE_CHAT_COMPLETIONS
+                mode
             }
-        } else {
-            mode
-        }
         return copy(
             active = if (leftSaved) "" else active,
             label = if (leftSaved && !manualLabel) "" else label,
@@ -127,12 +136,14 @@ internal class PhoneEntryDraft(
         val current = form ?: return emptyList()
         val root = PhoneProtocol.endpoint(current.base)?.toString()
         val safeId = if (root != null) current.active.takeIf(PhoneProtocol.instance::matches).orEmpty() else ""
-        val safeLabel = (if (root != null || current.manualLabel) current.label else "")
-            .filterNot(Char::isISOControl)
-            .take(80)
-        val safeModel = (if (root != null || current.manualModel) current.model else "")
-            .takeIf(PhoneProtocol.modelId::matches)
-            .orEmpty()
+        val safeLabel =
+            (if (root != null || current.manualLabel) current.label else "")
+                .filterNot(Char::isISOControl)
+                .take(80)
+        val safeModel =
+            (if (root != null || current.manualModel) current.model else "")
+                .takeIf(PhoneProtocol.modelId::matches)
+                .orEmpty()
         val keepWithoutEndpoint =
             (current.base.isBlank() && current.active.isEmpty()) ||
                 current.details ||
@@ -165,8 +176,13 @@ internal class PhoneEntryDraft(
                         model = model,
                         mode = Provider.normalizeApiMode(fields[4]),
                         details = address.isBlank() || fields[5].toBoolean(),
-                        manualModel = fields.getOrNull(6)?.toBoolean()
-                            ?: (id.isEmpty() && model.isNotBlank() && !(address == PhoneProtocol.OLLAMA && model == PhoneProtocol.SUGGESTED_MODEL)),
+                        manualModel =
+                            fields.getOrNull(6)?.toBoolean()
+                                ?: (
+                                    id.isEmpty() &&
+                                        model.isNotBlank() &&
+                                        !(address == PhoneProtocol.OLLAMA && model == PhoneProtocol.SUGGESTED_MODEL)
+                                ),
                         manualLabel = fields.getOrNull(7)?.toBoolean() ?: (id.isEmpty() && fields[1].isNotEmpty()),
                     )
                 } else {
@@ -175,14 +191,18 @@ internal class PhoneEntryDraft(
             return PhoneEntryDraft(restored)
         }
 
-        val Saver = listSaver<PhoneEntryDraft, String>(
-            save = { it.snapshot() },
-            restore = ::restore,
-        )
+        val Saver =
+            listSaver<PhoneEntryDraft, String>(
+                save = { it.snapshot() },
+                restore = ::restore,
+            )
     }
 }
 
-internal enum class PhoneStartupPhase(val label: String, val canCancel: Boolean = true) {
+internal enum class PhoneStartupPhase(
+    val label: String,
+    val canCancel: Boolean = true,
+) {
     BIND("正在读取本机配置"),
     CONFIGURE("正在保存模型服务", false),
     FORGET("正在移除配置", false),
@@ -247,10 +267,11 @@ internal fun phoneStartRequirement(
     networkIssue: ServiceIssue? = null,
 ): String? =
     addressProblem ?: when {
-        model.isBlank() -> when (networkIssue) {
-            ServiceIssue.OFFLINE, ServiceIssue.APP_RESTRICTED -> "输入模型名后可先准备本机，对话仍需联网。"
-            else -> "选择模型或输入模型名。"
-        }
+        model.isBlank() ->
+            when (networkIssue) {
+                ServiceIssue.OFFLINE, ServiceIssue.APP_RESTRICTED -> "输入模型名后可先准备本机，对话仍需联网。"
+                else -> "选择模型或输入模型名。"
+            }
         !PhoneProtocol.modelId.matches(model.trim()) -> "请检查模型名。不要输入空格。"
         else -> null
     }
@@ -262,11 +283,12 @@ internal fun phoneReceiverNotice(
     sendsKey: Boolean,
 ): String {
     val recipient = account?.label ?: serviceLabel?.takeIf { it.isNotBlank() } ?: endpoint.host
-    val payload = when {
-        account != null -> "对话"
-        sendsKey -> "密钥和对话"
-        else -> "对话"
-    }
+    val payload =
+        when {
+            account != null -> "对话"
+            sendsKey -> "密钥和对话"
+            else -> "对话"
+        }
     return "Hermes 在本机运行。${payload}发给 $recipient：\n$endpoint"
 }
 
@@ -290,9 +312,9 @@ private fun offlinePickerHint(
     model: String,
 ): String =
     when {
-        !usable -> "${prefix}，无法读取列表。"
-        model.isBlank() || !PhoneProtocol.modelId.matches(model.trim()) -> "${prefix}，无法读取列表。"
-        else -> "${prefix}，无法读取列表。可先启动本机，对话仍需联网。"
+        !usable -> "$prefix，无法读取列表。"
+        model.isBlank() || !PhoneProtocol.modelId.matches(model.trim()) -> "$prefix，无法读取列表。"
+        else -> "$prefix，无法读取列表。可先启动本机，对话仍需联网。"
     }
 
 private val protocolNames =
@@ -318,7 +340,10 @@ internal fun PhoneProtocolChoice(
                 DropdownMenuItem(
                     text = { Text(label) },
                     trailingIcon = { if (mode == option) AppIcon(AppIconName.Check) },
-                    onClick = { open = false; choose(option) },
+                    onClick = {
+                        open = false
+                        choose(option)
+                    },
                 )
             }
         }
@@ -326,12 +351,13 @@ internal fun PhoneProtocolChoice(
 }
 
 internal fun AccountProvider.serviceTarget(action: ServiceAction): ServiceTarget {
-    val id = when (this) {
-        AccountProvider.Codex -> ServiceId.ACCOUNT_OPENAI_CODEX
-        AccountProvider.Nous -> ServiceId.ACCOUNT_NOUS
-        AccountProvider.MiniMax -> ServiceId.ACCOUNT_MINIMAX_OAUTH
-        AccountProvider.Grok -> ServiceId.ACCOUNT_XAI_OAUTH
-    }
+    val id =
+        when (this) {
+            AccountProvider.Codex -> ServiceId.ACCOUNT_OPENAI_CODEX
+            AccountProvider.Nous -> ServiceId.ACCOUNT_NOUS
+            AccountProvider.MiniMax -> ServiceId.ACCOUNT_MINIMAX_OAUTH
+            AccountProvider.Grok -> ServiceId.ACCOUNT_XAI_OAUTH
+        }
     return ServiceTarget.phone(id, action)
 }
 
@@ -388,39 +414,40 @@ internal fun PhoneModelPicker(
                     cancel()
                 } else if (usable && services.shouldCheck(target, manual = true)) {
                     result = null
-                    request = scope.launch(start = CoroutineStart.LAZY) {
-                        val route = services.routeEpoch
-                        val attempt = services.begin(target)
-                        try {
-                            val received = discover().distinct()
-                            ensureActive()
-                            if (request !== coroutineContext.job) return@launch
-                            if (route != services.routeEpoch) {
-                                result = "网络已变化。请重新读取列表。"
-                                return@launch
+                    request =
+                        scope.launch(start = CoroutineStart.LAZY) {
+                            val route = services.routeEpoch
+                            val attempt = services.begin(target)
+                            try {
+                                val received = discover().distinct()
+                                ensureActive()
+                                if (request !== coroutineContext.job) return@launch
+                                if (route != services.routeEpoch) {
+                                    result = "网络已变化。请重新读取列表。"
+                                    return@launch
+                                }
+                                models = received
+                                if (received.isEmpty()) {
+                                    attempt.partial(ServiceIssue.INVALID_RESPONSE)
+                                    result = "列表为空。请输入模型名。"
+                                } else {
+                                    attempt.success()
+                                    result = "可选择 ${received.size} 个模型。首次发送时验证对话权限。"
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: CatalogFailure) {
+                                ensureActive()
+                                attempt.failure(failure.issue, failure.retryAfterMs)
+                                result = if (route == services.routeEpoch) catalogProblem(failure.issue) else "网络已变化。请重新读取列表。"
+                            } catch (_: Exception) {
+                                ensureActive()
+                                attempt.unknown()
+                                result = "本机未能读取列表。重试或输入模型名。"
+                            } finally {
+                                if (request === coroutineContext.job) request = null
                             }
-                            models = received
-                            if (received.isEmpty()) {
-                                attempt.partial(ServiceIssue.INVALID_RESPONSE)
-                                result = "列表为空。请输入模型名。"
-                            } else {
-                                attempt.success()
-                                result = "可选择 ${received.size} 个模型。首次发送时验证对话权限。"
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: CatalogFailure) {
-                            ensureActive()
-                            attempt.failure(failure.issue, failure.retryAfterMs)
-                            result = if (route == services.routeEpoch) catalogProblem(failure.issue) else "网络已变化。请重新读取列表。"
-                        } catch (_: Exception) {
-                            ensureActive()
-                            attempt.unknown()
-                            result = "本机未能读取列表。重试或输入模型名。"
-                        } finally {
-                            if (request === coroutineContext.job) request = null
                         }
-                    }
                     request?.start()
                 }
             },
@@ -436,13 +463,14 @@ internal fun PhoneModelPicker(
                 },
             )
         }
-        val description = phoneModelPickerHint(
-            loading = request != null,
-            issue = state.issue,
-            usable = usable,
-            model = model,
-            result = result,
-        )
+        val description =
+            phoneModelPickerHint(
+                loading = request != null,
+                issue = state.issue,
+                usable = usable,
+                model = model,
+                result = result,
+            )
         if (description != null) {
             Text(
                 description,

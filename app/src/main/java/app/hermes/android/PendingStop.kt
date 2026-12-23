@@ -357,7 +357,8 @@ internal fun buildGranularStopTargets(
     }
 
     val runningProcs =
-        activeProcesses.filter { it.running && it.processId.isNotBlank() && it.processId == it.processId.trim() }
+        activeProcesses
+            .filter { it.running && it.processId.isNotBlank() && it.processId == it.processId.trim() }
             .distinctBy { it.processId }
     for (proc in runningProcs) {
         val cleanPid = proc.processId.trim()
@@ -390,20 +391,23 @@ internal fun buildGranularStopTargets(
                 subtitle = "只结束此会话中列出的进程。新进程和子代理继续运行。",
                 sessionId = cleanSid,
                 requiresConfirmation = true,
-                steps = runningProcs.map { proc ->
-                    StopRpcStep(
-                        "process.kill",
-                        JSONObject().put("session_id", cleanSid).put("process_id", proc.processId),
-                    )
-                },
+                steps =
+                    runningProcs.map { proc ->
+                        StopRpcStep(
+                            "process.kill",
+                            JSONObject().put("session_id", cleanSid).put("process_id", proc.processId),
+                        )
+                    },
             )
     }
 
     val runningSubagents =
-        activeSubagents.filter {
-            it.subagentId.isNotBlank() && it.subagentId == it.subagentId.trim() &&
-                subStateOf(it.status) in setOf(SubState.RUNNING, SubState.QUEUED)
-        }.distinctBy { it.subagentId }
+        activeSubagents
+            .filter {
+                it.subagentId.isNotBlank() &&
+                    it.subagentId == it.subagentId.trim() &&
+                    subStateOf(it.status) in setOf(SubState.RUNNING, SubState.QUEUED)
+            }.distinctBy { it.subagentId }
     for (sub in runningSubagents) {
         val cleanSub = sub.subagentId.trim()
         targets +=

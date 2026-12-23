@@ -34,7 +34,9 @@ internal data class AttachmentOwner(
         state.appScope.isActive &&
             state.logged &&
             state.authGeneration == auth &&
-            session.accessRevision == access && session.historySessionId == history && session.composerSlot == slot &&
+            session.accessRevision == access &&
+            session.historySessionId == history &&
+            session.composerSlot == slot &&
             grant?.current != false &&
             session.botProfile == profile &&
             session.hostedRoomKey == room &&
@@ -100,7 +102,8 @@ internal class AttachmentIntake(
     private val pasting = mutableStateMapOf<AttachmentOwner, Unit>()
     private val order = Mutex()
 
-    private fun ownerFor(session: SessionState) = AttachmentOwner(session, state.authGeneration, scope = roomScope(session), grant = profileAccess(session))
+    private fun ownerFor(session: SessionState) =
+        AttachmentOwner(session, state.authGeneration, scope = roomScope(session), grant = profileAccess(session))
 
     fun owns(owner: AttachmentOwner) = owner.valid(state) && canEdit(owner.session) && owner == ownerFor(owner.session)
 
@@ -181,10 +184,15 @@ internal class AttachmentIntake(
         return (MAX_COMPOSER_IMAGES - session.draftAttachments.count { it.isImage } - reserved).coerceAtLeast(0)
     }
 
-    fun pasteClipboard(context: Context, session: SessionState): Boolean =
-        paste(session) { inspectSystemClipboard(context.applicationContext) }
+    fun pasteClipboard(
+        context: Context,
+        session: SessionState,
+    ): Boolean = paste(session) { inspectSystemClipboard(context.applicationContext) }
 
-    internal fun paste(session: SessionState, read: () -> ClipboardPastePayload): Boolean {
+    internal fun paste(
+        session: SessionState,
+        read: () -> ClipboardPastePayload,
+    ): Boolean {
         val owner = ownerFor(session)
         val target = PasteTarget(session)
         if (!owns(owner) || state.current !== session || !target.current(session) || isImporting(session)) {
@@ -194,7 +202,9 @@ internal class AttachmentIntake(
         pasting[owner] = Unit
         state.appScope.launch {
             var created: ComposerAttachment? = null
+
             fun current() = owns(owner) && state.current === session && target.current(session)
+
             fun fail(message: String) {
                 if (owns(owner)) session.queueNotice = message
             }
@@ -216,9 +226,10 @@ internal class AttachmentIntake(
                             if (!target.insert(payload.text)) fail("未能加入文字。请检查草稿和手机存储。")
                         }
                         is ClipboardPastePayload.CollapsedText -> {
-                            val file = withContext(Dispatchers.IO) {
-                                store.importPastedText(payload.attachment).also { created = it }
-                            }
+                            val file =
+                                withContext(Dispatchers.IO) {
+                                    store.importPastedText(payload.attachment).also { created = it }
+                                }
                             if (!current()) return@withLock fail("草稿已变化。请重新粘贴。")
                             if (onAdd(session, listOf(file)) && file in session.draftAttachments) {
                                 created = null
@@ -244,8 +255,9 @@ internal class AttachmentIntake(
     fun selectRecent(
         session: SessionState,
         uri: Uri,
-    ): Boolean = session.draftAttachments.none { it.sourceUri == uri.toString() } &&
-        accept(ownerFor(session), listOf(uri), photoOnly = true)
+    ): Boolean =
+        session.draftAttachments.none { it.sourceUri == uri.toString() } &&
+            accept(ownerFor(session), listOf(uri), photoOnly = true)
 
     fun toggleRecent(
         session: SessionState,

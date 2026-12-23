@@ -147,6 +147,8 @@ internal class WallpaperPhotoCache<T : Any>(
         }
     }
 
+    fun remove(id: String): T? = synchronized(entries) { entries.remove(id) }
+
     fun size(): Int = synchronized(entries) { entries.size }
 
     fun clear() {
@@ -157,6 +159,10 @@ internal class WallpaperPhotoCache<T : Any>(
 }
 
 private val decodedWallpaperPhotos = WallpaperPhotoCache<ImageBitmap>()
+
+internal fun evictDecodedWallpaperPhoto(id: String) {
+    decodedWallpaperPhotos.remove(id)
+}
 
 @Composable
 internal fun ReadingDensity(content: @Composable () -> Unit) {
@@ -196,7 +202,15 @@ internal fun Modifier.readingWallpaper(
         }
     // Allocate an offscreen GPU RenderNode layer only when photo blur is actively requested;
     // foreground content draws outside this layer and remains razor-sharp.
-    val blurLayer = if (isPhoto && blurSpec.mode == WallpaperBlurMode.GPU_RENDER_EFFECT) rememberGraphicsLayer() else null
+    val blurLayer =
+        if (isPhoto &&
+            picture != null &&
+            blurSpec.mode == WallpaperBlurMode.GPU_RENDER_EFFECT
+        ) {
+            rememberGraphicsLayer()
+        } else {
+            null
+        }
     return drawWithCache {
         val radius = size.maxDimension.coerceAtLeast(1f)
         val mist =
@@ -327,21 +341,34 @@ private fun rememberWallPhoto(
     id: String,
     pending: PendingWallpaper?,
 ): ImageBitmap? {
+    if (!wallKey.matches(id)) return null
     val context = LocalContext.current.applicationContext
-    if (pending != null && id != pending.id) return null
-    val cached = if (pending == null) remember(id) { decodedWallpaperPhotos.get(id) } else null
+    val matchingPending = pending?.takeIf { it.id == id }
+    val cached =
+        if (matchingPending == null) {
+            remember(context, id) {
+                if (context.wallpaperImages().contains(id)) {
+                    decodedWallpaperPhotos.get(id)
+                } else {
+                    evictDecodedWallpaperPhoto(id)
+                    null
+                }
+            }
+        } else {
+            null
+        }
     if (cached != null) return cached
     // Decoded bitmap is independent of blur/crop/opacity: changing sliders reuses this ImageBitmap.
-    return key(context, id, pending) {
+    return key(context, id, matchingPending) {
         val image by produceState<ImageBitmap?>(null) {
             value =
                 withContext(Dispatchers.IO) {
                     runCatching {
                         context
                             .wallpaperImages()
-                            .bitmap(id, pending)
+                            .bitmap(id, matchingPending)
                             ?.asImageBitmap()
-                            ?.also { if (pending == null) decodedWallpaperPhotos.put(id, it) }
+                            ?.also { if (matchingPending == null) decodedWallpaperPhotos.put(id, it) }
                     }.getOrNull()
                 }
         }

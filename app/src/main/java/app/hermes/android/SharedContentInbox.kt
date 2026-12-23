@@ -45,7 +45,10 @@ internal class SharedContentInbox(
     val firstQuestion: SharedContentBatch?
         get() = batches.firstOrNull { it.isFirstQuestion && !prefs.contains("recipient:" + it.id) }
 
-    fun saveFirstQuestion(before: SharedContentBatch?, text: String): Boolean =
+    fun saveFirstQuestion(
+        before: SharedContentBatch?,
+        text: String,
+    ): Boolean =
         synchronized(prefs) {
             val current = read() ?: return false
             val saved = current.batches.firstOrNull { it.isFirstQuestion && !prefs.contains("recipient:" + it.id) }

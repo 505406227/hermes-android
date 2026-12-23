@@ -179,73 +179,79 @@ class DeliveryPersistenceTest {
             grant = store.avatarGrant("alpha"),
         )
 
-    @Test fun legacyDirectoryDoesNotUnlockModelPreferencesUntilTheSameProfileIsVerified() = runBlocking {
-        val device = Device(files.newFolder())
-        val key = storage.key
-        val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(key.encodeToByteArray())
-        val raw = JSONObject().put("profiles", JSONArray(listOf("alpha", "beta"))).put("default_profile", "alpha")
-        device.getSharedPreferences(name, 0).edit().putString("directory", raw.toString()).commit()
-        val cache = BotProfileCache(device, key)
-        val client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") }
-        val store = BotProfileStore(client, { NativeProfileDirectory("alpha", listOf("alpha")) }, cache)
-        try {
-            val access = modelOwner(store)
-            assertNotNull(store.avatarGrant("alpha"))
-            assertFalse(cache.hasModelPreferenceReceipt("alpha"))
-            assertEquals(ModelPermission.Pending, access.permission)
-            assertTrue(runCatching { access.verifyLocal() }.isFailure)
-            store.refreshDirectory()
-            assertEquals(ModelPermission.Current, access.permission)
-        } finally {
-            store.close()
+    @Test fun legacyDirectoryDoesNotUnlockModelPreferencesUntilTheSameProfileIsVerified() =
+        runBlocking {
+            val device = Device(files.newFolder())
+            val key = storage.key
+            val name = "mo.bot-profiles." + UUID.nameUUIDFromBytes(key.encodeToByteArray())
+            val raw = JSONObject().put("profiles", JSONArray(listOf("alpha", "beta"))).put("default_profile", "alpha")
+            device
+                .getSharedPreferences(name, 0)
+                .edit()
+                .putString("directory", raw.toString())
+                .commit()
+            val cache = BotProfileCache(device, key)
+            val client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") }
+            val store = BotProfileStore(client, { NativeProfileDirectory("alpha", listOf("alpha")) }, cache)
+            try {
+                val access = modelOwner(store)
+                assertNotNull(store.avatarGrant("alpha"))
+                assertFalse(cache.hasModelPreferenceReceipt("alpha"))
+                assertEquals(ModelPermission.Pending, access.permission)
+                assertTrue(runCatching { access.verifyLocal() }.isFailure)
+                store.refreshDirectory()
+                assertEquals(ModelPermission.Current, access.permission)
+            } finally {
+                store.close()
+            }
+            val cold = BotProfileCache(device.reboot(), key)
+            val offline = BotProfileStore(client, { error("Unexpected verification") }, cold)
+            try {
+                val access = modelOwner(offline)
+                assertTrue(cold.hasModelPreferenceReceipt("alpha"))
+                assertFalse(cold.hasModelPreferenceReceipt("beta"))
+                assertEquals(ModelPermission.Cached, access.permission)
+                access.verifyLocal()
+                assertTrue(runCatching { access.verify() }.isFailure)
+            } finally {
+                offline.close()
+            }
         }
-        val cold = BotProfileCache(device.reboot(), key)
-        val offline = BotProfileStore(client, { error("Unexpected verification") }, cold)
-        try {
-            val access = modelOwner(offline)
-            assertTrue(cold.hasModelPreferenceReceipt("alpha"))
-            assertFalse(cold.hasModelPreferenceReceipt("beta"))
-            assertEquals(ModelPermission.Cached, access.permission)
-            access.verifyLocal()
-            assertTrue(runCatching { access.verify() }.isFailure)
-        } finally {
-            offline.close()
-        }
-    }
 
-    @Test fun rotatingSameAccountSlotRetiresCachedAndLiveModelOwnersAndLateWrites() = runBlocking {
-        val device = Device(files.newFolder())
-        val key = storage.key
-        val roster = NativeProfileDirectory("alpha", listOf("alpha"))
-        val cache = BotProfileCache(device, key)
-        cache.saveDirectory(roster)
-        val client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") }
-        val offline = BotProfileStore(client, { error("Unexpected verification") }, cache)
-        val live = BotProfileStore(client, { roster }, cache)
-        try {
-            live.refreshDirectory()
-            val cachedOwner = modelOwner(offline)
-            val liveOwner = modelOwner(live)
-            assertEquals(ModelPermission.Cached, cachedOwner.permission)
-            assertEquals(ModelPermission.Current, liveOwner.permission)
-            BotProfileCache(device, key).clear()
-            val replacement = BotProfileCache(device, key)
-            replacement.saveDirectory(roster)
-            assertTrue(replacement.hasModelPreferenceReceipt("alpha"))
-            assertFalse(cache.hasModelPreferenceReceipt("alpha"))
-            assertFalse(live.hasModelPreferenceReceipt("alpha", 0L))
-            assertEquals(ModelPermission.Revoked, cachedOwner.permission)
-            assertEquals(ModelPermission.Revoked, liveOwner.permission)
-            assertTrue(runCatching { liveOwner.verifyLocal() }.isFailure)
-            assertNull(cache.directory())
-            cache.saveDirectory(NativeProfileDirectory("beta", listOf("beta")))
-            assertEquals(listOf("alpha"), replacement.directory()?.profiles)
-            assertFalse(replacement.hasModelPreferenceReceipt("beta"))
-        } finally {
-            offline.close()
-            live.close()
+    @Test fun rotatingSameAccountSlotRetiresCachedAndLiveModelOwnersAndLateWrites() =
+        runBlocking {
+            val device = Device(files.newFolder())
+            val key = storage.key
+            val roster = NativeProfileDirectory("alpha", listOf("alpha"))
+            val cache = BotProfileCache(device, key)
+            cache.saveDirectory(roster)
+            val client = BotProfileClient { _, _, _ -> error("Unexpected profile RPC") }
+            val offline = BotProfileStore(client, { error("Unexpected verification") }, cache)
+            val live = BotProfileStore(client, { roster }, cache)
+            try {
+                live.refreshDirectory()
+                val cachedOwner = modelOwner(offline)
+                val liveOwner = modelOwner(live)
+                assertEquals(ModelPermission.Cached, cachedOwner.permission)
+                assertEquals(ModelPermission.Current, liveOwner.permission)
+                BotProfileCache(device, key).clear()
+                val replacement = BotProfileCache(device, key)
+                replacement.saveDirectory(roster)
+                assertTrue(replacement.hasModelPreferenceReceipt("alpha"))
+                assertFalse(cache.hasModelPreferenceReceipt("alpha"))
+                assertFalse(live.hasModelPreferenceReceipt("alpha", 0L))
+                assertEquals(ModelPermission.Revoked, cachedOwner.permission)
+                assertEquals(ModelPermission.Revoked, liveOwner.permission)
+                assertTrue(runCatching { liveOwner.verifyLocal() }.isFailure)
+                assertNull(cache.directory())
+                cache.saveDirectory(NativeProfileDirectory("beta", listOf("beta")))
+                assertEquals(listOf("alpha"), replacement.directory()?.profiles)
+                assertFalse(replacement.hasModelPreferenceReceipt("beta"))
+            } finally {
+                offline.close()
+                live.close()
+            }
         }
-    }
 
     @Test fun oldDirectoryWithMissingNewEvidenceKeepsOnlyPreviouslyVisibleOwners() {
         val device = Device(files.newFolder())
@@ -277,8 +283,12 @@ class DeliveryPersistenceTest {
             val group = local.copy(id = "group", room = "room")
             val session = local.copy(id = "session", session = profileSessionKey("alpha", "sid"))
             val keep = local.copy(id = "other", profile = "beta")
-            val source = if (legacy) TaskTemplateStore(device.accountPreferences("templates", key))
-                else TaskTemplateStore(device, key)
+            val source =
+                if (legacy) {
+                    TaskTemplateStore(device.accountPreferences("templates", key))
+                } else {
+                    TaskTemplateStore(device, key)
+                }
             listOf(local, group, session, keep).forEach { assertTrue(source.save(it)) }
             assertTrue(TaskTemplateStore(device, "other-account").entries.isEmpty())
             device.failures = 100

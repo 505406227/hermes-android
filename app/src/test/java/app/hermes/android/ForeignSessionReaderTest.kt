@@ -29,8 +29,14 @@ class ForeignSessionReaderTest {
 
     @Test
     fun importRequiresAnUnchangedSourceAtTheSameHandle() {
-        val row = JSONObject().put("source", "codex").put("mtime", 101.8).put("id", token)
-            .put("turn_count", 3).put("title", "Examples").put("cwd", "/home/private/folder")
+        val row =
+            JSONObject()
+                .put("source", "codex")
+                .put("mtime", 101.8)
+                .put("id", token)
+                .put("turn_count", 3)
+                .put("title", "Examples")
+                .put("cwd", "/home/private/folder")
         val list = JSONObject().put("sessions", JSONArray().put(row)).put("host", "private-host")
         val page = projectForeignSessionList(list)
         val reviewed = page.items.single()
@@ -50,7 +56,12 @@ class ForeignSessionReaderTest {
         assertEquals("local-id", result.existingSessionId)
         assertTrue(result.alreadyImported)
         assertTrue(result.truncated)
-        assertEquals(5000, result.messages.single().second.length)
+        assertEquals(
+            5000,
+            result.messages
+                .single()
+                .second.length,
+        )
         for (bad in listOf("unexpected/id", true, "../id")) {
             try {
                 projectForeignSessionPreview(data.put("already_imported", bad), token)

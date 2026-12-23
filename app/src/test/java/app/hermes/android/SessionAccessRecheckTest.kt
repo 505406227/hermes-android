@@ -302,18 +302,26 @@ class SessionAccessRecheckTest {
         runBlocking {
             val other = profileSessionKey("beta", "live")
             val external = profileSessionKey("alpha", "external")
-            val visible = (1..6).map {
-                val id = profileSessionKey("alpha", "visible-$it")
-                DirectorySession(id, setOf(id), "visible", 0, false)
-            }
-            state.directory = SessionDirectory(
-                stored = visible + entry + listOf(
-                    DirectorySession(other, setOf(other), "other", 0, false),
-                    DirectorySession(external, setOf(external), "external", 0, false, source = "telegram"),
-                ),
-                activities = mapOf(live to NativeSessionActivity.Waiting, other to NativeSessionActivity.Working,
-                    external to NativeSessionActivity.Working),
-            )
+            val visible =
+                (1..6).map {
+                    val id = profileSessionKey("alpha", "visible-$it")
+                    DirectorySession(id, setOf(id), "visible", 0, false)
+                }
+            state.directory =
+                SessionDirectory(
+                    stored =
+                        visible + entry +
+                            listOf(
+                                DirectorySession(other, setOf(other), "other", 0, false),
+                                DirectorySession(external, setOf(external), "external", 0, false, source = "telegram"),
+                            ),
+                    activities =
+                        mapOf(
+                            live to NativeSessionActivity.Waiting,
+                            other to NativeSessionActivity.Working,
+                            external to NativeSessionActivity.Working,
+                        ),
+                )
             val rows = state.directory.previewCandidates(visible) { it.sessionId.sessionProfile() == "alpha" }
             assertEquals(visible + entry, rows)
             val search = Search()
@@ -322,7 +330,12 @@ class SessionAccessRecheckTest {
             withDashboardTestApi { server, api ->
                 val history =
                     SessionHistoryLoader(
-                        api, state, state.appScope, state.authGeneration, search, { true },
+                        api,
+                        state,
+                        state.appScope,
+                        state.authGeneration,
+                        search,
+                        { true },
                         { error("late unauthorized response must not affect the current login") },
                         onSessionAvailable = { error("late response recovered access") },
                         readGrant = { grant },

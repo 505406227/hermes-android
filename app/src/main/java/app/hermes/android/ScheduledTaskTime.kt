@@ -449,7 +449,11 @@ internal fun applyCronExtendedFieldsToPayload(
             if (monitorUrl != original?.monitorUrl) payload.put("monitor_url", monitorUrl)
         }
     }
-    val skills = extended.skills?.map(String::trim)?.filter(String::isNotEmpty)?.distinct()
+    val skills =
+        extended.skills
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?.distinct()
     if (skills != null) {
         if (skills.isEmpty()) {
             if (!creating && original?.skills?.isNotEmpty() == true) payload.put("skills", JSONArray())
@@ -465,7 +469,11 @@ internal fun applyCronExtendedFieldsToPayload(
             payload.put("skill", skill)
         }
     }
-    val contextFrom = extended.contextFrom?.map(String::trim)?.filter(String::isNotEmpty)?.distinct()
+    val contextFrom =
+        extended.contextFrom
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?.distinct()
     if (contextFrom != null) {
         if (contextFrom.isEmpty()) {
             if (!creating && original?.contextFrom?.isNotEmpty() == true) payload.put("context_from", JSONObject.NULL)
@@ -484,7 +492,7 @@ internal fun applyCronExtendedFieldsToPayload(
     }
     val jitter = extended.jitterSeconds
     if (jitter != null) {
-        require(jitter in 0..86_400) { "随机抖动秒数须在 0 至 86400 之间" }
+        require(jitter in 0..3_600) { "随机抖动秒数须在 0 至 3600 之间" }
         if (jitter != original?.jitterSeconds) payload.put("jitter_seconds", jitter)
     } else if (!creating && original?.jitterSeconds != null) {
         payload.put("jitter_seconds", JSONObject.NULL)
@@ -502,7 +510,11 @@ internal fun applyCronExtendedFieldsToPayload(
             if (baseUrl != original?.baseUrl) payload.put("base_url", baseUrl)
         }
     }
-    val toolsets = extended.enabledToolsets?.map(String::trim)?.filter(String::isNotEmpty)?.distinct()
+    val toolsets =
+        extended.enabledToolsets
+            ?.map(String::trim)
+            ?.filter(String::isNotEmpty)
+            ?.distinct()
     if (toolsets != null) {
         if (toolsets.isEmpty()) {
             if (!creating && original?.enabledToolsets != null) payload.put("enabled_toolsets", JSONObject.NULL)

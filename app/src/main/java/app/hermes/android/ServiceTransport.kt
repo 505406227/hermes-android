@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -12,6 +13,7 @@ import okhttp3.ResponseBody
 import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
+import org.json.JSONObject
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -24,6 +26,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import javax.net.ssl.SSLException
+import kotlin.math.ceil
 
 /** A bounded duration, never an absolute local clock comparison when the server supplied Date. */
 internal fun retryAfterMillis(
@@ -60,13 +63,16 @@ private fun githubRetryMillis(response: Response): Long? {
     val depleted = response.header("X-RateLimit-Remaining")?.trim() == "0"
     if (response.code == 403 && !depleted && delay == null) return null
     val reset = response.header("X-RateLimit-Reset")?.trim()?.toLongOrNull()
-    val origin = date?.let {
-        runCatching { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() }.getOrNull()
-    } ?: (System.currentTimeMillis() / 1_000)
+    val origin =
+        date?.let {
+            runCatching { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() }.getOrNull()
+        } ?: (System.currentTimeMillis() / 1_000)
     val until =
         if (depleted && reset != null && reset > origin && reset <= 253_402_300_799L) {
             (reset - origin).coerceAtMost(86_400L) * 1_000L
-        } else null
+        } else {
+            null
+        }
     return maxOf(delay ?: 0L, until ?: 0L).takeIf { it > 0 } ?: 60_000L
 }
 
@@ -92,12 +98,67 @@ internal fun httpIssue(code: Int): ServiceIssue =
         else -> ServiceIssue.INVALID_RESPONSE
     }
 
+private val rpcAuthReasons =
+    setOf("unauthorized", "unauthenticated", "auth_required", "token_expired", "session_expired")
+private val rpcPermissionReasons =
+    setOf("permission_denied", "profile_mismatch", "profile_not_found")
+private val rpcRateLimitReasons =
+    setOf("rate_limited", "rate_limit", "too_many_requests")
+private val rpcUnsupportedReasons =
+    setOf("unknown_method", "method_not_found", "unsupported_control")
+private val rpcTimeoutReasons =
+    setOf("timeout", "gateway_timeout")
+private val rpcServerReasons =
+    setOf(
+        "runtime_draining",
+        "storage_unavailable",
+        "profile_unavailable",
+        "service_unavailable",
+        "runtime_coordination_required",
+        "internal_error",
+        "overloaded",
+    )
+
+/** Classify only real RPC auth/permission/rate-limit/unsupported/timeout/server faults, never business rejections. */
+internal fun rpcTransportIssue(failure: NativeGatewayRpcException): ServiceIssue? =
+    when {
+        failure.reason in rpcAuthReasons || failure.code in setOf(401, 4401) -> ServiceIssue.AUTHENTICATION
+        failure.reason in rpcPermissionReasons || failure.code in setOf(403, 4003) -> ServiceIssue.PERMISSION
+        failure.reason in rpcRateLimitReasons || failure.code in setOf(429, 4429) -> ServiceIssue.RATE_LIMITED
+        failure.reason in rpcUnsupportedReasons || failure.code == -32601 -> ServiceIssue.UNSUPPORTED
+        failure.reason in rpcTimeoutReasons || failure.code in setOf(408, 504) -> ServiceIssue.TIMEOUT
+        failure.reason in rpcServerReasons || failure.code in setOf(500, 502, 503, 5001, -32603) -> ServiceIssue.SERVER
+        else -> null
+    }
+
+internal fun rpcRetryAfterMillis(
+    data: JSONObject?,
+    issue: ServiceIssue?,
+    now: Long = System.currentTimeMillis(),
+): Long? {
+    if (data == null || (issue != ServiceIssue.RATE_LIMITED && issue != ServiceIssue.SERVER)) return null
+    val ms = (data.opt("retry_after_ms") as? Number)?.toDouble()
+    if (ms != null && ms.isFinite() && ms > 0.0) {
+        return ceil(ms).toLong().coerceIn(1L, 86_400_000L)
+    }
+    val raw = data.opt("retry_after_seconds") ?: data.opt("retry_after") ?: return null
+    return when (raw) {
+        is Number ->
+            raw.toDouble().takeIf { it.isFinite() && it > 0.0 }?.let {
+                ceil(it * 1_000.0).toLong().coerceIn(1L, 86_400_000L)
+            }
+        is String -> retryAfterMillis(raw, null, now)
+        else -> null
+    }
+}
+
 /** Do not classify cancellation, local guards, business exceptions or arbitrary private error text. */
 internal fun transportIssue(
     failure: Throwable,
     opened: Boolean = false,
 ): ServiceIssue? =
     when (failure) {
+        is CancellationException, is ServiceReadDeferred, is RpcActionDeferred -> null
         is UnknownHostException -> ServiceIssue.DNS
         is SSLException -> ServiceIssue.TLS
         is InterruptedIOException -> ServiceIssue.TIMEOUT
@@ -105,13 +166,7 @@ internal fun transportIssue(
         is SocketException -> if (opened) ServiceIssue.INTERRUPTED else ServiceIssue.CONNECTION
         is EOFException, is ProtocolException -> if (opened) ServiceIssue.INTERRUPTED else ServiceIssue.INVALID_RESPONSE
         is GatewayGrantExpired -> ServiceIssue.AUTHENTICATION
-        is NativeGatewayRpcException ->
-            when (failure.reason) {
-                "permission_denied", "profile_mismatch", "profile_not_found" -> ServiceIssue.PERMISSION
-                "unknown_method", "method_not_found", "unsupported_control" -> ServiceIssue.UNSUPPORTED
-                "runtime_draining", "storage_unavailable", "profile_unavailable" -> ServiceIssue.SERVER
-                else -> ServiceIssue.REJECTED
-            }
+        is NativeGatewayRpcException -> rpcTransportIssue(failure)
         is ApiException -> failure.httpCode.takeIf { it in 400..599 }?.let(::httpIssue)
         else -> null
     }
@@ -153,18 +208,18 @@ internal fun ServiceAvailability.observeHermes(
 }
 
 /** A request builder can supply opaque resource identity before serializing a private body. */
-internal fun Request.Builder.forServiceObject(vararg ids: String?): Request.Builder =
-    tag(ServiceScope::class.java, ServiceScope.of(*ids))
+internal fun Request.Builder.forServiceObject(vararg ids: String?): Request.Builder = tag(ServiceScope::class.java, ServiceScope.of(*ids))
 
 internal fun ServiceAvailability.requestTarget(request: Request): ServiceTarget {
     request.tag(ServiceTarget::class.java)?.takeIf { it.path == instancePath }?.let { return it }
     val url = request.url
     val route = url.encodedPath
-    val resource = request.tag(ServiceScope::class.java) ?: when {
-        route == "/api/files" || route.startsWith("/api/files/") || route.startsWith("/api/fs/") ->
-            url.queryParameter("path")?.let { ServiceScope.of(it, url.queryParameter("session_id")) }
-        else -> null
-    }
+    val resource =
+        request.tag(ServiceScope::class.java) ?: when {
+            route == "/api/files" || route.startsWith("/api/files/") || route.startsWith("/api/fs/") ->
+                url.queryParameter("path")?.let { ServiceScope.of(it, url.queryParameter("session_id")) }
+            else -> null
+        }
     return rest(route, request.method, url.queryParameter("profile"), resource)
 }
 
@@ -174,11 +229,17 @@ internal suspend fun <T> Call.consumeRead(parse: (Response) -> T): T =
         continuation.invokeOnCancellation { cancel() }
         enqueue(
             object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
+                override fun onFailure(
+                    call: Call,
+                    e: IOException,
+                ) {
                     continuation.resumeWith(Result.failure(e))
                 }
 
-                override fun onResponse(call: Call, response: Response) {
+                override fun onResponse(
+                    call: Call,
+                    response: Response,
+                ) {
                     if (!continuation.isActive) {
                         response.close()
                         return

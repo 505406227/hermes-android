@@ -123,9 +123,14 @@ internal fun ServiceChoice(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    Modifier.weight(1f).heightIn(min = 52.dp)
-                        .testTag("local-profiles").clickable { focus.clearFocus(); expanded = true }
-                        .padding(horizontal = 10.dp),
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .testTag("local-profiles")
+                        .clickable {
+                            focus.clearFocus()
+                            expanded = true
+                        }.padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -158,7 +163,10 @@ internal fun ServiceChoice(
                         }
                     },
                     trailingIcon = { if (item.id == selected) AppIcon(AppIconName.Check, tint = colors.primary) },
-                    onClick = { expanded = false; choose(item) },
+                    onClick = {
+                        expanded = false
+                        choose(item)
+                    },
                 )
             }
             if (services.isNotEmpty()) HorizontalDivider()
@@ -177,7 +185,10 @@ internal fun ServiceChoice(
                             )
                         }
                     },
-                    onClick = { expanded = false; create(template.baseUrl) },
+                    onClick = {
+                        expanded = false
+                        create(template.baseUrl)
+                    },
                 )
             }
         }
@@ -208,9 +219,16 @@ internal fun LocalModelChoice(
             singleLine = true,
             shape = MaterialTheme.shapes.large,
             isError = model.isNotEmpty() && !PhoneProtocol.modelId.matches(model.trim()),
-            modifier = Modifier.fillMaxWidth().testTag("local-model")
-                .onFocusChanged { if (!it.hasFocus) menu = false },
-            keyboardActions = KeyboardActions(onDone = { menu = false; focus.clearFocus() }),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("local-model")
+                    .onFocusChanged { if (!it.hasFocus) menu = false },
+            keyboardActions =
+                KeyboardActions(onDone = {
+                    menu = false
+                    focus.clearFocus()
+                }),
             trailingIcon = {
                 if (loading && !rememberReducedMotion()) {
                     CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
@@ -235,16 +253,27 @@ internal fun LocalModelChoice(
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 226.dp).testTag("local-model-list")) {
                     items(matching, key = { it }) { name ->
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
-                                focus.clearFocus()
-                                onChange(name)
-                                menu = false
-                                query = ""
-                            }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    focus.clearFocus()
+                                    onChange(name)
+                                    menu = false
+                                    query = ""
+                                }.padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(name, Modifier.weight(1f), color = if (model == name) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                name,
+                                Modifier.weight(1f),
+                                color =
+                                    if (model == name) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                            )
                             if (model == name) AppIcon(AppIconName.Check)
                         }
                     }

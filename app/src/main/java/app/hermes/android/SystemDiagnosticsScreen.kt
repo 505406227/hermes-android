@@ -46,7 +46,12 @@ import app.hermes.android.designsystem.tabular
 import java.util.Locale
 
 internal enum class DiagnosticSection {
-    Overview, Gateway, Checks, Backups, Share;
+    Overview,
+    Gateway,
+    Checks,
+    Backups,
+    Share,
+    ;
 
     fun first(): List<DiagnosticSection> = listOf(this) + (entries - this)
 }
@@ -167,42 +172,47 @@ internal fun SystemDiagnosticsScreen(
                                 item(key = "host_stats") { SystemHostStatsCard(stats = state.stats) }
                             }
                         }
-                        DiagnosticSection.Gateway -> item(key = "service_controls") {
-                            GatewayLifecycleCard(
-                                status = state.status,
-                                recovering = state.recoveryState is GatewayRecoveryState.Restarting ||
-                                    state.recoveryState is GatewayRecoveryState.WaitingForHealth,
-                                onRequestStart = { confirmAction = "start" },
-                                onRequestStop = { confirmAction = "stop" },
-                                onRequestRestart = { confirmAction = "restart" },
-                            )
-                        }
-                        DiagnosticSection.Checks -> item(key = "troubleshooting") {
-                            TroubleshootingCard(
-                                state = state,
-                                onRunDoctor = onRunDoctor,
-                                onRunSecurityAudit = onRunSecurityAudit,
-                                onOpenLogsViewer = onOpenLogsViewer,
-                            )
-                        }
-                        DiagnosticSection.Backups -> item(key = "backup_restore") {
-                            BackupRestoreCard(
-                                state = state,
-                                routinesPaused = backupRoutinesPaused,
-                                onToggleRoutinesPaused = { backupRoutinesPaused = it },
-                                onCreateBackup = { onCreateBackup(backupRoutinesPaused) },
-                                onDownloadBackup = onDownloadBackup,
-                                onRequestImport = { showImportConfirm = true },
-                            )
-                        }
-                        DiagnosticSection.Share -> item(key = "debug_share") {
-                            DebugShareCard(
-                                outcome = state.debugShareOutcome,
-                                busy = state.debugShareBusy,
-                                onOpenConsentDialog = { showDebugShareConsent = true },
-                                onCopyText = onCopyText,
-                            )
-                        }
+                        DiagnosticSection.Gateway ->
+                            item(key = "service_controls") {
+                                GatewayLifecycleCard(
+                                    status = state.status,
+                                    recovering =
+                                        state.recoveryState is GatewayRecoveryState.Restarting ||
+                                            state.recoveryState is GatewayRecoveryState.WaitingForHealth,
+                                    onRequestStart = { confirmAction = "start" },
+                                    onRequestStop = { confirmAction = "stop" },
+                                    onRequestRestart = { confirmAction = "restart" },
+                                )
+                            }
+                        DiagnosticSection.Checks ->
+                            item(key = "troubleshooting") {
+                                TroubleshootingCard(
+                                    state = state,
+                                    onRunDoctor = onRunDoctor,
+                                    onRunSecurityAudit = onRunSecurityAudit,
+                                    onOpenLogsViewer = onOpenLogsViewer,
+                                )
+                            }
+                        DiagnosticSection.Backups ->
+                            item(key = "backup_restore") {
+                                BackupRestoreCard(
+                                    state = state,
+                                    routinesPaused = backupRoutinesPaused,
+                                    onToggleRoutinesPaused = { backupRoutinesPaused = it },
+                                    onCreateBackup = { onCreateBackup(backupRoutinesPaused) },
+                                    onDownloadBackup = onDownloadBackup,
+                                    onRequestImport = { showImportConfirm = true },
+                                )
+                            }
+                        DiagnosticSection.Share ->
+                            item(key = "debug_share") {
+                                DebugShareCard(
+                                    outcome = state.debugShareOutcome,
+                                    busy = state.debugShareBusy,
+                                    onOpenConsentDialog = { showDebugShareConsent = true },
+                                    onCopyText = onCopyText,
+                                )
+                            }
                     }
                 }
 

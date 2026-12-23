@@ -1,7 +1,10 @@
 package app.hermes.android
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -14,9 +17,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,11 +34,13 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.UUID
 
 class SessionChoiceDeviceTest {
     @get:Rule
@@ -140,14 +147,16 @@ class SessionChoiceDeviceTest {
 
     @Test
     fun largeTextKeepsEffortContextInTheVisibleButton() {
-        val draft = catalog.copy(
-            currentProvider = "b",
-            currentModel = selected,
-            defaultReasoningEffort = "medium",
-            providers = catalog.providers.map {
-                if (it.slug == "b") it.copy(efforts = mapOf(selected to listOf("medium", "max"))) else it
-            },
-        )
+        val draft =
+            catalog.copy(
+                currentProvider = "b",
+                currentModel = selected,
+                defaultReasoningEffort = "medium",
+                providers =
+                    catalog.providers.map {
+                        if (it.slug == "b") it.copy(efforts = mapOf(selected to listOf("medium", "max"))) else it
+                    },
+            )
         show(SessionContextSummary(0, 0, 0), fontScale = 2f, draft = draft)
         ui.onNodeWithContentDescription("思考强度，中等").assertIsDisplayed()
         val layout = mutableListOf<TextLayoutResult>()
@@ -245,27 +254,50 @@ class SessionChoiceDeviceTest {
             CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
                 HermesTheme {
                     var menu by remember { mutableStateOf<SessionMenu?>(null) }
-                    val model = SessionParameterState(
-                        visible = true, provider = "b", model = selected, canSwitchModel = true,
-                    ).forCatalog(catalog).withRestrictions(ControlIssue.Offline, null)
-                    val viewport = composerViewport(
-                        height.value, 48.dp, 0.dp, false, false, false, modelPickerOpen = menu == SessionMenu.Models,
-                    )
+                    val model =
+                        SessionParameterState(
+                            visible = true,
+                            provider = "b",
+                            model = selected,
+                            canSwitchModel = true,
+                        ).forCatalog(catalog).withRestrictions(ControlIssue.Offline, null)
+                    val viewport =
+                        composerViewport(
+                            height.value,
+                            48.dp,
+                            0.dp,
+                            false,
+                            false,
+                            false,
+                            modelPickerOpen = menu == SessionMenu.Models,
+                        )
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                         ComposerInputRows(
-                            inline = viewport.inline, editor = {}, leading = {}, trailing = {},
-                            choices = if (!viewport.inline) {
-                                {
-                                    SessionChoiceBar(
-                                        SessionChoiceControls(
-                                            state = model, menu = menu, catalog = catalog, summary = null, busy = false,
-                                            open = { menu = it }, dismiss = { menu = null },
-                                            selectModel = { _, _ -> error("offline") }, selectEffort = { error("offline") },
-                                        ),
-                                        Modifier.width(274.dp),
-                                    )
-                                }
-                            } else null,
+                            inline = viewport.inline,
+                            editor = {},
+                            leading = {},
+                            trailing = {},
+                            choices =
+                                if (!viewport.inline) {
+                                    {
+                                        SessionChoiceBar(
+                                            SessionChoiceControls(
+                                                state = model,
+                                                menu = menu,
+                                                catalog = catalog,
+                                                summary = null,
+                                                busy = false,
+                                                open = { menu = it },
+                                                dismiss = { menu = null },
+                                                selectModel = { _, _ -> error("offline") },
+                                                selectEffort = { error("offline") },
+                                            ),
+                                            Modifier.width(274.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                         )
                     }
                 }
@@ -343,5 +375,284 @@ class SessionChoiceDeviceTest {
         ui.onNodeWithText("0%").assertDoesNotExist()
         ui.onNodeWithText("— / 100").assertIsDisplayed()
         ui.onNodeWithText("用量明细").assertDoesNotExist()
+    }
+
+    @Test
+    fun searchingNonFavoriteInsideFavoritesShowsActiveScopeAndClearsWithoutLosingNormalState() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val key = "test-choice-scope-${UUID.randomUUID()}"
+        val storage = context.getSharedPreferences(key, Context.MODE_PRIVATE)
+        val library = ModelLibrary(BotProfilePreferences(storage, "account-a"), "default") { true }
+        library.toggle("a/new")
+        try {
+            ui.setContent {
+                HermesTheme {
+                    var menu by remember { mutableStateOf<SessionMenu?>(null) }
+                    val state =
+                        SessionParameterState(
+                            visible = true,
+                            provider = "b",
+                            model = selected,
+                            canSwitchModel = true,
+                            reasoningEffort = "low",
+                            canSwitchReasoning = true,
+                        ).forCatalog(catalog)
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                        SessionChoiceBar(
+                            SessionChoiceControls(
+                                state = state,
+                                menu = menu,
+                                catalog = catalog,
+                                summary = null,
+                                busy = false,
+                                open = { menu = it },
+                                dismiss = { menu = null },
+                                selectModel = { p, m -> calls.add("$p/$m") },
+                                selectEffort = { calls.add(it) },
+                                localLibrary = library,
+                            ),
+                            Modifier.width(320.dp),
+                        )
+                    }
+                }
+            }
+            open("session-model")
+            ui.onNodeWithTag("provider-b").performClick()
+            ui.onNodeWithTag("model-b/shared").assertDoesNotExist()
+            ui.onNodeWithText("收藏", substring = true).performClick()
+            ui.onNodeWithTag("model-a/new").assertIsDisplayed()
+            ui.onNodeWithTag("model-b/shared").assertDoesNotExist()
+            ui.onNodeWithTag("model-search").performTextInput("shared")
+            ui.onNodeWithTag("model-active-filter").assertIsDisplayed()
+            ui.onNodeWithText("仅看收藏").assertIsDisplayed()
+            ui.onNodeWithTag("model-empty-state").assertIsDisplayed()
+            ui.onNodeWithText("收藏中没有匹配的模型，全部模型中有 2 项").assertIsDisplayed()
+            ui.onNodeWithTag("model-empty-search-all").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("model-search").assertTextEquals("shared")
+            ui.onNodeWithTag("model-active-filter").assertDoesNotExist()
+            ui.onNodeWithTag("model-a/shared").assertIsDisplayed()
+            ui.onNodeWithTag("model-b/shared").assertIsDisplayed()
+            ui.onNodeWithContentDescription("清空搜索").performClick()
+            ui.onNodeWithTag("model-b/shared").assertDoesNotExist()
+            ui.onNodeWithTag("provider-b").performClick()
+            ui.waitForIdle()
+            ui.onNodeWithTag("model-b/shared").assertIsDisplayed()
+        } finally {
+            context.deleteSharedPreferences(key)
+        }
+    }
+
+    @Test
+    fun duplicateModelIdDistinguishesProviderOnOuterButtonAndTalkBackAcrossSizesAndDoubleFont() {
+        val barWidth = mutableStateOf(234.dp)
+        val activeCatalog = mutableStateOf(catalog)
+        val activeProvider = mutableStateOf("b")
+        val menuState = mutableStateOf<SessionMenu?>(null)
+        ui.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
+                HermesTheme {
+                    val state =
+                        SessionParameterState(
+                            visible = true,
+                            provider = activeProvider.value,
+                            model = "shared",
+                            canSwitchModel = true,
+                            reasoningEffort = "medium",
+                            canSwitchReasoning = true,
+                            supportedReasoningEfforts = listOf("medium", "max"),
+                        )
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                        SessionChoiceBar(
+                            SessionChoiceControls(
+                                state = state,
+                                menu = menuState.value,
+                                catalog = activeCatalog.value,
+                                summary = SessionContextSummary(20, 100, 20),
+                                busy = false,
+                                open = { menuState.value = it },
+                                dismiss = { menuState.value = null },
+                                selectModel = { p, m -> calls.add("$p/$m") },
+                                selectEffort = { calls.add(it) },
+                            ),
+                            Modifier.width(barWidth.value),
+                        )
+                    }
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("选择模型，当前 服务乙，shared").assertIsDisplayed()
+        ui.onNodeWithText("服务乙", useUnmergedTree = true).assertIsDisplayed()
+        val narrowModel = ui.onNodeWithTag("session-model").fetchSemanticsNode().boundsInWindow
+        val narrowEffort = ui.onNodeWithTag("session-reasoning").fetchSemanticsNode().boundsInWindow
+        assertTrue(narrowModel.right <= narrowEffort.left + 1f || narrowEffort.right <= narrowModel.left + 1f)
+
+        ui.runOnIdle { barWidth.value = 360.dp }
+        ui.onNodeWithContentDescription("选择模型，当前 服务乙，shared").assertIsDisplayed()
+        ui.onNodeWithText("shared", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("服务乙", useUnmergedTree = true).assertIsDisplayed()
+        val effortLayout = mutableListOf<TextLayoutResult>()
+        ui
+            .onNodeWithText("思考 · 中等", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(effortLayout) }
+        assertTrue(!effortLayout.single().isLineEllipsized(0))
+
+        ui.runOnIdle {
+            activeCatalog.value =
+                ModelCatalogSnapshot(
+                    listOf(
+                        DesensitizedModelProvider("a", "同名", listOf("shared")),
+                        DesensitizedModelProvider("b", "同名", listOf("shared")),
+                    ),
+                )
+        }
+        ui.onNodeWithContentDescription("选择模型，当前 同名 · b，shared").assertIsDisplayed()
+        ui.onNodeWithText("同名 · b", useUnmergedTree = true).assertIsDisplayed()
+
+        ui.runOnIdle {
+            activeCatalog.value =
+                ModelCatalogSnapshot(
+                    listOf(
+                        DesensitizedModelProvider("dup", "甲", listOf("shared")),
+                        DesensitizedModelProvider("dup", "乙", listOf("shared")),
+                    ),
+                )
+            activeProvider.value = "dup"
+        }
+        open("session-model")
+        ui.onNodeWithText("服务商 ID 缺失或重复。请核对服务商配置。").assertIsDisplayed()
+        ui.onNodeWithTag("model-dup/shared").assertDoesNotExist()
+    }
+
+    @Test
+    fun effortButtonDistinguishesExecutionAndDeferredStatesFromIdle() {
+        val running = mutableStateOf(false)
+        val pending = mutableStateOf<DeferredChoice?>(null)
+        val menuState = mutableStateOf<SessionMenu?>(null)
+        var checks = 0
+        ui.setContent {
+            HermesTheme {
+                val state =
+                    SessionParameterState(
+                        visible = true,
+                        provider = "b",
+                        model = selected,
+                        canSwitchModel = true,
+                        reasoningEffort = "medium",
+                        canSwitchReasoning = true,
+                        supportedReasoningEfforts = listOf("medium", "max"),
+                    )
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    SessionChoiceBar(
+                        SessionChoiceControls(
+                            state = state,
+                            menu = menuState.value,
+                            catalog = catalog,
+                            summary = null,
+                            busy = running.value,
+                            pending = pending.value,
+                            checkChoice = { checks++ },
+                            open = { menuState.value = it },
+                            dismiss = { menuState.value = null },
+                            selectModel = { p, m -> calls.add("$p/$m") },
+                            selectEffort = { calls.add(it) },
+                        ),
+                        Modifier.width(300.dp),
+                    )
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("思考强度，中等").assertIsDisplayed()
+        ui
+            .onNode(hasText("执行中") and hasAnyAncestor(hasTestTag("session-reasoning")), useUnmergedTree = true)
+            .assertDoesNotExist()
+
+        ui.runOnIdle { running.value = true }
+        ui.onNodeWithContentDescription("思考强度，中等，任务执行中，暂不可切换").assertIsDisplayed()
+        ui
+            .onNode(hasText("执行中") and hasAnyAncestor(hasTestTag("session-reasoning")), useUnmergedTree = true)
+            .assertIsDisplayed()
+        open("session-reasoning")
+        ui.onNodeWithTag("reasoning-status-notice").assertIsDisplayed()
+        ui.onNodeWithTag("effort-max").assertIsNotEnabled()
+        ui.runOnIdle {
+            assertTrue(calls.isEmpty())
+            menuState.value = null
+            pending.value = DeferredChoice("b", selected, "max", ChoiceReview.Waiting)
+        }
+
+        ui.onNodeWithText("待切 · 最大", useUnmergedTree = true).assertIsDisplayed()
+        open("session-reasoning")
+        ui.onNodeWithText("最大 · 待切换").assertIsDisplayed()
+        ui.runOnIdle {
+            menuState.value = null
+            running.value = false
+            pending.value = DeferredChoice("b", selected, "max", ChoiceReview.Unverified)
+        }
+
+        ui.onNodeWithText("待核对", useUnmergedTree = true).assertIsDisplayed()
+        open("session-reasoning")
+        ui.onNodeWithTag("reasoning-check-choice").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(1, checks) }
+    }
+
+    @Test
+    fun compactHeightScaledFontReopensCollapsedProviderAfterSearch() {
+        val viewportHeight = mutableStateOf(640.dp)
+        ui.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, 1.45f)) {
+                HermesTheme {
+                    var menu by remember { mutableStateOf<SessionMenu?>(null) }
+                    val state =
+                        SessionParameterState(
+                            visible = true,
+                            provider = "b",
+                            model = selected,
+                            canSwitchModel = true,
+                            reasoningEffort = "low",
+                            canSwitchReasoning = true,
+                        ).forCatalog(catalog)
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(
+                            Modifier.width(360.dp).heightIn(max = viewportHeight.value).fillMaxHeight(),
+                            contentAlignment = Alignment.BottomCenter,
+                        ) {
+                            SessionChoiceBar(
+                                SessionChoiceControls(
+                                    state = state,
+                                    menu = menu,
+                                    catalog = catalog,
+                                    summary = SessionContextSummary(75, 100, 75),
+                                    busy = false,
+                                    open = { menu = it },
+                                    dismiss = { menu = null },
+                                    selectModel = { p, m -> calls.add("$p/$m") },
+                                    selectEffort = { calls.add(it) },
+                                ),
+                                Modifier.width(234.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        open("session-model")
+        ui.onNodeWithTag("provider-b").performClick()
+        ui.onNodeWithTag("model-b/shared").assertDoesNotExist()
+        ui.onNodeWithTag("model-search").performTextInput("SHARED")
+        ui.runOnIdle { viewportHeight.value = 340.dp }
+        ui.onNodeWithTag("model-a/shared").assertIsDisplayed()
+        ui.onNodeWithTag("model-b/shared").assertIsDisplayed()
+        ui.onNodeWithTag("model-search").performTextReplacement("服务乙")
+        ui.onNodeWithTag("model-b/shared").assertIsDisplayed()
+        ui.onNodeWithContentDescription("清空搜索").performClick()
+        ui.onNodeWithTag("model-b/shared").assertDoesNotExist()
+        ui.runOnIdle { viewportHeight.value = 310.dp }
+        ui.onNodeWithTag("provider-b").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithTag("model-b/shared").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(listOf("b/shared"), calls) }
     }
 }

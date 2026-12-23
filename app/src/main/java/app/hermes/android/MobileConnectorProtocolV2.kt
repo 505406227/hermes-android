@@ -510,8 +510,11 @@ internal class MobileConnectorProtocolV2(
         val receipt = services.rest(base.encodedPath + "requests/${request.id}", profile = profile)
 
         fun canResubmit(): Boolean =
-            resultJson.optString("status") == "succeeded" && recovery?.valid() == true && api.services === services &&
-                route == services.epochFor(target) && services.mayRead(target, manual = true)
+            resultJson.optString("status") == "succeeded" &&
+                recovery?.valid() == true &&
+                api.services === services &&
+                route == services.epochFor(target) &&
+                services.mayRead(target, manual = true)
 
         suspend fun readReceipt(manual: Boolean = false): MobileRequestRecord {
             services.requireRead(receipt, manual)
@@ -537,7 +540,9 @@ internal class MobileConnectorProtocolV2(
             if (failure is MobileConnectorProtocolException &&
                 failure !is MobileConnectorConflictException &&
                 failure !is MobileConnectorBusyException
-            ) throw failure
+            ) {
+                throw failure
+            }
             return try {
                 readReceipt()
             } catch (cancelled: CancellationException) {
@@ -579,8 +584,7 @@ internal class MobileConnectorProtocolV2(
         return parseRequestRecord(raw)
     }
 
-    suspend fun getPairStatus(): MobilePushPairStatus =
-        parsePairStatus(send(method = "GET", path = "pair"))
+    suspend fun getPairStatus(): MobilePushPairStatus = parsePairStatus(send(method = "GET", path = "pair"))
 
     suspend fun pairPush(
         relayUrl: String,
@@ -599,8 +603,7 @@ internal class MobileConnectorProtocolV2(
         return parsePairResult(raw)
     }
 
-    suspend fun unpairPush(): MobilePushPairStatus =
-        parsePairStatus(send(method = "DELETE", path = "pair"))
+    suspend fun unpairPush(): MobilePushPairStatus = parsePairStatus(send(method = "DELETE", path = "pair"))
 
     suspend fun getSilentSessions(): List<String> {
         val raw = send(method = "GET", path = "sessions/silent")
@@ -823,7 +826,9 @@ internal class MobileConnectorProtocolV2(
 
 private fun decodePreviewKeyBytes(encoded: String): ByteArray =
     try {
-        java.util.Base64.getDecoder().decode(encoded)
+        java.util.Base64
+            .getDecoder()
+            .decode(encoded)
     } catch (_: Throwable) {
         Base64.decode(encoded, Base64.DEFAULT)
     }

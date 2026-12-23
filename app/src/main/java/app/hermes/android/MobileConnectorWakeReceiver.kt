@@ -129,6 +129,7 @@ internal object MobileConnectorWakeHandler {
         clockWallMs: () -> Long = System::currentTimeMillis,
     ): ConnectorWakeDispatchOutcome {
         val binding = bindingProvider() ?: return ConnectorWakeDispatchOutcome.IgnoredNotEligible
+        if (!binding.current) return ConnectorWakeDispatchOutcome.IgnoredNotEligible
         if (binding.deviceId != payload.deviceId) {
             return ConnectorWakeDispatchOutcome.IgnoredDeviceMismatch
         }
@@ -167,7 +168,7 @@ internal object MobileConnectorWakeHandler {
         binding: ConnectorBackgroundBinding?,
         clockWallMs: () -> Long = System::currentTimeMillis,
     ): ConnectorWakeRunResult {
-        if (binding == null) return ConnectorWakeRunResult.SkippedIneligible
+        if (binding == null || !binding.current) return ConnectorWakeRunResult.SkippedIneligible
         if (binding.deviceId != payload.deviceId) return ConnectorWakeRunResult.SkippedDeviceMismatch
         if (payload.profile != null && payload.profile != binding.subject.botProfile) {
             return ConnectorWakeRunResult.SkippedProfileMismatch
@@ -199,12 +200,24 @@ internal object MobileConnectorWakeHandler {
                 return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty())
             } catch (protocol: MobileConnectorProtocolException) {
                 return ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
+            } catch (api: ApiException) {
+                val code = api.httpCode
+                return when {
+                    code == 401 -> {
+                        binding.onAuthExpired()
+                        ConnectorWakeRunResult.TerminalAuthFailure
+                    }
+                    code == 403 -> ConnectorWakeRunResult.TerminalAuthFailure
+                    code == null || code == 429 || code in 500..599 -> ConnectorWakeRunResult.RetryableFailure(api.message.orEmpty())
+                    else -> ConnectorWakeRunResult.TerminalProtocolFailure(code, api.message.orEmpty())
+                }
             } catch (io: IOException) {
                 return ConnectorWakeRunResult.RetryableFailure(io.message.orEmpty())
             }
 
         var handled = 0
         for (request in claimed) {
+            if (!binding.current) break
             val nowUnlocked = binding.phoneLock.unlocked()
             val liveEligibility =
                 evaluateConnectorBackgroundEligibility(
@@ -236,6 +249,17 @@ internal object MobileConnectorWakeHandler {
                 return ConnectorWakeRunResult.RetryableFailure(busy.message.orEmpty())
             } catch (protocol: MobileConnectorProtocolException) {
                 return ConnectorWakeRunResult.TerminalProtocolFailure(protocol.httpCode, protocol.message.orEmpty())
+            } catch (api: ApiException) {
+                val code = api.httpCode
+                return when {
+                    code == 401 -> {
+                        binding.onAuthExpired()
+                        ConnectorWakeRunResult.TerminalAuthFailure
+                    }
+                    code == 403 -> ConnectorWakeRunResult.TerminalAuthFailure
+                    code == null || code == 429 || code in 500..599 -> ConnectorWakeRunResult.RetryableFailure(api.message.orEmpty())
+                    else -> ConnectorWakeRunResult.TerminalProtocolFailure(code, api.message.orEmpty())
+                }
             } catch (io: IOException) {
                 return ConnectorWakeRunResult.RetryableFailure(io.message.orEmpty())
             }

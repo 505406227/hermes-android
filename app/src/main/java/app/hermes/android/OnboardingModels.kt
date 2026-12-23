@@ -13,12 +13,16 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** Upstream RPC parameters. They never select a local page or change Android preferences. */
-internal enum class OnboardingStep(val id: String) {
+internal enum class OnboardingStep(
+    val id: String,
+) {
     Model("model"),
     Preferences("preferences"),
 }
 
-internal enum class OnboardingFactsSource(val wire: String) {
+internal enum class OnboardingFactsSource(
+    val wire: String,
+) {
     Local("local"),
     Remote("remote"),
 }
@@ -43,16 +47,29 @@ internal class ExampleDestination(
         editable: Boolean,
     ): String? =
         when {
-            current !== session || generation != auth || access != current.accessRevision ||
-                current.composerSlot != slot || current.historySessionId != sessionId ||
-                profile != activeProfile || current.botProfile != originalProfile || grant != currentGrant ->
+            current !== session ||
+                generation != auth ||
+                access != current.accessRevision ||
+                current.composerSlot != slot ||
+                current.historySessionId != sessionId ||
+                profile != activeProfile ||
+                current.botProfile != originalProfile ||
+                grant != currentGrant ->
                 "对话或权限已变更。请重新打开使用帮助。"
-            grant == null || !editable || current.directoryViewOnly || current.stale ||
-                current.previewUnavailable || current.placeholderSid -> "当前对话无法编辑。请选择可用的 Bot。"
+            grant == null ||
+                !editable ||
+                current.directoryViewOnly ||
+                current.stale ||
+                current.previewUnavailable ||
+                current.placeholderSid -> "当前对话无法编辑。请选择可用的 Bot。"
             current.hostedRoomKey != null -> "请先打开与一个 Bot 的对话。"
-            current.running || current.preparingPhonePrompt || current.directoryOpening ||
-                current.pendingText.isNotEmpty() || current.nativePending != null ||
-                current.observedNative != null || current.holdingQueue -> "当前任务尚未结束。请稍后再试。"
+            current.running ||
+                current.preparingPhonePrompt ||
+                current.directoryOpening ||
+                current.pendingText.isNotEmpty() ||
+                current.nativePending != null ||
+                current.observedNative != null ||
+                current.holdingQueue -> "当前任务尚未结束。请稍后再试。"
             current.hasComposerDraft || current.rewrite != null || current.pendingInquiry != null ->
                 "已保留原草稿。请先处理草稿，或选择另一个 Bot。"
             else -> null
@@ -112,8 +129,7 @@ internal data class RemoteOnboardingState(
     val resumed: Boolean = false,
 )
 
-private fun JSONObject.optNonBlankString(key: String): String? =
-    (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+private fun JSONObject.optNonBlankString(key: String): String? = (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
 private const val ONBOARDING_HTTP_MAX_BYTES = 1024 * 1024
 
@@ -180,9 +196,7 @@ internal class OnboardingRpcClient(
         return parseRemoteState(result)
     }
 
-    suspend fun skip(
-        sessionId: String? = null,
-    ): RemoteOnboardingState {
+    suspend fun skip(sessionId: String? = null): RemoteOnboardingState {
         val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanSessionId == null) {
             return markSkippedSessionless()

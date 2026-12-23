@@ -15,15 +15,19 @@ internal data class PromptActionReceipt(
     val label get() = status.label
 
     private fun JSONObject.sameSource(profile: String): Boolean =
-        matchesActionOwner(profile, session) && actionSignalsAgree() &&
+        matchesActionOwner(profile, session) &&
+            actionSignalsAgree() &&
             listOfNotNull(this, optJSONObject("ref")).all {
                 (!it.has("profile_name") || it.opt("profile_name") == profile) &&
                     (!it.has("bot_profile") || it.opt("bot_profile") == profile) &&
                     (!it.has("replay_epoch") || it.opt("replay_epoch") == epoch)
             }
 
-    fun withReceipt(profile: String, attached: NativeAttachment, row: JSONObject): PromptActionReceipt =
-        consume(profile, attached, row, liveRead = false)
+    fun withReceipt(
+        profile: String,
+        attached: NativeAttachment,
+        row: JSONObject,
+    ): PromptActionReceipt = consume(profile, attached, row, liveRead = false)
 
     private fun consume(
         profile: String,
@@ -31,9 +35,12 @@ internal data class PromptActionReceipt(
         row: JSONObject,
         liveRead: Boolean,
     ): PromptActionReceipt {
-        if (status.terminal || attached.contract != NativeChatContract.SessionAuthority ||
-            attached.sessionId != session || attached.snapshot.opt("replay_epoch") != epoch ||
-            !attached.snapshot.sameSource(profile) || !row.sameSource(profile) ||
+        if (status.terminal ||
+            attached.contract != NativeChatContract.SessionAuthority ||
+            attached.sessionId != session ||
+            attached.snapshot.opt("replay_epoch") != epoch ||
+            !attached.snapshot.sameSource(profile) ||
+            !row.sameSource(profile) ||
             !attached.acceptsPromptEnvelope(row, profile, submission)
         ) {
             return this
@@ -74,7 +81,11 @@ internal data class PromptActionReceipt(
         }
     }
 
-    private fun pending(profile: String, attached: NativeAttachment, payload: JSONObject): PromptActionReceipt {
+    private fun pending(
+        profile: String,
+        attached: NativeAttachment,
+        payload: JSONObject,
+    ): PromptActionReceipt {
         if (!payload.sameSource(profile)) return this
         val rows = payload.optJSONArray("pending") ?: return this
         val row =
@@ -84,11 +95,19 @@ internal data class PromptActionReceipt(
         return withReceipt(profile, attached, row)
     }
 
-    fun snapshot(profile: String, attached: NativeAttachment, data: JSONObject): PromptActionReceipt =
-        if (data.opt("replay_epoch") == epoch) pending(profile, attached, data) else this
+    fun snapshot(
+        profile: String,
+        attached: NativeAttachment,
+        data: JSONObject,
+    ): PromptActionReceipt = if (data.opt("replay_epoch") == epoch) pending(profile, attached, data) else this
 
-    fun replay(profile: String, attached: NativeAttachment, page: JSONObject): PromptActionReceipt {
-        if (status.terminal || !page.sameSource(profile) ||
+    fun replay(
+        profile: String,
+        attached: NativeAttachment,
+        page: JSONObject,
+    ): PromptActionReceipt {
+        if (status.terminal ||
+            !page.sameSource(profile) ||
             page.optBoolean("snapshot_required") ||
             page.optBoolean("truncated") ||
             page.has("replay_epoch") &&
@@ -124,12 +143,15 @@ internal data class PromptActionReceipt(
     ): PromptActionReceipt {
         if (status.terminal || !epoch.matches(Regex("[a-f0-9]{32}")) || sequence < 0L) return this
         val origin = NativeAttachment(session, session, JSONObject().put("replay_epoch", epoch))
-        val found = if (admission.isNotBlank()) this else {
-            val params = JSONObject().put("session_id", session).put("replay_epoch", epoch).put("last_sequence", sequence)
-            val page = readEvents(params)
-            if (page.requireReplayIdentity(profile, session) != epoch) return this
-            replay(profile, origin, page)
-        }
+        val found =
+            if (admission.isNotBlank()) {
+                this
+            } else {
+                val params = JSONObject().put("session_id", session).put("replay_epoch", epoch).put("last_sequence", sequence)
+                val page = readEvents(params)
+                if (page.requireReplayIdentity(profile, session) != epoch) return this
+                replay(profile, origin, page)
+            }
         if (found.status.terminal || found.admission.isBlank()) return found
         return found.consume(profile, origin, readReceipt(found.admission), liveRead = true)
     }

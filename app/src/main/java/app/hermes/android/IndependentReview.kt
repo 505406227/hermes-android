@@ -133,21 +133,35 @@ internal class ReviewDelivery(
     }
 
     fun arm(): Boolean {
-        if (lane.unavailable || lane.submitted || lane.awaitingReceipt || lane.session != null ||
-            !permitted(null) || !sameRoute()
-        ) return false
+        if (lane.unavailable ||
+            lane.submitted ||
+            lane.awaitingReceipt ||
+            lane.session != null ||
+            !permitted(null) ||
+            !sameRoute()
+        ) {
+            return false
+        }
         update(lane.copy(awaitingReceipt = true))
         return true
     }
 
-    fun canSend(): Boolean =
-        lane.awaitingReceipt && !lane.unavailable && !lane.submitted && sameRoute() && permitted(lane.session)
+    fun canSend(): Boolean = lane.awaitingReceipt && !lane.unavailable && !lane.submitted && sameRoute() && permitted(lane.session)
 
     /** The new chat's durable identity must be recorded before any media upload or prompt. */
-    fun attach(profile: String, session: String) {
-        if (profile != lane.profile || session.isBlank() || session.sessionProfile() != null ||
-            lane.session?.let { it != session } == true || !canSend() || !permitted(session)
-        ) throw ApiException("评审会话已变化。请核对记录。", 409)
+    fun attach(
+        profile: String,
+        session: String,
+    ) {
+        if (profile != lane.profile ||
+            session.isBlank() ||
+            session.sessionProfile() != null ||
+            lane.session?.let { it != session } == true ||
+            !canSend() ||
+            !permitted(session)
+        ) {
+            throw ApiException("评审会话已变化。请核对记录。", 409)
+        }
         if (lane.session == null) update(lane.copy(session = session))
     }
 

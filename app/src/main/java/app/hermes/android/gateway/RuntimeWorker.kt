@@ -24,7 +24,11 @@ internal class RuntimeWorker(
     private val createRelay: (Provider) -> ModelRelay = { ModelRelay(it) },
 ) : Closeable {
     private val archiveId by lazy {
-        val digest = context.assets.open("runtime.sha256").bufferedReader().use { it.readText().trim() }
+        val digest =
+            context.assets
+                .open("runtime.sha256")
+                .bufferedReader()
+                .use { it.readText().trim() }
         require(digest.matches(Regex("[0-9a-f]{64}")))
         "guest-$digest"
     }
@@ -38,6 +42,7 @@ internal class RuntimeWorker(
 
     @Volatile private var disposed = false
     private val relays = mutableListOf<ModelRelay>()
+
     @Volatile private var modelEvidence: RelayEvidence? = null
 
     fun relaySample(input: String): String {
@@ -50,11 +55,12 @@ internal class RuntimeWorker(
         return value.toString()
     }
 
-    val accounts = AccountSignIn(io, watchdog) { provider ->
-        val root = synchronized(unpackLock) { unpack() }
-        ToolHosts(context).refresh(root, setOf(provider))
-        launch(root, account = true).also { discard(it.errorStream) }
-    }
+    val accounts =
+        AccountSignIn(io, watchdog) { provider ->
+            val root = synchronized(unpackLock) { unpack() }
+            ToolHosts(context).refresh(root, setOf(provider))
+            launch(root, account = true).also { discard(it.errorStream) }
+        }
     private lateinit var reader: BufferedReader
     private lateinit var writer: BufferedWriter
 
@@ -75,7 +81,8 @@ internal class RuntimeWorker(
 
     fun idle(): Boolean =
         state !in setOf(PhoneProtocol.UNPACKING, PhoneProtocol.STARTING, PhoneProtocol.STOPPING) &&
-            child?.isAlive != true && !accounts.busy()
+            child?.isAlive != true &&
+            !accounts.busy()
 
     @Synchronized
     fun start(
@@ -97,17 +104,19 @@ internal class RuntimeWorker(
                 transition(PhoneProtocol.STARTING)
                 ToolHosts(context).refresh(guest, profiles.mapNotNull { it.account })
                 val apiProfiles = profiles.filter { it.account == null }
-                val ledger = RelayEvidence(provider.id.takeIf { provider.account == null }) {
-                    android.os.SystemClock.elapsedRealtime()
-                }
+                val ledger =
+                    RelayEvidence(provider.id.takeIf { provider.account == null }) {
+                        android.os.SystemClock.elapsedRealtime()
+                    }
                 modelEvidence = ledger
                 // Reserve every existing listener before allocating ports for new accounts.
                 val routes =
                     apiProfiles.sortedBy { it.route == null }.associate { entry ->
-                        entry.id to createRelay(entry).also { relay ->
-                            relay.evidence = ledger
-                            relays.add(relay)
-                        }
+                        entry.id to
+                            createRelay(entry).also { relay ->
+                                relay.evidence = ledger
+                                relays.add(relay)
+                            }
                     }
                 if (apiProfiles.any { it.route == null }) {
                     persist(profiles.map { it.copy(route = routes[it.id]?.route) })
@@ -185,7 +194,9 @@ internal class RuntimeWorker(
             try {
                 send(if (socket) "interactive" else "native-http")
                 val response = reader.readLine() ?: throw IOException("gateway stopped")
-                if (response == "UNAVAILABLE") null else {
+                if (response == "UNAVAILABLE") {
+                    null
+                } else {
                     check(response.startsWith("GRANT ") && response.length <= 4200)
                     response.substring(6).also { check(PhoneProtocol.ticket.matches(it)) }
                 }
@@ -255,9 +266,10 @@ internal class RuntimeWorker(
     private companion object {
         // Android can rebind the service before the previous worker has finished stopping.
         // Keep home access and port reservation behind the previous close, even across workers.
-        val io = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()).apply {
-            allowCoreThreadTimeOut(true)
-        }
+        val io =
+            ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()).apply {
+                allowCoreThreadTimeOut(true)
+            }
         val unpackLock = Any()
         val guestName = Regex("guest-[0-9a-f]{64}")
     }
@@ -361,7 +373,12 @@ internal class RuntimeWorker(
         }
     }
 
-    private fun launch(root: File, input: File? = null, output: File? = null, account: Boolean = false): Process {
+    private fun launch(
+        root: File,
+        input: File? = null,
+        output: File? = null,
+        account: Boolean = false,
+    ): Process {
         val lib = context.applicationInfo.nativeLibraryDir
         val storage = File(context.noBackupFilesDir, "hermes-home")
         check(storage.isDirectory || storage.mkdir())

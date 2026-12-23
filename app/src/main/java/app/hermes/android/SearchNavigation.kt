@@ -1,11 +1,13 @@
 package app.hermes.android
 
 import android.util.Log
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,10 +83,17 @@ internal fun CachedMatchDialog(
         onDismissRequest = onClose,
         title = { Text("本机搜索结果") },
         text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val notice = message.delegationNoticePart()
                 val body = remember(message.parts) { message.plainText }
                 val archived = remember(body, message.role) { if (message.role == "user") archivedDelegationText(body) else null }
+                if (notice == null && archived == null) {
+                    val roleLabel = if (message.role == "user") "我" else "助手"
+                    Text(roleLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 when {
                     notice != null -> DelegationNoticeBlock(LocalPalette.current, notice)
                     archived != null -> DelegationNoticeBlock(LocalPalette.current, archived, title = "委派结果原文")

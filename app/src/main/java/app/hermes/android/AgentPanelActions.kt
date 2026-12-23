@@ -28,8 +28,10 @@ internal data class AgentQuickPanelNavigationActions(
 ) {
     fun retains(owner: TaskOwner): Boolean = ownerForBot(owner.profile) == owner
 
-    fun open(owner: TaskOwner, action: AgentPanelAction): String? =
-        if (retains(owner)) action(owner) else CHANGED_ROUTE_OWNER
+    fun open(
+        owner: TaskOwner,
+        action: AgentPanelAction,
+    ): String? = if (retains(owner)) action(owner) else CHANGED_ROUTE_OWNER
 
     fun model(owner: TaskOwner): AgentQuickPanelModel? {
         if (!retains(owner)) return null
@@ -63,20 +65,22 @@ internal fun agentPanelModel(
         model = info?.model.orEmpty(),
         provider = info?.provider.orEmpty(),
         modelKnown = info != null,
-        status = when {
-            offline -> AgentQuickStatus.OFFLINE
-            pending > 0 -> AgentQuickStatus.WAITING_ATTENTION
-            active > 0 -> AgentQuickStatus.WORKING
-            appearance.hidden -> AgentQuickStatus.HIDDEN
-            else -> AgentQuickStatus.IDLE
-        },
+        status =
+            when {
+                offline -> AgentQuickStatus.OFFLINE
+                pending > 0 -> AgentQuickStatus.WAITING_ATTENTION
+                active > 0 -> AgentQuickStatus.WORKING
+                appearance.hidden -> AgentQuickStatus.HIDDEN
+                else -> AgentQuickStatus.IDLE
+            },
         accentColor = appearance.accentColor,
         activeTaskCount = active,
         pendingAttentionCount = pending,
         activeSubagentCount = children,
-        activeTasks = visible.sortedByDescending { it.needsAttention }.take(3).map {
-            AgentQuickTaskSummary(it.id, it.title, it.stage.label, it.needsAttention, it)
-        },
+        activeTasks =
+            visible.sortedByDescending { it.needsAttention }.take(3).map {
+                AgentQuickTaskSummary(it.id, it.title, it.stage.label, it.needsAttention, it)
+            },
         isDefault = profile == defaultProfile,
         isHidden = appearance.hidden,
     )
@@ -93,8 +97,10 @@ internal fun agentPanelActions(
     openDraft: AgentPanelAction,
     review: (TaskOwner, AgentQuickTaskSummary) -> String?,
 ): AgentQuickPanelNavigationActions {
-    fun page(route: ParityRoute, focus: RouteFocus? = null): AgentPanelAction =
-        { owner -> if (openPage(route, owner, focus)) null else CHANGED_ROUTE_OWNER }
+    fun page(
+        route: ParityRoute,
+        focus: RouteFocus? = null,
+    ): AgentPanelAction = { owner -> if (openPage(route, owner, focus)) null else CHANGED_ROUTE_OWNER }
     return AgentQuickPanelNavigationActions(
         ownerForBot = ownerForBot,
         modelFor = modelFor,

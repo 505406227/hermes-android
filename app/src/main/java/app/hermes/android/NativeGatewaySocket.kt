@@ -106,6 +106,9 @@ internal class NativeGatewaySocket(
     private val deliveredReverse = mutableMapOf<String, NativeGatewayConnection>()
     private val seenGroupBroadcasts = LinkedHashSet<String>()
     private var attaching: Binding? = null
+    private val interactive = mutableMapOf<String, InteractiveOwner>()
+    private var desktopKey: String? = null
+    private var install: DesktopInstall? = null
     private var socket: WebSocket? = null
     private var readyEvent: JSONObject? = null
     private var nextId = 0L
@@ -134,19 +137,43 @@ internal class NativeGatewaySocket(
         var executionInput: String? = null,
     )
 
+    private class InteractiveOwner(
+        val router: ServerRequestRouter,
+        val id: Any,
+        val method: String,
+        val session: String?,
+        val handle: NativeGatewayConnection?,
+        val valid: () -> Boolean,
+    )
+
+    // An app-level install prompt belongs to the physical caller, not a foreground chat.
+    private class DesktopInstall(
+        val rpcId: Long,
+        var target: String?,
+        val retained: () -> Boolean,
+    ) {
+        var accepted = false
+        var waiting: ScopedFrame? = null
+        var prompt: InteractiveOwner? = null
+    }
+
     private class Binding(
         val handle: NativeGatewayConnection,
+        val requested: String?,
     ) {
         val frames = ArrayDeque<ScopedFrame>()
         val overflowed = HashSet<String>()
         var overflowedAll = false
 
-        fun record(frame: ScopedFrame) {
+        fun record(frame: ScopedFrame): ScopedFrame? {
+            var evicted: ScopedFrame? = null
             if (frames.size == 512) {
-                val removed = frames.removeFirst().sessionId
-                if (overflowed.size < 64) overflowed.add(removed) else overflowedAll = true
+                val removed = frames.removeFirst()
+                if (removed.reverse && !removed.reverseSettled) evicted = removed
+                if (overflowed.size < 64) overflowed.add(removed.sessionId) else overflowedAll = true
             }
             frames.addLast(frame)
+            return evicted
         }
     }
 
@@ -156,6 +183,9 @@ internal class NativeGatewaySocket(
         val reverse: Boolean = false,
         val execution: NativeAdmission? = null,
         val pendingSidebandSignal: Boolean = false,
+        var reverseSettled: Boolean = false,
+        val interactiveReceivedAt: Long? = null,
+        val retainedGrant: (() -> Boolean)? = null,
     )
 
     private data class PendingRpc(
@@ -164,13 +194,19 @@ internal class NativeGatewaySocket(
         val sessionId: String?,
         val response: CompletableDeferred<JSONObject>,
         val binding: Binding?,
+        @Volatile var retryAfterMs: Long? = null,
     )
 
     private val deviceMutex = Mutex()
+
     @Volatile private var deviceRequests = false
+
     @Volatile private var bridge: PhoneBridge? = null
+
     @Volatile private var activePhoneAccess: PhoneBridgeAccess? = null
+
     @Volatile private var lastDeclaration: String? = null
+
     @Volatile private var protocol: PhoneProtocol? = null
 
     internal fun executionScope(sid: String): PhoneCallScope? =
@@ -321,7 +357,9 @@ internal class NativeGatewaySocket(
                 if (!authority) return@withLock GuideRouteStatus.Unsupported
                 try {
                     val access = endpoint.access()
-                    if (access != null && activePhoneAccess == access && bridge != null &&
+                    if (access != null &&
+                        activePhoneAccess == access &&
+                        bridge != null &&
                         (protocol?.profiles == true || endpoint.onlyProfile())
                     ) {
                         return@withLock GuideRouteStatus.Ready
@@ -329,9 +367,14 @@ internal class NativeGatewaySocket(
                     if (access == null && lastDeclaration == null && !probe) return@withLock GuideRouteStatus.Checking
                     revokePhoneAccess()
                     withTimeoutOrNull(4500L) {
-                        val contract = protocol ?: PhoneProtocol.read(
-                            request(null, "client.capabilities", JSONObject().put("server_requests", true)),
-                        ).also { protocol = it; deviceRequests = true }
+                        val contract =
+                            protocol ?: PhoneProtocol
+                                .read(
+                                    request(null, "client.capabilities", JSONObject().put("server_requests", true)),
+                                ).also {
+                                    protocol = it
+                                    deviceRequests = true
+                                }
                         val status = contract.route(endpoint.onlyProfile())
                         if (status == GuideRouteStatus.Unsupported) return@withTimeoutOrNull status
                         if (access == null || status != GuideRouteStatus.Ready) {
@@ -350,9 +393,14 @@ internal class NativeGatewaySocket(
                         val descriptor = contract.describe(access)
                         lastDeclaration = access.deviceId
                         val result =
-                            request(null, "client.capabilities", JSONObject().put("server_requests", true).put("device", descriptor)) {
-                                if (!access.profileAccess.current) throw permissionDenied()
-                            }
+                            request(
+                                null,
+                                "client.capabilities",
+                                JSONObject().put("server_requests", true).put("device", descriptor),
+                                beforeSend = {
+                                    if (!access.profileAccess.current) throw permissionDenied()
+                                },
+                            )
                         if (isClosed || PhoneProtocol.read(result) != contract) return@withTimeoutOrNull GuideRouteStatus.Offline
                         if (endpoint.access() != access) return@withTimeoutOrNull GuideRouteStatus.Reselect
                         if (!contract.profiles && !endpoint.onlyProfile()) return@withTimeoutOrNull GuideRouteStatus.Ambiguous
@@ -405,10 +453,11 @@ internal class NativeGatewaySocket(
     }
 
     internal fun revokePhoneAccess() {
-        val old = synchronized(lock) {
-            activePhoneAccess = null
-            bridge.also { bridge = null }
-        }
+        val old =
+            synchronized(lock) {
+                activePhoneAccess = null
+                bridge.also { bridge = null }
+            }
         old?.close()
     }
 
@@ -514,22 +563,41 @@ internal class NativeGatewaySocket(
         method: String,
         input: JSONObject,
         beforeSend: () -> Unit = {},
+    ): JSONObject = call(handle, method, input, RpcGateOptions(), beforeSend)
+
+    suspend fun call(
+        handle: NativeGatewayConnection,
+        method: String,
+        input: JSONObject,
+        gate: RpcGateOptions,
+        beforeSend: () -> Unit = {},
     ): JSONObject {
         val params = boundRpcInput(method, input, profile)
         if (method.isAttachmentUpload()) {
             return uploadRpc.withLock {
+                services?.requireRpc(
+                    method = method,
+                    profile = profile,
+                    params = params,
+                    manual = gate.manual,
+                    expectedEpoch = gate.expectedEpoch,
+                    includeSocket = gate.includeSocket,
+                    enforceRevocationOnExempt = true,
+                )
                 beforeSend()
-                request(handle, method, params, beforeSend = beforeSend)
+                request(handle, method, params, beforeSend = beforeSend, gate = gate)
             }
         }
-        if (method != "session.create" && method != "session.resume") return request(handle, method, params, beforeSend = beforeSend)
+        if (method != "session.create" && method != "session.resume") {
+            return request(handle, method, params, beforeSend = beforeSend, gate = gate)
+        }
         val caller = currentCoroutineContext()
         // The physical socket owns cleanup of an issued attach even if its caller leaves before the ACK.
         val operation =
             lifetime.async {
                 subscriptionRpc.withLock {
                     caller.ensureActive()
-                    request(handle, method, params, Binding(handle), beforeSend = beforeSend)
+                    request(handle, method, params, Binding(handle, params.string("session_id")), beforeSend = beforeSend, gate = gate)
                 }
             }
         return try {
@@ -568,6 +636,7 @@ internal class NativeGatewaySocket(
         binding: Binding? = null,
         onWritten: (() -> Unit)? = null,
         beforeSend: () -> Unit = {},
+        gate: RpcGateOptions = RpcGateOptions(),
     ): JSONObject {
         val caller = currentCoroutineContext()
         val reply = CompletableDeferred<JSONObject>()
@@ -586,7 +655,8 @@ internal class NativeGatewaySocket(
                     NativeWorkspaceAccess.Groups ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
                     is NativeWorkspaceAccess.StoredReceipt ->
-                        workspace.profile == profile && handle.contract == NativeChatContract.SessionAuthority &&
+                        workspace.profile == profile &&
+                            handle.contract == NativeChatContract.SessionAuthority &&
                             workspace.allows(method, params)
                     is NativeWorkspaceAccess.InboxRead ->
                         handle.contract == NativeChatContract.SessionAuthority && workspace.allows(method, params)
@@ -624,6 +694,15 @@ internal class NativeGatewaySocket(
                 caller.ensureActive()
                 activeSocket(handle)
                 authorizeCall(handle, method, params, false)
+                services?.requireRpc(
+                    method = method,
+                    profile = profile,
+                    params = params,
+                    manual = gate.manual,
+                    expectedEpoch = gate.expectedEpoch,
+                    includeSocket = gate.includeSocket,
+                    enforceRevocationOnExempt = true,
+                )
                 val sid = handle.subscription?.sessionId
                 val route = sessions[sid]
                 if (route != null && !route.replayGap && handle.receivePrompts) {
@@ -658,6 +737,7 @@ internal class NativeGatewaySocket(
                 json
             }
         val operation: ServiceObservation?
+        val pendingRpc: PendingRpc
         val sent =
             synchronized(lock) {
                 caller.ensureActive()
@@ -665,19 +745,40 @@ internal class NativeGatewaySocket(
                 // Keep the second check too, as a callback can release the handle synchronously.
                 activeSocket(handle)
                 if (handle != null) authorizeCall(handle, method, params, binding != null)
+                val initialTarget =
+                    services?.requireRpc(
+                        method = method,
+                        profile = profile,
+                        params = params,
+                        manual = gate.manual,
+                        expectedEpoch = gate.expectedEpoch,
+                        includeSocket = gate.includeSocket,
+                        enforceRevocationOnExempt = handle != null,
+                    )
                 beforeSend()
                 val active = activeSocket(handle)
                 if (handle != null) authorizeCall(handle, method, params, binding != null)
+                val verifiedTarget =
+                    services?.requireRpc(
+                        method = method,
+                        profile = profile,
+                        params = params,
+                        manual = gate.manual,
+                        expectedEpoch = gate.expectedEpoch,
+                        includeSocket = gate.includeSocket,
+                        enforceRevocationOnExempt = handle != null,
+                    ) ?: initialTarget
                 val session = params.string("session_id")
-                val attachment =
-                    if (method.isAttachmentUpload()) params.string("filename") ?: params.string("name") else null
-                operation = services?.let { owner ->
-                    val target =
-                        if (method.startsWith("groups.")) owner.groupTarget(method, profile, params)
-                        else owner.rpc(method, profile, session, attachment)
-                    owner.begin(target)
+                operation = if (services != null && verifiedTarget != null) services.begin(verifiedTarget) else null
+                if (method == "display.install") {
+                    endInstall()
+                    install =
+                        currentRouter()?.retainGrant(accountIdentity, profile)?.let {
+                            DesktopInstall(id, desktopKey, it)
+                        }
                 }
-                pending[id] = PendingRpc(handle, method, session, reply, binding)
+                pendingRpc = PendingRpc(handle, method, session, reply, binding)
+                pending[id] = pendingRpc
                 if (binding != null) attaching = binding
                 active.send(frame)
             }
@@ -696,13 +797,28 @@ internal class NativeGatewaySocket(
             }
             operation?.success()
             result
+        } catch (cancelled: CancellationException) {
+            operation?.abandon()
+            throw cancelled
         } catch (rejected: NativeGatewayRpcException) {
-            transportIssue(rejected)?.let { operation?.failure(it) }
+            val issue = transportIssue(rejected)
+            if (issue != null) {
+                operation?.failure(issue, pendingRpc.retryAfterMs)
+            } else {
+                operation?.settledWithoutFault()
+            }
             throw rejected
+        } catch (error: Exception) {
+            operation?.abandon()
+            throw error
         } finally {
             synchronized(lock) {
                 pending.remove(id)
-                if (attaching === binding && binding != null) attaching = null
+                if (install?.rpcId == id && install?.accepted != true) endInstall()
+                if (attaching === binding && binding != null) {
+                    declineUndeliveredReverse(binding)
+                    attaching = null
+                }
             }
         }
     }
@@ -762,6 +878,7 @@ internal class NativeGatewaySocket(
             synchronized(lock) {
                 if (!handles.remove(handle)) return
                 workspaceHandles.remove(handle)
+                withdrawInteractive { it.handle === handle }
                 consumers--
                 reverseOwners.entries.removeAll { (_, owner) -> owner === handle }
                 deliveredReverse.entries.removeAll { (_, owner) -> owner === handle }
@@ -842,14 +959,14 @@ internal class NativeGatewaySocket(
                 val record = entries.optJSONObject(i) ?: return null
                 if (record.string("method") != "clarify") continue
                 val params = record.optJSONObject("params") ?: return null
-                if (!matchesProfile(record) || !matchesProfile(params)) return null
+                if (!record.matchesRequestScope(profile, sessionId) || !params.matchesRequestScope(profile, sessionId)) return null
                 // OpenRequestEntry omits the live frame's JSON-RPC envelope.
                 val frame = record.copyJson().apply { if (!has("jsonrpc")) put("jsonrpc", "2.0") }
                 val request = frame.nativeReverseClarification() ?: return null
                 if (request.sessionId != sessionId || prompts.any { it.requestId == request.prompt.requestId }) return null
                 prompts.add(request.prompt)
             }
-            if (!prompts.all { reverseRequests.remember(it.requestId, identity) }) return null
+            if (!reverseRequests.rememberAll(prompts.map { it.requestId }, identity)) return null
             prompts
         }
 
@@ -945,26 +1062,41 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             if (socket !== webSocket || isClosed) return
             if (frame.has("method")) {
+                val address = extractJsonRpcRequestId(frame)
+                val prior = address?.let { interactive[jsonRpcRequestIdKey(it)] }
+                if (prior != null) {
+                    // Not even a malformed second frame may leave an answerable first recipient.
+                    withdrawInteractive { it === prior }
+                    return
+                }
                 when (val method = frame.opt("method") as? String) {
                     "event" ->
                         if (!frame.has("id")) {
                             frame.optJSONObject("params")?.let { eventParams ->
-                                outcome = acceptEvent(eventParams)
+                                if (eventParams.string("type") != "request.cancel" ||
+                                    frame.matchesRequestScope(profile, eventParams.opt("session_id") as? String)
+                                ) {
+                                    outcome = acceptEvent(eventParams)
+                                }
                             }
                         }
                     "clarify" -> {
-                        val handled = readyEvent != null && acceptReverse(frame)
-                        if (!handled) {
-                            extractJsonRpcRequestId(frame)?.let { id ->
-                                webSocket.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                        if (!frame.has("result") && !frame.has("error")) {
+                            val handled = readyEvent != null && acceptReverse(frame)
+                            if (!handled) {
+                                extractJsonRpcRequestId(frame)?.let { id ->
+                                    webSocket.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                                }
                             }
                         }
                     }
                     "approval" -> {
-                        val handled = readyEvent?.authorityReady() == false && acceptDesktopApproval(frame)
-                        if (!handled) {
-                            extractJsonRpcRequestId(frame)?.let { id ->
-                                webSocket.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                        if (!frame.has("result") && !frame.has("error")) {
+                            val handled = readyEvent?.authorityReady() == false && acceptDesktopApproval(frame)
+                            if (!handled) {
+                                extractJsonRpcRequestId(frame)?.let { id ->
+                                    webSocket.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                                }
                             }
                         }
                     }
@@ -991,29 +1123,12 @@ internal class NativeGatewaySocket(
                     }
                     else -> {
                         // NEVER silently drop any server-initiated JSON-RPC request carrying an `id`!
-                        val requestId = extractJsonRpcRequestId(frame)
-                        if (requestId != null) {
-                            val activeRouter = serverRequestRouter ?: ServerRequestBridge.routerFor(accountIdentity)
-                            if (method != null && readyEvent != null && activeRouter != null) {
-                                activeRouter.dispatch(
-                                    method = method,
-                                    requestId = requestId,
-                                    params = frame.optJSONObject("params"),
-                                    profile = profile,
-                                    accountIdentity = accountIdentity,
-                                    connectionGeneration = connectionGeneration,
-                                    sendFrame = { replyFrame ->
-                                        synchronized(lock) {
-                                            if (socket === webSocket && !isClosed) {
-                                                webSocket.send(replyFrame.toString())
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    },
-                                )
-                            } else {
-                                webSocket.send(buildJsonRpcNotShownErrorFrame(requestId, method = method).toString())
+                        if (!frame.has("result") && !frame.has("error")) {
+                            val requestId = extractJsonRpcRequestId(frame)
+                            if (requestId != null) {
+                                if (method == null || !routeInteractive(frame)) {
+                                    webSocket.send(buildJsonRpcNotShownErrorFrame(requestId, method = method).toString())
+                                }
                             }
                         }
                     }
@@ -1082,6 +1197,8 @@ internal class NativeGatewaySocket(
                         val flags = result.optJSONArray("capabilities")
                         supportsSessionIdentity = flags != null && (0 until flags.length()).any { flags.opt(it) == "session-client-v1" }
                     }
+                    if (rpc.method == "display.status") desktopKey = result.string("profile_key")
+                    if (rpc.method == "display.install" && install?.rpcId == id) confirmInstall(result)
                     rpc.response.complete(result)
                 }
             }
@@ -1107,7 +1224,9 @@ internal class NativeGatewaySocket(
                         matchesProfile(data) &&
                         matchesProfile(error) &&
                         matchesProfile(frame)
-                rpc.response.completeExceptionally(NativeGatewayRpcException(code, reason, groupNotAdmitted = refused))
+                val exception = NativeGatewayRpcException(code, reason, groupNotAdmitted = refused)
+                rpc.retryAfterMs = rpcRetryAfterMillis(data, rpcTransportIssue(exception))
+                rpc.response.completeExceptionally(exception)
             }
             else -> rpc.response.completeExceptionally(invalidReply())
         }
@@ -1202,15 +1321,47 @@ internal class NativeGatewaySocket(
             return EventOutcome()
         }
         if (readyEvent == null || !matchesProfile(params)) return EventOutcome()
+        if (type == "display.install.done") {
+            val key = params.optJSONObject("payload")?.string("profile_key")
+            if (key != null && key == install?.target) endInstall()
+        }
         if (type == "request.cancel") {
-            val request = params.optJSONObject("payload")
-            val cancelledId = request?.optString("id").orEmpty()
-            if (request?.optString("method")?.startsWith("device.") == true) {
+            val request = params.optJSONObject("payload") ?: return EventOutcome()
+            val cancelledId = extractJsonRpcRequestId(request)
+            val cancelledMethod = request.string("method")
+            val rawSession = params.opt("session_id") as? String
+            if (params.has("session_id") &&
+                rawSession == null ||
+                !params.matchesRequestScope(profile, rawSession) ||
+                !request.matchesRequestScope(profile, rawSession) ||
+                request.has("method") &&
+                cancelledMethod == null ||
+                rawSession != null &&
+                (rawSession != rawSession.trim() || rawSession.any(Char::isISOControl))
+            ) {
+                return EventOutcome()
+            }
+            val cancelSessionId = rawSession?.takeIf(String::isNotEmpty)
+            if (cancelledMethod?.startsWith("device.") == true && cancelledId is String) {
                 bridge?.withdraw(params.optString("session_id"), cancelledId)
             }
-            if (cancelledId.isNotBlank()) {
-                val activeRouter = serverRequestRouter ?: ServerRequestBridge.routerFor(accountIdentity)
-                activeRouter?.cancelRequest(profile, connectionGeneration, cancelledId)
+            if (cancelledId != null) {
+                if (rawSession != "") cancelBufferedReverse(cancelledId, cancelledMethod, cancelSessionId)
+                val owner = interactive[jsonRpcRequestIdKey(cancelledId)]
+                if (owner != null &&
+                    (cancelledMethod == null || cancelledMethod == owner.method) &&
+                    (!params.has("session_id") || owner.session == cancelSessionId)
+                ) {
+                    withdrawInteractive(decline = false) { it === owner }
+                }
+                val waiting = install?.waiting
+                if (waiting != null &&
+                    rawSession.isNullOrEmpty() &&
+                    (cancelledMethod == null || cancelledMethod == "display.install.sudo") &&
+                    extractJsonRpcRequestId(waiting.frame) == cancelledId
+                ) {
+                    install?.waiting = null
+                }
             }
         }
         if (type == "model_catalog.changed") {
@@ -1313,14 +1464,201 @@ internal class NativeGatewaySocket(
         }
     }
 
+    private fun currentRouter(): ServerRequestRouter? = serverRequestRouter ?: ServerRequestBridge.routerFor(accountIdentity)
+
+    /** Socket lock held. Invalidate queued UI and any click already waiting for the socket lock. */
+    private fun withdrawInteractive(
+        decline: Boolean = true,
+        match: (InteractiveOwner) -> Boolean,
+    ) {
+        for (owner in interactive.values.filter(match)) {
+            interactive.remove(jsonRpcRequestIdKey(owner.id))
+            owner.router.cancelRequest(profile, connectionGeneration, owner.id, owner.method, owner.session)
+            if (decline && !isClosed) {
+                socket?.send(buildJsonRpcNotShownErrorFrame(owner.id, method = owner.method).toString())
+            }
+        }
+    }
+
+    private fun endInstall() {
+        val previous = install ?: return
+        install = null
+        previous.waiting?.let { declineReverseFrame(it.frame) }
+        previous.prompt?.let { prompt -> withdrawInteractive { it === prompt } }
+    }
+
+    private fun confirmInstall(result: JSONObject) {
+        val start = install ?: return
+        val target = result.string("profile_key")
+        if (result.opt("started") != true || target == null || start.target != null && start.target != target) {
+            endInstall()
+            return
+        }
+        start.accepted = true
+        start.target = target
+        desktopKey = target
+        val held = start.waiting ?: return
+        start.waiting = null
+        if (!routeInteractive(held.frame, held.interactiveReceivedAt, held.retainedGrant)) declineReverseFrame(held.frame)
+    }
+
+    /** Normal cards need an actual prompt-bearing session lease, never a read-only or unrelated attach. */
+    private fun routeInteractive(
+        frame: JSONObject,
+        received: Long? = null,
+        retained: (() -> Boolean)? = null,
+    ): Boolean {
+        val method = frame.string("method") ?: return false
+        if (method !in INTERACTIVE_SERVER_REQUEST_METHODS || readyEvent == null || isClosed) return false
+        val router = currentRouter() ?: return false
+        val transport = socket ?: return false
+        val id = extractJsonRpcRequestId(frame) ?: return false
+        val params = frame.optJSONObject("params") ?: return false
+        val session = params.opt("session_id") as? String ?: return false
+        if (!frame.matchesRequestScope(profile, session) ||
+            !params.matchesRequestScope(profile, session) ||
+            session != session.trim() ||
+            session.any(Char::isISOControl)
+        ) {
+            return false
+        }
+        val grant = retained ?: router.retainGrant(accountIdentity, profile) ?: return false
+        if (!grant()) return false
+        val at = received ?: router.nowMs()
+        val key = jsonRpcRequestIdKey(id)
+        val existing = interactive[key]
+        if (existing != null) {
+            withdrawInteractive(decline = false) { it === existing }
+            return false
+        }
+        val owner: InteractiveOwner
+        val safeParams: JSONObject
+        if (method == "display.install.sudo") {
+            if (session.isNotEmpty()) return false
+            val start = install ?: return false
+            val target = params.string("profile_key") ?: return false
+            if (!start.retained() || start.prompt != null || start.waiting != null) return false
+            if (start.target == null) {
+                // v1.0.8 starts an independent worker, so the prompt can race the install ACK.
+                // The returned registry key is a private path and never reaches Compose.
+                if (start.accepted || received != null) return false
+                start.waiting = ScopedFrame("", frame, reverse = true, interactiveReceivedAt = at, retainedGrant = grant)
+                return true
+            }
+            if (target != start.target) return false
+            owner = InteractiveOwner(router, id, method, null, null) { install === start && start.target == target && start.retained() }
+            start.prompt = owner
+            safeParams = params.copyJson().put("profile_key", profile)
+        } else {
+            if (session.isEmpty()) return false
+            val route = sessions[session]
+            if (route?.replayGap == true) return false
+            val handle =
+                handles.firstOrNull {
+                    it.receivePrompts &&
+                        it !in workspaceHandles &&
+                        it.subscription?.sessionId == session &&
+                        (route == null || it.subscription?.replayEpoch == route.epoch)
+                }
+            if (handle == null) {
+                val binder = attaching ?: return false
+                if (received != null ||
+                    !binder.handle.receivePrompts ||
+                    binder.handle !in handles ||
+                    binder.handle in workspaceHandles ||
+                    binder.requested != null &&
+                    binder.requested != session
+                ) {
+                    return false
+                }
+                binder
+                    .record(ScopedFrame(session, frame, reverse = true, interactiveReceivedAt = at, retainedGrant = grant))
+                    ?.let { declineReverseFrame(it.frame) }
+                return true
+            }
+            val lease = handle.subscription ?: return false
+            val claim = route?.execution
+            owner =
+                InteractiveOwner(router, id, method, session, handle) {
+                    val current = sessions[session]
+                    handle in handles &&
+                        handle.subscription === lease &&
+                        current?.replayGap != true &&
+                        (current == null || current.epoch == lease.replayEpoch) &&
+                        (claim == null || current?.execution == claim)
+                }
+            safeParams = params
+        }
+        interactive[key] = owner
+        router.dispatch(method, id, safeParams, profile, accountIdentity, connectionGeneration, at) { reply ->
+            synchronized(lock) {
+                if (interactive[key] !== owner) return@synchronized false
+                interactive.remove(key)
+                if (socket !== transport || isClosed) return@synchronized false
+                if (reply.has("result") && (!grant() || !owner.valid() || currentRouter() !== router)) {
+                    transport.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+                    return@synchronized false
+                }
+                transport.send(reply.toString())
+            }
+        }
+        return true
+    }
+
+    private fun declineReverseFrame(frame: JSONObject) {
+        if (isClosed) return
+        val id = extractJsonRpcRequestId(frame) ?: return
+        val method = frame.string("method")
+        socket?.send(buildJsonRpcNotShownErrorFrame(id, method = method).toString())
+    }
+
+    private fun declineUndeliveredReverse(binding: Binding) {
+        for (held in binding.frames) {
+            if (held.reverse && !held.reverseSettled) {
+                held.reverseSettled = true
+                declineReverseFrame(held.frame)
+            }
+        }
+    }
+
+    private fun cancelBufferedReverse(
+        cancelledId: Any,
+        cancelledMethod: String?,
+        cancelSessionId: String?,
+    ) {
+        val binder = attaching ?: return
+        val targetKey = jsonRpcRequestIdKey(cancelledId)
+        for (held in binder.frames) {
+            if (!held.reverse || held.reverseSettled) continue
+            val heldId = extractJsonRpcRequestId(held.frame) ?: continue
+            if (jsonRpcRequestIdKey(heldId) != targetKey) continue
+            if (cancelledMethod != null && held.frame.string("method") != cancelledMethod) continue
+            if (cancelSessionId != null && held.sessionId != cancelSessionId) continue
+            held.reverseSettled = true
+        }
+    }
+
     private fun acceptDesktopApproval(frame: JSONObject): Boolean {
+        if (frame.has("result") || frame.has("error")) return false
+        if (extractJsonRpcRequestId(frame) == null) return false
         val params = frame.optJSONObject("params") ?: return false
         val sessionId = params.string("session_id") ?: return false
-        if (!matchesProfile(params) || !frame.has("id") || params.string("request_id") == null) return false
+        if (!frame.matchesRequestScope(profile, sessionId) ||
+            !params.matchesRequestScope(profile, sessionId) ||
+            params.string("request_id") == null
+        ) {
+            return false
+        }
+        val sandbox = params.optJSONObject("sandbox")
+        val kind = params.string("kind") ?: sandbox?.string("kind")
+        val path = params.string("path") ?: sandbox?.string("path")
+        val host = params.string("host") ?: sandbox?.string("host")
+        if (kind.equals("access", ignoreCase = true) && path == null) return false
+        if (kind.equals("network", ignoreCase = true) && host == null) return false
         val recipient = controller(sessionId, "")
         if (recipient == null) {
-            val binder = attaching ?: return false
-            binder.record(ScopedFrame(sessionId, frame, reverse = true))
+            val binder = attaching?.takeIf { it.handle.receivePrompts } ?: return false
+            binder.record(ScopedFrame(sessionId, frame, reverse = true))?.let { declineReverseFrame(it.frame) }
         } else {
             offer(recipient, frame.copyJson())
         }
@@ -1332,11 +1670,22 @@ internal class NativeGatewaySocket(
         if (frame.has("result") || frame.has("error")) return false
         val id = frame.string("id")?.takeIf { it.startsWith("srq-") && it.length > 4 } ?: return false
         val sessionId = frame.optJSONObject("params")?.string("session_id") ?: return false
+        if (!frame.matchesRequestScope(profile, sessionId) ||
+            frame.optJSONObject("params")?.matchesRequestScope(profile, sessionId) != true
+        ) {
+            return false
+        }
         val execution = sessions[sessionId]?.takeUnless { it.replayGap }?.execution
         val scoped = ScopedFrame(sessionId, frame, reverse = true, execution = execution)
-        val recorded = attaching != null
-        attaching?.record(scoped.copy(frame = frame.copyJson()))
         val delivered = if (execution != null) deliverReverse(scoped, id, execution) else false
+        val binder = attaching?.takeIf { it.handle.receivePrompts }
+        val recorded =
+            if (!delivered && binder != null) {
+                binder.record(scoped.copy(frame = frame.copyJson()))?.let { declineReverseFrame(it.frame) }
+                true
+            } else {
+                false
+            }
         return delivered || recorded
     }
 
@@ -1347,7 +1696,9 @@ internal class NativeGatewaySocket(
     ): Boolean {
         val route = sessions[scoped.sessionId] ?: return false
         val owner = controller(scoped.sessionId, route.epoch) ?: return false
-        if (deliveredReverse[id] === owner) return true
+        if (deliveredReverse[id] === owner) {
+            return reverseRequests.matches(id, NativeGatewayReverseIdentity(scoped.sessionId, execution))
+        }
         if (route.replayGap ||
             route.execution != execution ||
             !reverseRequests.remember(id, NativeGatewayReverseIdentity(scoped.sessionId, execution))
@@ -1364,18 +1715,52 @@ internal class NativeGatewaySocket(
         snapshot: JSONObject,
         flushedSignals: MutableList<EventOutcome>,
     ): Boolean {
-        val sessionId = snapshot.string("session_id") ?: return false
+        val sessionId =
+            snapshot.string("session_id") ?: run {
+                declineUndeliveredReverse(binding)
+                return false
+            }
         if (binding.handle.contract == NativeChatContract.PlainDesktop) {
-            if (binding.handle !in handles) return true
-            if (binding.overflowedAll || sessionId in binding.overflowed) return false
+            if (binding.handle !in handles) {
+                declineUndeliveredReverse(binding)
+                return true
+            }
+            if (binding.overflowedAll || sessionId in binding.overflowed) {
+                declineUndeliveredReverse(binding)
+                return false
+            }
+            withdrawInteractive { it.handle === binding.handle }
             binding.handle.subscription = NativeGatewaySubscription(sessionId, "")
             binding.frames
-                .filter { it.sessionId == sessionId && (!it.reverse || controller(sessionId, "") === binding.handle) }
-                .forEach { offer(binding.handle, it.frame) }
+                .filter { it.sessionId == sessionId }
+                .forEach { held ->
+                    if (held.interactiveReceivedAt != null) {
+                        if (!held.reverseSettled) {
+                            held.reverseSettled =
+                                routeInteractive(held.frame, held.interactiveReceivedAt, held.retainedGrant)
+                        }
+                    } else if (held.reverse) {
+                        if (!held.reverseSettled && controller(sessionId, "") === binding.handle) {
+                            held.reverseSettled = true
+                            offer(binding.handle, held.frame)
+                        }
+                    } else {
+                        offer(binding.handle, held.frame)
+                    }
+                }
+            declineUndeliveredReverse(binding)
             return true
         }
-        val epoch = snapshot.string("replay_epoch") ?: return false
-        val sequence = snapshot.nativeInteger("last_sequence")?.takeIf { it >= 0L } ?: return false
+        val epoch =
+            snapshot.string("replay_epoch") ?: run {
+                declineUndeliveredReverse(binding)
+                return false
+            }
+        val sequence =
+            snapshot.nativeInteger("last_sequence")?.takeIf { it >= 0L } ?: run {
+                declineUndeliveredReverse(binding)
+                return false
+            }
         val previous = sessions[sessionId]
         if (previous != null && previous.epoch != epoch) broadcastGap(sessionId, previous, epoch, sequence)
         val oldEpochs = replayEpochs.adopt(sessionId, epoch)
@@ -1402,15 +1787,18 @@ internal class NativeGatewaySocket(
         route.bindPhoneSubmission(sessionId, snapshot)
         sessions[sessionId] = route
         if (binding.handle !in handles) {
+            declineUndeliveredReverse(binding)
             detachWhenUnused(sessionId)
             return true
         }
+        withdrawInteractive { it.handle === binding.handle || it.session == sessionId && !it.valid() }
         binding.handle.subscription = NativeGatewaySubscription(sessionId, epoch)
         val buffered = binding.frames.filter { it.sessionId == sessionId }
         buffered.filterNot { it.reverse }.forEach { held ->
             if (held.frame.string("replay_epoch") == epoch) reduceLifecycle(sessionId, route, held.frame)
         }
         if (binding.overflowedAll || sessionId in binding.overflowed) {
+            declineUndeliveredReverse(binding)
             offer(binding.handle, replayGap(sessionId, epoch, route.sequence))
         } else {
             val earlyGap =
@@ -1424,6 +1812,7 @@ internal class NativeGatewaySocket(
                         observed !in route.retiredEpochs
                 }
             if (earlyGap != null) {
+                declineUndeliveredReverse(binding)
                 broadcastGap(
                     sessionId,
                     route,
@@ -1443,10 +1832,18 @@ internal class NativeGatewaySocket(
                 val frameType = held.frame.string("type")
                 val heldEpoch = held.frame.string("replay_epoch")
                 val isSideband = frameType == "background.complete" || frameType in moaEventTypes || frameType == "message.reaction"
-                if (held.reverse) {
-                    val id = held.frame.string("id")
-                    val proof = held.execution ?: if (otherExecution) null else route.execution
-                    if (id != null && proof != null) deliverReverse(held, id, proof)
+                if (held.interactiveReceivedAt != null) {
+                    if (!held.reverseSettled && !otherExecution) {
+                        held.reverseSettled = routeInteractive(held.frame, held.interactiveReceivedAt, held.retainedGrant)
+                    }
+                } else if (held.reverse) {
+                    if (!held.reverseSettled) {
+                        val id = held.frame.string("id")
+                        val proof = held.execution ?: if (otherExecution) null else route.execution
+                        if (id != null && proof != null && deliverReverse(held, id, proof)) {
+                            held.reverseSettled = true
+                        }
+                    }
                 } else if (heldEpoch == epoch || frameType == "session.replay_gap" || (isSideband && heldEpoch == null)) {
                     if (held.pendingSidebandSignal) {
                         val payload = held.frame.optJSONObject("payload")?.copyJson() ?: JSONObject()
@@ -1493,6 +1890,7 @@ internal class NativeGatewaySocket(
                 activityChanged()
             }
         }
+        declineUndeliveredReverse(binding)
         return true
     }
 
@@ -1675,6 +2073,7 @@ internal class NativeGatewaySocket(
     ) {
         if (route.replayGap) return
         route.replayGap = true
+        withdrawInteractive { it.session == sessionId }
         subscribers(sessionId, route.epoch).forEach { offer(it, replayGap(sessionId, epoch, sequence)) }
     }
 
@@ -1706,7 +2105,10 @@ internal class NativeGatewaySocket(
         if (type in executionEdges || type == "session.info" && payload?.hasInputActivity() == true) {
             route.inputSeen = true
         }
-        if (type == "message.complete" && claim != null && claim == previous && deviceEndpoint != null &&
+        if (type == "message.complete" &&
+            claim != null &&
+            claim == previous &&
+            deviceEndpoint != null &&
             payload?.optBoolean("response_reused") == false
         ) {
             val ids = payload.optJSONObject("persisted_turn")?.optJSONArray("row_ids")
@@ -1732,6 +2134,7 @@ internal class NativeGatewaySocket(
             }
         if (previous != null && updated != previous) {
             bridge?.detach(sessionId)
+            withdrawInteractive { it.session == sessionId }
             reverseRequests.completeExecution(sessionId, previous)
             reverseOwners.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
             deliveredReverse.entries.removeAll { (_, owner) -> owner.subscription?.sessionId == sessionId }
@@ -1756,7 +2159,11 @@ internal class NativeGatewaySocket(
         synchronized(lock) {
             if (!isClosed) connectionCheck?.socketFailed(t, response, opened = socket === webSocket)
         }
-        val error = response?.takeIf { it.code != 101 }?.let { gatewayHttpError(it.code, upgrading = true, retryAfterHeader = it.header("Retry-After")) }
+        val error =
+            response
+                ?.takeIf {
+                    it.code != 101
+                }?.let { gatewayHttpError(it.code, upgrading = true, retryAfterHeader = it.header("Retry-After")) }
         finish(error ?: ApiException("连接已中断", retryable = true))
     }
 
@@ -1809,6 +2216,9 @@ internal class NativeGatewaySocket(
                 workspaceHandles.clear()
                 reverseOwners.clear()
                 deliveredReverse.clear()
+                interactive.clear()
+                install = null
+                desktopKey = null
                 seenGroupBroadcasts.clear()
                 attaching = null
                 Triple(
@@ -1957,6 +2367,19 @@ private val knownRpcReasons =
         "invalid_params",
         "not_found",
         "permission_denied",
+        "unauthorized",
+        "unauthenticated",
+        "auth_required",
+        "token_expired",
+        "session_expired",
+        "rate_limited",
+        "rate_limit",
+        "too_many_requests",
+        "timeout",
+        "gateway_timeout",
+        "service_unavailable",
+        "internal_error",
+        "overloaded",
         "runtime_draining",
         "storage_unavailable",
         "stale_generation",

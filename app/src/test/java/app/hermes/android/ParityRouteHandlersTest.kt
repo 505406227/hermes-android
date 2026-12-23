@@ -461,9 +461,15 @@ class ParityRouteHandlersTest {
             assertEquals("gemini-live", patch.getJSONObject("voice").getString("voice_chat_mode"))
             assertEquals("voice_123", patch.getJSONObject("tts").getJSONObject("elevenlabs").getString("voice_id"))
 
+            val unknownRun =
+                requireNotNull(
+                    parseRoutinesInboxItem("default", JSONObject().put("session_id", "unknown").put("unread", true)),
+                )
+            assertTrue(unknownRun.running)
+            assertFalse(unknownRun.unread)
             val loader =
                 CommandCenterGatewayLoader(
-                    rpc = { serverId, _, method, _ ->
+                    rpc = { serverId, profile, method, _ ->
                         when (method) {
                             "inbox.list" ->
                                 JSONObject().put(
@@ -471,6 +477,8 @@ class ParityRouteHandlersTest {
                                     JSONArray().put(
                                         JSONObject()
                                             .put("session_id", "sched-$serverId")
+                                            .put("profile", profile)
+                                            .put("running", false)
                                             .put("job_id", "j1")
                                             .put("job_name", "日报 $serverId")
                                             .put("delivered_at", 1_700_000_000L)

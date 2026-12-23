@@ -35,14 +35,25 @@ internal class ResultReadingTarget(
 ) {
     fun display(entry: TaskResult): TaskResult? {
         // Reading changes the badge. A successful storage check may add the formerly missing row.
-        val expected = if (stored.storageIssue != null && entry.storageIssue == null &&
-            entry.rowId != null && (stored.rowId == null || stored.rowId == entry.rowId)
-        ) stored.copy(storageIssue = null, rowId = entry.rowId) else stored
+        val expected =
+            if (stored.storageIssue != null &&
+                entry.storageIssue == null &&
+                entry.rowId != null &&
+                (stored.rowId == null || stored.rowId == entry.rowId)
+            ) {
+                stored.copy(storageIssue = null, rowId = entry.rowId)
+            } else {
+                stored
+            }
         if (expected.copy(unread = entry.unread) != entry) return null
         if (preview == stored) return entry
-        if (entry.source.kind != ResultKind.Group || entry.body.isNotBlank() || preview.body.isBlank() ||
+        if (entry.source.kind != ResultKind.Group ||
+            entry.body.isNotBlank() ||
+            preview.body.isBlank() ||
             preview.copy(source = preview.source.copy(title = stored.source.title), body = stored.body) != stored
-        ) return null
+        ) {
+            return null
+        }
         return preview.copy(unread = entry.unread)
     }
 }
@@ -79,9 +90,15 @@ internal fun visibleResultEntries(
     val rooms = groups.rooms
     return accessible.filter { item ->
         item.key !in denied &&
-            (item.source.kind != ResultKind.Group || rooms.any {
-                it.key == item.source.owner && it.profile == item.source.profile && it.members.isNotEmpty() && groups.canReadRoom(it)
-            })
+            (
+                item.source.kind != ResultKind.Group ||
+                    rooms.any {
+                        it.key == item.source.owner &&
+                            it.profile == item.source.profile &&
+                            it.members.isNotEmpty() &&
+                            groups.canReadRoom(it)
+                    }
+            )
     }
 }
 

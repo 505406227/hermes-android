@@ -76,26 +76,39 @@ class WorkspaceFilesDeviceTest {
     private lateinit var page: WorkspaceFileController
     private lateinit var dispatcher: OnBackPressedDispatcher
 
-    private val http = OkHttpClient.Builder().addInterceptor { chain ->
-        val req = chain.request()
-        verifyNativeWriteGuard(req)
-        val (status, text) = respond(req)
-        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
-            .body(text.toResponseBody("application/json".toMediaType())).build()
-    }.build()
+    private val http =
+        OkHttpClient
+            .Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                verifyNativeWriteGuard(req)
+                val (status, text) = respond(req)
+                Response
+                    .Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(status)
+                    .message("fixture")
+                    .body(text.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.build()
 
     private fun respond(req: Request): Pair<Int, String> {
         if (req.url.host != "workspace.invalid" || req.url.queryParameter("profile") != owner.profile) return 403 to "{}"
         val path = req.url.queryParameter("path") ?: "/work"
         val bytes = body.encodeToByteArray().size
-        if (req.method == "GET" && req.url.encodedPath in setOf("/api/fs/read-text", "/api/fs/stat") &&
+        if (req.method == "GET" &&
+            req.url.encodedPath in setOf("/api/fs/read-text", "/api/fs/stat") &&
             req.url.queryParameter("session_id") != session.sessionId
-        ) return 403 to "{}"
-        val posted = req.body?.let { payload ->
-            val buffer = Buffer()
-            payload.writeTo(buffer)
-            JSONObject(buffer.readUtf8())
+        ) {
+            return 403 to "{}"
         }
+        val posted =
+            req.body?.let { payload ->
+                val buffer = Buffer()
+                payload.writeTo(buffer)
+                JSONObject(buffer.readUtf8())
+            }
         return when (req.url.encodedPath) {
             "/api/fs/default-cwd" -> 200 to """{"cwd":"/work"}"""
             "/api/fs/list" -> {
@@ -103,48 +116,87 @@ class WorkspaceFilesDeviceTest {
                 200 to """{"entries":[{"name":"report.md","path":"$textFile","isDirectory":false}]}"""
             }
             "/api/fs/stat" -> 200 to """{"path":"$path","size":$bytes,"stamp":"${writes.get()}"}"""
-            "/api/fs/read-text" -> 200 to JSONObject().put("path", path).put("text", body).put("byteSize", bytes)
-                .put("binary", false).put("truncated", partial).toString()
+            "/api/fs/read-text" ->
+                200 to
+                    JSONObject()
+                        .put("path", path)
+                        .put("text", body)
+                        .put("byteSize", bytes)
+                        .put("binary", false)
+                        .put("truncated", partial)
+                        .toString()
             "/api/fs/write-text" -> {
-                if (posted == null || posted.optString("path") != textFile ||
+                if (posted == null ||
+                    posted.optString("path") != textFile ||
                     posted.opt("session_id") != session.sessionId
-                ) return 422 to "{}"
+                ) {
+                    return 422 to "{}"
+                }
                 body = posted.getString("content")
                 writes.incrementAndGet()
                 200 to """{"ok":true,"path":"$textFile","byteSize":${body.encodeToByteArray().size}}"""
             }
-            "/api/fs/export-report/preflight" -> 200 to """{"formats":{"md":{"available":true},"docx":{"available":false,"reason":"documents_env_missing"},"pdf":{"available":false,"reason":"libreoffice_missing"}}}"""
+            "/api/fs/export-report/preflight" ->
+                200 to
+                    """{"formats":{"md":{"available":true},"docx":{"available":false,"reason":"documents_env_missing"},"pdf":{"available":false,"reason":"libreoffice_missing"}}}"""
             "/api/fs/export-report" -> {
                 if (posted == null || posted.optString("path") != textFile || posted.has("session_id")) return 422 to "{}"
                 exports.add(posted.getString("content"))
-                200 to """{"ok":true,"requested":["md"],"snapshot_sha256":"${phoneTextDigest(body)}","formats":{"md":{"available":true}},"out_dir":"/work/report-export","outputs":{"md":{"path":"/work/report-export/report.md","verified":true,"images":0}}}"""
+                200 to
+                    """{"ok":true,"requested":["md"],"snapshot_sha256":"${phoneTextDigest(
+                        body,
+                    )}","formats":{"md":{"available":true}},"out_dir":"/work/report-export","outputs":{"md":{"path":"/work/report-export/report.md","verified":true,"images":0}}}"""
             }
-            "/api/files" -> if (req.method == "GET") {
-                val rows = JSONArray()
-                if (path == "/work") {
-                    for (i in 1..6) rows.put(JSONObject().put("name", "组$i").put("path", "/work/组$i")
-                        .put("is_directory", true).put("size", JSONObject.NULL).put("mtime", i))
+            "/api/files" ->
+                if (req.method == "GET") {
+                    val rows = JSONArray()
+                    if (path == "/work") {
+                        for (i in 1..6) {
+                            rows.put(
+                                JSONObject()
+                                    .put("name", "组$i")
+                                    .put("path", "/work/组$i")
+                                    .put("is_directory", true)
+                                    .put("size", JSONObject.NULL)
+                                    .put("mtime", i),
+                            )
+                        }
+                    } else {
+                        rows.put(
+                            JSONObject()
+                                .put("name", "report.md")
+                                .put("path", "$path/report.md")
+                                .put("is_directory", false)
+                                .put("size", 3)
+                                .put("mtime", 100),
+                        )
+                    }
+                    200 to
+                        JSONObject()
+                            .put("path", path)
+                            .put("entries", rows)
+                            .put("root", "/work")
+                            .put("locked_root", "/work")
+                            .put("can_change_path", false)
+                            .toString()
                 } else {
-                    rows.put(JSONObject().put("name", "report.md").put("path", "$path/report.md")
-                        .put("is_directory", false).put("size", 3).put("mtime", 100))
+                    if (req.method != "DELETE" || posted == null || posted.optBoolean("recursive", true)) return 400 to "{}"
+                    val key = posted.getString("path")
+                    deletions.add(key)
+                    when (key) {
+                        "/work/组2/report.md" -> 409 to "{}"
+                        "/work/组5/report.md" -> 200 to """{"ok":true}"""
+                        else -> 200 to JSONObject().put("ok", true).put("path", key).toString()
+                    }
                 }
-                200 to JSONObject().put("path", path).put("entries", rows)
-                    .put("root", "/work").put("locked_root", "/work").put("can_change_path", false).toString()
-            } else {
-                if (req.method != "DELETE" || posted == null || posted.optBoolean("recursive", true)) return 400 to "{}"
-                val key = posted.getString("path")
-                deletions.add(key)
-                when (key) {
-                    "/work/组2/report.md" -> 409 to "{}"
-                    "/work/组5/report.md" -> 200 to """{"ok":true}"""
-                    else -> 200 to JSONObject().put("ok", true).put("path", key).toString()
-                }
-            }
             else -> 404 to "{}"
         }
     }
 
-    private fun mount(small: Boolean = true, conversation: Boolean = false) {
+    private fun mount(
+        small: Boolean = true,
+        conversation: Boolean = false,
+    ) {
         val source = if (conversation) owner.artifactScope("s1") else null
         session.sessionId = source?.sessionId
         val markdown = "MEDIA:$textFile"
@@ -152,19 +204,33 @@ class WorkspaceFilesDeviceTest {
         ui.setContent {
             val scope = rememberCoroutineScope()
             dispatcher = requireNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
-            page = remember {
-                val client = WorkspaceFileClient(owner.server.toHttpUrl(), http, "合成实例")
-                val files = WorkspaceFileOperations(client, owner, "合成实例", ReportLedger(storage)) { profile, sid, row, guard ->
-                    guard()
-                    if (source != null && profile == source.profile && sid == source.sessionId && row == 8L) {
-                        ExpandedMessageResult.Loaded(SessionMessage("assistant", markdown, serverId = row))
-                    } else ExpandedMessageResult.NotFound
+            page =
+                remember {
+                    val client = WorkspaceFileClient(owner.server.toHttpUrl(), http, "合成实例")
+                    val files =
+                        WorkspaceFileOperations(client, owner, "合成实例", ReportLedger(storage)) { profile, sid, row, guard ->
+                            guard()
+                            if (source != null && profile == source.profile && sid == source.sessionId && row == 8L) {
+                                ExpandedMessageResult.Loaded(SessionMessage("assistant", markdown, serverId = row))
+                            } else {
+                                ExpandedMessageResult.NotFound
+                            }
+                        }
+                    WorkspaceFileController(
+                        scope,
+                        owner,
+                        "Rose",
+                        "合成实例",
+                        source,
+                        tracker,
+                        files,
+                        { true },
+                        { 1L },
+                        { false },
+                        session::appendToDraft,
+                        {},
+                    )
                 }
-                WorkspaceFileController(
-                    scope, owner, "Rose", "合成实例", source, tracker, files,
-                    { true }, { 1L }, { false }, session::appendToDraft, {},
-                )
-            }
             DisposableEffect(page) { onDispose { page.dispose() } }
             LaunchedEffect(page) { page.start(item?.let { RouteFocus.File(it, false) }) }
             val original = LocalDensity.current
@@ -178,7 +244,8 @@ class WorkspaceFilesDeviceTest {
             }
         }
         ui.waitUntil(10_000) {
-            ::page.isInitialized && !page.busy &&
+            ::page.isInitialized &&
+                !page.busy &&
                 (if (item == null) page.folder.listing != null else page.document != null)
         }
     }
@@ -197,15 +264,26 @@ class WorkspaceFilesDeviceTest {
         ui.waitForIdle()
     }
 
-    private fun tap(list: String, text: String) {
+    private fun tap(
+        list: String,
+        text: String,
+    ) {
         val target = hasText(text) and hasAnyAncestor(hasTestTag(list))
         ui.onNodeWithTag(list).performScrollToNode(target)
-        ui.onNode(target).performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNode(target)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
         awaitIdle()
     }
 
     private fun accept(text: String) {
-        ui.onNode(hasText(text) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNode(hasText(text) and hasAnyAncestor(isDialog()))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
         awaitIdle()
     }
 
@@ -289,8 +367,12 @@ class WorkspaceFilesDeviceTest {
         ui.onNodeWithContentDescription("刷新目录").performClick()
         awaitIdle()
         assertEquals(2, listings.get())
-        val refresh = ui.onNodeWithTag("workspace-refresh").fetchSemanticsNode()
-            .config[SemanticsActions.CustomActions].single { it.label == "刷新" }
+        val refresh =
+            ui
+                .onNodeWithTag("workspace-refresh")
+                .fetchSemanticsNode()
+                .config[SemanticsActions.CustomActions]
+                .single { it.label == "刷新" }
         ui.runOnIdle {
             assertTrue(refresh.action())
             assertFalse(refresh.action())

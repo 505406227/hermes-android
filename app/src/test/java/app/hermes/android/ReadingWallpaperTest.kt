@@ -2,13 +2,19 @@ package app.hermes.android
 
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.HermesWallpaperAreasState
 import app.hermes.android.designsystem.HermesWallpaperKind
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class ReadingWallpaperTest {
     @Test
@@ -103,5 +109,122 @@ class ReadingWallpaperTest {
 
         cache.clear()
         assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun switchingWallpaperKindsPreservesPhotoDigestAndAllTuningParameters() {
+        val digest = "a".repeat(64)
+        val photoSpec =
+            HermesThemePackSpec(
+                wallpaperKind = HermesWallpaperKind.Photo,
+                wallpaperSha256 = digest,
+                wallpaperAreas = HermesWallpaperAreasState(chat = true, messages = false, workbench = true, settings = true),
+                wallpaperBlur = 3,
+                wallpaperOpacityPercent = 17,
+                wallpaperDimPercent = 58,
+                wallpaperZoomPercent = 185,
+                wallpaperFocusLeftPercent = 22,
+                wallpaperFocusTopPercent = 79,
+            )
+
+        val mist = requireNotNull(switchWallpaperKind(photoSpec, HermesWallpaperKind.Mist, digest))
+        assertEquals(HermesWallpaperKind.Mist, mist.wallpaperKind)
+        assertNull(mist.wallpaperSha256)
+        assertEquals(photoSpec.wallpaperAreas, mist.wallpaperAreas)
+        assertEquals(3, mist.wallpaperBlur)
+        assertEquals(17, mist.wallpaperOpacityPercent)
+        assertEquals(58, mist.wallpaperDimPercent)
+        assertEquals(185, mist.wallpaperZoomPercent)
+        assertEquals(22, mist.wallpaperFocusLeftPercent)
+        assertEquals(79, mist.wallpaperFocusTopPercent)
+        assertTrue(mist.shows(HermesWallpaperArea.Chat))
+        assertFalse(mist.shows(HermesWallpaperArea.Messages))
+        assertTrue(mist.shows(HermesWallpaperArea.Workbench))
+        assertTrue(mist.shows(HermesWallpaperArea.Settings))
+
+        val plain = requireNotNull(switchWallpaperKind(mist, HermesWallpaperKind.Plain, digest))
+        assertEquals(HermesWallpaperKind.Plain, plain.wallpaperKind)
+        assertNull(plain.wallpaperSha256)
+        for (area in HermesWallpaperArea.entries) {
+            assertFalse(plain.shows(area))
+        }
+
+        val restored = requireNotNull(switchWallpaperKind(plain, HermesWallpaperKind.Photo, digest))
+        assertEquals(photoSpec, restored)
+
+        // With no prior valid photo digest, switching to Photo signals the editor to open the picker.
+        assertNull(switchWallpaperKind(HermesThemePackSpec(), HermesWallpaperKind.Photo, rememberedPhotoSha256 = null))
+        assertNull(switchWallpaperKind(HermesThemePackSpec(), HermesWallpaperKind.Photo, rememberedPhotoSha256 = "not-a-sha256"))
+    }
+
+    @Test
+    fun wallCropStaysWithinSourceBoundsAcrossExtremeZoomsFocusAndAspectRatios() {
+        val sizes =
+            listOf(
+                1920 to 1080,
+                720 to 1600,
+                96 to 60,
+                3 to 2,
+                1 to 1,
+            )
+        for ((srcW, srcH) in sizes) {
+            for ((dstW, dstH) in sizes) {
+                for (zoom in listOf(100, 145, 250)) {
+                    for (left in listOf(0, 50, 100)) {
+                        for (top in listOf(0, 50, 100)) {
+                            val style =
+                                HermesThemePackSpec(
+                                    wallpaperKind = HermesWallpaperKind.Mist,
+                                    wallpaperZoomPercent = zoom,
+                                    wallpaperFocusLeftPercent = left,
+                                    wallpaperFocusTopPercent = top,
+                                )
+                            val crop = wallCrop(srcW, srcH, dstW, dstH, style)
+                            assertTrue(crop.width in 1..srcW)
+                            assertTrue(crop.height in 1..srcH)
+                            assertTrue(crop.x in 0..(srcW - crop.width))
+                            assertTrue(crop.y in 0..(srcH - crop.height))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun wallpaperStorageSaveVerifyAndPruneCleanTempPartialsAndEvictRemovedEntries() {
+        val cache = WallpaperPhotoCache<String>(maxEntries = 2)
+        val keyA = "1".repeat(64)
+        val keyB = "2".repeat(64)
+        cache.put(keyA, "cached-a")
+        cache.put(keyB, "cached-b")
+        assertEquals("cached-b", cache.remove(keyB))
+        assertNull(cache.get(keyB))
+        assertEquals("cached-a", cache.get(keyA))
+
+        val dir = Files.createTempDirectory("hermes-wall-test-").toFile()
+        try {
+            val store = WallpaperImages(dir)
+            val pendingA = PendingWallpaper(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 0xFF.toByte(), 0xD9.toByte()))
+            val pendingB = PendingWallpaper(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 3, 4, 0xFF.toByte(), 0xD9.toByte()))
+            assertEquals(pendingA.id, store.save(pendingA))
+            assertEquals(pendingB.id, store.save(pendingB))
+            assertTrue(store.contains(pendingA.id))
+            assertTrue(store.contains(pendingB.id))
+            assertArrayEquals(pendingA.bytes, store.verified(pendingA.id))
+
+            val stalePartial = File(dir, "wall-orphan.partial").apply { writeBytes(byteArrayOf(9, 9)) }
+            val corruptId = "f".repeat(64)
+            File(dir, "$corruptId.jpg").writeBytes(byteArrayOf(1, 2, 3, 4))
+            assertNull(store.verified(corruptId))
+
+            store.prune(keep = setOf(pendingA.id))
+            assertNotNull(store.verified(pendingA.id))
+            assertFalse(store.contains(pendingB.id))
+            assertNull(store.verified(pendingB.id))
+            assertFalse(stalePartial.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

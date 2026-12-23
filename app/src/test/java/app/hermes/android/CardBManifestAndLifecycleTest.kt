@@ -361,7 +361,9 @@ class CardBManifestAndLifecycleTest {
                 // 2. Simultaneous multi-grants + real health/contacts/features in ONE PUT + zero-scope-churn on repeat
                 val store = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
                 store.upsert(grant("g-cal", MobileCapability.CALENDAR, allowBackground = true))
-                store.upsert(grant("g-rem", MobileCapability.REMINDERS, allowBackground = true))
+                val reminders = grant("g-rem", MobileCapability.REMINDERS, allowBackground = true)
+                assertEquals(setOf("reminders.query"), ConnectorWireRegistration.fromActiveGrants(listOf(reminders)).features)
+                store.upsert(reminders.copy(allowedOperations = reminders.allowedOperations + MobileOperationType.UPDATE))
                 store.upsert(grant("g-loc", MobileCapability.LOCATION, allowBackground = true))
                 store.upsert(grant("g-con", MobileCapability.CONTACTS, allowBackground = true))
                 store.upsert(grant("g-hlt", MobileCapability.HEALTH, allowBackground = true))
@@ -572,7 +574,11 @@ class CardBManifestAndLifecycleTest {
         assertEquals(ExistingPeriodicWorkPolicy.KEEP, scheduler.periodicCalls.single().second)
         assertEquals(WORK_RELAY_IMMEDIATE, scheduler.oneTimeCalls.single().first)
         assertEquals(ExistingWorkPolicy.APPEND_OR_REPLACE, scheduler.oneTimeCalls.single().second)
-        assertTrue(scheduler.oneTimeCalls.single().third.workSpec.expedited)
+        assertTrue(
+            scheduler.oneTimeCalls
+                .single()
+                .third.workSpec.expedited,
+        )
 
         // AndroidUpdates delegates periodic check & unmetered fetch to WorkManager without re-cancelling legacy jobs
         AndroidUpdates.scheduleUpdatesViaWorkManager(
@@ -586,9 +592,16 @@ class CardBManifestAndLifecycleTest {
         assertEquals(WORK_UPDATE_FETCH, scheduler.oneTimeCalls.last().first)
         assertEquals(
             NetworkType.UNMETERED,
-            scheduler.oneTimeCalls.last().third.workSpec.constraints.requiredNetworkType,
+            scheduler.oneTimeCalls
+                .last()
+                .third.workSpec.constraints.requiredNetworkType,
         )
-        assertTrue(scheduler.oneTimeCalls.last().third.workSpec.constraints.requiresStorageNotLow())
+        assertTrue(
+            scheduler.oneTimeCalls
+                .last()
+                .third.workSpec.constraints
+                .requiresStorageNotLow(),
+        )
 
         AndroidUpdates.scheduleUpdatesViaWorkManager(
             automaticDownload = false,
@@ -738,7 +751,12 @@ class CardBManifestAndLifecycleTest {
                     )
                 assertTrue("calendar.read" in eligibility.wireRegistration.grants)
                 assertEquals(listOf("cal-device-1"), eligibility.wireRegistration.calendarAliases.map { it.id })
-                assertEquals("工作日程", eligibility.wireRegistration.calendarAliases.single().title)
+                assertEquals(
+                    "工作日程",
+                    eligibility.wireRegistration.calendarAliases
+                        .single()
+                        .title,
+                )
 
                 val remindersStore = InMemoryMobileRemindersStore()
                 val dispatcher =
@@ -897,7 +915,12 @@ class CardBManifestAndLifecycleTest {
 
                     override fun hasWritePermission(): Boolean = false
 
-                    override fun listCalendars(includeReadOnly: Boolean): List<MobileCalendarInfo> = emptyList()
+                    override fun listCalendars(includeReadOnly: Boolean): List<MobileCalendarInfo> =
+                        if (includeReadOnly) {
+                            listOf(MobileCalendarInfo("cal-work", 1L, "工作", "test@example.invalid", "local", writable = false))
+                        } else {
+                            emptyList()
+                        }
 
                     override fun queryEvents(
                         calendarIds: Set<String>,
@@ -978,6 +1001,18 @@ class CardBManifestAndLifecycleTest {
                     clockWallMs = { 2_000L },
                     alarmHandler = alarmHandler,
                 )
+
+            // A visible, read-only calendar must never allow the provider write path.
+            assertTrue(calendarBackend.listCalendars(includeReadOnly = false).isEmpty())
+            val create =
+                JSONObject()
+                    .put("title", "Read-only test")
+                    .put("calendar_id", "cal-work")
+                    .put("start", eventStart.toString())
+                    .put("end", eventEnd.toString())
+            val writeError =
+                runCatching { MobileCalendarExecutor(calendarBackend).preflightWireCreate(create, setOf("cal-work")) }.exceptionOrNull()
+            assertTrue(writeError is IllegalStateException)
 
             // 1. Foreground calendar.events with FULL_DETAILS returns full title & location with 0 prompts
             val calOutcome =
@@ -1390,11 +1425,9 @@ class CardBManifestAndLifecycleTest {
 
             override fun getEventById(eventId: String): MobileCalendarEventRecord? = null
 
-            override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord =
-                error("not used")
+            override fun createEvent(input: MobileCalendarCreateInput): MobileCalendarEventRecord = error("not used")
 
-            override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord =
-                error("not used")
+            override fun updateEvent(input: MobileCalendarUpdateInput): MobileCalendarEventRecord = error("not used")
 
             override fun deleteEvent(eventId: String): Boolean = false
         }
@@ -1458,8 +1491,7 @@ class CardBManifestAndLifecycleTest {
             override suspend fun sample(precision: PhoneLocationPrecision): MobilePlace? = null
         }
 
-    private fun jsonResponse(body: String): MockResponse =
-        MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+    private fun jsonResponse(body: String): MockResponse = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
 
     private fun jsonStringSet(array: org.json.JSONArray): Set<String> =
         buildSet {

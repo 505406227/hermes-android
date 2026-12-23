@@ -25,6 +25,7 @@ internal class WallpaperImages(
     private val root: File,
 ) {
     fun prepare(bitmap: Bitmap): PendingWallpaper {
+        require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0)
         val ratio = minOf(1.0, WALL_PIXELS.toDouble() / maxOf(bitmap.width, bitmap.height))
         val bounded =
             if (ratio == 1.0) {
@@ -95,26 +96,50 @@ internal class WallpaperImages(
 
     fun verified(id: String): ByteArray? {
         if (!wallKey.matches(id)) return null
-        return runCatching {
-            val file = File(root, "$id.jpg")
-            if (file.length() !in 1L..MAX_WALL_IMAGE.toLong()) return null
-            file.inputStream().use { it.boundedBytes(MAX_WALL_IMAGE) }.takeIf { imageDigest(it) == id }
-        }.getOrNull()
+        val verifiedBytes =
+            runCatching {
+                val file = File(root, "$id.jpg")
+                if (file.length() !in 1L..MAX_WALL_IMAGE.toLong()) {
+                    null
+                } else {
+                    file.inputStream().use { it.boundedBytes(MAX_WALL_IMAGE) }.takeIf { imageDigest(it) == id }
+                }
+            }.getOrNull()
+        if (verifiedBytes == null) evictDecodedWallpaperPhoto(id)
+        return verifiedBytes
+    }
+
+    fun isReadable(
+        id: String,
+        pending: PendingWallpaper? = null,
+    ): Boolean {
+        if (!wallKey.matches(id)) return false
+        if (pending != null && id == pending.id) return hasValidJpegBounds(pending.bytes)
+        val bytes = verified(id) ?: return false
+        return hasValidJpegBounds(bytes).also { valid ->
+            if (!valid) evictDecodedWallpaperPhoto(id)
+        }
     }
 
     fun bitmap(
         id: String,
         pending: PendingWallpaper? = null,
     ): Bitmap? {
-        if (pending != null) return if (id == pending.id) decode(pending.bytes) else null
-        return verified(id)?.let(::decode)
+        if (pending != null && id == pending.id) return decode(pending.bytes)
+        return verified(id)?.let(::decode).also { decoded ->
+            if (decoded == null && wallKey.matches(id)) evictDecodedWallpaperPhoto(id)
+        }
+    }
+
+    private fun hasValidJpegBounds(bytes: ByteArray): Boolean {
+        if (bytes.size !in 4..MAX_WALL_IMAGE || bytes[bytes.size - 2] != 0xff.toByte() || bytes.last() != 0xd9.toByte()) return false
+        val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
+        return info.outMimeType == "image/jpeg" && info.outWidth in 1..WALL_PIXELS && info.outHeight in 1..WALL_PIXELS
     }
 
     private fun decode(bytes: ByteArray): Bitmap? {
-        if (bytes.size !in 4..MAX_WALL_IMAGE || bytes[bytes.size - 2] != 0xff.toByte() || bytes.last() != 0xd9.toByte()) return null
-        val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
-        if (info.outMimeType != "image/jpeg" || info.outWidth !in 1..WALL_PIXELS || info.outHeight !in 1..WALL_PIXELS) return null
+        if (!hasValidJpegBounds(bytes)) return null
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }
 
@@ -124,12 +149,16 @@ internal class WallpaperImages(
         olderThan: Long = Long.MAX_VALUE,
     ) {
         root.listFiles()?.forEach { item ->
-            if (item.isFile &&
-                item.lastModified() < olderThan &&
-                item.extension == "jpg" &&
+            if (!item.isFile || item.lastModified() >= olderThan) return@forEach
+            if (item.extension == "jpg" &&
                 wallKey.matches(item.nameWithoutExtension) &&
                 item.nameWithoutExtension !in keep
             ) {
+                val id = item.nameWithoutExtension
+                if (item.delete() || !item.exists()) {
+                    evictDecodedWallpaperPhoto(id)
+                }
+            } else if (item.name.startsWith("wall-") && item.extension == "partial") {
                 item.delete()
             }
         }

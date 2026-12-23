@@ -209,7 +209,10 @@ class DesignIntegrationDeviceTest {
                 assertEquals(1, readProgress)
                 assertEquals(listOf(OnboardingDefaults.starterIdeas.first().prompt), drafts)
                 assertEquals(listOf(ParityRoute.Providers, ParityRoute.MobileGrants, ParityRoute.ThemeGallery), destinations)
-                assertTrue(store.state.value.seenCueIds.isEmpty())
+                assertTrue(
+                    store.state.value.seenCueIds
+                        .isEmpty(),
+                )
             }
         } finally {
             context.deleteSharedPreferences(name)

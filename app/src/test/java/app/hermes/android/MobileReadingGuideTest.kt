@@ -127,9 +127,10 @@ class MobileReadingGuideTest {
     fun readingEditorPreviewMatchesTheAutomaticFirstBlockForAllSwitchesAndContracts() {
         val snapshot = PhoneContextSnapshot(now)
         for (mask in 0 until (1 shl ReadingPart.entries.size)) {
-            val current = ReadingPart.entries.fold(prompts) { prefs, part ->
-                prefs.toggleReadingPart(part, mask and (1 shl part.ordinal) != 0)
-            }
+            val current =
+                ReadingPart.entries.fold(prompts) { prefs, part ->
+                    prefs.toggleReadingPart(part, mask and (1 shl part.ordinal) != 0)
+                }
             for (model in listOf(
                 current,
                 current.copy(mobileReading = false),

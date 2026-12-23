@@ -66,16 +66,19 @@ internal fun ReviewMaterialPicker(
                 }
             }
         }
-    if (busy) SettingsProgress()
-    else TextButton(onClick = {
-        if (permitted()) {
-            try {
-                picker.launch(arrayOf("*/*"))
-            } catch (_: android.content.ActivityNotFoundException) {
-                onError("未找到文件选择器。可直接填写评审材料。")
+    if (busy) {
+        SettingsProgress()
+    } else {
+        TextButton(onClick = {
+            if (permitted()) {
+                try {
+                    picker.launch(arrayOf("*/*"))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    onError("未找到文件选择器。可直接填写评审材料。")
+                }
             }
-        }
-    }) { Text("选择评审附件") }
+        }) { Text("选择评审附件") }
+    }
     for (file in attachments) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(attachments.selectionLabel(file), Modifier.weight(1f))

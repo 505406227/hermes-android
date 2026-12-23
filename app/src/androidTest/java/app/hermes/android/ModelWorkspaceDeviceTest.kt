@@ -12,10 +12,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -57,49 +57,72 @@ class ModelWorkspaceDeviceTest {
     private val origin = "https://hermes.invalid/".toHttpUrl()
     private val reads = CopyOnWriteArrayList<String>()
     private val writes = CopyOnWriteArrayList<Pair<String, String>>()
+
     // The real GET /status can move legacy profile files. This fixture models
     // that side effect entirely in memory, without creating or moving files.
     private val legacy = CopyOnWriteArrayList(listOf("old/one.gguf"))
     private val shared = CopyOnWriteArrayList<String>()
     private val prefs = ModelPreferencesStore(InMemoryModelPreferencesBacking())
+
     @Volatile private var revoked = false
+
     @Volatile private var missingPart = false
-    private val transport = OkHttpClient.Builder().addInterceptor { chain ->
-        val request = chain.request()
-        val path = request.url.encodedPath
-        val raw = request.url.queryParameter("include_defaults") == "false"
-        if (request.method == "GET") reads.add(if (raw) "$path?include_defaults=false" else path)
-        else {
-            val bytes = Buffer()
-            request.body?.writeTo(bytes)
-            writes.add(path to bytes.readUtf8())
-        }
-        val body = when (path) {
-            "/api/model/moa" -> """{"default_preset":"work","presets":{"work":{"reference_models":[{"provider":"abc","model":"r"}],"aggregator":{"provider":"abc","model":"a"}}}}"""
-            "/api/config" -> if (request.method == "GET") {
-                """{"moa":{"save_traces":false,"privacy_filter":"display","trace_dir":"private"}}"""
-            } else """{"ok":true}"""
-            "/api/local-models/status" -> {
-                shared.addAll(legacy)
-                legacy.clear()
-                """{"runtime_installed":true,"server_running":true,"models":[{"id":"one","size_bytes":1024}]}"""
-            }
-            "/api/local-models/hardware" -> """{"ram_total_bytes":134217728}"""
-            "/api/local-models/jobs" -> if (writes.isEmpty()) """{"jobs":[]}""" else {
-                """{"jobs":[{"job_id":"h1","kind":"model-download","status":"done","target":"sample"}]}"""
-            }
-            "/api/local-models/search" -> """{"hits":[{"repo":"demo/sample","gated":true}]}"""
-            "/api/local-models/search/files" -> if (missingPart) {
-                """{"files":[{"label":"Q4","paths":["sample-00001-of-00002.gguf"],"total_bytes":2048}]}"""
-            } else {
-                """{"files":[{"label":"Q4","paths":["sample-00001-of-00002.gguf","sample-00002-of-00002.gguf"],"total_bytes":4096}]}"""
-            }
-            "/api/local-models/download-browsed" -> """{"model_id":"sample","job_id":"h1"}"""
-            else -> "{}"
-        }
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Synthetic")
-            .code(if (revoked) 403 else 200).body(body.toResponseBody()).build()
-    }.build()
+    private val transport =
+        OkHttpClient
+            .Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                val raw = request.url.queryParameter("include_defaults") == "false"
+                if (request.method == "GET") {
+                    reads.add(if (raw) "$path?include_defaults=false" else path)
+                } else {
+                    val bytes = Buffer()
+                    request.body?.writeTo(bytes)
+                    writes.add(path to bytes.readUtf8())
+                }
+                val body =
+                    when (path) {
+                        "/api/model/moa" ->
+                            """{"default_preset":"work","presets":{"work":{"reference_models":""" +
+                                """[{"provider":"abc","model":"r"}],"aggregator":{"provider":"abc","model":"a"}}}}"""
+                        "/api/config" ->
+                            if (request.method == "GET") {
+                                """{"moa":{"save_traces":false,"privacy_filter":"display","trace_dir":"private"}}"""
+                            } else {
+                                """{"ok":true}"""
+                            }
+                        "/api/local-models/status" -> {
+                            shared.addAll(legacy)
+                            legacy.clear()
+                            """{"runtime_installed":true,"server_running":true,"models":[{"id":"one","size_bytes":1024}]}"""
+                        }
+                        "/api/local-models/hardware" -> """{"ram_total_bytes":134217728}"""
+                        "/api/local-models/jobs" ->
+                            if (writes.isEmpty()) {
+                                """{"jobs":[]}"""
+                            } else {
+                                """{"jobs":[{"job_id":"h1","kind":"model-download","status":"done","target":"sample"}]}"""
+                            }
+                        "/api/local-models/search" -> """{"hits":[{"repo":"demo/sample","gated":true}]}"""
+                        "/api/local-models/search/files" ->
+                            if (missingPart) {
+                                """{"files":[{"label":"Q4","paths":["sample-00001-of-00002.gguf"],"total_bytes":2048}]}"""
+                            } else {
+                                """{"files":[{"label":"Q4","paths":["sample-00001-of-00002.gguf","sample-00002-of-00002.gguf"],"total_bytes":4096}]}"""
+                            }
+                        "/api/local-models/download-browsed" -> """{"model_id":"sample","job_id":"h1"}"""
+                        else -> "{}"
+                    }
+                Response
+                    .Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .message("Synthetic")
+                    .code(if (revoked) 403 else 200)
+                    .body(body.toResponseBody())
+                    .build()
+            }.build()
 
     private fun waitFor(label: String) {
         ui.waitUntil(10_000) { ui.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty() }
@@ -108,7 +131,11 @@ class ModelWorkspaceDeviceTest {
     private fun press(label: String) {
         val ready = hasText(label) and isEnabled()
         ui.waitUntil(10_000) { ui.onAllNodes(ready).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNode(ready).performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNode(ready)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
     }
 
     /** All account stores, directory receipts and names belong to this test only. */
@@ -118,8 +145,13 @@ class ModelWorkspaceDeviceTest {
         private val folder = File(baseContext.cacheDir, prefix)
 
         override fun getApplicationContext(): Context = this
+
         override fun getFilesDir(): File = folder
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+
+        override fun getSharedPreferences(
+            name: String,
+            mode: Int,
+        ): SharedPreferences {
             val key = "$prefix-$name"
             names.add(key)
             return super.getSharedPreferences(key, mode)
@@ -136,34 +168,60 @@ class ModelWorkspaceDeviceTest {
 
     /** The localhost origin keeps this synthetic instance reachable even in the radio-off
      * device matrix. Failed directory reads are injected independently of phone networking. */
-    private inner class AccessPage(initial: Roster = Roster.Verified) : AutoCloseable {
+    private inner class AccessPage(
+        initial: Roster = Roster.Verified,
+    ) : AutoCloseable {
         private val context = SyntheticOwner()
         private val root = "https://127.0.0.1/".toHttpUrl()
         private val credentials = NativeCredentials("synthetic", "fixture", 4_000_000_000L, "test")
         private val storage = AccountStorageScope.forAccount(root, credentials.account).key
-        private val api = Api(root, transport, HermesNativeAuth(root, transport, object : NativeCredentialStore {
-            override fun read() = credentials
-            override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
-        }))
+        private val api =
+            Api(
+                root,
+                transport,
+                HermesNativeAuth(
+                    root,
+                    transport,
+                    object : NativeCredentialStore {
+                        override fun read() = credentials
+
+                        override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
+                    },
+                ),
+            )
         private val shown = mutableStateOf(true)
         private val directory = NativeProfileDirectory("work", listOf("work", "private"))
-        private val cache = BotProfileCache(context, storage).also {
-            if (initial == Roster.Cold) it.saveDirectory(directory)
-        }
+        private val cache =
+            BotProfileCache(context, storage).also {
+                if (initial == Roster.Cold) it.saveDirectory(directory)
+            }
+
         @Volatile var failure: Exception? = null
+
         @Volatile var checks = 0
-        private val profiles = BotProfileStore(
-            BotProfileClient { _, _, _ -> error("Unexpected profile request") },
-            loadDirectory = { checks++; failure?.let { throw it }; directory },
-            cache = cache,
-        )
-        private val sprint = SprintWorkspaceController(
-            context, api, storage, CoroutineScope(Dispatchers.Main.immediate), { 9 }, { true },
-            isProfileAllowed = {
-                canDisplayBotProfile(it, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
-            },
-            modelProfiles = profiles,
-        )
+        private val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("Unexpected profile request") },
+                loadDirectory = {
+                    checks++
+                    failure?.let { throw it }
+                    directory
+                },
+                cache = cache,
+            )
+        private val sprint =
+            SprintWorkspaceController(
+                context,
+                api,
+                storage,
+                CoroutineScope(Dispatchers.Main.immediate),
+                { 9 },
+                { true },
+                isProfileAllowed = {
+                    canDisplayBotProfile(it, profiles.directory, profiles.directoryVerified, profiles.directoryDenied)
+                },
+                modelProfiles = profiles,
+            )
         val store = sprint.modelDefaults("work")
         val other = sprint.modelDefaults("private")
 
@@ -289,27 +347,32 @@ class ModelWorkspaceDeviceTest {
         }
         val selected = ModelAdvancedTab.MOA.label
         ui.onNodeWithText(selected).performScrollTo().assertIsSelected()
-        val heights = ModelAdvancedTab.entries.map { tab ->
-            val layouts = mutableListOf<TextLayoutResult>()
-            ui.onNodeWithText(tab.label).performScrollTo().assertIsDisplayed()
-            ui.onNodeWithText(tab.label, useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            val layout = layouts.single()
-            val node = ui.onNodeWithText(tab.label, useUnmergedTree = true).fetchSemanticsNode()
-            val detail =
-                "${tab.label} bounds=${node.boundsInRoot} size=${layout.size} constraints=${layout.layoutInput.constraints} " +
-                    "paragraph=${layout.multiParagraph.width}×${layout.multiParagraph.height} " +
-                    "overflow=${layout.didOverflowWidth}/${layout.didOverflowHeight} lines=${layout.lineCount} " +
-                    "left=${layout.getLineLeft(0)} right=${layout.getLineRight(0)} " +
-                    "bottom=${layout.getLineBottom(layout.lineCount - 1)} ellipsis=${layout.isLineEllipsized(0)}"
-            assertFalse(detail, layout.hasVisualOverflow)
-            assertEquals(detail, 1, layout.lineCount)
-            assertFalse(detail, layout.isLineEllipsized(0))
-            assertEquals(detail, tab.label.length, layout.getLineEnd(0, visibleEnd = true))
-            assertTrue(detail, layout.getLineLeft(0) >= 0f && layout.getLineRight(0) <= layout.size.width)
-            assertTrue(detail, layout.getLineBottom(0) <= layout.size.height)
-            ui.onNodeWithText(tab.label).fetchSemanticsNode().size.height
-        }
+        val heights =
+            ModelAdvancedTab.entries.map { tab ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                ui.onNodeWithText(tab.label).performScrollTo().assertIsDisplayed()
+                ui
+                    .onNodeWithText(tab.label, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val layout = layouts.single()
+                val node = ui.onNodeWithText(tab.label, useUnmergedTree = true).fetchSemanticsNode()
+                val detail =
+                    "${tab.label} bounds=${node.boundsInRoot} size=${layout.size} constraints=${layout.layoutInput.constraints} " +
+                        "paragraph=${layout.multiParagraph.width}×${layout.multiParagraph.height} " +
+                        "overflow=${layout.didOverflowWidth}/${layout.didOverflowHeight} lines=${layout.lineCount} " +
+                        "left=${layout.getLineLeft(0)} right=${layout.getLineRight(0)} " +
+                        "bottom=${layout.getLineBottom(layout.lineCount - 1)} ellipsis=${layout.isLineEllipsized(0)}"
+                assertFalse(detail, layout.hasVisualOverflow)
+                assertEquals(detail, 1, layout.lineCount)
+                assertFalse(detail, layout.isLineEllipsized(0))
+                assertEquals(detail, tab.label.length, layout.getLineEnd(0, visibleEnd = true))
+                assertTrue(detail, layout.getLineLeft(0) >= 0f && layout.getLineRight(0) <= layout.size.width)
+                assertTrue(detail, layout.getLineBottom(0) <= layout.size.height)
+                ui
+                    .onNodeWithText(tab.label)
+                    .fetchSemanticsNode()
+                    .size.height
+            }
         assertEquals(1, heights.distinct().size)
         ui.runOnIdle { width.value = 640.dp }
         ui.onNodeWithText(selected).performScrollTo().assertIsSelected()

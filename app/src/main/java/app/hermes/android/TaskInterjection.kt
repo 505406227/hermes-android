@@ -65,10 +65,15 @@ internal fun TaskInterjectionHost(
         return
     }
     val network by DeviceNetwork.state.collectAsState()
+
     fun issue(staged: Boolean = false): String? =
-        if (!writable(session) || state.current !== session) "当前会话不可操作。"
-        else if (network.epoch != request.route) "网络已变化。请重新核对本轮任务。"
-        else access.interjectionIssue(target, session, request.route, staged)
+        if (!writable(session) || state.current !== session) {
+            "当前会话不可操作。"
+        } else if (network.epoch != request.route) {
+            "网络已变化。请重新核对本轮任务。"
+        } else {
+            access.interjectionIssue(target, session, request.route, staged)
+        }
 
     key(request) {
         TaskInterjectionEditor(
@@ -80,7 +85,11 @@ internal fun TaskInterjectionHost(
                 if (issue() != null || text.isBlank()) return@send false
                 var staged = false
                 steerPrompt(
-                    state, session, turn, text, separateDraft = true,
+                    state,
+                    session,
+                    turn,
+                    text,
+                    separateDraft = true,
                     onStaged = { staged = true },
                     allowSend = { issue(staged = true) == null },
                 )
@@ -122,8 +131,11 @@ internal fun TaskInterjectionEditor(
                     readOnly = issue != null || accepted,
                     maxLines = 5,
                 )
-                if (issue != null) Text(issue)
-                else if (failed) Text("未能提交。请核对原任务和手机存储。")
+                if (issue != null) {
+                    Text(issue)
+                } else if (failed) {
+                    Text("未能提交。请核对原任务和手机存储。")
+                }
             }
         },
         confirmButton = {

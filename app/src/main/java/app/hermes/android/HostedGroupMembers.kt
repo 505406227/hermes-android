@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -17,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,7 +45,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -171,6 +170,7 @@ internal fun HostedGroupInvite(
         }
     }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     fun back() {
         when {
             !working || workgroup == null -> return onDismiss()
@@ -246,8 +246,11 @@ internal fun HostedGroupInvite(
             }
             val message = error ?: "无法读取成员".takeIf { host == null && profiles.directoryError.isNotBlank() }
             if (message == null) {
-                if (banner.statusText != null) Text(banner.statusText, color = p.ink2, fontSize = 13.sp)
-                else ResponseWaitingDots(p, description = "读取成员")
+                if (banner.statusText != null) {
+                    Text(banner.statusText, color = p.ink2, fontSize = 13.sp)
+                } else {
+                    ResponseWaitingDots(p, description = "读取成员")
+                }
             }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                 items(roster, key = { it }) { name ->
@@ -315,91 +318,92 @@ internal fun HostedGroupMembers(
             }
         }
     }) {
-            if (!hostCapabilitiesNote.isNullOrBlank()) {
-                SettingsNoticeCard(
-                    text = hostCapabilitiesNote,
-                    tone = HermesBadgeTone.Neutral,
-                    iconRes = R.drawable.ic_info,
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
-                room.members.forEachIndexed { index, member ->
-                    val isLead = !leadMemberId.isNullOrBlank() && member.id == leadMemberId
-                    val peerRouteStatus = resolveMemberPeerRouteStatus(member, peerLinkStatus)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .hermesSegmentedCard(index = index, count = room.members.size)
-                            .heightIn(min = 52.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val avatarImage = if (member.isLocal) avatars[member.profile] else null
-                        val openMember: (() -> Unit)? =
-                            if (member.isLocal) {
-                                { onMember(member) }
-                            } else {
-                                null
-                            }
-                        val avatarAction = if (openMember != null) "${member.label}的审批设置" else "${member.label}的头像"
-                        val tapModifier =
-                            if (openMember != null) {
-                                Modifier.clickable(role = Role.Button, onClick = openMember)
-                            } else {
-                                Modifier
-                            }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .then(tapModifier)
-                                    .semantics { contentDescription = avatarAction },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BotAvatar(
-                                botKey = if (member.isLocal) member.profile else member.id,
-                                bitmap = avatarImage,
-                                size = 36.dp,
-                                isRemote = !member.isLocal,
-                            )
+        if (!hostCapabilitiesNote.isNullOrBlank()) {
+            SettingsNoticeCard(
+                text = hostCapabilitiesNote,
+                tone = HermesBadgeTone.Neutral,
+                iconRes = R.drawable.ic_info,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
+            room.members.forEachIndexed { index, member ->
+                val isLead = !leadMemberId.isNullOrBlank() && member.id == leadMemberId
+                val peerRouteStatus = resolveMemberPeerRouteStatus(member, peerLinkStatus)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesSegmentedCard(index = index, count = room.members.size)
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val avatarImage = if (member.isLocal) avatars[member.profile] else null
+                    val openMember: (() -> Unit)? =
+                        if (member.isLocal) {
+                            { onMember(member) }
+                        } else {
+                            null
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(member.label, color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                listOfNotNull("@${member.handle}", member.profile.takeIf { it != member.handle }, member.pin?.installation)
-                                    .joinToString(" · "),
-                                color = p.ink2, style = MaterialTheme.typography.bodySmall,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (isLead) HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
-                                if (!member.isLocal) {
-                                    HermesTonalBadge(
-                                        text = if (member.isRemote) "远程" else "外部",
-                                        tone = if (member.isRemote) HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
-                                        tabular = false,
-                                    )
-                                }
-                                if (peerRouteStatus != null) {
-                                    val (statusText, tone) = formatPeerRouteStatus(peerRouteStatus)
-                                    HermesTonalBadge(text = statusText, tone = tone, tabular = false)
-                                }
-                            }
-                        }
+                    val avatarAction = if (openMember != null) "${member.label}的审批设置" else "${member.label}的头像"
+                    val tapModifier =
                         if (openMember != null) {
-                            HermesIconButton(
-                                AppIconName.Shield,
-                                "设置 @${member.handle} 的默认审批",
-                                onClick = openMember,
-                            )
+                            Modifier.clickable(role = Role.Button, onClick = openMember)
+                        } else {
+                            Modifier
                         }
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .then(tapModifier)
+                                .semantics { contentDescription = avatarAction },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BotAvatar(
+                            botKey = if (member.isLocal) member.profile else member.id,
+                            bitmap = avatarImage,
+                            size = 36.dp,
+                            isRemote = !member.isLocal,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(member.label, color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            listOfNotNull("@${member.handle}", member.profile.takeIf { it != member.handle }, member.pin?.installation)
+                                .joinToString(" · "),
+                            color = p.ink2,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (isLead) HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
+                            if (!member.isLocal) {
+                                HermesTonalBadge(
+                                    text = if (member.isRemote) "远程" else "外部",
+                                    tone = if (member.isRemote) HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
+                                    tabular = false,
+                                )
+                            }
+                            if (peerRouteStatus != null) {
+                                val (statusText, tone) = formatPeerRouteStatus(peerRouteStatus)
+                                HermesTonalBadge(text = statusText, tone = tone, tabular = false)
+                            }
+                        }
+                    }
+                    if (openMember != null) {
+                        HermesIconButton(
+                            AppIconName.Shield,
+                            "设置 @${member.handle} 的默认审批",
+                            onClick = openMember,
+                        )
                     }
                 }
             }
+        }
     }
 }
 
@@ -415,7 +419,11 @@ internal fun GroupMemberPage(
         Column {
             HermesPageTopBar(title, onBack, backEnabled = !busy, action = action)
             Column(
-                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
             )

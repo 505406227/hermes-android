@@ -339,13 +339,14 @@ class ParityWiringTest {
         val session = JSONObject().put("session_id", "s-1")
         val admission = JSONObject(session.toString()).put("admission_id", "a-1")
         val claim = JSONObject(admission.toString()).put("execution_generation", 17)
-        val calls = mapOf(
-            "prompt.resume_queue" to session,
-            "prompt.cancel" to admission,
-            "prompt.resolve_unknown" to claim,
-            "prompt.steer_queued" to admission,
-            "prompt.replace_queued" to JSONObject(admission.toString()).put("text", "替换").put("submission_id", "new"),
-        )
+        val calls =
+            mapOf(
+                "prompt.resume_queue" to session,
+                "prompt.cancel" to admission,
+                "prompt.resolve_unknown" to claim,
+                "prompt.steer_queued" to admission,
+                "prompt.replace_queued" to JSONObject(admission.toString()).put("text", "替换").put("submission_id", "new"),
+            )
         calls.forEach { (method, params) ->
             assertFalse(rose.allows(method, params))
             assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, method, params))
@@ -609,5 +610,16 @@ class ParityWiringTest {
         assertTrue(SystemPermissionDestination.ACCESSIBILITY in destinations)
         assertTrue(SystemPermissionDestination.UNKNOWN_APP_SOURCES in destinations)
         assertTrue(SystemPermissionDestination.HEALTH_CONNECT_PERMISSIONS in destinations)
+    }
+
+    @Test
+    fun unifiedAppearanceEntryAndTransferRoutesStayReachable() {
+        assertEquals("外观与主题", ParityRoute.ThemeGallery.placement().title)
+        assertTrue(filterParityRouteCatalog("外观").any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterParityRouteCatalog("主题库").any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterParityRouteCatalog("壁纸").any { it.route == ParityRoute.ThemeGallery })
+        assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSettingRoute(CommandPaletteSettingRoute.APPEARANCE_AND_THEME))
+        assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.EXPORT_THEME))
+        assertEquals(ParityRoute.ThemeGallery, mapCommandPaletteSystemAction(CommandPaletteSystemAction.IMPORT_THEME))
     }
 }

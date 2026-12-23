@@ -208,11 +208,12 @@ private fun PeerSeatControls(
             Text("${member.profile} · @${member.handle}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         }
         val raw = resolveMemberPeerRouteStatus(member, status)
-        val badge = when {
-            revoked -> "已收到撤销回执" to HermesBadgeTone.Neutral
-            raw == null -> "连接状态待确认" to HermesBadgeTone.Waiting
-            else -> formatPeerRouteStatus(raw)
-        }
+        val badge =
+            when {
+                revoked -> "已收到撤销回执" to HermesBadgeTone.Neutral
+                raw == null -> "连接状态待确认" to HermesBadgeTone.Waiting
+                else -> formatPeerRouteStatus(raw)
+            }
         HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
         if (member.pin == null || room.authorityGateway == null || room.authorityEpoch == null) {
             Text("成员身份不完整。请刷新群聊后再核对。")
@@ -298,11 +299,12 @@ private fun PeerSeatControls(
                         )
                         if (!held && action != PeerGrantAction.Authorize) Text("原授权已不可用。请取消并核对状态。")
                         HermesButton(
-                            text = when (action) {
-                                PeerGrantAction.Revoke -> "确认撤销"
-                                PeerGrantAction.Reconnect -> "确认重新连接"
-                                PeerGrantAction.Authorize -> "确认授权连接"
-                            },
+                            text =
+                                when (action) {
+                                    PeerGrantAction.Revoke -> "确认撤销"
+                                    PeerGrantAction.Reconnect -> "确认重新连接"
+                                    PeerGrantAction.Authorize -> "确认授权连接"
+                                },
                             style = if (removing) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
                             enabled = !busy && held == (action != PeerGrantAction.Authorize),
                             maxLines = 2,

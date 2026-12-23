@@ -35,11 +35,14 @@ internal object SmartPastePolicy {
         val trimmed = uriString?.trim() ?: return false
         if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
         return trimmed.startsWith("content://", ignoreCase = true) &&
-            trimmed.substring(10).substringBefore('/').substringBefore('?').isNotBlank()
+            trimmed
+                .substring(10)
+                .substringBefore('/')
+                .substringBefore('?')
+                .isNotBlank()
     }
 
-    fun isPastedContentFileName(nameOrPath: String): Boolean =
-        pastedContentNameRegex.containsMatchIn(nameOrPath.trim())
+    fun isPastedContentFileName(nameOrPath: String): Boolean = pastedContentNameRegex.containsMatchIn(nameOrPath.trim())
 
     fun formatByteSize(bytes: Long): String =
         when {
@@ -90,7 +93,12 @@ internal object SmartPastePolicy {
             return SmartPasteDecision.InsertInline(rawText)
         }
         val (ext, mime) = inferExtensionAndMime(normalized)
-        val shortHex = UUID.randomUUID().toString().replace("-", "").take(8)
+        val shortHex =
+            UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
+                .take(8)
         val fileName = "pasted_content_${nowMs}_$shortHex.$ext"
         val preview = buildPreviewExcerpt(normalized)
         return SmartPasteDecision.CollapseAsAttachment(
@@ -156,6 +164,7 @@ internal data class PastedTextAttachment(
     val previewExcerpt: String,
 ) {
     val sizeLabel: String get() = SmartPastePolicy.formatByteSize(utf8Bytes)
+
     fun toBytes(): ByteArray = fullText.toByteArray(Charsets.UTF_8)
 }
 
@@ -222,18 +231,19 @@ internal fun inspectAndroidClipData(
             }
         }
         // Avoid coercing arbitrary URI providers or serializing intents into a message.
-        val coerced = item.text?.toString() ?: when {
-            uri == null -> null
-            uri.scheme == "content" && resolver.getType(uri)?.startsWith("text/") == true -> {
-                val bytes = resolver.openInputStream(uri)?.use { it.readNBytes(SmartPastePolicy.MAX_PASTE_BYTES.toInt() + 1) }
-                if (bytes == null || bytes.size.toLong() > SmartPastePolicy.MAX_PASTE_BYTES) {
-                    return ClipboardPastePayload.Error("文件无法读取或过大。请从文件选择。")
+        val coerced =
+            item.text?.toString() ?: when {
+                uri == null -> null
+                uri.scheme == "content" && resolver.getType(uri)?.startsWith("text/") == true -> {
+                    val bytes = resolver.openInputStream(uri)?.use { it.readNBytes(SmartPastePolicy.MAX_PASTE_BYTES.toInt() + 1) }
+                    if (bytes == null || bytes.size.toLong() > SmartPastePolicy.MAX_PASTE_BYTES) {
+                        return ClipboardPastePayload.Error("文件无法读取或过大。请从文件选择。")
+                    }
+                    bytes.decodeToString(throwOnInvalidSequence = true)
                 }
-                bytes.decodeToString(throwOnInvalidSequence = true)
+                uri.scheme == "http" || uri.scheme == "https" -> uri.toString()
+                else -> null
             }
-            uri.scheme == "http" || uri.scheme == "https" -> uri.toString()
-            else -> null
-        }
         if (!coerced.isNullOrEmpty()) {
             if (textBuilder.isNotEmpty()) textBuilder.append('\n')
             if (textBuilder.length.toLong() + coerced.length > SmartPastePolicy.MAX_PASTE_BYTES) {
@@ -262,7 +272,9 @@ internal fun ComposerAttachmentStore.importPastedText(text: PastedTextAttachment
     importFile(text.fileName, text.mimeType, text.utf8Bytes, text.toBytes(), PASTE_PREFIX + text.id)
 
 /** A clipboard read may finish after another draft, grant, or selection has taken its place. */
-internal class PasteTarget(private val owner: SessionState) {
+internal class PasteTarget(
+    private val owner: SessionState,
+) {
     private val profile = owner.botProfile
     private val slot = owner.composerSlot
     private val access = owner.accessRevision
@@ -272,12 +284,22 @@ internal class PasteTarget(private val owner: SessionState) {
     private val queue = owner.queue
 
     fun current(session: SessionState): Boolean =
-        session === owner && session.botProfile == profile && session.composerSlot == slot &&
-            session.accessRevision == access && !session.stale && !session.previewUnavailable && !session.directoryViewOnly &&
-            session.composerEditor.text === editor && session.composerEditor.selection == cursor &&
-            session.draftAttachments === attachments && session.queue === queue &&
-            !session.preparingPhonePrompt && !session.workflow.writing && !session.replacement.writing &&
-            session.sideImageDispatch == null && queue.steering?.keptDraft != true
+        session === owner &&
+            session.botProfile == profile &&
+            session.composerSlot == slot &&
+            session.accessRevision == access &&
+            !session.stale &&
+            !session.previewUnavailable &&
+            !session.directoryViewOnly &&
+            session.composerEditor.text === editor &&
+            session.composerEditor.selection == cursor &&
+            session.draftAttachments === attachments &&
+            session.queue === queue &&
+            !session.preparingPhonePrompt &&
+            !session.workflow.writing &&
+            !session.replacement.writing &&
+            session.sideImageDispatch == null &&
+            queue.steering?.keptDraft != true
 
     fun insert(text: String): Boolean {
         if (!current(owner) || text.isEmpty()) return false
@@ -288,10 +310,17 @@ internal class PasteTarget(private val owner: SessionState) {
     }
 
     /** Remove the file and add its full text in a single commit. Never overwrite another selection. */
-    fun expand(file: ComposerAttachment, text: String): Boolean {
-        if (!current(owner) || !file.isClipboardText || file !in attachments ||
+    fun expand(
+        file: ComposerAttachment,
+        text: String,
+    ): Boolean {
+        if (!current(owner) ||
+            !file.isClipboardText ||
+            file !in attachments ||
             text.toByteArray().size.toLong() != file.size
-        ) return false
+        ) {
+            return false
+        }
         val draft = if (editor.isEmpty()) text else editor.toString() + "\n\n" + text
         return owner.saveComposer(queue, draft, attachments - file)
     }

@@ -56,8 +56,11 @@ internal fun DelegationDraft(
                 enabled = instruction.isNotBlank() && instruction.trim() != prefix,
                 leadingIcon = AppIconName.Edit,
                 onClick = {
-                    if (allowed() && onAppend(instruction.trim())) onDismiss()
-                    else problem = "无法加入。请检查原对话是否还能编辑。"
+                    if (allowed() && onAppend(instruction.trim())) {
+                        onDismiss()
+                    } else {
+                        problem = "无法加入。请检查原对话是否还能编辑。"
+                    }
                 },
             )
             Text("可以继续修改。点发送后才会交给 Bot。", style = MaterialTheme.typography.bodySmall)
@@ -87,6 +90,7 @@ internal fun IndependentReviewDialog(
 ) {
     val sourceCurrent by rememberUpdatedState(sourceAllowed)
     val retained by rememberUpdatedState(sourceRetained)
+
     fun current() = sourceCurrent() && retained()
     if (!current()) {
         WorkspaceDialog(onClose = onDismiss) {
@@ -99,11 +103,16 @@ internal fun IndependentReviewDialog(
     val reviews = remember(store, sourceKey, store.reviewRevision) { store.reviews(sourceKey) }
     var selected by rememberSaveable(sourceKey) { mutableStateOf(reviews.firstOrNull()?.id) }
     val review = reviews.find { it.id == selected }
-    val available = profiles.directory?.profiles.orEmpty().filter { access.owner(it) != null }
-    val options = available.map { profile ->
-        val name = profiles.summaries[profile]?.label?.takeUnless { it == profile }
-        profile to (name?.let { "$it · @$profile" } ?: "@$profile")
-    }
+    val available =
+        profiles.directory
+            ?.profiles
+            .orEmpty()
+            .filter { access.owner(it) != null }
+    val options =
+        available.map { profile ->
+            val name = profiles.summaries[profile]?.label?.takeUnless { it == profile }
+            profile to (name?.let { "$it · @$profile" } ?: "@$profile")
+        }
     var draft by remember(sourceKey, store) { mutableStateOf(store.reviewDraft(sourceKey) ?: ReviewDraft("")) }
     var first by remember(sourceKey, store) { mutableStateOf(access.owner(draft.first)) }
     var second by remember(sourceKey, store) { mutableStateOf(access.owner(draft.second)) }
@@ -144,15 +153,22 @@ internal fun IndependentReviewDialog(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (failure is ApiException && failure.httpCode == 401 && access.active) onUnauthorized()
-                else error = "名单未更新。请检查连接。"
+                if (failure is ApiException && failure.httpCode == 401 && access.active) {
+                    onUnauthorized()
+                } else {
+                    error = "名单未更新。请检查连接。"
+                }
             } finally {
                 refreshing = false
             }
         }
     }
 
-    fun dispatch(plan: IndependentReview, entry: ReviewLane, owner: TaskOwner?) {
+    fun dispatch(
+        plan: IndependentReview,
+        entry: ReviewLane,
+        owner: TaskOwner?,
+    ) {
         if (busy[entry.request] == true || entry.submitted || entry.awaitingReceipt || entry.unavailable || !current()) return
         if (owner == null || owner.profile != entry.profile || !access.retains(owner)) {
             failures[entry.request] = CHANGED_ROUTE_OWNER
@@ -167,15 +183,17 @@ internal fun IndependentReviewDialog(
         busy[entry.request] = true
         failures.remove(entry.request)
         scope.launch {
-            val delivery = ReviewDelivery(
-                entry,
-                permitted = { id ->
-                    retainSource() && access.retains(owner, id) &&
-                        (id == null || "private:" + profileSessionKey(owner.profile, id) != sourceKey)
-                },
-                sameRoute = { route == access.routeEpoch && profiles.canStartChat(owner.profile) },
-                persist = { before, after -> store.saveReviewLane(sourceKey, plan.id, after, expected = before) },
-            )
+            val delivery =
+                ReviewDelivery(
+                    entry,
+                    permitted = { id ->
+                        retainSource() &&
+                            access.retains(owner, id) &&
+                            (id == null || "private:" + profileSessionKey(owner.profile, id) != sourceKey)
+                    },
+                    sameRoute = { route == access.routeEpoch && profiles.canStartChat(owner.profile) },
+                    persist = { before, after -> store.saveReviewLane(sourceKey, plan.id, after, expected = before) },
+                )
             try {
                 if (!online) {
                     failures[entry.request] = "离线。连接后再启动此评审。"
@@ -268,8 +286,13 @@ internal fun IndependentReviewDialog(
                     text = if (online) "分别发送相同材料" else "保存待评审",
                     leadingIcon = if (online) AppIconName.Send else AppIconName.Doc,
                     maxLines = 2,
-                    enabled = !importing && !refreshing && ready && !changed && unsupported.isEmpty() &&
-                        (draft.material.isNotBlank() || draft.attachments.isNotEmpty()),
+                    enabled =
+                        !importing &&
+                            !refreshing &&
+                            ready &&
+                            !changed &&
+                            unsupported.isEmpty() &&
+                            (draft.material.isNotBlank() || draft.attachments.isNotEmpty()),
                     onClick = {
                         if (current() && pair.size == 2 && pair.all { access.retains(it) }) {
                             try {
@@ -284,7 +307,9 @@ internal fun IndependentReviewDialog(
                             } catch (_: Exception) {
                                 error = "评审未保存。请检查材料和存储空间。"
                             }
-                        } else error = CHANGED_ROUTE_OWNER
+                        } else {
+                            error = CHANGED_ROUTE_OWNER
+                        }
                     },
                 )
                 if (reviews.isNotEmpty()) SettingsSectionHeader("以前的评审")
@@ -310,7 +335,13 @@ internal fun IndependentReviewDialog(
                     }
                     if (review.attachments.isNotEmpty()) Text("附件 · " + review.attachments.joinToString("、") { it.name })
                     IndependentReviewAnswers(
-                        review, profiles, api, caches, refresh, busy, failures,
+                        review,
+                        profiles,
+                        api,
+                        caches,
+                        refresh,
+                        busy,
+                        failures,
                         access = access,
                         current = ::current,
                         onRetry = { lane, owner -> dispatch(review, lane, owner) },
@@ -328,7 +359,10 @@ internal fun IndependentReviewDialog(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HermesButton("刷新意见", { refresh++ }, style = HermesButtonStyle.Tonal)
-                    HermesButton("其他评审", { selected = null; error = null }, style = HermesButtonStyle.Text)
+                    HermesButton("其他评审", {
+                        selected = null
+                        error = null
+                    }, style = HermesButtonStyle.Text)
                 }
             }
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
@@ -361,47 +395,54 @@ private fun IndependentReviewAnswers(
             !lane.unavailable && current() && it.profile == lane.profile && access.retains(it, lane.session)
         }
 
-    val views = review.lanes.map { lane ->
-        key(lane.request) {
-            val owner = actor(lane)
-            if (owner != null) {
-                val backend = remember(api, owner, lane.session) {
-                    val reader = api.parallelBackend(api.nativeGateway.withProfile(owner.profile))
-                    object : ParallelBackend by reader {
-                        override suspend fun comparisonRows(
-                            sessionId: String,
-                            throughRow: Long,
-                            manual: Boolean,
-                        ): ComparisonHistory {
-                            if (lane.session != sessionId || actor(lane) != owner) throw CancellationException()
-                            val rows = reader.comparisonRows(sessionId, throughRow, manual)
-                            if (actor(lane) != owner) throw CancellationException()
-                            return rows
+    val views =
+        review.lanes.map { lane ->
+            key(lane.request) {
+                val owner = actor(lane)
+                if (owner != null) {
+                    val backend =
+                        remember(api, owner, lane.session) {
+                            val reader = api.parallelBackend(api.nativeGateway.withProfile(owner.profile))
+                            object : ParallelBackend by reader {
+                                override suspend fun comparisonRows(
+                                    sessionId: String,
+                                    throughRow: Long,
+                                    manual: Boolean,
+                                ): ComparisonHistory {
+                                    if (lane.session != sessionId || actor(lane) != owner) throw CancellationException()
+                                    val rows = reader.comparisonRows(sessionId, throughRow, manual)
+                                    if (actor(lane) != owner) throw CancellationException()
+                                    return rows
+                                }
+                            }
                         }
-                    }
+                    readParallelAnswer(
+                        backend,
+                        lane.session,
+                        anchor,
+                        lane.comparison(review),
+                        refresh,
+                        onUnauthorized = { if (actor(lane) == owner) onUnauthorized() },
+                        cache = caches.forProfile(owner.profile),
+                        localHistory = null,
+                        onUnavailable = { id -> if (actor(lane) == owner) onSessionUnavailable(owner.profile, id) },
+                    )
+                } else {
+                    ParallelAnswerView(status = if (lane.unavailable) "评审会话已不可访问" else "当前无法访问这位 Bot")
                 }
-                readParallelAnswer(
-                    backend, lane.session, anchor, lane.comparison(review), refresh,
-                    onUnauthorized = { if (actor(lane) == owner) onUnauthorized() },
-                    cache = caches.forProfile(owner.profile),
-                    localHistory = null,
-                    onUnavailable = { id -> if (actor(lane) == owner) onSessionUnavailable(owner.profile, id) },
-                )
-            } else {
-                ParallelAnswerView(status = if (lane.unavailable) "评审会话已不可访问" else "当前无法访问这位 Bot")
             }
         }
-    }
     var picked by remember(review.id) { mutableStateOf(emptyList<BranchExcerpt>()) }
-    val answers = review.lanes.mapIndexed { index, lane ->
-        val text = views[index].text
-        val session = lane.session
-        if (session == null || text.isNullOrBlank() || actor(lane) == null) {
-            null
-        } else {
-            BranchExcerpt(lane.profile, profileSessionKey(lane.profile, session), views[index].rowId, text)
+    val answers =
+        review.lanes.mapIndexed { index, lane ->
+            val text = views[index].text
+            val session = lane.session
+            if (session == null || text.isNullOrBlank() || actor(lane) == null) {
+                null
+            } else {
+                BranchExcerpt(lane.profile, profileSessionKey(lane.profile, session), views[index].rowId, text)
+            }
         }
-    }
     val selected = picked.forCurrentAnswers(answers.filterNotNull())
     val content: @Composable (Int, Modifier) -> Unit = { index, modifier ->
         val lane = review.lanes[index]
@@ -418,24 +459,30 @@ private fun IndependentReviewAnswers(
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.titleMedium,
             )
-            val status = when {
-                owner == null -> view.status
-                busy[lane.request] == true -> "正在启动…"
-                answer != null -> view.status
-                lane.awaitingReceipt -> "送达待核对。请先查看原会话。"
-                !lane.submitted -> failures[lane.request] ?: "尚未发送"
-                else -> view.status
-            }
+            val status =
+                when {
+                    owner == null -> view.status
+                    busy[lane.request] == true -> "正在启动…"
+                    answer != null -> view.status
+                    lane.awaitingReceipt -> "送达待核对。请先查看原会话。"
+                    !lane.submitted -> failures[lane.request] ?: "尚未发送"
+                    else -> view.status
+                }
             ParallelAnswerBody(
-                label ?: lane.profile, answer?.text, status,
-                onSelected = answer?.let { excerpt ->
-                    { exact ->
-                        if (actor(lane) != null) {
-                            picked = selected.pick(excerpt, exact)
-                            true
-                        } else false
-                    }
-                },
+                label ?: lane.profile,
+                answer?.text,
+                status,
+                onSelected =
+                    answer?.let { excerpt ->
+                        { exact ->
+                            if (actor(lane) != null) {
+                                picked = selected.pick(excerpt, exact)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    },
             )
             if (answer != null) {
                 TextButton(onClick = { if (actor(lane) != null) picked = selected.pick(answer, answer.text) }) { Text("选用整条") }
@@ -479,12 +526,16 @@ private fun IndependentReviewAnswers(
             enabled = selected.isNotEmpty(),
             maxLines = 2,
             onClick = {
-                val stillAllowed = selected.all { part ->
-                    val lane = review.lanes.singleOrNull { it.profile == part.label }
-                    lane != null && actor(lane) != null && lane.session?.let {
-                        part.sessionId == profileSessionKey(lane.profile, it) && caches.forProfile(lane.profile).canUseLocalComparison(it)
-                    } == true
-                }
+                val stillAllowed =
+                    selected.all { part ->
+                        val lane = review.lanes.singleOrNull { it.profile == part.label }
+                        lane != null &&
+                            actor(lane) != null &&
+                            lane.session?.let {
+                                part.sessionId == profileSessionKey(lane.profile, it) &&
+                                    caches.forProfile(lane.profile).canUseLocalComparison(it)
+                            } == true
+                    }
                 if (stillAllowed && current()) {
                     onReturn(
                         selected.joinToString("\n\n") { part ->

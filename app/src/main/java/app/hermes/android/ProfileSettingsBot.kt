@@ -106,7 +106,8 @@ internal fun ProfileSettingsBot(
             botProfileFeedback(e)
         }
     }
-    val modelReadable = row != null || (name != null && avatarGrant != null && store.draft(name, BotProfileField.Model, avatarGrant) != null)
+    val modelReadable =
+        row != null || (name != null && avatarGrant != null && store.draft(name, BotProfileField.Model, avatarGrant) != null)
 
     fun saved() {
         field = null
@@ -135,7 +136,12 @@ internal fun ProfileSettingsBot(
     }
     val edit = field
     if (edit != null && name != null && avatarGrant != null && (modelReadable || edit != BotProfileField.Model)) {
-        if (edit == BotProfileField.Model && store.directoryVerified && modelCatalog == null && !modelCatalogLoading && modelCatalogError == null) {
+        if (edit == BotProfileField.Model &&
+            store.directoryVerified &&
+            modelCatalog == null &&
+            !modelCatalogLoading &&
+            modelCatalogError == null
+        ) {
             LaunchedEffect(name, edit) { onReloadModelCatalog?.invoke(name) }
         }
         ProfileSettingsEditor(

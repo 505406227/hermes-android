@@ -64,7 +64,11 @@ internal fun BotArchiveImport(
         uploading = false
         submitted = false
     }
-    fun perform(write: Boolean = false, action: suspend () -> Unit) {
+
+    fun perform(
+        write: Boolean = false,
+        action: suspend () -> Unit,
+    ) {
         if (busy || !allowed()) return
         onBusy(true)
         problem = null
@@ -80,19 +84,21 @@ internal fun BotArchiveImport(
             }
         }
     }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || !allowed()) return@rememberLauncherForActivityResult
-        perform {
-            reset()
-            picked = null
-            val input = withContext(Dispatchers.IO) {
-                if (uri.scheme != "content" || !allowed()) throw AgentArchiveProblem("请选择系统文件选择器中的文件。")
-                context.contentResolver.openInputStream(uri)?.use { it.readAgentArchive() }
-                    ?: throw AgentArchiveProblem("无法打开文件。请检查读取权限。")
+    val choose =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null || !allowed()) return@rememberLauncherForActivityResult
+            perform {
+                reset()
+                picked = null
+                val input =
+                    withContext(Dispatchers.IO) {
+                        if (uri.scheme != "content" || !allowed()) throw AgentArchiveProblem("请选择系统文件选择器中的文件。")
+                        context.contentResolver.openInputStream(uri)?.use { it.readAgentArchive() }
+                            ?: throw AgentArchiveProblem("无法打开文件。请检查读取权限。")
+                    }
+                if (allowed()) picked = input
             }
-            if (allowed()) picked = input
         }
-    }
     val locked = busy || attempted != null
     SettingsSectionHeader("来源")
     HermesSegmentedControl(
@@ -125,7 +131,12 @@ internal fun BotArchiveImport(
         1 -> {
             OutlinedTextField(
                 value = path,
-                onValueChange = { if (it.length <= 4096) { path = it; reset() } },
+                onValueChange = {
+                    if (it.length <= 4096) {
+                        path = it
+                        reset()
+                    }
+                },
                 enabled = !locked,
                 label = { Text("服务器文件路径") },
                 singleLine = true,
@@ -133,30 +144,42 @@ internal fun BotArchiveImport(
             )
             Text("用 @$profile 的文件权限下载并检查。无权读取时，可从手机选择原文件。")
         }
-        else -> OutlinedTextField(
-            value = pasted,
-            onValueChange = { if (it.length <= 262144) { pasted = it; reset() } },
-            enabled = !locked,
-            label = { Text("粘贴 distribution.yaml") },
-            minLines = 4,
-            maxLines = 10,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        else ->
+            OutlinedTextField(
+                value = pasted,
+                onValueChange = {
+                    if (it.length <= 262144) {
+                        pasted = it
+                        reset()
+                    }
+                },
+                enabled = !locked,
+                label = { Text("粘贴 distribution.yaml") },
+                minLines = 4,
+                maxLines = 10,
+                modifier = Modifier.fillMaxWidth(),
+            )
     }
     OutlinedTextField(
         value = target,
-        onValueChange = { if (it.length <= 64) { target = it; reset() } },
+        onValueChange = {
+            if (it.length <= 64) {
+                target = it
+                reset()
+            }
+        },
         enabled = !locked,
         label = { Text("新 Bot ID（可选）") },
         supportingText = { Text("留空沿用包内名称。不会覆盖已有 Bot。") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
-    val hasSource = when (source) {
-        0 -> picked != null
-        1 -> path.isNotBlank()
-        else -> pasted.isNotBlank()
-    }
+    val hasSource =
+        when (source) {
+            0 -> picked != null
+            1 -> path.isNotBlank()
+            else -> pasted.isNotBlank()
+        }
     HermesButton(
         text = "检查文件和名称",
         style = HermesButtonStyle.Tonal,
@@ -165,23 +188,31 @@ internal fun BotArchiveImport(
         onClick = {
             perform {
                 reset()
-                val bytes = when (source) {
-                    0 -> requireNotNull(picked)
-                    1 -> client.readAgentFile(profile, path)
-                    else -> pasted.encodeToByteArray()
-                }
+                val bytes =
+                    when (source) {
+                        0 -> requireNotNull(picked)
+                        1 -> client.readAgentFile(profile, path)
+                        else -> pasted.encodeToByteArray()
+                    }
                 val local = ReviewedAgentArchive.prepare(profile, bytes, target, existing, "")
                 if (!allowed()) return@perform
-                val plan = if (local.preview.manifest?.hermesRequires.isNullOrEmpty()) local else {
-                    val version = try {
-                        client.hermesVersion()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        ""
+                val plan =
+                    if (local.preview.manifest
+                            ?.hermesRequires
+                            .isNullOrEmpty()
+                    ) {
+                        local
+                    } else {
+                        val version =
+                            try {
+                                client.hermesVersion()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                ""
+                            }
+                        if (version.isEmpty()) local else ReviewedAgentArchive.prepare(profile, bytes, target, existing, version)
                     }
-                    if (version.isEmpty()) local else ReviewedAgentArchive.prepare(profile, bytes, target, existing, version)
-                }
                 if (allowed()) review = plan
             }
         },
@@ -237,11 +268,15 @@ internal fun BotArchiveImport(
                 if (!allowed() || name in existing || !trusted || !plan.ready) return@HermesButton
                 perform(write = true) {
                     attempted = name
-                    val result = client.importReviewed(
-                        profile, plan, acceptPersonal, acceptActions,
-                        onUploaded = { uploading = true },
-                        onImporting = { submitted = true },
-                    )
+                    val result =
+                        client.importReviewed(
+                            profile,
+                            plan,
+                            acceptPersonal,
+                            acceptActions,
+                            onUploaded = { uploading = true },
+                            onImporting = { submitted = true },
+                        )
                     if (allowed()) {
                         checked = result
                         onImported(name)
@@ -253,21 +288,24 @@ internal fun BotArchiveImport(
         val observed = checked
         if (observed != null) {
             SettingsNoticeCard(
-                text = buildString {
-                    append(if (observed.profilePresent) "目标已列入 Bot 名单。" else "尚未查到目标。")
-                    if (observed.soulReadable) append("人格文件接口可读。")
-                    if (observed.desktopOverlay != null) append("已识别桌面外观。")
-                    if (observed.issues.isNotEmpty()) append("\n" + observed.issues.joinToString("\n"))
-                    append("\n请在新对话中试用。此处没有调用模型。")
-                },
+                text =
+                    buildString {
+                        append(if (observed.profilePresent) "目标已列入 Bot 名单。" else "尚未查到目标。")
+                        if (observed.soulReadable) append("人格文件接口可读。")
+                        if (observed.desktopOverlay != null) append("已识别桌面外观。")
+                        if (observed.issues.isNotEmpty()) append("\n" + observed.issues.joinToString("\n"))
+                        append("\n请在新对话中试用。此处没有调用模型。")
+                    },
                 tone = if (observed.verified) HermesBadgeTone.Success else HermesBadgeTone.Warning,
             )
         } else if (!busy) {
-            Text(when {
-                submitted -> "已请求导入。请先核对目标，不要重复提交。"
-                uploading -> "已上传。导入未确认。"
-                else -> "导入未确认。请先检查服务器上的文件。"
-            })
+            Text(
+                when {
+                    submitted -> "已请求导入。请先核对目标，不要重复提交。"
+                    uploading -> "已上传。导入未确认。"
+                    else -> "导入未确认。请先检查服务器上的文件。"
+                },
+            )
         }
         if (submitted && observed?.profilePresent != true) {
             HermesButton(
@@ -275,9 +313,12 @@ internal fun BotArchiveImport(
                 enabled = !busy,
                 onClick = {
                     perform {
-                        val result = client.verifyImportedProfile(
-                            name, "SOUL.md" in summary.includedEntries, summary.manifest?.envRequires.orEmpty(),
-                        )
+                        val result =
+                            client.verifyImportedProfile(
+                                name,
+                                "SOUL.md" in summary.includedEntries,
+                                summary.manifest?.envRequires.orEmpty(),
+                            )
                         if (allowed()) {
                             checked = result
                             if (result.profilePresent) onImported(name)
@@ -286,7 +327,10 @@ internal fun BotArchiveImport(
                 },
             )
         }
-        HermesButton("检查另一份文件", enabled = !busy, style = HermesButtonStyle.Text, onClick = { reset(); picked = null })
+        HermesButton("检查另一份文件", enabled = !busy, style = HermesButtonStyle.Text, onClick = {
+            reset()
+            picked = null
+        })
     }
 }
 
@@ -310,12 +354,13 @@ internal fun DistributionMaintenance(
                 val row = client.listProfiles().profiles.singleOrNull { it.name == profile }
                 if (allowed()) {
                     installed = row
-                    feedback = when {
-                        row == null -> "未找到原 Bot。请刷新列表。"
-                        row.distributionName == null -> "这个 Bot 没有分发清单。"
-                        row.distributionSource.isNullOrBlank() -> "没有记录更新来源。如需更换版本，请把新包导入为另一个 Bot。"
-                        else -> null
-                    }
+                    feedback =
+                        when {
+                            row == null -> "未找到原 Bot。请刷新列表。"
+                            row.distributionName == null -> "这个 Bot 没有分发清单。"
+                            row.distributionSource.isNullOrBlank() -> "没有记录更新来源。如需更换版本，请把新包导入为另一个 Bot。"
+                            else -> null
+                        }
                 }
             } catch (failure: Exception) {
                 feedback = agentDistributionNotice(failure, writing = false)

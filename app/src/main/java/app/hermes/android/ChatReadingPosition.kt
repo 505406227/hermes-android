@@ -321,7 +321,8 @@ internal class ChatReadingLayout {
 
     fun previewTop(turn: Long): Int? {
         refreshAttachedMarks()
-        return marks.values.asSequence()
+        return marks.values
+            .asSequence()
             .filter { it.row.role == "assistant" && it.row.time == turn && it.part?.startsWith("page:") == true }
             .minOfOrNull { it.top }
     }

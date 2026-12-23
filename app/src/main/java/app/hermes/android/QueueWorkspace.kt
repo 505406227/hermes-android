@@ -32,8 +32,13 @@ internal fun QueueWorkspace(
     val anchor = remember { access.locate(session) }
     val latestSession by rememberUpdatedState(session)
     val latestAccess by rememberUpdatedState(access)
-    fun current() = latestAccess === access && latestSession === session &&
-        access.resolve(anchor) === session && !session.directoryViewOnly && session.hostedRoomKey == null
+
+    fun current() =
+        latestAccess === access &&
+            latestSession === session &&
+            access.resolve(anchor) === session &&
+            !session.directoryViewOnly &&
+            session.hostedRoomKey == null
     if (anchor == null || !current()) {
         WorkspaceDialog(onClose = dismiss) {
             ProfileSettingsLayout("发送队列", dismiss) {
@@ -46,35 +51,55 @@ internal fun QueueWorkspace(
     val scope = rememberCoroutineScope()
     val gate = remember(anchor) { TaskActionGate() }
     var notice by remember(anchor) { mutableStateOf<String?>(null) }
-    val hasServerQueue = !session.sessionId.isNullOrBlank() && !session.placeholderSid &&
-        contract != NativeChatContract.PlainDesktop
-    val review = remember(anchor, hasServerQueue) {
-        if (hasServerQueue) {
-            val owner = SessionActionOwner(sprint, session, profile, anchor.owner.login, prefs, onUnauthorized, ::current)
-            QueueReview(owner, sprint, access)
-        } else null
-    }
+    val hasServerQueue =
+        !session.sessionId.isNullOrBlank() &&
+            !session.placeholderSid &&
+            contract != NativeChatContract.PlainDesktop
+    val review =
+        remember(anchor, hasServerQueue) {
+            if (hasServerQueue) {
+                val owner = SessionActionOwner(sprint, session, profile, anchor.owner.login, prefs, onUnauthorized, ::current)
+                QueueReview(owner, sprint, access)
+            } else {
+                null
+            }
+        }
     val content: @Composable () -> Unit = {
-        Text(listOf(anchor.owner.server, profile, session.displayTitle).joinToString(" · "),
-            style = MaterialTheme.typography.labelLarge)
+        Text(
+            listOf(anchor.owner.server, profile, session.displayTitle).joinToString(" · "),
+            style = MaterialTheme.typography.labelLarge,
+        )
         val target = access.locate(session)
         if (target != null) {
             val ready = review == null || review.writable && !review.busy
             QueueExecutionPanel(
-                session = session, target = target, route = access.routeEpoch,
-                canSubmit = access.canReachTarget(target) && access.maySubmit(target), server = review?.snapshot,
+                session = session,
+                target = target,
+                route = access.routeEpoch,
+                canSubmit = access.canReachTarget(target) && access.maySubmit(target),
+                server = review?.snapshot,
                 serverReady = ready && sprint.serverQueueHeld[session.key] != true && sprint.serverQueueResuming[session.key] != true,
-                busy = gate.busy, notice = notice,
+                busy = gate.busy,
+                notice = notice,
                 onAction = { request ->
-                    if (current() && !gate.busy && (!request.sends || review == null ||
-                            review.writable && !review.busy && request.server == review.snapshot)
+                    if (current() &&
+                        !gate.busy &&
+                        (
+                            !request.sends ||
+                                review == null ||
+                                review.writable &&
+                                !review.busy &&
+                                request.server == review.snapshot
+                        )
                     ) {
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             notice = null
                             val receipt = gate.run { onAction(request) }
                             if (current()) notice = receipt.message
                         }
-                    } else notice = "队列已变化。请刷新后核对。"
+                    } else {
+                        notice = "队列已变化。请刷新后核对。"
+                    }
                 },
             )
         }
@@ -89,7 +114,12 @@ internal fun QueueWorkspace(
 }
 
 @Composable
-private fun QueueServicePreference(api: Api, target: TaskLocation, access: TaskAccess, current: () -> Boolean) {
+private fun QueueServicePreference(
+    api: Api,
+    target: TaskLocation,
+    access: TaskAccess,
+    current: () -> Boolean,
+) {
     var expanded by remember(target) { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起服务端输入偏好" else "服务端输入偏好") }
     if (!expanded) return
@@ -97,20 +127,23 @@ private fun QueueServicePreference(api: Api, target: TaskLocation, access: TaskA
     val profile = target.owner.profile
     val scope = rememberCoroutineScope()
     val stillHere by rememberUpdatedState(current)
-    val controller = remember(api, target) {
-        val store = BusyInputModeStore(SharedPrefsBusyModeStorage(context.accountPreferences("busy_input_mode", target.owner.account)))
-        val gateway = GatewayBusyInputModeClient { method, params ->
-            val expected = access.routeEpoch
-            fun verify() {
-                if (!stillHere() || access.routeEpoch != expected || !access.retains(target.owner, target.sessionId)) {
-                    throw NativeTurnUnconfirmed()
+    val controller =
+        remember(api, target) {
+            val store = BusyInputModeStore(SharedPrefsBusyModeStorage(context.accountPreferences("busy_input_mode", target.owner.account)))
+            val gateway =
+                GatewayBusyInputModeClient { method, params ->
+                    val expected = access.routeEpoch
+
+                    fun verify() {
+                        if (!stillHere() || access.routeEpoch != expected || !access.retains(target.owner, target.sessionId)) {
+                            throw NativeTurnUnconfirmed()
+                        }
+                    }
+                    verify()
+                    api.nativeGateway.callParityTool(profile, method, params, ::verify).also { verify() }
                 }
-            }
-            verify()
-            api.nativeGateway.callParityTool(profile, method, params, ::verify).also { verify() }
+            QueueExecutionController(store, gateway, profile = profile)
         }
-        QueueExecutionController(store, gateway, profile = profile)
-    }
     LaunchedEffect(controller) { controller.refreshBusyMode() }
     val ui = controller.state
     SettingsControlSection("适用于使用默认偏好的客户端") {

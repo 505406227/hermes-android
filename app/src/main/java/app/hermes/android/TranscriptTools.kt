@@ -83,9 +83,15 @@ internal fun ChatMsg.shareBody(): String {
         return structuredSearchText ?: plainText
     }
     if (role != "assistant" || !completedReply || nativeFailure != null) return ""
-    val lastProcess = parts.indexOfLast {
-        it is Part.Tool || it is Part.Reasoning || it is Part.Interim || it is Part.Subagent || it is Part.Approval || it is Part.Clarify
-    }
+    val lastProcess =
+        parts.indexOfLast {
+            it is Part.Tool ||
+                it is Part.Reasoning ||
+                it is Part.Interim ||
+                it is Part.Subagent ||
+                it is Part.Approval ||
+                it is Part.Clarify
+        }
     if (lastProcess < 0) return structuredSearchText ?: plainText
     return parts.drop(lastProcess + 1).filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }
 }
@@ -190,7 +196,10 @@ internal fun transcriptRounds(entries: List<TranscriptEntry>): List<TranscriptRo
 }
 
 /** Recheck the exact selected rows. New unrelated events must not invalidate a reviewed excerpt. */
-internal fun ExcerptSelection.samePrivateSources(original: List<ChatMsg>, current: List<ChatMsg>): Boolean {
+internal fun ExcerptSelection.samePrivateSources(
+    original: List<ChatMsg>,
+    current: List<ChatMsg>,
+): Boolean {
     if (current === original) return true
     val oldRows = original.groupBy { it.serverId }
     val newRows = current.groupBy { it.serverId }
@@ -204,7 +213,10 @@ internal fun ExcerptSelection.samePrivateSources(original: List<ChatMsg>, curren
     }
 }
 
-internal fun ExcerptSelection.sameGroupSources(original: List<HostedGroupEvent>, current: List<HostedGroupEvent>): Boolean {
+internal fun ExcerptSelection.sameGroupSources(
+    original: List<HostedGroupEvent>,
+    current: List<HostedGroupEvent>,
+): Boolean {
     if (current === original) return true
     val oldRows = original.groupBy { it.id }
     val newRows = current.groupBy { it.id }

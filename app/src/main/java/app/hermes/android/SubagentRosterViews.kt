@@ -32,8 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -47,8 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.hermesChevron
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
-import org.json.JSONArray
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
 
@@ -121,8 +120,9 @@ internal fun deriveSubagentBottomRoundState(
         }
     val entries =
         latestParts.map { part ->
-            val match = (rosterById[part.subagentId] ?: part.sourceSubagentId.takeIf { it.isNotBlank() }?.let(rosterById::get))
-                ?.takeIf { it.execution == null || it.matchesTimeline(part) }
+            val match =
+                (rosterById[part.subagentId] ?: part.sourceSubagentId.takeIf { it.isNotBlank() }?.let(rosterById::get))
+                    ?.takeIf { it.execution == null || it.matchesTimeline(part) }
             val status =
                 if (part.isTerminalSubagent()) part.status else match?.status?.takeIf { it.isNotBlank() } ?: part.status
             SubagentBottomRoundEntry(
@@ -150,7 +150,9 @@ internal fun collectLatestRoundSubagentParts(
     live: LiveTurn?,
 ): List<Part.Subagent> {
     if (live != null) {
-        return live.parts.filterIsInstance<Part.Subagent>().distinctBy { taskKey(it.subagentId, it.childSessionId, it.delegationId, it.taskIndex.toString()) }
+        return live.parts.filterIsInstance<Part.Subagent>().distinctBy {
+            taskKey(it.subagentId, it.childSessionId, it.delegationId, it.taskIndex.toString())
+        }
     }
     if (timeline.isEmpty()) return emptyList()
     // Walk backward from end up to (and stopping at) the last user message.
@@ -749,11 +751,12 @@ internal fun SubagentThreadReader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (displayState.showMessages) {
-                    val count = when {
-                        visibleMessages.isEmpty() -> ""
-                        hasMore -> " · 已读 ${visibleMessages.size} 条"
-                        else -> " · 共 ${visibleMessages.size} 条"
-                    }
+                    val count =
+                        when {
+                            visibleMessages.isEmpty() -> ""
+                            hasMore -> " · 已读 ${visibleMessages.size} 条"
+                            else -> " · 共 ${visibleMessages.size} 条"
+                        }
                     Text(status.label + count, style = typography.labelSmall, color = scheme.onSurfaceVariant)
                 }
             }
@@ -763,11 +766,12 @@ internal fun SubagentThreadReader(
         }
         // Keep the choices outside the scroller. Opening details never changes message indexes
         // and the list state remains attached to this child when switching back to the transcript.
-        val tabs = buildList {
-            add("过程")
-            if (!denied && activity != null && (activity.task != null || activity.roster != null)) add("详情")
-            if (!denied && running && intervention != null) add("干预")
-        }
+        val tabs =
+            buildList {
+                add("过程")
+                if (!denied && activity != null && (activity.task != null || activity.roster != null)) add("详情")
+                if (!denied && running && intervention != null) add("干预")
+            }
         var tab by remember(denied, running, tabs) { mutableStateOf(0) }
         if (tabs.size > 1) {
             HermesSegmentedControl(options = tabs, selectedIndex = tab, onSelect = { tab = it }, modifier = Modifier.fillMaxWidth())
@@ -777,8 +781,11 @@ internal fun SubagentThreadReader(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (tabs[tab] == "详情" && activity != null) SubagentExecutionDetails(activity)
-                else intervention?.invoke()
+                if (tabs[tab] == "详情" && activity != null) {
+                    SubagentExecutionDetails(activity)
+                } else {
+                    intervention?.invoke()
+                }
             }
             return@Column
         }
@@ -901,8 +908,12 @@ internal data class BackgroundProcessEntry(
     private val commandDigest: String = phoneTextDigest(command),
 ) {
     private val identified: Boolean
-        get() = !ownerProfile.isNullOrBlank() && sessionId.isNotBlank() && processId.isNotBlank() &&
-            !startedStamp.isNullOrBlank() && command.isNotBlank()
+        get() =
+            !ownerProfile.isNullOrBlank() &&
+                sessionId.isNotBlank() &&
+                processId.isNotBlank() &&
+                !startedStamp.isNullOrBlank() &&
+                command.isNotBlank()
 
     fun confirmsCommand(value: Any?): Boolean {
         val raw = value as? String ?: return false
@@ -915,21 +926,31 @@ internal data class BackgroundProcessEntry(
     private val canReconcile: Boolean get() = identified && (isRunning || isExited)
 
     fun sameProcess(other: BackgroundProcessEntry): Boolean =
-        canReconcile && other.canReconcile && sessionId == other.sessionId && ownerProfile == other.ownerProfile &&
-            processId == other.processId && pid == other.pid && generation == other.generation &&
-            startedEpochMs == other.startedEpochMs && startedAt == other.startedAt && startedStamp == other.startedStamp &&
-            ownerTaskId == other.ownerTaskId && command == other.command && commandDigest == other.commandDigest
+        canReconcile &&
+            other.canReconcile &&
+            sessionId == other.sessionId &&
+            ownerProfile == other.ownerProfile &&
+            processId == other.processId &&
+            pid == other.pid &&
+            generation == other.generation &&
+            startedEpochMs == other.startedEpochMs &&
+            startedAt == other.startedAt &&
+            startedStamp == other.startedStamp &&
+            ownerTaskId == other.ownerTaskId &&
+            command == other.command &&
+            commandDigest == other.commandDigest
 
     val isRunning: Boolean get() = status in setOf("running", "starting", "active")
     val isExited: Boolean get() = status in setOf("exited", "killed", "completed")
     val canStop: Boolean get() = isRunning && identified
     val stateLabel: String
-        get() = when {
-            isExited -> "已结束" + exitCode?.let { " (exit $it)" }.orEmpty()
-            canStop -> "运行中"
-            isRunning -> "运行中。缺少进程信息，只能查看。"
-            else -> "状态待核对。刷新后再试。"
-        }
+        get() =
+            when {
+                isExited -> "已结束" + exitCode?.let { " (exit $it)" }.orEmpty()
+                canStop -> "运行中"
+                isRunning -> "运行中。缺少进程信息，只能查看。"
+                else -> "状态待核对。刷新后再试。"
+            }
 }
 
 @Immutable
@@ -963,8 +984,11 @@ internal class SubagentControlClient(
         call(profile, method, params)
     })
 
-    private suspend fun call(profile: String, method: String, params: JSONObject): JSONObject =
-        send(profile, method, params) {}
+    private suspend fun call(
+        profile: String,
+        method: String,
+        params: JSONObject,
+    ): JSONObject = send(profile, method, params) {}
 
     /** Carry the original selection all the way to the physical socket write. */
     fun guarded(current: () -> Boolean): SubagentControlClient =
@@ -989,15 +1013,21 @@ internal class SubagentControlClient(
 
     fun forChild(expected: SubagentRosterItem): SubagentControlClient =
         SubagentControlClient { profile, method, params, verify ->
-            if (profile != expected.ownerProfile || params.opt("session_id") != expected.sessionId ||
+            if (profile != expected.ownerProfile ||
+                params.opt("session_id") != expected.sessionId ||
                 params.opt("subagent_id") != expected.subagentId
-            ) throw NativeTurnUnconfirmed()
+            ) {
+                throw NativeTurnUnconfirmed()
+            }
             send(profile, method, params, verify).also { result ->
                 if (!result.consistentExecution(expected)) throw NativeTurnUnconfirmed()
             }
         }
 
-    suspend fun listChildren(profile: String, sessionId: String): List<SubagentRosterItem> {
+    suspend fun listChildren(
+        profile: String,
+        sessionId: String,
+    ): List<SubagentRosterItem> {
         require(profile.isNotBlank() && sessionId.isNotBlank())
         val params = JSONObject().put("session_id", sessionId).put("profile", profile)
         return call(profile, "subagent.list", params).ownedChildren(profile, sessionId)
@@ -1054,9 +1084,13 @@ internal class SubagentControlClient(
         val found = result.opt("found") as? Boolean ?: throw NativeTurnUnconfirmed()
         val consistentStatus = if (found) setOf("interrupted", "accepted", "ok") else setOf("not_found", "already_exited")
         for (part in listOfNotNull(result, result.optJSONObject("ref"))) {
-            if (part.has("interrupted") && part.opt("interrupted") != found ||
-                part.has("status") && part.opt("status") !in consistentStatus
-            ) throw NativeTurnUnconfirmed()
+            if (part.has("interrupted") &&
+                part.opt("interrupted") != found ||
+                part.has("status") &&
+                part.opt("status") !in consistentStatus
+            ) {
+                throw NativeTurnUnconfirmed()
+            }
         }
         return SubagentInterruptOutcome(
             found = found,
@@ -1064,7 +1098,12 @@ internal class SubagentControlClient(
         )
     }
 
-    private fun requireChildReceipt(result: JSONObject, profile: String, parent: String, child: String) {
+    private fun requireChildReceipt(
+        result: JSONObject,
+        profile: String,
+        parent: String,
+        child: String,
+    ) {
         if (result.opt("subagent_id") != child || !result.consistentChildReply(profile, parent, child)) {
             throw NativeTurnUnconfirmed()
         }
@@ -1085,12 +1124,17 @@ internal class SubagentControlClient(
                 .put("subagent_id", cleanSubagent)
         val result = call(profile, "subagent.tail", params)
         if (!result.consistentChildReply(profile, cleanSession, cleanSubagent) ||
-            result.has("available") && result.opt("available") !is Boolean ||
-            result.has("truncated") && result.opt("truncated") !is Boolean
-        ) throw NativeTurnUnconfirmed()
+            result.has("available") &&
+            result.opt("available") !is Boolean ||
+            result.has("truncated") &&
+            result.opt("truncated") !is Boolean
+        ) {
+            throw NativeTurnUnconfirmed()
+        }
         // Both v1.0.8 transports return the final 16 KiB. Never display a larger, unverified transcript.
-        val output = (result.opt("text") as? String) ?: (result.opt("output") as? String)
-            ?: (result.opt("output_tail") as? String).orEmpty()
+        val output =
+            (result.opt("text") as? String) ?: (result.opt("output") as? String)
+                ?: (result.opt("output_tail") as? String).orEmpty()
         if (output.length > MAX_SUBAGENT_TAIL_BYTES || output.toByteArray().size > MAX_SUBAGENT_TAIL_BYTES) {
             throw NativeTurnUnconfirmed()
         }
@@ -1122,10 +1166,15 @@ internal class SubagentControlClient(
                 val row = rows.optJSONObject(i) ?: throw NativeTurnUnconfirmed()
                 // v1.0.8 ProcessEntry.session_id identifies the process, never its owning chat.
                 val procId = (if (row.has("process_id")) row.opt("process_id") else row.opt("session_id")) as? String
-                if (procId.isNullOrBlank() || procId != procId.trim() || procId.any(Char::isISOControl) ||
-                    !seen.add(procId) || !row.consistentProcessIdentity(profile, cleanSession, procId) ||
+                if (procId.isNullOrBlank() ||
+                    procId != procId.trim() ||
+                    procId.any(Char::isISOControl) ||
+                    !seen.add(procId) ||
+                    !row.consistentProcessIdentity(profile, cleanSession, procId) ||
                     !row.processEvidenceAgrees()
-                ) throw NativeTurnUnconfirmed()
+                ) {
+                    throw NativeTurnUnconfirmed()
+                }
                 val rawCommand = (row.opt("command") as? String).orEmpty()
                 val rawCwd = (row.opt("cwd") as? String)?.trim()?.takeIf(String::isNotEmpty)
                 val cwdShort =
@@ -1174,13 +1223,14 @@ internal class SubagentControlClient(
             if (!isCurrent()) break
             // A previous kill can outlive another process. Reacquire this instance
             // immediately before each write, never one stale snapshot for a batch.
-            val outcome = try {
-                killProcess(profile, sessionId, target, isCurrent) ?: continue
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                break // the transport may have changed. Never retry this batch.
-            }
+            val outcome =
+                try {
+                    killProcess(profile, sessionId, target, isCurrent) ?: continue
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    break // the transport may have changed. Never retry this batch.
+                }
             when (outcome.status) {
                 ProcessKillStatus.KILLED -> killed++
                 ProcessKillStatus.ALREADY_EXITED -> exited++
@@ -1212,17 +1262,25 @@ internal class SubagentControlClient(
                 .put("session_id", cleanSession)
                 .put("process_id", cleanProcess)
                 .put("profile", profile)
-        val result = send(profile, "process.kill", params) {
-            if (!isCurrent()) throw NativeTurnUnconfirmed()
-        }
+        val result =
+            send(profile, "process.kill", params) {
+                if (!isCurrent()) throw NativeTurnUnconfirmed()
+            }
         val wire = (result.opt("status") as? String)?.trim()?.lowercase().orEmpty()
         val echoed = result.opt("process_id") ?: result.opt("session_id")
         val status =
             if (!result.consistentProcessIdentity(profile, cleanSession, cleanProcess) ||
-                !result.consistentProcessOutcome(wire) || !result.confirmsProcessInstance(selected) ||
-                echoed != null && echoed != cleanProcess ||
-                wire == "killed" && echoed == null
-            ) ProcessKillStatus.ERROR else ProcessKillStatus.entries.firstOrNull { it.wire == wire } ?: ProcessKillStatus.ERROR
+                !result.consistentProcessOutcome(wire) ||
+                !result.confirmsProcessInstance(selected) ||
+                echoed != null &&
+                echoed != cleanProcess ||
+                wire == "killed" &&
+                echoed == null
+            ) {
+                ProcessKillStatus.ERROR
+            } else {
+                ProcessKillStatus.entries.firstOrNull { it.wire == wire } ?: ProcessKillStatus.ERROR
+            }
         return ProcessKillOutcome(
             status = status,
             processId = cleanProcess,
@@ -1245,9 +1303,13 @@ internal fun SubagentInterventionBar(
     val busy = target.busy || target.interruptRequested
     val accepts = target.row.acceptingSteer != false
     Column(
-        modifier = modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(10.dp).testTag("subagent-intervention-bar"),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(10.dp)
+                .testTag("subagent-intervention-bar"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         target.feedback?.let {
@@ -1396,8 +1458,10 @@ internal fun BackgroundProcessControlList(
             onDismissRequest = { confirmStopAll = null },
             title = { Text("停止列出的后台进程？") },
             text = {
-                Text("仅结束本次选中的 " + reviewed.size + " 个进程。不会停止子代理或其他会话。\n" +
-                    reviewed.joinToString("\n") { it.command.ifBlank { it.processId } })
+                Text(
+                    "仅结束本次选中的 " + reviewed.size + " 个进程。不会停止子代理或其他会话。\n" +
+                        reviewed.joinToString("\n") { it.command.ifBlank { it.processId } },
+                )
             },
             confirmButton = {
                 TextButton(

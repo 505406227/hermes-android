@@ -29,21 +29,34 @@ class RouteOwnershipDeviceTest {
         val roster = mutableStateOf(listOf(first, next))
         val reads = CopyOnWriteArrayList<String>()
         val writes = CopyOnWriteArrayList<String>()
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
-            if (request.method == "GET") reads.add(request.url.queryParameter("profile").orEmpty())
-            else writes.add(request.method)
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
-                .message("Synthetic").body("{}".toResponseBody()).build()
-        }.build()
+        val client =
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    if (request.method == "GET") {
+                        reads.add(request.url.queryParameter("profile").orEmpty())
+                    } else {
+                        writes.add(request.method)
+                    }
+                    Response
+                        .Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("Synthetic")
+                        .body("{}".toResponseBody())
+                        .build()
+                }.build()
         val lookup = { id: String -> roster.value.singleOrNull { it.profile == id } }
         val page = ParityRoute.Providers.boundPage(first.profile, false, lookup)
         ui.setContent {
             HermesTheme {
                 BoundRoutePage(page, roster.value.first().profile, lookup, false, {}) { selected ->
-                    val providers = remember(selected) {
-                        ProviderManagementClient("https://hermes.invalid/".toHttpUrl(), client) { selected }
-                    }
+                    val providers =
+                        remember(selected) {
+                            ProviderManagementClient("https://hermes.invalid/".toHttpUrl(), client) { selected }
+                        }
                     ProviderManagementScreen(providers, selected, onBack = {})
                 }
             }

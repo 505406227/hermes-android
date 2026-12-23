@@ -3,8 +3,6 @@ package app.hermes.android
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,7 +14,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -28,10 +27,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,14 +38,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,7 +95,10 @@ private val urlUserinfoRegex = Regex("""(?:https?|wss?|ftp)://[^/\s:@"'<>]+:[^/\
 private val sshPasswordTargetRegex = Regex("""(?:^|\s)[^\s@]+@[^\s:@]+:(?!\d+\b|\[REDACTED\])[^\s:]+""")
 private val rawUrlParamRegex = Regex("""[?#&;]([A-Za-z0-9_.~+%-]+)=([^?#&;\s"'<>]+)""")
 private val bearerOrBasicRegex =
-    Regex("""\b(?:Bearer|Basic)\s+(?!(?:realm|scope|error|error_description|error_uri)=)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}""", RegexOption.IGNORE_CASE)
+    Regex(
+        """\b(?:Bearer|Basic)\s+(?!(?:realm|scope|error|error_description|error_uri)=)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}""",
+        RegexOption.IGNORE_CASE,
+    )
 private val sensitiveHeaderRegex =
     Regex(
         """\b(?:authorization|proxy-authorization|set-cookie|cookie|x-hermes-session-token|x-api-key|x-auth-token|x-access-token|x-goog-api-key|api-key|apikey)\b\s*[:=]\s*["']?(?!\[REDACTED\])[^\s"',}\]]{4,}""",
@@ -183,10 +184,16 @@ internal class InputHistoryPermissions(
     private val denied = mutableSetOf<String>()
 
     @Synchronized
-    fun matches(key: String, value: String) = key !in denied && verify(key, value)
+    fun matches(
+        key: String,
+        value: String,
+    ) = key !in denied && verify(key, value)
 
     @Synchronized
-    fun grant(key: String, value: String): Boolean {
+    fun grant(
+        key: String,
+        value: String,
+    ): Boolean {
         if (!issue(key, value)) return false
         denied.remove(key)
         return true
@@ -204,7 +211,10 @@ internal class InputHistoryPermissions(
         // Keep even a failed unlink fenced across new history owners in this process.
         private val perFile = java.util.WeakHashMap<SharedPreferences, InputHistoryPermissions>()
 
-        fun forAccount(prefs: SharedPreferences, receipts: DeliveryEvidence): InputHistoryPermissions =
+        fun forAccount(
+            prefs: SharedPreferences,
+            receipts: DeliveryEvidence,
+        ): InputHistoryPermissions =
             synchronized(perFile) {
                 perFile.getOrPut(prefs) { InputHistoryPermissions(receipts::matches, receipts::grant, receipts::revoke) }
             }
@@ -237,17 +247,18 @@ internal class SharedPrefsInputHistoryStorage(
 internal class InMemoryInputHistoryStorage : InputHistoryStorage {
     private val map = linkedMapOf<String, String>()
     private val proofs = mutableMapOf<String, String>()
-    override val permissions = InputHistoryPermissions(
-        { key, value -> proofs[key] == value },
-        { key, value ->
-            proofs[key] = value
-            true
-        },
-        { key ->
-            proofs.remove(key)
-            true
-        },
-    )
+    override val permissions =
+        InputHistoryPermissions(
+            { key, value -> proofs[key] == value },
+            { key, value ->
+                proofs[key] = value
+                true
+            },
+            { key ->
+                proofs.remove(key)
+                true
+            },
+        )
 
     override fun getString(key: String): String? = map[key]
 
@@ -278,13 +289,15 @@ internal class CrossDeviceInputHistoryStore(
         // original profile's rows once. Never create a sync permission from this import.
         synchronized(permissions) {
             if (!permissions.matches("legacy-import", "1")) {
-                val originals = storage.allKeys().filter { it.startsWith("h:") }.mapNotNull { key ->
-                    val json = runCatching { JSONObject(storage.getString(key) ?: return@mapNotNull null) }.getOrNull()
-                        ?: return@mapNotNull null
-                    if (json.has("bound") || json.optJSONArray("entries") == null) return@mapNotNull null
-                    val tag = (json.opt("profile_tag") as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                    key to tag
-                }
+                val originals =
+                    storage.allKeys().filter { it.startsWith("h:") }.mapNotNull { key ->
+                        val json =
+                            runCatching { JSONObject(storage.getString(key) ?: return@mapNotNull null) }.getOrNull()
+                                ?: return@mapNotNull null
+                        if (json.has("bound") || json.optJSONArray("entries") == null) return@mapNotNull null
+                        val tag = (json.opt("profile_tag") as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        key to tag
+                    }
                 if (originals.all { (key, tag) -> permissions.grant(key, tag) }) {
                     permissions.grant("legacy-import", "1")
                 }
@@ -349,11 +362,12 @@ internal class CrossDeviceInputHistoryStore(
         }
     }
 
-    fun clear(scope: InputHistoryScope): Boolean = synchronized(permissions) {
-        if (!storage.commitFields(mapOf(scope.storageKey to null))) return false
-        permissions.revoke(scope.storageKey)
-        true
-    }
+    fun clear(scope: InputHistoryScope): Boolean =
+        synchronized(permissions) {
+            if (!storage.commitFields(mapOf(scope.storageKey to null))) return false
+            permissions.revoke(scope.storageKey)
+            true
+        }
 
     fun options(scope: InputHistoryScope): ComposerHistoryOptions {
         val key = optionKey(scope)
@@ -367,12 +381,16 @@ internal class CrossDeviceInputHistoryStore(
         }.getOrDefault(ComposerHistoryOptions())
     }
 
-    fun setOptions(scope: InputHistoryScope, value: ComposerHistoryOptions): Boolean {
-        val payload = JSONObject()
-            .put("profile_tag", scope.profileTag)
-            .put("local", value.local)
-            .put("share", value.local && value.share)
-            .put("suggest", value.suggest)
+    fun setOptions(
+        scope: InputHistoryScope,
+        value: ComposerHistoryOptions,
+    ): Boolean {
+        val payload =
+            JSONObject()
+                .put("profile_tag", scope.profileTag)
+                .put("local", value.local)
+                .put("share", value.local && value.share)
+                .put("suggest", value.suggest)
         return synchronized(permissions) {
             if (locked(scope)) return false
             val key = optionKey(scope)
@@ -384,9 +402,10 @@ internal class CrossDeviceInputHistoryStore(
         }
     }
 
-    fun resetLocked(scope: InputHistoryScope): Boolean = synchronized(permissions) {
-        locked(scope) && discard(setOf(scope.storageKey))
-    }
+    fun resetLocked(scope: InputHistoryScope): Boolean =
+        synchronized(permissions) {
+            locked(scope) && discard(setOf(scope.storageKey))
+        }
 
     private fun discard(keys: Set<String>): Boolean {
         if (keys.isEmpty()) return true
@@ -400,17 +419,18 @@ internal class CrossDeviceInputHistoryStore(
         return storage.commitFields(removals)
     }
 
-    fun retainProfiles(allowedProfiles: Set<String>): Boolean = synchronized(permissions) {
-        val allowedTags = allowedProfiles.mapTo(hashSetOf()) { phoneTextDigest("profile:$it") }
-        val revoked = mutableSetOf<String>()
-        for (key in storage.allKeys()) {
-            if (!key.startsWith("h:") && !key.startsWith("history-options:h:")) continue
-            val raw = storage.getString(key) ?: continue
-            val tag = runCatching { JSONObject(raw).optString("profile_tag") }.getOrNull()
-            if (tag == null || tag !in allowedTags) revoked.add(key.removePrefix("history-options:"))
+    fun retainProfiles(allowedProfiles: Set<String>): Boolean =
+        synchronized(permissions) {
+            val allowedTags = allowedProfiles.mapTo(hashSetOf()) { phoneTextDigest("profile:$it") }
+            val revoked = mutableSetOf<String>()
+            for (key in storage.allKeys()) {
+                if (!key.startsWith("h:") && !key.startsWith("history-options:h:")) continue
+                val raw = storage.getString(key) ?: continue
+                val tag = runCatching { JSONObject(raw).optString("profile_tag") }.getOrNull()
+                if (tag == null || tag !in allowedTags) revoked.add(key.removePrefix("history-options:"))
+            }
+            discard(revoked)
         }
-        discard(revoked)
-    }
 }
 
 internal fun interface PromptHistoryRpcCaller {
@@ -436,15 +456,22 @@ internal data class RememberPromptOutcome(
     val cachedLocally: Boolean,
 )
 
-internal class UnconfirmedHistoryReceipt(val contextChanged: Boolean = false) : Exception()
+internal class UnconfirmedHistoryReceipt(
+    val contextChanged: Boolean = false,
+) : Exception()
 
 /** v1.0.8 lists only entries and returns ok/remembered for writes. Optional
  * identity and result echoes, when present, must agree at both envelope levels. */
-private fun JSONObject.matchesHistoryScope(profile: String?, writing: Boolean): Boolean {
+private fun JSONObject.matchesHistoryScope(
+    profile: String?,
+    writing: Boolean,
+): Boolean {
     if (!actionSignalsAgree()) return false
     val target = profile?.trim()?.takeIf { it.isNotBlank() }
     return listOfNotNull(this, optJSONObject("ref")).all { row ->
-        !row.has("error") && !row.has("status") && !row.has("outcome") &&
+        !row.has("error") &&
+            !row.has("status") &&
+            !row.has("outcome") &&
             (row === this || !row.has("ref") && !row.has("entries")) &&
             listOf("profile", "profile_name", "profile_id", "bot_profile").all { key ->
                 !row.has(key) || target != null && row.opt(key) == target
@@ -466,7 +493,10 @@ internal class CrossDeviceInputHistoryClient(
 ) {
     // A conflicting identity can be rejected by the socket before the result decoder.
     // Never reinterpret it as a transient connection failure and save the input locally.
-    private suspend fun request(method: String, params: JSONObject): JSONObject =
+    private suspend fun request(
+        method: String,
+        params: JSONObject,
+    ): JSONObject =
         try {
             rpc.call(method, params)
         } catch (_: NativeReceiptScopeMismatch) {
@@ -616,8 +646,11 @@ internal class CrossDeviceInputHistoryController(
             entries = merged
             if (saveThisRead && cacheFetched()) {
                 val storable = (sentDuringRead + fetched + persistedEntries).distinct().take(MAX_PROMPT_HISTORY_ENTRIES)
-                if (store.save(scope, storable)) persistedEntries = storable
-                else notice = "本机缓存写入失败。请检查可用空间。"
+                if (store.save(scope, storable)) {
+                    persistedEntries = storable
+                } else {
+                    notice = "本机缓存写入失败。请检查可用空间。"
+                }
             }
             syncedRemote = true
             remoteSupported = true
@@ -630,17 +663,22 @@ internal class CrossDeviceInputHistoryController(
                 remoteSupported = false
             }
             if (active() && clearGeneration == startedClearGen) {
-                notice = when {
-                    !remoteSupported -> "此服务不支持跨端历史。可用本机记录。"
-                    error.reason == "permission_denied" -> "只有 Hermes 所有者能读取跨端历史。"
-                    else -> "跨端历史暂不可用。请稍后刷新。"
-                }
+                notice =
+                    when {
+                        !remoteSupported -> "此服务不支持跨端历史。可用本机记录。"
+                        error.reason == "permission_denied" -> "只有 Hermes 所有者能读取跨端历史。"
+                        else -> "跨端历史暂不可用。请稍后刷新。"
+                    }
             }
             entries
         } catch (error: UnconfirmedHistoryReceipt) {
             if (active() && clearGeneration == startedClearGen) {
-                notice = if (error.contextChanged) "连接或权限已变化。已保留原列表，请重新读取。"
-                    else "记录与当前 Bot 无法核对。已保留原列表。"
+                notice =
+                    if (error.contextChanged) {
+                        "连接或权限已变化。已保留原列表，请重新读取。"
+                    } else {
+                        "记录与当前 Bot 无法核对。已保留原列表。"
+                    }
             }
             entries
         } catch (_: Exception) {
@@ -660,11 +698,13 @@ internal class CrossDeviceInputHistoryController(
         stillAllowed: () -> Boolean = { true },
     ): RememberPromptOutcome {
         val trimmed = text.trim()
+
         fun ignored(status: RememberPromptStatus) = RememberPromptOutcome(status, cachedLocally = false)
         if (trimmed.isBlank()) return ignored(RememberPromptStatus.BLANK_IGNORED)
         if (trimmed.codePointCount(0, trimmed.length) > PROMPT_HISTORY_MAX_CHARS) return ignored(RememberPromptStatus.TOO_LONG)
         if (hasCredentialShape(trimmed)) return ignored(RememberPromptStatus.BLOCKED_CREDENTIAL)
         val generation = clearGeneration
+
         fun allowed() = active() && stillAllowed() && generation == clearGeneration
         if (!allowed()) return ignored(RememberPromptStatus.NOT_SAVED)
         readLocal()
@@ -672,22 +712,31 @@ internal class CrossDeviceInputHistoryController(
 
         // A service-side refusal must not briefly publish the prompt to another editor.
         val remote = client?.takeIf { share && remoteSupported && canStartShare() }
-        val kept = if (remote == null) null else try {
-            remote.add(scope.profile, trimmed)
-        } catch (error: UnconfirmedHistoryReceipt) {
-            if (allowed()) {
-                notice = if (error.contextChanged) "连接或权限已变化。请核对输入历史，不会自动重试。"
-                    else "跨端记录未确认。请核对 Bot 和输入历史。"
+        val kept =
+            if (remote == null) {
+                null
+            } else {
+                try {
+                    remote.add(scope.profile, trimmed)
+                } catch (error: UnconfirmedHistoryReceipt) {
+                    if (allowed()) {
+                        notice =
+                            if (error.contextChanged) {
+                                "连接或权限已变化。请核对输入历史，不会自动重试。"
+                            } else {
+                                "跨端记录未确认。请核对 Bot 和输入历史。"
+                            }
+                    }
+                    return ignored(RememberPromptStatus.NOT_SAVED)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: NativeGatewayRpcException) {
+                    if (error.code == -32601 || error.reason in setOf("method_not_found", "unknown_method")) remoteSupported = false
+                    if (error.reason == "permission_denied") false else null
+                } catch (_: Exception) {
+                    null
+                }
             }
-            return ignored(RememberPromptStatus.NOT_SAVED)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: NativeGatewayRpcException) {
-            if (error.code == -32601 || error.reason in setOf("method_not_found", "unknown_method")) remoteSupported = false
-            if (error.reason == "permission_denied") false else null
-        } catch (_: Exception) {
-            null
-        }
         if (!allowed()) return ignored(RememberPromptStatus.NOT_SAVED)
         if (kept == false) {
             // Nothing from this attempt has been inserted. An identical older entry
@@ -706,11 +755,12 @@ internal class CrossDeviceInputHistoryController(
         } else {
             notice = "本机记录保存失败。请检查可用空间。"
         }
-        val status = when {
-            kept == true -> RememberPromptStatus.SYNCED_REMOTE
-            ok -> RememberPromptStatus.SAVED_LOCAL_ONLY
-            else -> RememberPromptStatus.NOT_SAVED
-        }
+        val status =
+            when {
+                kept == true -> RememberPromptStatus.SYNCED_REMOTE
+                ok -> RememberPromptStatus.SAVED_LOCAL_ONLY
+                else -> RememberPromptStatus.NOT_SAVED
+            }
         return RememberPromptOutcome(status, cachedLocally = ok)
     }
 
@@ -746,13 +796,17 @@ internal class CrossDeviceInputHistoryController(
 
     /** Combines session-local user turns (newest first) with synced cross-device history. */
     fun mergedRing(sessionUserPromptsNewestFirst: List<String> = emptyList()): List<String> =
-        if (sessionUserPromptsNewestFirst.isEmpty()) entries else (sessionUserPromptsNewestFirst + entries)
-            .asSequence()
-            .map(String::trim)
-            .filter { it.isNotEmpty() && !hasCredentialShape(it) }
-            .distinct()
-            .take(MAX_PROMPT_HISTORY_ENTRIES)
-            .toList()
+        if (sessionUserPromptsNewestFirst.isEmpty()) {
+            entries
+        } else {
+            (sessionUserPromptsNewestFirst + entries)
+                .asSequence()
+                .map(String::trim)
+                .filter { it.isNotEmpty() && !hasCredentialShape(it) }
+                .distinct()
+                .take(MAX_PROMPT_HISTORY_ENTRIES)
+                .toList()
+        }
 
     fun browseBackward(
         sessionKey: String,
@@ -908,6 +962,7 @@ internal fun CrossDeviceInputHistorySheet(
         LaunchedEffect(history, online, remoteAllowed) {
             if (remoteAllowed && online) history.refresh() else controller.readLocal()
         }
+
         fun readOnce() {
             if (!history.canRead() || controller.loading) return
             val revision = history.revision
@@ -921,7 +976,11 @@ internal fun CrossDeviceInputHistorySheet(
         val entries = controller.entries
         val filtered = remember(entries, query) { controller.search(query) }
         LazyColumn(
-            Modifier.fillMaxWidth().navigationBarsPadding().imePadding().testTag("input-history"),
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .testTag("input-history"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -939,24 +998,25 @@ internal fun CrossDeviceInputHistorySheet(
                     }
                 }
                 Text(
-                    history.profile + " · " + when {
-                        readIssue != null -> "本机记录 · " + readIssue
+                    history.profile + " · " +
+                        when {
+                            readIssue != null -> "本机记录 · " + readIssue
                             !online -> "连接后可刷新跨端记录"
-                        controller.loading -> "正在读取跨端记录"
-                        controller.syncedRemote && remoteAllowed -> "已读取跨端记录"
-                        controller.syncedRemote -> "已载入的记录"
-                        else -> "本机记录"
-                    },
+                            controller.loading -> "正在读取跨端记录"
+                            controller.syncedRemote && remoteAllowed -> "已读取跨端记录"
+                            controller.syncedRemote -> "已载入的记录"
+                            else -> "本机记录"
+                        },
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
             }
             if (!settings && !remoteAllowed && online) {
-            item {
-                TextButton(enabled = !controller.loading, onClick = { confirmRead = true }) { Text("读取跨端记录") }
+                item {
+                    TextButton(enabled = !controller.loading, onClick = { confirmRead = true }) { Text("读取跨端记录") }
+                }
             }
-        }
-        if (failed) item { SettingsNoticeCard("原稿未改变。请检查会话和本机存储。", tone = HermesBadgeTone.Danger) }
+            if (failed) item { SettingsNoticeCard("原稿未改变。请检查会话和本机存储。", tone = HermesBadgeTone.Danger) }
             (history.issue ?: controller.notice)?.let { note ->
                 item { SettingsNoticeCard(text = note, tone = HermesBadgeTone.Neutral) }
             }
@@ -976,8 +1036,9 @@ internal fun CrossDeviceInputHistorySheet(
                         checked = options.share,
                         enabled = options.local && (options.share || history.online() && shareIssue == null),
                         onCheckedChange = { history.set(options.copy(share = it)) },
-                        supporting = "新提问会明文写入此 Bot 的 .hermes_history 文件。桌面端和命令行可读取。打开列表时自动读取跨端记录。不会补传旧记录。" +
-                            (shareIssue?.let { " 暂停上传。" + it } ?: ""),
+                        supporting =
+                            "新提问会明文写入此 Bot 的 .hermes_history 文件。桌面端和命令行可读取。打开列表时自动读取跨端记录。不会补传旧记录。" +
+                                (shareIssue?.let { " 暂停上传。" + it } ?: ""),
                     )
                 }
                 item {
@@ -1006,15 +1067,18 @@ internal fun CrossDeviceInputHistorySheet(
                         placeholder = { Text("搜索提问") },
                         singleLine = true,
                         leadingIcon = { AppIcon(AppIconName.Search, size = 18.dp, tint = scheme.onSurfaceVariant) },
-                        trailingIcon = if (query.isEmpty()) null else {
-                            {
-                                HermesIconButton(
-                                    icon = AppIconName.Close,
-                                    contentDescription = "清空搜索",
-                                    onClick = { query = "" },
-                                )
-                            }
-                        },
+                        trailingIcon =
+                            if (query.isEmpty()) {
+                                null
+                            } else {
+                                {
+                                    HermesIconButton(
+                                        icon = AppIconName.Close,
+                                        contentDescription = "清空搜索",
+                                        onClick = { query = "" },
+                                    )
+                                }
+                            },
                         shape = MaterialTheme.shapes.large,
                         modifier = Modifier.fillMaxWidth().testTag("input-history-search"),
                     )
@@ -1022,23 +1086,25 @@ internal fun CrossDeviceInputHistorySheet(
                 if (filtered.isEmpty() && !controller.loading) {
                     item {
                         SettingsNoticeCard(
-                            text = when {
-                                entries.isNotEmpty() -> "没有匹配的提问。请换个关键词。"
-                                !history.options.local -> "暂无记录。可在记录设置中开启。"
-                                else -> "暂无可用的提问。"
-                            },
+                            text =
+                                when {
+                                    entries.isNotEmpty() -> "没有匹配的提问。请换个关键词。"
+                                    !history.options.local -> "暂无记录。可在记录设置中开启。"
+                                    else -> "暂无可用的提问。"
+                                },
                             tone = HermesBadgeTone.Neutral,
                         )
                     }
                 }
                 items(filtered) { entry ->
                     Column(
-                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
                             .clickable(role = Role.Button, onClickLabel = "追加到草稿") {
                                 failed = !history.active() || entry !in controller.entries || !onSelectEntry(entry)
                                 if (!failed) onDismiss()
-                            }
-                            .heightIn(min = 48.dp)
+                            }.heightIn(min = 48.dp)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -1051,8 +1117,9 @@ internal fun CrossDeviceInputHistorySheet(
         if (confirmRead && !remoteAllowed && online) {
             ModelDecision(
                 title = "读取一次跨端输入历史？",
-                message = history.profile + " · Hermes 会返回此 Bot 在其他会话中的提问。不会上传当前草稿。" +
-                    if (history.options.local) "已开启本机记录，读取结果会保存在本机。" else "本机记录已关闭，读取结果只在内存中保留。",
+                message =
+                    history.profile + " · Hermes 会返回此 Bot 在其他会话中的提问。不会上传当前草稿。" +
+                        if (history.options.local) "已开启本机记录，读取结果会保存在本机。" else "本机记录已关闭，读取结果只在内存中保留。",
                 confirm = "读取记录",
                 onDismiss = { confirmRead = false },
             ) {
@@ -1060,12 +1127,19 @@ internal fun CrossDeviceInputHistorySheet(
                 readOnce()
             }
         }
-        if (confirm) AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("清除此 Bot 的本机输入历史？") },
-            text = { Text("聊天和草稿会保留。不会删除 Hermes 上的记录。下次刷新可重新读取跨端记录。") },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
-            confirmButton = { TextButton(onClick = { history.clear(); confirm = false }) { Text("清除") } },
-        )
+        if (confirm) {
+            AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text("清除此 Bot 的本机输入历史？") },
+                text = { Text("聊天和草稿会保留。不会删除 Hermes 上的记录。下次刷新可重新读取跨端记录。") },
+                dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        history.clear()
+                        confirm = false
+                    }) { Text("清除") }
+                },
+            )
+        }
     }
 }

@@ -29,13 +29,14 @@ internal class ReferenceTail(
     }
 
     fun excerpts(): List<ReferenceExcerpt> {
-        val visible = rows.flatMap { row ->
-            if (row.truncated || row.isInternalNotification || row.delegationNotice != null) {
-                listOf(ChatMsg("user", emptyList()))
-            } else {
-                mapHistory(listOf(row))
+        val visible =
+            rows.flatMap { row ->
+                if (row.truncated || row.isInternalNotification || row.delegationNotice != null) {
+                    listOf(ChatMsg("user", emptyList()))
+                } else {
+                    mapHistory(listOf(row))
+                }
             }
-        }
         return referenceExcerpts(visible)
     }
 }
@@ -68,15 +69,21 @@ internal class ReferenceAccess(
         if (rows(target).count { it.storedSessionId == target.key(id) } != 1) throw ReferenceUnavailable()
     }
 
-    private inner class Read(val target: ReferenceTarget) {
+    private inner class Read(
+        val target: ReferenceTarget,
+    ) {
         val owner = access.owner(target.profile) ?: throw ReferenceUnavailable()
         private val services = api.services
         private val route = services.epochFor(services.rpc("projects.list", target.profile))
 
         fun ensure(id: String = target.session) {
-            if (api.services !== services || route != services.epochFor(services.rpc("projects.list", target.profile)) ||
-                !access.retains(owner, id) || !access.retains(owner, target.session)
-            ) throw ReferenceUnavailable()
+            if (api.services !== services ||
+                route != services.epochFor(services.rpc("projects.list", target.profile)) ||
+                !access.retains(owner, id) ||
+                !access.retains(owner, target.session)
+            ) {
+                throw ReferenceUnavailable()
+            }
             requireReadable(target)
             if (id != target.session) requireReadable(target, id)
         }
@@ -92,16 +99,21 @@ internal class ReferenceAccess(
             return gateway.withProfileWorkspace(target.profile, generation) { connection, _ ->
                 val roster = connection.call("projects.list", JSONObject(), beforeSend = { authorize("projects.list") })
                 ensure()
-                val project = mobileProjects(target.profile, roster).singleOrNull { it.id == target.project && !it.archived }
-                    ?: throw ReferenceUnavailable()
+                val project =
+                    mobileProjects(target.profile, roster).singleOrNull { it.id == target.project && !it.archived }
+                        ?: throw ReferenceUnavailable()
                 val visited = hashSetOf<String>()
                 val keys = linkedSetOf<String>()
                 var cursor: String? = null
                 do {
                     currentCoroutineContext().ensureActive()
                     val params = JSONObject().put("project_id", project.id).put("limit", DIRECTORY_LIMIT).put("cursor", cursor)
-                    val result = connection.call("projects.project_sessions", params,
-                        beforeSend = { authorize("projects.project_sessions") })
+                    val result =
+                        connection.call(
+                            "projects.project_sessions",
+                            params,
+                            beforeSend = { authorize("projects.project_sessions") },
+                        )
                     ensure()
                     val page = mobileProjectSessions(target.profile, project.id, result, cursor)
                     keys.addAll(page.ids)
@@ -119,8 +131,12 @@ internal class ReferenceAccess(
             val route = connection ?: gateway.withProfile(target.profile).open(generation, receivePrompts = false)
             try {
                 if (route.contract != NativeChatContract.SessionAuthority) return false
-                val info = route.call("session.info", JSONObject().put("session_id", target.session),
-                    beforeSend = { authorize("session.info") })
+                val info =
+                    route.call(
+                        "session.info",
+                        JSONObject().put("session_id", target.session),
+                        beforeSend = { authorize("session.info") },
+                    )
                 ensure()
                 return target.hasSessionSearch(info)
             } finally {
@@ -128,7 +144,10 @@ internal class ReferenceAccess(
             }
         }
 
-        suspend fun page(id: String, previous: ReferenceTail?): ReferenceTail {
+        suspend fun page(
+            id: String,
+            previous: ReferenceTail?,
+        ): ReferenceTail {
             ensure(id)
             val source = target.key(id)
             if (previous != null && (previous.owner != owner || previous.source != source || !previous.more)) {
@@ -136,10 +155,11 @@ internal class ReferenceAccess(
             }
             val draft = previous ?: ReferenceTail(owner, source)
             val service = services.rest("/api/sessions/$id/messages", profile = target.profile)
-            val response = api.getSessionMessagesOutcome(id, target.profile, offset = draft.offset, inlineImages = false) {
-                ensure(id)
-                services.requireRead(service, manual = true)
-            }
+            val response =
+                api.getSessionMessagesOutcome(id, target.profile, offset = draft.offset, inlineImages = false) {
+                    ensure(id)
+                    services.requireRead(service, manual = true)
+                }
             ensure(id)
             return when (response) {
                 is SessionMessagesOutcome.Success -> draft.prepend(HistoryPage(response.messages, response.hasMore))
@@ -152,19 +172,24 @@ internal class ReferenceAccess(
     suspend fun options(target: ReferenceTarget): ReferenceOptions {
         val source = Read(target)
         val keys = source.members(rows(target).mapTo(hashSetOf()) { it.storedSessionId })
-        val search = try {
-            source.searchTool()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            if (error is ApiException && error.httpCode == 401) throw error
-            false
-        }
+        val search =
+            try {
+                source.searchTool()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (error is ApiException && error.httpCode == 401) throw error
+                false
+            }
         source.ensure()
         return ReferenceOptions(keys, search)
     }
 
-    suspend fun excerpts(target: ReferenceTarget, id: String, previous: ReferenceTail? = null): ReferenceTail {
+    suspend fun excerpts(
+        target: ReferenceTarget,
+        id: String,
+        previous: ReferenceTail? = null,
+    ): ReferenceTail {
         val source = Read(target)
         source.ensure(id)
         val qualified = target.key(id)

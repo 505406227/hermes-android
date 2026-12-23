@@ -2,24 +2,24 @@ package app.hermes.android
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import kotlinx.coroutines.runBlocking
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
 
@@ -36,10 +36,11 @@ class ComposerHistoryDeviceTest {
         assertTrue(store.setOptions(scope, ComposerHistoryOptions(local = true, share = true)))
         assertTrue(storage.permissions.revoke(scope.storageKey))
         val frames = mutableListOf<String>()
-        val rpc = CrossDeviceInputHistoryClient { method, _ ->
-            frames += method
-            JSONObject().put("entries", JSONArray())
-        }
+        val rpc =
+            CrossDeviceInputHistoryClient { method, _ ->
+                frames += method
+                JSONObject().put("entries", JSONArray())
+            }
         val manager = ComposerHistory(scope, store, rpc, 1L, { true }, { true })
         ui.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
@@ -74,12 +75,13 @@ class ComposerHistoryDeviceTest {
         val store = CrossDeviceInputHistoryStore(InMemoryInputHistoryStorage())
         val online = mutableStateOf(true)
         val reads = mutableListOf<String>()
-        val rpc = CrossDeviceInputHistoryClient { method, params ->
-            reads += method
-            assertEquals(1, params.length())
-            assertEquals(scope.profile, params.getString("profile"))
-            JSONObject().put("entries", JSONArray().put("另一会话的提问"))
-        }
+        val rpc =
+            CrossDeviceInputHistoryClient { method, params ->
+                reads += method
+                assertEquals(1, params.length())
+                assertEquals(scope.profile, params.getString("profile"))
+                JSONObject().put("entries", JSONArray().put("另一会话的提问"))
+            }
         val manager = ComposerHistory(scope, store, rpc, 0L, { true }, { online.value })
         ui.setContent {
             HermesTheme(darkTheme = false) {

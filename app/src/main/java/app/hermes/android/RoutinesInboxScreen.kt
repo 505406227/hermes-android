@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -92,12 +93,11 @@ internal fun filterRoutinesInboxItems(
     items: List<RoutinesInboxItem>,
     filter: RoutinesInboxFilter,
 ): List<RoutinesInboxItem> {
-    val filtered =
-        when (filter) {
-            RoutinesInboxFilter.ALL -> items
-            RoutinesInboxFilter.UNREAD -> items.filter { it.unread }
-        }
-    return filtered.sortedByDescending { it.deliveredAtEpochSec }
+    val deduped = deduplicateRoutinesInboxItems(items)
+    return when (filter) {
+        RoutinesInboxFilter.ALL -> deduped
+        RoutinesInboxFilter.UNREAD -> deduped.filter { it.unread && !it.running }
+    }
 }
 
 internal fun routinesInboxEmptyMessage(filter: RoutinesInboxFilter): String =
@@ -174,15 +174,16 @@ internal fun resolveInboxListPreview(
 ): String =
     when {
         denied -> "当前账号无权查看此定时任务正文"
-        emptyBody -> ROUTINE_EMPTY_BODY_NOTICE
-        else -> item.preview.ifBlank { if (item.running) "任务正在执行中…" else "点击查看完整结果" }
+        emptyBody && !item.running -> ROUTINE_EMPTY_BODY_NOTICE
+        else -> item.preview.trim().ifBlank { if (item.running) "任务正在执行中…" else "点击查看完整结果" }
     }
 
 internal class RoutinesInboxReadTracker {
     private val inFlightKeys = linkedSetOf<String>()
     private val acknowledgedKeys = linkedSetOf<String>()
 
-    private fun keyFor(item: RoutinesInboxItem): String = routineInboxBodyKey(item.profile, item.sessionId)
+    private fun keyFor(item: RoutinesInboxItem): String =
+        taskKey(item.profile, item.sessionId, item.jobId.trim(), item.deliveredAtEpochSec.toString())
 
     fun hasAcknowledged(item: RoutinesInboxItem): Boolean = keyFor(item) in acknowledgedKeys
 
@@ -193,10 +194,14 @@ internal class RoutinesInboxReadTracker {
         item: RoutinesInboxItem,
         bodyMeasured: Boolean,
         isResumed: Boolean,
+        online: Boolean = true,
+        bodyReady: Boolean = true,
     ): Boolean {
         if (!inDetail) return false
+        if (item.running) return false
         if (!item.unread) return false
-        if (!bodyMeasured || !isResumed) return false
+        if (!online) return false
+        if (!bodyMeasured || !bodyReady || !isResumed) return false
         val key = keyFor(item)
         return key !in acknowledgedKeys && key !in inFlightKeys
     }
@@ -206,8 +211,10 @@ internal class RoutinesInboxReadTracker {
         item: RoutinesInboxItem,
         bodyMeasured: Boolean,
         isResumed: Boolean,
+        online: Boolean = true,
+        bodyReady: Boolean = true,
     ): Boolean {
-        if (!shouldTriggerMarkRead(inDetail, item, bodyMeasured, isResumed)) return false
+        if (!shouldTriggerMarkRead(inDetail, item, bodyMeasured, isResumed, online = online, bodyReady = bodyReady)) return false
         return inFlightKeys.add(keyFor(item))
     }
 
@@ -225,9 +232,11 @@ internal class RoutinesInboxReadTracker {
         item: RoutinesInboxItem,
         bodyMeasured: Boolean,
         isResumed: Boolean,
+        online: Boolean = true,
+        bodyReady: Boolean = true,
         onMarkRead: suspend (RoutinesInboxItem) -> Result<Unit>,
     ): Boolean {
-        if (!tryAcquireMarkRead(inDetail, item, bodyMeasured, isResumed)) return false
+        if (!tryAcquireMarkRead(inDetail, item, bodyMeasured, isResumed, online = online, bodyReady = bodyReady)) return false
         var succeeded = false
         try {
             val outcome = onMarkRead(item)
@@ -383,10 +392,10 @@ internal fun resolveInboxDetailBody(
 ): String =
     when {
         denied -> "当前账号无权查看此定时任务正文。"
-        emptyBody -> ROUTINE_EMPTY_BODY_NOTICE
+        emptyBody && !running -> ROUTINE_EMPTY_BODY_NOTICE
         !loadedBody.isNullOrBlank() -> loadedBody
         failed -> "完整正文加载失败，请稍后重试。"
-        preview.isNotBlank() -> preview
+        preview.trim().isNotBlank() -> preview.trim()
         running -> "该定时任务正在运行，完成后将展示完整结果。"
         else -> "本次定时任务暂无可展示正文。"
     }
@@ -489,10 +498,11 @@ internal fun RoutinesInboxScreen(
     val effectiveDeniedBodyKeys = remember(deniedBodyKeys, localDeniedBodyKeys) { deniedBodyKeys + localDeniedBodyKeys }
     val effectiveEmptyBodyKeys = remember(emptyBodyKeys, localEmptyBodyKeys) { emptyBodyKeys + localEmptyBodyKeys }
     val filter = RoutinesInboxFilter.valueOf(filterName)
+    val dedupedItems = remember(snapshot.items) { deduplicateRoutinesInboxItems(snapshot.items) }
     val selectedItem =
-        remember(snapshot.items, selectedSessionId, selectedProfile) {
+        remember(dedupedItems, selectedSessionId, selectedProfile) {
             selectedSessionId?.let { sid ->
-                snapshot.items.firstOrNull {
+                dedupedItems.firstOrNull {
                     it.sessionId == sid && (selectedProfile == null || it.profile == selectedProfile)
                 }
             }
@@ -535,8 +545,10 @@ internal fun RoutinesInboxScreen(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val reducedMotion = rememberReducedMotion()
-    val visibleItems = remember(snapshot.items, filter) { filterRoutinesInboxItems(snapshot.items, filter) }
-    val unreadBadgeCount = maxOf(snapshot.unreadCount, snapshot.items.count { it.unread })
+    val visibleItems = remember(dedupedItems, filter) { filterRoutinesInboxItems(dedupedItems, filter) }
+    val runningMarkedUnread = remember(snapshot.items) { snapshot.items.count { it.running && it.unread } }
+    val visibleUnreadCount = remember(dedupedItems) { dedupedItems.count { it.unread && !it.running } }
+    val unreadBadgeCount = maxOf((snapshot.unreadCount - runningMarkedUnread).coerceAtLeast(0), visibleUnreadCount)
 
     if (!isSplitSecondary) {
         BackHandler(onBack = onBack)
@@ -705,21 +717,26 @@ internal fun RoutinesInboxScreen(
                     ) { index, item ->
                         val botLabel = profileLabels[item.profile]?.takeIf { it.isNotBlank() } ?: item.profile
                         val stateLabel =
-                            listOfNotNull(
-                                "未读".takeIf { item.unread },
-                                "运行中".takeIf { item.running },
-                            ).joinToString("，")
+                            when {
+                                item.running -> "运行中"
+                                item.unread -> "未读"
+                                else -> "已读"
+                            }
                         Column(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .hermesSegmentedCard(index = index, count = visibleItems.size)
                                     .heightIn(min = 68.dp)
-                                    .clickable(role = Role.Button) {
+                                    .testTag("routines-inbox-item-${item.profile}-${item.sessionId}")
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = if (item.running) "查看运行进度" else "查看定时结果",
+                                    ) {
                                         selectedSessionId = item.sessionId
                                         selectedProfile = item.profile
-                                    }.semantics {
-                                        if (stateLabel.isNotEmpty()) stateDescription = stateLabel
+                                    }.semantics(mergeDescendants = true) {
+                                        stateDescription = stateLabel
                                     }.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -728,7 +745,7 @@ internal fun RoutinesInboxScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (item.unread) {
+                                if (item.unread && !item.running) {
                                     Box(
                                         modifier =
                                             Modifier
@@ -826,6 +843,12 @@ internal fun RoutinesInboxDetailScreen(
     }
     var reloadNonce by remember(item.profile, item.sessionId) { mutableIntStateOf(0) }
     var containerMeasured by remember(item.profile, item.sessionId) { mutableStateOf(false) }
+    var markReadError by remember(item.profile, item.sessionId, item.deliveredAtEpochSec, item.running) {
+        mutableStateOf<String?>(null)
+    }
+    var markReadBusy by remember(item.profile, item.sessionId, item.deliveredAtEpochSec, item.running) {
+        mutableStateOf(false)
+    }
 
     var replyState by remember(item.profile, item.sessionId) {
         mutableStateOf(RoutinesInboxReplyState(draft = loadReplyDraft(item.profile, item.sessionId)))
@@ -850,8 +873,8 @@ internal fun RoutinesInboxDetailScreen(
         }
     }
 
-    LaunchedEffect(item.profile, item.sessionId, initiallyEmpty) {
-        if (initiallyEmpty && !bodyState.denied && !bodyState.emptyBody) {
+    LaunchedEffect(item.profile, item.sessionId, initiallyEmpty, item.running) {
+        if (initiallyEmpty && !item.running && !bodyState.denied && !bodyState.emptyBody) {
             bodyState =
                 bodyState.copy(
                     loadedBody = null,
@@ -861,7 +884,7 @@ internal fun RoutinesInboxDetailScreen(
         }
     }
 
-    LaunchedEffect(item.profile, item.sessionId, loadBodyResult, reloadNonce) {
+    LaunchedEffect(item.profile, item.sessionId, item.running, item.deliveredAtEpochSec, loadBodyResult, reloadNonce) {
         val loader = loadBodyResult
         if (loader == null) {
             bodyState = bodyState.copy(loading = false)
@@ -877,37 +900,96 @@ internal fun RoutinesInboxDetailScreen(
                 Result.failure(failure)
             }
         val nextState = finishInboxBodyLoadResult(bodyState, outcome)
-        bodyState = nextState
+        bodyState =
+            if (item.running && nextState.emptyBody) {
+                nextState.copy(emptyBody = false, suppressPreview = false)
+            } else {
+                nextState
+            }
         if (outcome.isSuccess) {
             latestOnBodyDeniedChanged(item.profile, item.sessionId, false)
-            latestOnBodyEmptyChanged(item.profile, item.sessionId, nextState.emptyBody)
+            if (!item.running) {
+                latestOnBodyEmptyChanged(item.profile, item.sessionId, nextState.emptyBody)
+            }
         } else if (nextState.denied) {
             latestOnBodyEmptyChanged(item.profile, item.sessionId, false)
             latestOnBodyDeniedChanged(item.profile, item.sessionId, true)
         }
     }
 
-    val bodyReadyForRead = containerMeasured && !bodyState.denied && !bodyState.loading && bodyState.error.isNullOrBlank()
+    val bodyReadyForRead =
+        !item.running &&
+            online &&
+            containerMeasured &&
+            !bodyState.denied &&
+            !bodyState.loading &&
+            bodyState.error.isNullOrBlank()
 
-    LaunchedEffect(item.profile, item.sessionId, bodyReadyForRead, owner) {
-        if (!bodyReadyForRead) return@LaunchedEffect
-
-        suspend fun acknowledgeOnce() {
-            val current = latestItem
-            val callback = latestMarkRead ?: return
-            readTracker.runMarkReadIfEligible(
+    suspend fun acknowledgeCurrentRead() {
+        val current = latestItem
+        val callback = latestMarkRead ?: return
+        if (!readTracker.shouldTriggerMarkRead(
                 inDetail = true,
                 item = current,
-                bodyMeasured = true,
+                bodyMeasured = containerMeasured,
                 isResumed = true,
-                onMarkRead = callback,
+                online = online,
+                bodyReady = !bodyState.denied && !bodyState.loading && bodyState.error.isNullOrBlank(),
             )
+        ) {
+            return
         }
+        markReadBusy = true
+        markReadError = null
+        var failureMessage: String? = null
+        try {
+            val ok =
+                readTracker.runMarkReadIfEligible(
+                    inDetail = true,
+                    item = current,
+                    bodyMeasured = containerMeasured,
+                    isResumed = true,
+                    online = online,
+                    bodyReady = !bodyState.denied && !bodyState.loading && bodyState.error.isNullOrBlank(),
+                ) { target ->
+                    val outcome =
+                        try {
+                            callback(target)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (err: Exception) {
+                            Result.failure(err)
+                        }
+                    outcome.exceptionOrNull()?.let { err ->
+                        failureMessage = err.message?.takeIf(String::isNotBlank) ?: "未确认已读状态，可手动重试"
+                    }
+                    outcome
+                }
+            if (!ok && failureMessage != null) {
+                markReadError = failureMessage
+            }
+        } finally {
+            markReadBusy = false
+        }
+    }
+
+    LaunchedEffect(
+        item.profile,
+        item.sessionId,
+        item.jobId,
+        item.deliveredAtEpochSec,
+        item.running,
+        item.unread,
+        online,
+        bodyReadyForRead,
+        owner,
+    ) {
+        if (!bodyReadyForRead || !item.unread) return@LaunchedEffect
         if (owner == null) {
-            acknowledgeOnce()
+            acknowledgeCurrentRead()
         } else {
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                acknowledgeOnce()
+                acknowledgeCurrentRead()
             }
         }
     }
@@ -1014,12 +1096,21 @@ internal fun RoutinesInboxDetailScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val statusBadge =
+                when {
+                    item.running -> "运行中" to HermesBadgeTone.Waiting
+                    item.unread -> "未读" to HermesBadgeTone.Primary
+                    else -> "已读" to HermesBadgeTone.Neutral
+                }
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .hermesSegmentedCard(index = 0, count = 1)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .testTag("routines-inbox-detail-status")
+                        .semantics(mergeDescendants = true) {
+                            stateDescription = statusBadge.first
+                        }.padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1041,13 +1132,24 @@ internal fun RoutinesInboxDetailScreen(
                         )
                     }
                 }
-                val statusBadge =
-                    when {
-                        item.running -> "运行中" to HermesBadgeTone.Waiting
-                        item.unread -> "未读" to HermesBadgeTone.Primary
-                        else -> "已读" to HermesBadgeTone.Neutral
+                HermesTonalBadge(
+                    text = statusBadge.first,
+                    tone = statusBadge.second,
+                    tabular = false,
+                )
+            }
+
+            if (!item.running && item.unread && !markReadError.isNullOrBlank() && onMarkRead != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsNoticeCard(text = markReadError.orEmpty(), tone = HermesBadgeTone.Warning)
+                    OutlinedButton(
+                        onClick = { scope.launch { acknowledgeCurrentRead() } },
+                        enabled = online && !markReadBusy && bodyReadyForRead,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("routines-inbox-mark-read-retry"),
+                    ) {
+                        Text("标为已读")
                     }
-                HermesTonalBadge(text = statusBadge.first, tone = statusBadge.second, tabular = false)
+                }
             }
 
             if (bodyState.loading) {
@@ -1088,6 +1190,7 @@ internal fun RoutinesInboxDetailScreen(
                     Modifier
                         .fillMaxWidth()
                         .hermesSegmentedCard(index = 0, count = 1)
+                        .testTag("routines-inbox-detail-body")
                         .padding(16.dp)
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached && !coords.boundsInWindow().isEmpty) {
@@ -1120,9 +1223,10 @@ internal fun RoutinesInboxDetailScreen(
                 SettingsNoticeCard(text = replyState.error.orEmpty(), tone = HermesBadgeTone.Danger)
             }
             val capsuleShape = RoundedCornerShape(26.dp)
-            val editable = canEditInboxReply(item, replyState)
+            val editable = canEditInboxReply(item, replyState) && !bodyState.denied
             val submittable =
                 !item.running &&
+                    !bodyState.denied &&
                     !replyState.sending &&
                     replyState.draft.trim().isNotEmpty() &&
                     onReplyAndContinue != null
@@ -1159,7 +1263,20 @@ internal fun RoutinesInboxDetailScreen(
                         maxLines = 4,
                         textStyle = typography.bodyLarge.copy(color = if (editable) scheme.onSurface else scheme.onSurfaceVariant),
                         cursorBrush = SolidColor(scheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("routines-inbox-reply-input")
+                                .semantics {
+                                    contentDescription = inboxReplyPlaceholder(item)
+                                    stateDescription =
+                                        when {
+                                            item.running -> "任务运行中，暂不可回复"
+                                            bodyState.denied -> "无权查看正文，暂不可回复"
+                                            replyState.sending -> "正在发送回复"
+                                            else -> "可输入回复"
+                                        }
+                                },
                     )
                 }
                 FilledIconButton(
@@ -1192,8 +1309,17 @@ internal fun RoutinesInboxDetailScreen(
                     modifier =
                         Modifier
                             .size(48.dp)
+                            .testTag("routines-inbox-reply-send")
                             .semantics {
                                 contentDescription = if (replyState.sending) "正在发送回复" else "直接回复继续对话"
+                                stateDescription =
+                                    when {
+                                        item.running -> "任务运行中，暂不可发送"
+                                        bodyState.denied -> "无权发送"
+                                        replyState.sending -> "正在发送"
+                                        submittable -> "可发送"
+                                        else -> "不可发送"
+                                    }
                             },
                 ) {
                     if (replyState.sending) {

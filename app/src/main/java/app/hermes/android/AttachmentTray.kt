@@ -5,22 +5,22 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,22 +93,38 @@ internal fun AttachmentTray(
                         .widthIn(min = 48.dp, max = 168.dp)
                         .clickable(role = Role.Button, onClickLabel = "预览$label") {
                             if (intake.dropOwner(session) != null && item in session.draftAttachments) {
-                            if (item.isImage) {
-                                val photos = session.draftAttachments.filter { it.isImage }
-                                val start = photos.indexOfFirst { it.id == item.id }
-                                if (start >= 0) {
-                                    onPreview(photos.map { RecentComposerPhoto(intake.store.previewUri(it), files.selectionLabel(it), it.id) }, start)
+                                if (item.isImage) {
+                                    val photos = session.draftAttachments.filter { it.isImage }
+                                    val start = photos.indexOfFirst { it.id == item.id }
+                                    if (start >= 0) {
+                                        onPreview(
+                                            photos.map {
+                                                RecentComposerPhoto(
+                                                    intake.store.previewUri(it),
+                                                    files.selectionLabel(it),
+                                                    it.id,
+                                                )
+                                            },
+                                            start,
+                                        )
+                                    }
+                                } else {
+                                    preview = item
                                 }
-                            } else {
-                                preview = item
                             }
-                        }
-                    }.padding(horizontal = 6.dp),
+                        }.padding(horizontal = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (item.isImage) {
-                        ComposerPicture(requireNotNull(uri), 160, p, Modifier.size(38.dp).clip(MaterialTheme.shapes.small), ContentScale.Crop, label)
+                        ComposerPicture(
+                            requireNotNull(uri),
+                            160,
+                            p,
+                            Modifier.size(38.dp).clip(MaterialTheme.shapes.small),
+                            ContentScale.Crop,
+                            label,
+                        )
                         if (item.processedCopy) Text("处理副本", style = typography.labelSmall, color = scheme.primary)
                     } else {
                         AppIcon(name = AppIconName.Doc, size = 20.dp, tint = scheme.primary)
@@ -147,19 +163,27 @@ internal fun AttachmentTray(
     }
 }
 
-private data class PastePreview(val body: String, val excerpt: String, val pages: List<String>)
+private data class PastePreview(
+    val body: String,
+    val excerpt: String,
+    val pages: List<String>,
+)
 
-private fun readPaste(store: ComposerAttachmentStore, file: ComposerAttachment): PastePreview {
+private fun readPaste(
+    store: ComposerAttachmentStore,
+    file: ComposerAttachment,
+): PastePreview {
     val body = store.read(file).decodeToString(throwOnInvalidSequence = true)
-    val pages = buildList {
-        var start = 0
-        while (start < body.length) {
-            val end = minOf(start + 2_048, body.length)
-            val until = if (end < body.length && body[end - 1].isHighSurrogate()) end - 1 else end
-            add(body.substring(start, until))
-            start = until
+    val pages =
+        buildList {
+            var start = 0
+            while (start < body.length) {
+                val end = minOf(start + 2_048, body.length)
+                val until = if (end < body.length && body[end - 1].isHighSurrogate()) end - 1 else end
+                add(body.substring(start, until))
+                start = until
+            }
         }
-    }
     return PastePreview(body, SmartPastePolicy.buildPreviewExcerpt(body), pages)
 }
 
@@ -186,6 +210,7 @@ private fun DraftDocumentPreview(
         }
     }
     val preview = contents
+
     fun valid() = intake.dropOwner(session) != null && target.current(session) && file in session.draftAttachments
     AlertDialog(
         onDismissRequest = dismiss,
@@ -210,7 +235,9 @@ private fun DraftDocumentPreview(
                         } else {
                             item { Text(preview.excerpt) }
                         }
-                    } else if (issue == null) item { Text("正在读取长文…") }
+                    } else if (issue == null) {
+                        item { Text("正在读取长文…") }
+                    }
                 } else {
                     item { Text("所选应用可以读取这份文件。") }
                 }
@@ -224,14 +251,18 @@ private fun DraftDocumentPreview(
                     when {
                         !valid() -> issue = "草稿已变化。请重新打开文件。"
                         preview != null -> {
-                            if (target.expand(file, preview.body)) dismiss()
-                            else issue = "转换失败。请检查草稿和本机存储。"
+                            if (target.expand(file, preview.body)) {
+                                dismiss()
+                            } else {
+                                issue = "转换失败。请检查草稿和本机存储。"
+                            }
                         }
                         !file.isClipboardText -> {
                             try {
-                                val view = Intent(Intent.ACTION_VIEW)
-                                    .setDataAndType(intake.store.previewUri(file), file.mime)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                val view =
+                                    Intent(Intent.ACTION_VIEW)
+                                        .setDataAndType(intake.store.previewUri(file), file.mime)
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 context.startActivity(Intent.createChooser(view, "选择查看应用"))
                                 dismiss()
                             } catch (_: IllegalArgumentException) {

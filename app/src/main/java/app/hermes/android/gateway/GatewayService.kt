@@ -17,12 +17,14 @@ class GatewayService : Service() {
     private val cancelled = linkedSetOf<String>()
 
     private fun cancelCatalogs() {
-        val pending = synchronized(catalogs) {
-            cancelled.clear()
-            catalogs.values.toList().also { catalogs.clear() }
-        }
+        val pending =
+            synchronized(catalogs) {
+                cancelled.clear()
+                catalogs.values.toList().also { catalogs.clear() }
+            }
         pending.forEach(CatalogRead::cancel)
     }
+
     private val vault by lazy { ProviderVault(applicationContext) }
 
     @Synchronized
@@ -45,7 +47,8 @@ class GatewayService : Service() {
                     when (code) {
                         PhoneProtocol.CONFIGURE, PhoneProtocol.MODELS, PhoneProtocol.FORGET, PhoneProtocol.DOCUMENT,
                         PhoneProtocol.ACCOUNT_START, PhoneProtocol.ACCOUNT_POLL, PhoneProtocol.ACCOUNT_FINISH,
-                        PhoneProtocol.CANCEL_MODELS, PhoneProtocol.RELAY_SAMPLE -> data.readString()
+                        PhoneProtocol.CANCEL_MODELS, PhoneProtocol.RELAY_SAMPLE,
+                        -> data.readString()
                         else -> null
                     }
                 if (data.dataAvail() != 0) throw SecurityException()
@@ -62,14 +65,15 @@ class GatewayService : Service() {
                             check(current === worker && instance == vault.instance)
                             val id = requireNotNull(input)
                             require(PhoneProtocol.instance.matches(id))
-                            val read = synchronized(catalogs) {
-                                catalogs[id] ?: run {
-                                    // A cancellation transaction can overtake the original binder request.
-                                    if (cancelled.size >= 32) cancelled.remove(cancelled.first())
-                                    cancelled.add(id)
-                                    null
+                            val read =
+                                synchronized(catalogs) {
+                                    catalogs[id] ?: run {
+                                        // A cancellation transaction can overtake the original binder request.
+                                        if (cancelled.size >= 32) cancelled.remove(cancelled.first())
+                                        cancelled.add(id)
+                                        null
+                                    }
                                 }
-                            }
                             read?.cancel()
                             "ok"
                         } else if (code == PhoneProtocol.MODELS) {
@@ -84,10 +88,11 @@ class GatewayService : Service() {
                             }
                             try {
                                 val profile = vault.resolve(arguments)
-                                val models = profile.account?.let {
-                                    check(current.idle())
-                                    current.accounts.models(it, read)
-                                } ?: ProviderModels.list(profile, read)
+                                val models =
+                                    profile.account?.let {
+                                        check(current.idle())
+                                        current.accounts.models(it, read)
+                                    } ?: ProviderModels.list(profile, read)
                                 JSONObject().put("models", JSONArray(models)).toString()
                             } catch (failure: CatalogFailure) {
                                 JSONObject()
@@ -144,7 +149,11 @@ class GatewayService : Service() {
                 PhoneProtocol.STOP -> current.stop()
                 PhoneProtocol.FORGET -> {
                     check(current.idle())
-                    vault.read().single { it.id == input }.account?.let(current.accounts::forget)
+                    vault
+                        .read()
+                        .single { it.id == input }
+                        .account
+                        ?.let(current.accounts::forget)
                     vault.forget(requireNotNull(input))
                 }
                 else -> throw SecurityException()

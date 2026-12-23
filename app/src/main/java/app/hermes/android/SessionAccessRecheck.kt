@@ -172,13 +172,19 @@ internal suspend fun recheckConversations(
     val directory = api.services
     val service = directory.rest("/api/sessions")
     val route = directory.epochFor(service)
-    fun signedIn() = state.logged && auth == state.authGeneration && login == gateway.authenticationGeneration &&
-        api.services === directory && directory.epochFor(service) == route
+
+    fun signedIn() =
+        state.logged &&
+            auth == state.authGeneration &&
+            login == gateway.authenticationGeneration &&
+            api.services === directory &&
+            directory.epochFor(service) == route
     if (!signedIn()) return emptyList()
     val requested = held.mapNotNull { it.atTap(state) }
     if (requested.isEmpty()) return emptyList()
     val groups = requested.groupBy { it.profile }
     val grants = groups.keys.associateWith(profiles::avatarGrant)
+    val owners = groups.keys.associateWith(history::sourceAt)
     val revisions = requested.associateWith { sprint.captureSessionRecheck(it.profile, it.keys) }
     val recovered = mutableListOf<HeldConversation>()
     try {
@@ -186,19 +192,22 @@ internal suspend fun recheckConversations(
         for ((bot, requests) in groups) {
             val grant = grants[bot] ?: continue
             val listed = sprint.captureSessionRecheck(bot, emptySet())
+            val capturedOwner = owners[bot]
 
             fun authorized() =
                 signedIn() &&
                     profiles.directoryVerified &&
                     profiles.avatarGrant(bot) == grant &&
+                    history.sourceAt(bot) == capturedOwner &&
                     !sprint.isDirectoryDenied(bot) &&
                     listed()
             if (!authorized()) continue
             val snapshots = requests.associateWith { it.candidates(state.directory.sessions()) }
-            val response = api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE) {
-                if (!authorized()) throw ApiException("授权已变化。请重新核对。", 412)
-                directory.requireRead(directory.rest("/api/sessions", profile = bot), manual = true)
-            }
+            val response =
+                api.loadHistoryDirectory(bot, DirectoryArchivedMode.INCLUDE) {
+                    if (!authorized()) throw ApiException("授权已变化。请重新核对。", 412)
+                    directory.requireRead(directory.rest("/api/sessions", profile = bot), manual = true)
+                }
             if (!authorized()) continue
             val rows =
                 response.page.getOrElse { error ->
@@ -244,14 +253,19 @@ internal suspend fun recheckConversations(
                         { sprint.isPhysicalSessionDenied(bot, it) },
                         ::valid,
                     ) { id, limit ->
-                        val result = api.getSessionMessagesOutcome(id, bot, limit) {
-                            if (!valid()) throw ApiException("会话已变化。请重新核对。", 412)
-                            directory.requireRead(directory.rest("/api/sessions/$id/messages", profile = bot), manual = true)
-                        }
+                        val result =
+                            api.getSessionMessagesOutcome(id, bot, limit) {
+                                if (!valid()) throw ApiException("会话已变化。请重新核对。", 412)
+                                directory.requireRead(directory.rest("/api/sessions/$id/messages", profile = bot), manual = true)
+                            }
                         if (valid() && result is SessionMessagesOutcome.Failure && result.httpCode in setOf(403, 404)) {
                             unavailable(profileSessionKey(bot, id))
                         }
-                        result
+                        if (result is SessionMessagesOutcome.Success && valid()) {
+                            result.copy(messages = result.messages.verifiedTranscript(capturedOwner, profileSessionKey(bot, id)))
+                        } else {
+                            result
+                        }
                     } ?: continue
                 if (!valid()) continue
                 history.restoreChecked(checked)?.let(recovered::add)

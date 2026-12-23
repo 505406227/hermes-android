@@ -260,8 +260,8 @@ class GuidanceDeviceTest {
     }
 
     @Test
-    fun actualPhoneBarLearnsOnlyAfterTwoNearMisses() {
-        verifyWorkspaceGuidance(wide = false, list = false)
+    fun compactPhoneHasZeroBottomTabBarAndListUnreadDragLearnsAfterTwoNearMisses() {
+        verifyWorkspaceGuidance(wide = false, list = true)
     }
 
     @Test
@@ -271,7 +271,7 @@ class GuidanceDeviceTest {
 
     @Test
     fun switchingDestinationsInterruptsTheListHintBeforeItIsCounted() {
-        verifyWorkspaceGuidance(wide = false, list = true)
+        verifyWorkspaceGuidance(wide = true, list = true)
     }
 
     @Test
@@ -280,8 +280,8 @@ class GuidanceDeviceTest {
     }
 
     @Test
-    fun rtlLargeTextPhoneBarKeepsTheUnreadDragInsideItsTab() {
-        verifyWorkspaceGuidance(wide = false, list = false, rtlLarge = true)
+    fun rtlLargeTextPhoneListKeepsTheUnreadDragCleanWithoutBottomBar() {
+        verifyWorkspaceGuidance(wide = false, list = true, rtlLarge = true)
     }
 
     private fun verifyWorkspaceGuidance(
@@ -359,7 +359,12 @@ class GuidanceDeviceTest {
             }
             ui.waitForIdle()
             ui.mainClock.autoAdvance = false
-            ui.onNodeWithTag(if (wide) "home-navigation-rail" else "home-navigation").assertIsDisplayed()
+            if (wide) {
+                ui.onNodeWithTag("home-navigation-rail").assertIsDisplayed()
+            } else {
+                ui.onNodeWithTag("home-navigation").assertDoesNotExist()
+                ui.onNodeWithTag("home-navigation-rail").assertDoesNotExist()
+            }
             val target = ui.onNodeWithTag(if (list) "unread-${row.tag}" else "unread-all", useUnmergedTree = true)
             val node = target.assertIsDisplayed().fetchSemanticsNode()
             val bounds = node.boundsInRoot
@@ -409,7 +414,7 @@ class GuidanceDeviceTest {
                 return
             }
             ui.runOnIdle { assertEquals(GuidanceCue.Unread, host.pending?.cue) }
-            if (list) {
+            if (list && wide) {
                 ui.onNodeWithTag("home-Resources").performTouchInput {
                     down(center)
                     up()

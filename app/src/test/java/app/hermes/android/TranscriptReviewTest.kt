@@ -7,14 +7,24 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class TranscriptReviewTest {
-    private val original = ChatMsg(
-        "user", listOf(Part.Text("review")), serverId = 4L, messageUid = "original",
-        attachmentNames = listOf("photo.png"), attachmentIds = listOf("exact"),
-    )
-    private val row = TranscriptEntry(
-        "row", "本人", true, "review", files = original.attachmentNames,
-        row = ReadingRow("user", 4L, null, 12L),
-    )
+    private val original =
+        ChatMsg(
+            "user",
+            listOf(Part.Text("review")),
+            serverId = 4L,
+            messageUid = "original",
+            attachmentNames = listOf("photo.png"),
+            attachmentIds = listOf("exact"),
+        )
+    private val row =
+        TranscriptEntry(
+            "row",
+            "本人",
+            true,
+            "review",
+            files = original.attachmentNames,
+            row = ReadingRow("user", 4L, null, 12L),
+        )
     private val chosen = ExcerptSelection("topic", listOf(TranscriptRound(listOf(row))))
 
     @Test

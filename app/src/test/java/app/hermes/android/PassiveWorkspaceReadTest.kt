@@ -15,23 +15,24 @@ class PassiveWorkspaceReadTest {
     private val anchor = ParallelAnchor("original", 22, "assistant", "earlier", "Question")
     private val lane = ParallelLane("proposal", "compare", child = "fork", copied = 1, watermark = 22, submitted = true)
 
-    private fun json(value: Any) =
-        MockResponse().setHeader("Content-Type", "application/json").setBody(value.toString())
+    private fun json(value: Any) = MockResponse().setHeader("Content-Type", "application/json").setBody(value.toString())
 
-    private fun page(id: String, profile: String = "default") =
-        json(
-            JSONObject()
-                .put("profile", profile)
-                .put("session_id", id)
-                .put("pagination", JSONObject().put("order", "latest").put("offset", 0).put("limit", PAGE_SIZE))
-                .put(
-                    "messages",
-                    JSONArray()
-                        .put(JSONObject().put("id", 22).put("role", "assistant").put("content", "earlier"))
-                        .put(JSONObject().put("id", 23).put("role", "user").put("content", "compare"))
-                        .put(JSONObject().put("id", 24).put("role", "assistant").put("content", "reply")),
-                ),
-        )
+    private fun page(
+        id: String,
+        profile: String = "default",
+    ) = json(
+        JSONObject()
+            .put("profile", profile)
+            .put("session_id", id)
+            .put("pagination", JSONObject().put("order", "latest").put("offset", 0).put("limit", PAGE_SIZE))
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("id", 22).put("role", "assistant").put("content", "earlier"))
+                    .put(JSONObject().put("id", 23).put("role", "user").put("content", "compare"))
+                    .put(JSONObject().put("id", 24).put("role", "assistant").put("content", "reply")),
+            ),
+    )
 
     @Test
     fun comparisonReadsOnlyTheConfirmedHistoryWithNoTicketMountMessageOrReadReceipt() =

@@ -10,10 +10,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryInteractionsTest {
-    private fun receipt(path: String = "/work/result.csv", row: Long = 9L, size: Long = 3L) = Part.Tool(
-        "call", "write_file", "completed", "",
+    private fun receipt(
+        path: String = "/work/result.csv",
+        row: Long = 9L,
+        size: Long = 3L,
+    ) = Part.Tool(
+        "call",
+        "write_file",
+        "completed",
+        "",
         """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":$size}""",
-        1L, false, serverMessageId = row,
+        1L,
+        false,
+        serverMessageId = row,
     )
 
     private fun entry(
@@ -35,9 +44,13 @@ class LibraryInteractionsTest {
         assertTrue(fresh.sameDeliveryAs(reply.copy(indexOwner = fresh.indexOwner)))
         assertFalse(reply.sameDeliveryAs(stamped))
         for (other in listOf(
-            entry(profile = "lily"), entry(session = "s2"), entry(receipt(row = 10L)),
-            entry(receipt("/work/sub/result.csv")), entry(receipt(size = 4L)),
-            stamped.copy(writeDigest = "b".repeat(64)), stamped.copy(title = "else.csv"),
+            entry(profile = "lily"),
+            entry(session = "s2"),
+            entry(receipt(row = 10L)),
+            entry(receipt("/work/sub/result.csv")),
+            entry(receipt(size = 4L)),
+            stamped.copy(writeDigest = "b".repeat(64)),
+            stamped.copy(title = "else.csv"),
         )) {
             assertFalse(stamped.sameDeliveryAs(other))
         }
@@ -75,71 +88,83 @@ class LibraryInteractionsTest {
     }
 
     @Test
-    fun linkedFileUsesTheVerifiedToolEvenIfItsLaterAnswerArrivesFirst() = runTest {
-        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
-        val index = ArtifactDiscoveryTracker(prefs, "fixture")
-        val scope = ArtifactSession("fixture", "https://localhost", "rose", "s1")
-        fun answer(id: Long) = ChatMsg(
-            "assistant", listOf(Part.Text("[预算](/api/fs/download?path=/work/result.csv&session_id=s1)")), sentAt = id, serverId = id,
-        )
-        val weak = index.observe(scope, "", listOf(answer(10))) { true }.single()
-        assertEquals(ArtifactSourceKind.API_FILE_URL, weak.latest.sourceKind)
-        val proof = index.recordVerifiedTools(scope, "", listOf(receipt())).single()
-        assertFalse(index.setDismissed(weak, true))
-        assertEquals(9L, proof.latest.messageId)
-        assertEquals(ArtifactSourceKind.TOOL_OUTPUT, proof.latest.sourceKind)
-        assertTrue(index.observe(scope, "", listOf(answer(10), answer(11))) { true }.isEmpty())
-        assertSame(proof, index.get(scope, weak.slug))
-        assertTrue(index.recordVerifiedTools(scope, "", listOf(receipt(row = 8L))).isEmpty())
-        assertTrue(index.setDismissed(proof, true))
-        val fresh = index.recordVerifiedTools(scope, "", listOf(receipt(row = 12L))).single()
-        assertTrue(fresh.isCardVisible)
-        assertEquals(12L, fresh.latest.messageId)
-        assertSame(fresh, index.get(scope, weak.slug))
-    }
+    fun linkedFileUsesTheVerifiedToolEvenIfItsLaterAnswerArrivesFirst() =
+        runTest {
+            val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+            val index = ArtifactDiscoveryTracker(prefs, "fixture")
+            val scope = ArtifactSession("fixture", "https://localhost", "rose", "s1")
+
+            fun answer(id: Long) =
+                ChatMsg(
+                    "assistant",
+                    listOf(Part.Text("[预算](/api/fs/download?path=/work/result.csv&session_id=s1)")),
+                    sentAt = id,
+                    serverId = id,
+                )
+            val weak = index.observe(scope, "", listOf(answer(10))) { true }.single()
+            assertEquals(ArtifactSourceKind.API_FILE_URL, weak.latest.sourceKind)
+            val proof = index.recordVerifiedTools(scope, "", listOf(receipt())).single()
+            assertFalse(index.setDismissed(weak, true))
+            assertEquals(9L, proof.latest.messageId)
+            assertEquals(ArtifactSourceKind.TOOL_OUTPUT, proof.latest.sourceKind)
+            assertTrue(index.observe(scope, "", listOf(answer(10), answer(11))) { true }.isEmpty())
+            assertSame(proof, index.get(scope, weak.slug))
+            assertTrue(index.recordVerifiedTools(scope, "", listOf(receipt(row = 8L))).isEmpty())
+            assertTrue(index.setDismissed(proof, true))
+            val fresh = index.recordVerifiedTools(scope, "", listOf(receipt(row = 12L))).single()
+            assertTrue(fresh.isCardVisible)
+            assertEquals(12L, fresh.latest.messageId)
+            assertSame(fresh, index.get(scope, weak.slug))
+        }
 
     @Test
-    fun previewAndEditorRequireTheSameMessageAndBytesEvenWhenTheSizeMatches() = runBlocking {
-        WorkspaceFixture().use { f ->
-            val row = receipt(SAMPLE_FILE)
-            val card = entry(row)
-            val edition = f.tracker.recordVerifiedTools(f.source, "合成", listOf(row)).single()
-            val original = SessionMessage("tool", row.result, serverId = 9L, toolName = "write_file")
-            f.message = ExpandedMessageResult.Loaded(original)
-            var allowed = true
-            val stamped = card.copy(writeDigest = phoneTextDigest("old"))
-            val actions = f.fromLibrary(stamped) { allowed }
-            // Neither stat nor a new workspace read may grant itself an attachment pin.
-            assertTrue(runCatching { actions.locate(edition) {} }.isFailure)
-            assertEquals(0, f.server.requestCount)
-            assertEquals("old", f.readDelivery(stamped, "old").decodeToString())
+    fun previewAndEditorRequireTheSameMessageAndBytesEvenWhenTheSizeMatches() =
+        runBlocking {
+            WorkspaceFixture().use { f ->
+                val row = receipt(SAMPLE_FILE)
+                val card = entry(row)
+                val edition = f.tracker.recordVerifiedTools(f.source, "合成", listOf(row)).single()
+                val original = SessionMessage("tool", row.result, serverId = 9L, toolName = "write_file")
+                f.message = ExpandedMessageResult.Loaded(original)
+                var allowed = true
+                val stamped = card.copy(writeDigest = phoneTextDigest("old"))
+                val actions = f.fromLibrary(stamped) { allowed }
+                // Neither stat nor a new workspace read may grant itself an attachment pin.
+                assertTrue(runCatching { actions.locate(edition) {} }.isFailure)
+                assertEquals(0, f.server.requestCount)
+                assertEquals("old", f.readDelivery(stamped, "old").decodeToString())
 
-            suspend fun preview(files: WorkspaceFileOperations, body: String): WorkspaceDocument {
-                f.botDocument(body)
-                return files.preview(files.locate(edition) {}, {})
+                suspend fun preview(
+                    files: WorkspaceFileOperations,
+                    body: String,
+                ): WorkspaceDocument {
+                    f.botDocument(body)
+                    return files.preview(files.locate(edition) {}, {})
+                }
+                assertTrue(runCatching { preview(actions, "bad") }.isFailure)
+                assertEquals("old", preview(actions, "old").draft)
+                val sameRow = f.fromLibrary(card) { allowed }
+                assertTrue(runCatching { preview(sameRow, "new") }.isFailure)
+                val before = f.server.requestCount
+                f.message = ExpandedMessageResult.Loaded(original.copy(serverId = 10L))
+                assertTrue(runCatching { actions.locate(edition) {} }.isFailure)
+                f.message = ExpandedMessageResult.Loaded(original)
+                val other = f.fromLibrary(entry(row, profile = "lily")) { true }
+                assertTrue(runCatching { other.locate(edition) {} }.isFailure)
+                allowed = false
+                assertTrue(runCatching { actions.locate(edition) {} }.isFailure)
+                assertEquals(before, f.server.requestCount)
+                val requests = f.requests()
+                assertEquals(1, requests.count { it.requestUrl!!.encodedPath == "/api/files" })
+                assertEquals(1, requests.count { it.requestUrl!!.encodedPath == "/api/fs/download" })
+                assertTrue(
+                    requests.all {
+                        val url = requireNotNull(it.requestUrl)
+                        it.method == "GET" && (url.encodedPath == "/api/files" || url.queryParameter("session_id") == "s1")
+                    },
+                )
             }
-            assertTrue(runCatching { preview(actions, "bad") }.isFailure)
-            assertEquals("old", preview(actions, "old").draft)
-            val sameRow = f.fromLibrary(card) { allowed }
-            assertTrue(runCatching { preview(sameRow, "new") }.isFailure)
-            val before = f.server.requestCount
-            f.message = ExpandedMessageResult.Loaded(original.copy(serverId = 10L))
-            assertTrue(runCatching { actions.locate(edition) {} }.isFailure)
-            f.message = ExpandedMessageResult.Loaded(original)
-            val other = f.fromLibrary(entry(row, profile = "lily")) { true }
-            assertTrue(runCatching { other.locate(edition) {} }.isFailure)
-            allowed = false
-            assertTrue(runCatching { actions.locate(edition) {} }.isFailure)
-            assertEquals(before, f.server.requestCount)
-            val requests = f.requests()
-            assertEquals(1, requests.count { it.requestUrl!!.encodedPath == "/api/files" })
-            assertEquals(1, requests.count { it.requestUrl!!.encodedPath == "/api/fs/download" })
-            assertTrue(requests.all {
-                val url = requireNotNull(it.requestUrl)
-                it.method == "GET" && (url.encodedPath == "/api/files" || url.queryParameter("session_id") == "s1")
-            })
         }
-    }
 
     @Test
     fun csvAndTabSeparatedValuesPreserveQuotedDataWithinTheTableBudget() {
@@ -148,19 +173,67 @@ class LibraryInteractionsTest {
         assertFalse(preview.partial)
         val table = requireNotNull(preview.table)
         assertEquals(2, table.rows.size)
-        assertEquals("住宿,海边", table.rows.first().first().single().text)
-        assertEquals("1,000", table.rows.first().last().single().text)
-        assertEquals("a\"b", table.rows.last().first().single().text)
-        assertEquals("1\n2", table.rows.last().last().single().text)
+        assertEquals(
+            "住宿,海边",
+            table.rows
+                .first()
+                .first()
+                .single()
+                .text,
+        )
+        assertEquals(
+            "1,000",
+            table.rows
+                .first()
+                .last()
+                .single()
+                .text,
+        )
+        assertEquals(
+            "a\"b",
+            table.rows
+                .last()
+                .first()
+                .single()
+                .text,
+        )
+        assertEquals(
+            "1\n2",
+            table.rows
+                .last()
+                .last()
+                .single()
+                .text,
+        )
         val tsv = "项目\t价格\n住宿\t300"
-        assertEquals("300", requireNotNull(textDeliveryPreview(tsv.encodeToByteArray(), "text/tab-separated-values").table)
-            .rows.single().last().single().text)
+        assertEquals(
+            "300",
+            requireNotNull(textDeliveryPreview(tsv.encodeToByteArray(), "text/tab-separated-values").table)
+                .rows
+                .single()
+                .last()
+                .single()
+                .text,
+        )
         val emptyCells = "\t指标\t值\r\n一\t二\t\r\n"
         val edges = textDeliveryPreview(emptyCells.encodeToByteArray(), "text/tab-separated-values")
         assertEquals(emptyCells, edges.text)
         val edgeTable = requireNotNull(edges.table)
-        assertEquals("", edgeTable.header.first().single().text)
-        assertEquals("", edgeTable.rows.single().last().single().text)
+        assertEquals(
+            "",
+            edgeTable.header
+                .first()
+                .single()
+                .text,
+        )
+        assertEquals(
+            "",
+            edgeTable.rows
+                .single()
+                .last()
+                .single()
+                .text,
+        )
         val privateBody = "\t/home/user/report.txt\n"
         val cleaned = textDeliveryPreview(privateBody.encodeToByteArray(), "text/plain").text
         assertTrue(cleaned.startsWith('\t') && cleaned.endsWith('\n'))
@@ -213,11 +286,17 @@ class LibraryInteractionsTest {
 
     @Test
     fun onlyReceiptBoundMediaCanDeferSizeAndTheAttachmentCapStillApplies() {
-        val tool = Part.Tool(
-            "call", "image_generate", "completed", "",
-            """{"success":true,"image":"/work/images/result.png"}""",
-            1L, false, serverMessageId = 9L,
-        )
+        val tool =
+            Part.Tool(
+                "call",
+                "image_generate",
+                "completed",
+                "",
+                """{"success":true,"image":"/work/images/result.png"}""",
+                1L,
+                false,
+                serverMessageId = 9L,
+            )
         val image = entry(tool)
         assertFalse(image.autoPreview(NetworkEnvironment(kind = RouteKind.WIFI, metered = false)))
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
@@ -255,7 +334,10 @@ class LibraryInteractionsTest {
         assertTrue(item.autoPreview(wifi))
         assertTrue(item.autoPreview(null))
         for (network in listOf(
-            NetworkEnvironment(), wifi.copy(metered = true), wifi.copy(blocked = true), wifi.copy(kind = RouteKind.NONE),
+            NetworkEnvironment(),
+            wifi.copy(metered = true),
+            wifi.copy(blocked = true),
+            wifi.copy(kind = RouteKind.NONE),
         )) {
             assertFalse(item.autoPreview(network))
         }
@@ -266,14 +348,21 @@ class LibraryInteractionsTest {
     fun aNewGrantCannotFinishAnOldChooserOrChangeItsAccount() {
         val document = entry().copy(id = "x", kind = LibraryArtifactKind.TEXT, payloadText = "计划", title = "正文")
         val grants = DeliveryRevocations()
-        fun actions(account: String) = LibraryActions(
-            owner = account,
-            canRead = { true }, jump = { error("no jump") },
-            setKept = { _, _ -> false }, dismiss = { false }, undo = { false },
-            downloadable = { false }, download = { error("no download") },
-            capture = { profile, sid -> grants.capture(profile, setOf(sid)) },
-        )
+
+        fun actions(account: String) =
+            LibraryActions(
+                owner = account,
+                canRead = { true },
+                jump = { error("no jump") },
+                setKept = { _, _ -> false },
+                dismiss = { false },
+                undo = { false },
+                downloadable = { false },
+                download = { error("no download") },
+                capture = { profile, sid -> grants.capture(profile, setOf(sid)) },
+            )
         val owner = actions("one")
+
         fun draft() = LibraryDraft(document, requireNotNull(document.transferContent()), owner)
         val first = draft()
         assertTrue(first.available(owner))
@@ -288,4 +377,64 @@ class LibraryInteractionsTest {
         grants.reset()
         assertFalse(third.available(owner))
     }
+
+    @Test
+    fun editedLargeAndSmallDeliveriesRevokeDirectTransferAndInFlightCaptures() =
+        runBlocking {
+            WorkspaceFixture().use { f ->
+                val report = entry(receipt("/work/report.md", row = 15L, size = MAX_REPORT_SOURCE_BYTES))
+                val small = entry(receipt("/work/notes.md", row = 16L, size = 12L))
+                val reportRef = requireNotNull(report.deliveryReference())
+                assertTrue(reportRef.large && reportRef.canPreviewReport && reportRef.canEditPreview)
+                assertNull(report.transferContent())
+                assertFalse(requireNotNull(small.deliveryReference()).large)
+
+                val grants = DeliveryRevocations()
+                var allowed = true
+                var edited = false
+                val actions =
+                    LibraryActions(
+                        owner = "fixture",
+                        canRead = { allowed && (it == report || it == small) },
+                        jump = { error("no jump") },
+                        setKept = { _, _ -> false },
+                        dismiss = { false },
+                        undo = { false },
+                        downloadable = { item -> !requireNotNull(item.deliveryReference()).large && allowed && !edited },
+                        download = {
+                            check(!edited) { "edited original must not download" }
+                            byteArrayOf(1, 2, 3)
+                        },
+                        deliveries = f.delivery,
+                        editor = { item ->
+                            if (item == report || item == small) LibraryFileLink(edited, { allowed }) { allowed } else null
+                        },
+                        capture = { profile, sid -> grants.capture(profile, setOf(sid)) },
+                    )
+
+                val inFlightReportTransfer = actions.captureItem(report, transfer = true)
+                val reportPreviewGrant = actions.captureItem(report, transfer = false)
+                val pendingSave =
+                    PendingDelivery(report.saveOwner("fixture"), byteArrayOf(1), inFlightReportTransfer, null)
+                        .access { report.saveOwner("fixture") }
+                val smallDraft = LibraryDraft(small, requireNotNull(small.transferContent()), actions)
+                assertTrue(inFlightReportTransfer())
+                assertTrue(reportPreviewGrant())
+                assertTrue(pendingSave())
+                assertTrue(smallDraft.available(actions))
+                assertTrue(actions.downloadable(small))
+
+                edited = true
+                assertFalse(inFlightReportTransfer())
+                assertFalse(pendingSave())
+                assertFalse(actions.captureItem(report, transfer = true)())
+                assertFalse(actions.captureItem(small, transfer = true)())
+                assertFalse(smallDraft.available(actions))
+                assertFalse(actions.downloadable(small))
+                assertTrue(runCatching { actions.download(small) }.isFailure)
+                assertTrue(reportPreviewGrant())
+                grants.revoke(report.profile, report.sessionId)
+                assertFalse(reportPreviewGrant())
+            }
+        }
 }

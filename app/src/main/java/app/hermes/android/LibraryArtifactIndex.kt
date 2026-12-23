@@ -106,12 +106,13 @@ internal fun sanitizeLibrarySvgPayload(raw: String): String {
     cleaned = svgExternalCssUrlPattern.replace(cleaned, "none")
     cleaned = svgCssImportPattern.replace(cleaned, "")
     cleaned = sanitizeLibraryTextPayload(cleaned)
-    return librarySvgRoot.replace(cleaned) { root ->
-        hiddenNamespace.replace(root.value) { match ->
-            val uri = if (":xlink" in match.groupValues[1]) "http://www.w3.org/1999/xlink" else "http://www.w3.org/2000/svg"
-            match.groupValues[1] + "\"" + uri + "\""
-        }
-    }.take(MAX_LIBRARY_PAYLOAD_CHARS)
+    return librarySvgRoot
+        .replace(cleaned) { root ->
+            hiddenNamespace.replace(root.value) { match ->
+                val uri = if (":xlink" in match.groupValues[1]) "http://www.w3.org/1999/xlink" else "http://www.w3.org/2000/svg"
+                match.groupValues[1] + "\"" + uri + "\""
+            }
+        }.take(MAX_LIBRARY_PAYLOAD_CHARS)
 }
 
 internal fun assistantTableToCsv(table: AssistantTable): String {
@@ -506,8 +507,7 @@ private fun SafeLibraryArtifact.isManualEntry(): Boolean {
 }
 
 /** Keep first-owner keys byte-for-byte. A re-created Bot can reuse a name, path and message ID. */
-internal fun SafeLibraryArtifact.inIndexScope(key: String): String =
-    if (indexOwner.isEmpty()) key else "$indexOwner:$key"
+internal fun SafeLibraryArtifact.inIndexScope(key: String): String = if (indexOwner.isEmpty()) key else "$indexOwner:$key"
 
 /**
  * Account-isolated incremental artifact library keeping up to ~30 recent sessions.
@@ -534,6 +534,11 @@ internal class LibraryArtifactIndex internal constructor(
     private val pendingReceipts = mutableMapOf<String, Long>()
 
     private val ownerKey = botPreferencePrefix(accountKey) + "library_owners_v1"
+
+    // Owner tags whose identity change was never confirmed. The user chose to continue
+    // with a separate owner. Their rows stay saved and are never adopted.
+    private val unsettledKey = botPreferencePrefix(accountKey) + "library_unsettled_v1"
+
     // Keep the original saved rows in the same index, including the user's only
     // copy of a note. They are not results of any newly granted conversation.
     private val retainedRows = mutableListOf<JSONObject>()
@@ -545,20 +550,21 @@ internal class LibraryArtifactIndex internal constructor(
     private val retired = "retired"
     private val original = "original"
 
-    private inline fun <T> withIndex(block: () -> T): T = synchronized(prefs) {
-        if (loaded != revision.value) {
-            items.clear()
-            dismissed.clear()
-            pendingReceipts.clear()
-            owners.clear()
-            retainedRows.clear()
-            checked.clear()
-            reviewState.clear()
-            loadFromPrefs()
-            loaded = revision.value
+    private inline fun <T> withIndex(block: () -> T): T =
+        synchronized(prefs) {
+            if (loaded != revision.value) {
+                items.clear()
+                dismissed.clear()
+                pendingReceipts.clear()
+                owners.clear()
+                retainedRows.clear()
+                checked.clear()
+                reviewState.clear()
+                loadFromPrefs()
+                loaded = revision.value
+            }
+            block()
         }
-        block()
-    }
 
     // An empty tag identifies only the original, never-retired owner. Its independent
     // retirement marker also covers older XML with no tags and failed preference writes.
@@ -567,13 +573,7 @@ internal class LibraryArtifactIndex internal constructor(
         val tag = owners[profile].orEmpty()
         if (tag == retired) return null
         if (checked.add(profile)) {
-            val valid = when (tag) {
-                "" -> evidence?.matches("retired:$profile", "v1") != true
-                original -> evidence?.matches("retired:$profile", "v1") != true &&
-                    evidence?.matches("active:$profile", original) != false
-                else -> evidence?.matches("active:$profile", tag) != false
-            }
-            if (!valid) {
+            if (verifiedArtifactOwner(profile, tag, evidence) == null) {
                 owners[profile] = retired
                 return null
             }
@@ -586,27 +586,119 @@ internal class LibraryArtifactIndex internal constructor(
 
     fun underReview(profile: String) = evidence?.matches("review:$profile", "v1") == true
 
+    private fun heldKey(profile: String) = "$ownerKey:review:$profile"
+
+    private fun ownerTable() = runCatching { JSONObject(prefs.getString(ownerKey, "{}") ?: "{}") }.getOrNull()
+
     /** A short preflight hold changes no saved row and revokes no ownership proof.
      * Only a definitive refusal of this very write may release the original grant. */
-    fun beginReview(profile: String): ArtifactReview? = withIndex {
-        val review = ArtifactReview(ownerLocked(profile) ?: return null)
-        // Remember even an empty index so the next headless roster can settle
-        // the hold after a restart. A failed preflight never sends the request.
-        if (!prefs.commitRevocation { putString(ownerKey, JSONObject(owners.toMap()).toString()) }) return null
-        if (evidence?.grant("review:$profile", "v1") != true) return null
-        revision.requests[profile] = review
-        revision.invalidate()
-        review
-    }
+    fun beginReview(profile: String): ArtifactReview? =
+        withIndex {
+            val review = ArtifactReview(ownerLocked(profile) ?: return null)
+            // Remember even an empty index so the next headless roster can settle
+            // the hold after a restart. A failed preflight never sends the request.
+            val held = owners[profile].orEmpty()
+            val active = ownerTable()?.put(profile, held)?.toString() ?: return null
+            val saved =
+                prefs.commitRevocation {
+                    putString(ownerKey, active)
+                    putString(heldKey(profile), held)
+                }
+            if (!saved) return null
+            if (evidence?.grant("review:$profile", "v1") != true) return null
+            revision.requests[profile] = review
+            revision.invalidate()
+            review
+        }
 
-    fun releaseRejected(profile: String, review: ArtifactReview): Boolean = withIndex {
-        val tag = owners[profile]?.takeUnless { it == original }.orEmpty()
-        if (revision.requests[profile] !== review || tag != review.source || !underReview(profile)) return false
-        if (evidence?.revoke("review:$profile") != true) return false
-        revision.requests.remove(profile)
-        revision.invalidate()
-        true
-    }
+    fun releaseRejected(
+        profile: String,
+        review: ArtifactReview,
+    ): Boolean =
+        withIndex {
+            val tag = owners[profile]?.takeUnless { it == original }.orEmpty()
+            if (revision.requests[profile] !== review || tag != review.source || !underReview(profile)) return false
+            if (evidence?.revoke("review:$profile") != true) return false
+            revision.requests.remove(profile)
+            revision.invalidate()
+            true
+        }
+
+    /** Keep the original coordinate even if an interrupted confirmation wrote the new
+     * preferences but never cleared the independent review marker. */
+    fun heldOwner(profile: String): String? =
+        withIndex {
+            if (!underReview(profile) || owners[profile] == retired) return null
+            prefs.getString(heldKey(profile), owners[profile].orEmpty())
+        }
+
+    fun unsettledOwners(profile: String): List<String> =
+        synchronized(prefs) {
+            val tags =
+                runCatching { JSONObject(prefs.getString(unsettledKey, "{}") ?: "{}").optJSONArray(profile) }.getOrNull()
+                    ?: return@synchronized emptyList()
+            val pending = heldOwner(profile)
+            List(tags.length()) { tags.optString(it) }.filterNot { it == pending }
+        }
+
+    /** Only an explicit choice ends a hold. Stage the two projections together, leaving
+     * the review marker in force until every write succeeds. A retry after process death
+     * reuses the staged replacement instead of retiring it a second time. */
+    fun continueAsNewOwner(
+        profile: String,
+        held: HeldArtifactOwner,
+        beforeWrite: () -> Unit,
+        stageDiscovery: (PreferenceChanges) -> Boolean,
+    ): Boolean =
+        withIndex {
+            val proof = evidence ?: return false
+            if (heldOwner(profile) != held.owner || revision.requests[profile] !== held.request) return false
+            val observed = revision.value
+            val active = ownerTable() ?: return false
+            val ledger = runCatching { JSONObject(prefs.getString(unsettledKey, "{}") ?: "{}") }.getOrNull() ?: return false
+            val tags = if (ledger.has(profile)) ledger.optJSONArray(profile) ?: return false else JSONArray()
+            val known = (0 until tags.length()).any { tags.optString(it) == held.owner }
+            val current = owners[profile].orEmpty()
+            if (active.optString(profile) != current) return false
+            val next =
+                when {
+                    current == held.owner -> UUID.randomUUID().toString()
+                    known && current.isNotEmpty() && current != original -> current
+                    else -> return false
+                }
+            if (!known) tags.put(held.owner)
+            val rows = runCatching { JSONArray(prefs.getString(storageKey, "[]") ?: "[]") }.getOrNull() ?: return false
+            val source = held.owner.takeUnless { it == original }.orEmpty()
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                if (row.optString("profile") != profile) continue
+                // A staged owner cannot legitimately have saved rows before the hold ends.
+                if (row.optString("index_owner") == next) return false
+                if (row.optString("index_owner") == source) row.put("unsettled", true)
+            }
+            val changes = PreferenceChanges()
+            changes.stage(
+                prefs,
+                mapOf(
+                    storageKey to rows.toString(),
+                    ownerKey to active.put(profile, next).toString(),
+                    heldKey(profile) to held.owner,
+                    unsettledKey to ledger.put(profile, tags).toString(),
+                ),
+            ) { revision.invalidate() }
+            if (!stageDiscovery(changes)) return false
+            beforeWrite()
+            if (revision.value != observed || !changes.save()) return false
+            if (!proof.grant("retired:$profile", "v1") ||
+                !proof.grant("active:$profile", next) ||
+                !proof.revoke("review:$profile")
+            ) {
+                return false
+            }
+            revision.requests.remove(profile)
+            revision.invalidate()
+            true
+        }
 
     /** Manual additions can restore a dismissed source. Ordinary replay still respects dismissals. */
     fun keepFromMessage(item: SafeLibraryArtifact): Boolean =
@@ -639,7 +731,12 @@ internal class LibraryArtifactIndex internal constructor(
     ): Boolean =
         withIndex {
             val current = items[item.id] ?: return false
-            if (current.profile != item.profile || current.sessionId != item.sessionId || current.indexOwner != item.indexOwner) return false
+            if (current.profile != item.profile ||
+                current.sessionId != item.sessionId ||
+                current.indexOwner != item.indexOwner
+            ) {
+                return false
+            }
             if (!kept && current.manual) {
                 items.remove(item.id)
             } else {
@@ -652,7 +749,12 @@ internal class LibraryArtifactIndex internal constructor(
     fun dismiss(item: SafeLibraryArtifact): Boolean =
         withIndex {
             val current = items[item.id] ?: return false
-            if (current.profile != item.profile || current.sessionId != item.sessionId || current.indexOwner != item.indexOwner) return false
+            if (current.profile != item.profile ||
+                current.sessionId != item.sessionId ||
+                current.indexOwner != item.indexOwner
+            ) {
+                return false
+            }
             dismissed += item.inIndexScope(item.id)
             items.remove(item.id)
             persistLocked()
@@ -742,16 +844,18 @@ internal class LibraryArtifactIndex internal constructor(
             if (ownerLocked(item.profile) != item.indexOwner) return false
             val ref = item.deliveryReference() ?: return false
             val recorded = (items[item.id] ?: latestReceipt(item, ref.pathKey)?.takeIf { it.messageId == item.messageId })?.writeDigest
-            latestKnown(item.inIndexScope(ref.pathKey)) <= requireNotNull(item.messageId) && (recorded == null || item.writeDigest == recorded)
+            latestKnown(item.inIndexScope(ref.pathKey)) <= requireNotNull(item.messageId) &&
+                (recorded == null || item.writeDigest == recorded)
         }
 
     // Reading this state in composition invalidates active displays when a different
     // instance (including a background directory check) narrows the account.
     val change get() = revision.observable
 
-    fun refresh() = withIndex {
-        if (revision.retryRevocation) persistLocked(durable = true)
-    }
+    fun refresh() =
+        withIndex {
+            if (revision.retryRevocation) persistLocked(durable = true)
+        }
 
     fun all(): List<SafeLibraryArtifact> =
         withIndex {
@@ -791,7 +895,9 @@ internal class LibraryArtifactIndex internal constructor(
     ): List<SafeLibraryArtifact> {
         val extracted = sessionDeliveries(profile, sessionId, sessionTitle, messages, timestampMs, deliveryTimes)
         recordDeliveries(extracted)
-        return withIndex { extracted.mapNotNull { items[it.id] } }
+        return withIndex {
+            extracted.mapNotNull { row -> items[row.id]?.takeIf { it.indexOwner == row.indexOwner } }
+        }
     }
 
     fun sessionDeliveries(
@@ -803,10 +909,13 @@ internal class LibraryArtifactIndex internal constructor(
         deliveryTimes: Map<Long, Long> = emptyMap(),
     ): List<SafeLibraryArtifact> {
         if (!nativeProfileName.matches(profile) || sessionId.isBlank()) return emptyList()
+        if (sessionId.sessionProfile()?.let { it != profile } == true) return emptyList()
         val owner = sourceOwner(profile) ?: return emptyList()
+        val history = profileSessionKey(profile, sessionId.rawSessionId())
         val extracted = ArrayList<SafeLibraryArtifact>()
         for (message in messages) {
-            if (message.role != "assistant" ||
+            if (!message.matchesArtifactSource(history, owner) ||
+                message.role != "assistant" ||
                 message.isInternalNotification ||
                 message.truncated ||
                 message.delegationNotice != null
@@ -936,6 +1045,7 @@ internal class LibraryArtifactIndex internal constructor(
     ): Boolean {
         if (!room.created || room.profile !in authorizedProfiles) return false
         val owner = sourceOwner(room.profile) ?: return false
+        if (event.sourceOwner.orEmpty() != owner) return false
         val origin =
             if (event.mine) {
                 LibraryGroupSource(event.id, event.seq, event.memberId, fromUser = true)
@@ -974,6 +1084,7 @@ internal class LibraryArtifactIndex internal constructor(
         val safeTitle = sanitizeLibraryTextPayload(room.name).ifBlank { "托管群" }.take(120)
         val deliveries = mutableListOf<SafeLibraryArtifact>()
         for (event in events.sortedByDescending { it.seq }) {
+            if (event.sourceOwner.orEmpty() != owner) continue
             val origin = room.deliverySource(event, authorizedProfiles) ?: continue
             for (file in event.files) {
                 groupAttachment(room, event, origin, file, safeTitle, timestampMs)?.let(deliveries::add)
@@ -1013,7 +1124,10 @@ internal class LibraryArtifactIndex internal constructor(
     }
 
     /** A first authoritative roster can only narrow access. It never grants a replacement. */
-    fun retainProfiles(authorizedProfiles: Set<String>, previous: Collection<String> = emptySet()) = withIndex {
+    fun retainProfiles(
+        authorizedProfiles: Set<String>,
+        previous: Collection<String> = emptySet(),
+    ) = withIndex {
         val registered = owners.keys + previous + items.values.map { it.profile } + retainedRows.map { it.getString("profile") }
         retireLocked(registered - authorizedProfiles)
     }
@@ -1023,7 +1137,7 @@ internal class LibraryArtifactIndex internal constructor(
     private fun retireLocked(profiles: Set<String>) {
         var changed = false
         for (profile in profiles) {
-            if (owners[profile] == retired && !revision.retryRevocation) continue
+            if (owners[profile] == retired && !revision.retryRevocation && !underReview(profile)) continue
             // Never accept a pre-upgrade snapshot again. Revoking a later owner also
             // unlinks its own receipt, which does not require allocating a replacement.
             evidence?.grant("retired:$profile", "v1")
@@ -1035,29 +1149,31 @@ internal class LibraryArtifactIndex internal constructor(
             checked.remove(profile)
             changed = true
         }
-        val removed = items.entries.removeAll { (_, item) ->
-            if (item.profile !in profiles) return@removeAll false
-            if (item.kept) retainedRows.add(encode(item))
-            true
-        }
+        val removed =
+            items.entries.removeAll { (_, item) ->
+                if (item.profile !in profiles) return@removeAll false
+                if (item.kept) retainedRows.add(encode(item))
+                true
+            }
         if (removed || changed || revision.retryRevocation) persistLocked(durable = true)
     }
 
     /** Called after both roster and selection were verified. A new grant can only
      * accept newly captured material. Never relabel, replay or adopt existing rows. */
-    fun verifiedProfiles(allowed: Set<String>) = withIndex {
-        var changed = false
-        for (profile in allowed) {
-            // Names alone cannot settle a write whose outcome is still unknown.
-            if (underReview(profile) || ownerLocked(profile) != null) continue
-            val next = UUID.randomUUID().toString()
-            if (evidence?.grant("active:$profile", next) == false) continue
-            owners[profile] = next
-            checked.add(profile)
-            changed = true
+    fun verifiedProfiles(allowed: Set<String>) =
+        withIndex {
+            var changed = false
+            for (profile in allowed) {
+                // Names alone cannot settle a write whose outcome is still unknown.
+                if (underReview(profile) || ownerLocked(profile) != null) continue
+                val next = UUID.randomUUID().toString()
+                if (evidence?.grant("retired:$profile", "v1") == false || evidence?.grant("active:$profile", next) == false) continue
+                owners[profile] = next
+                checked.add(profile)
+                changed = true
+            }
+            if (changed) persistLocked(durable = true)
         }
-        if (changed) persistLocked(durable = true)
-    }
 
     fun clear() {
         withIndex {
@@ -1132,6 +1248,7 @@ internal class LibraryArtifactIndex internal constructor(
         val encodedItems = arr.toString()
         val encodedOwners = JSONObject(owners.toMap()).toString()
         val encodedDismissals = JSONArray(dismissed.toList()).toString()
+
         fun SharedPreferences.Editor.update() {
             putString(storageKey, encodedItems)
             putString(ownerKey, encodedOwners)
@@ -1151,7 +1268,7 @@ internal class LibraryArtifactIndex internal constructor(
     }
 
     private fun loadFromPrefs() {
-        val sources = runCatching { JSONObject(prefs.getString(ownerKey, "{}") ?: "{}") }.getOrNull()
+        val sources = ownerTable()
         if (sources != null) {
             for (profile in sources.keys()) {
                 if (nativeProfileName.matches(profile)) owners[profile] = sources.opt(profile) as? String ?: retired
@@ -1170,9 +1287,9 @@ internal class LibraryArtifactIndex internal constructor(
             val kind = runCatching { LibraryArtifactKind.valueOf(row.getString("kind")) }.getOrNull() ?: continue
             val profile = (row.opt("profile") as? String)?.trim()?.takeIf(nativeProfileName::matches) ?: continue
             val owner = ownerLocked(profile)
-            if (owner == null || owner != (row.opt("index_owner") as? String).orEmpty()) {
+            if (row.optBoolean("unsettled") || owner == null || owner != (row.opt("index_owner") as? String).orEmpty()) {
                 // Never replace a pending request's rows on a write by another Bot.
-                if (row.optBoolean("kept") || reviewState[profile] == true) retainedRows.add(row)
+                if (row.optBoolean("kept") || row.optBoolean("unsettled") || reviewState[profile] == true) retainedRows.add(row)
                 continue
             }
             val sessionId = (row.opt("session_id") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue

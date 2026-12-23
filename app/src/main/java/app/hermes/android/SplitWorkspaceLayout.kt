@@ -43,7 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -285,21 +284,28 @@ internal data class SplitLayoutMetrics(
 )
 
 /** A positive offset increases the secondary pane. The secondary pane is above or at logical end. */
-internal fun splitResizeDelta(delta: Float, horizontal: Boolean, direction: LayoutDirection): Float =
-    if (horizontal || direction == LayoutDirection.Rtl) delta else -delta
+internal fun splitResizeDelta(
+    delta: Float,
+    horizontal: Boolean,
+    direction: LayoutDirection,
+): Float = if (horizontal || direction == LayoutDirection.Rtl) delta else -delta
 
-internal fun minimumSplitPaneWidth(fontScale: Float): Float =
-    SPLIT_MIN_PANE_WIDTH_DP + 56f * (fontScale - 1f).coerceIn(0f, 1f)
+internal fun minimumSplitPaneWidth(fontScale: Float): Float = SPLIT_MIN_PANE_WIDTH_DP + 56f * (fontScale - 1f).coerceIn(0f, 1f)
 
-internal fun splitLayoutTier(widthDp: Float, fontScale: Float): WindowWidthTier =
+internal fun splitLayoutTier(
+    widthDp: Float,
+    fontScale: Float,
+): WindowWidthTier =
     if (widthDp < SPLIT_DIVIDER_DP + 2f * minimumSplitPaneWidth(fontScale)) {
         WindowWidthTier.COMPACT
     } else {
         resolveWindowWidthTier(widthDp)
     }
 
-internal fun splitSwipeStep(dx: Float, direction: LayoutDirection): Int =
-    if ((dx < 0f) == (direction == LayoutDirection.Ltr)) 1 else -1
+internal fun splitSwipeStep(
+    dx: Float,
+    direction: LayoutDirection,
+): Int = if ((dx < 0f) == (direction == LayoutDirection.Ltr)) 1 else -1
 
 /** Reserve the entire hit target inside layout. Never place a gesture layer over either pane. */
 @Composable
@@ -691,14 +697,14 @@ private fun SplitSecondaryCarouselContainer(
                 modifier = Modifier.fillMaxWidth().testTag("split-panel-tabs"),
                 state = tabs,
                 horizontalArrangement = Arrangement.spacedBy(HermesDesign.dimens.spacing.sm),
-                contentPadding = PaddingValues(horizontal = HermesDesign.dimens.spacing.md),
+                contentPadding = PaddingValues(start = HermesDesign.dimens.spacing.md, end = 28.dp),
             ) {
                 items(orderedPanes, key = { it.name }) { item ->
-                    FilterChip(
+                    HermesFilterChip(
+                        label = item.label,
                         selected = item == pane,
                         onClick = { onSelectPane(item) },
-                        label = { Text(item.label) },
-                        leadingIcon = { AppIcon(splitPaneIcon(item), size = 16.dp) },
+                        leadingContent = { AppIcon(splitPaneIcon(item), size = 16.dp) },
                     )
                 }
             }
@@ -720,8 +726,7 @@ private fun SplitDividerHandle(
     val haptic = LocalHapticFeedback.current
     val minimumWidth = minimumSplitPaneWidth(LocalDensity.current.fontScale)
     val bounds =
-        clampSplitSecondaryRatio(0f, tier, totalAxisDp, minimumWidth)..
-            clampSplitSecondaryRatio(1f, tier, totalAxisDp, minimumWidth)
+        clampSplitSecondaryRatio(0f, tier, totalAxisDp, minimumWidth)..clampSplitSecondaryRatio(1f, tier, totalAxisDp, minimumWidth)
     val adjustable = bounds.start < bounds.endInclusive
     val value = "副窗占 ${(ratio * 100).roundToInt()}%"
     var editing by remember { mutableStateOf(false) }

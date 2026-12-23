@@ -25,8 +25,7 @@ internal enum class LauncherShortcutKind(
     ;
 
     companion object {
-        fun fromWire(raw: String?): LauncherShortcutKind? =
-            entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() }
+        fun fromWire(raw: String?): LauncherShortcutKind? = entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() }
     }
 }
 
@@ -93,7 +92,11 @@ internal fun buildDynamicShortcutSpecs(
         val cleanProfile = bot.profile.trim()
         if (!nativeProfileName.matches(cleanProfile) || cleanProfile in setOf("all", "current")) continue
         if (!seenProfiles.add(cleanProfile)) continue
-        val label = bot.displayName.trim().ifBlank { cleanProfile }.take(24)
+        val label =
+            bot.displayName
+                .trim()
+                .ifBlank { cleanProfile }
+                .take(24)
         specs.add(
             DynamicShortcutSpec(
                 id = SHORTCUT_BOT_PREFIX + cleanProfile,

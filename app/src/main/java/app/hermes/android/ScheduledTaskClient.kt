@@ -61,7 +61,7 @@ private val cronPutOnlyFollowUpKeys =
         "pinned",
     )
 private val allowedCronCreateKeys = cronPostNativeKeys + cronPutOnlyFollowUpKeys
-private val allowedCronUpdateKeys = allowedCronCreateKeys + "enabled"
+private val allowedCronUpdateKeys = (allowedCronCreateKeys - "paused_reason") + "enabled"
 private val allowedBlueprintOuterKeys =
     setOf(
         "key",
@@ -91,11 +91,16 @@ internal enum class TaskAction(
 internal class ScheduledCreateRetryForbidden(
     code: Int,
     val savedId: String?,
+    val followUpFailed: Boolean = false,
+    val failedFields: List<String> = emptyList(),
 ) : ApiException(
-        if (savedId != null) {
-            "已保存，未能开始定时执行。请先查看任务，避免重复创建。"
-        } else {
-            "无法确认是否创建成功。请先查看任务，避免重复创建。"
+        when {
+            followUpFailed && savedId != null ->
+                "计划已创建并启用，但部分高级选项未能保存。请打开该计划核对，避免重复创建。"
+            savedId != null ->
+                "已保存，未能开始定时执行。请先查看任务，避免重复创建。"
+            else ->
+                "无法确认是否创建成功。请先查看任务，避免重复创建。"
         },
         code,
     )
@@ -151,6 +156,8 @@ internal class ScheduledTaskClient(
 
     @Volatile
     private var verifiedDeliverTargets: Set<String>? = null
+
+    internal fun authorizedRoomTargets(): Set<String> = authorizedRoomDeliveries()
 
     private fun checkProfile() {
         if (!nativeProfileName.matches(profile) || profile in setOf("all", "current")) {
@@ -257,8 +264,12 @@ internal class ScheduledTaskClient(
         }
         if (fields.has("failure_deliver") && !fields.isNull("failure_deliver")) {
             val failureDeliver = (fields.opt("failure_deliver") as? String)?.trim().orEmpty()
-            require(failureDeliver.isNotEmpty() && failureDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) {
-                "失败投递目标格式无效"
+            if (failureDeliver.startsWith("room:", ignoreCase = true)) {
+                require(CRON_ROOM_DELIVERY_PATTERN.matches(failureDeliver)) { "失败投递托管群格式无效" }
+            } else {
+                require(failureDeliver.isNotEmpty() && failureDeliver.none { it == '/' || it == '\\' || it.isISOControl() }) {
+                    "失败投递目标格式无效"
+                }
             }
             normalized.put("failure_deliver", failureDeliver)
         }
@@ -305,7 +316,7 @@ internal class ScheduledTaskClient(
         }
         if (fields.has("jitter_seconds") && !fields.isNull("jitter_seconds")) {
             val jitter = fields.nativeInteger("jitter_seconds") ?: throw IllegalArgumentException("随机抖动秒数必须为整数")
-            require(jitter in 0L..86_400L) { "随机抖动秒数须在 0 至 86400 之间" }
+            require(jitter in 0L..3_600L) { "随机抖动秒数须在 0 至 3600 之间" }
         }
         if (fields.has("no_agent") && !fields.isNull("no_agent")) {
             require(fields.opt("no_agent") is Boolean) { "no_agent 必须为布尔值" }
@@ -472,8 +483,17 @@ internal class ScheduledTaskClient(
             } else {
                 null
             }
+        val requestedFailureDeliver =
+            if (validated.has("failure_deliver") && !validated.isNull("failure_deliver")) {
+                normalizeCronDeliverSelection(validated.opt("failure_deliver") as? String)
+            } else {
+                null
+            }
         if (requestedDeliver != null && !requestedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
             ensureDeliverTargetAllowed(requestedDeliver)
+        }
+        if (requestedFailureDeliver != null && requestedFailureDeliver.startsWith("room:", ignoreCase = true)) {
+            ensureDeliverTargetAllowed(requestedFailureDeliver)
         }
         val postFields = JSONObject()
         val followUpFields = JSONObject()
@@ -520,7 +540,18 @@ internal class ScheduledTaskClient(
         verifyReturnedDeliver(requestedDeliver, created)
         listedIds = listedIds + created.id
         if (paused == null && followUpFields.length() > 0 && allowItemWrites) {
-            return editDirect(created.id, followUpFields)
+            return try {
+                editDirect(created.id, followUpFields)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                throw ScheduledCreateRetryForbidden(
+                    code = error.httpCode,
+                    savedId = created.id,
+                    followUpFailed = true,
+                    failedFields = followUpFields.keys().asSequence().toList(),
+                )
+            }
         }
         return created
     }
@@ -662,8 +693,18 @@ internal class ScheduledTaskClient(
             } else {
                 null
             }
+        val hasFailureDeliverUpdate = validated.has("failure_deliver") && !validated.isNull("failure_deliver")
+        val requestedFailureDeliver =
+            if (hasFailureDeliverUpdate) {
+                normalizeCronDeliverSelection(validated.opt("failure_deliver") as? String)
+            } else {
+                null
+            }
         if (requestedDeliver != null && !requestedDeliver.equals(CRON_DELIVER_LOCAL, ignoreCase = true)) {
             ensureDeliverTargetAllowed(requestedDeliver)
+        }
+        if (requestedFailureDeliver != null && requestedFailureDeliver.startsWith("room:", ignoreCase = true)) {
+            ensureDeliverTargetAllowed(requestedFailureDeliver)
         }
         val url = writableJob(id)
         val updated = request(url, "PUT", JSONObject().put("updates", validated)) { checkedJob(JSONObject(it), id) }
@@ -866,8 +907,8 @@ internal class ScheduledTaskClient(
                 if (e.httpCode == 404 || e.httpCode == 405) return ScheduledHistoryRead(null)
                 throw e
             }
-        // Only accept rows that explicitly carry `profile == this.profile`.
-        // Rows omitting profile (including script-only outputs) are strictly withheld — never inferred.
+        // v1.0.8 treats the profile query as a hint. A job ID or a matching
+        // plan cannot identify the owner of a profile-less output or ledger row.
         val parsed = ArrayList<ScheduledRun>(rows.length())
         var withheld = false
         for (index in 0 until rows.length()) {
@@ -883,15 +924,11 @@ internal class ScheduledTaskClient(
                 }
             val kind = row.text("source")
             val belongs = if (run.document) kind == "cron_output" else row.text("cron_job_id") == id || run.id.startsWith("cron_${id}_")
-            if (!belongs || (!run.document && kind !in setOf("", "cron"))) {
+            if (row.opt("profile") != profile || !belongs || (!run.document && kind !in setOf("", "cron"))) {
                 withheld = true
                 continue
             }
-            if (row.opt("profile") == profile) {
-                parsed.add(run.copy(profile = profile))
-            } else {
-                withheld = true
-            }
+            parsed.add(run)
         }
         return ScheduledHistoryRead(parsed, withheld)
     }
@@ -1350,7 +1387,12 @@ internal fun parseCronBlueprints(
                             val label = (f.opt("label") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: name
                             val type = (f.opt("type") as? String)?.trim()?.ifBlank { "text" } ?: "text"
                             val required = f.opt("required") == true
-                            val defaultValue = f.opt("default")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty()
+                            val defaultValue =
+                                f
+                                    .opt("default")
+                                    ?.takeUnless { it == JSONObject.NULL }
+                                    ?.toString()
+                                    .orEmpty()
                             val placeholder = (f.opt("placeholder") as? String)?.trim().orEmpty()
                             val options =
                                 buildList {

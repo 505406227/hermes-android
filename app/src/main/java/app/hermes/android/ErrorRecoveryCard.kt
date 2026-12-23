@@ -4,22 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,14 +92,15 @@ internal class ErrorRecoveryController(
                     RetryInvalidationReason.POLICY_DISALLOWED,
                     "当前没有可预约重试的错误记录",
                 )
-        return scheduler.armRetryOnce(
-            report = report,
-            scope = scope,
-            turnOrRequestId = turnOrRequestId,
-            payloadText = payloadText,
-            allowBackgroundExecution = allowBackgroundExecution,
-            nowMs = nowProvider(),
-        ).also { if (it is ArmRetryOutcome.Armed) armedReports[it.task.taskId] = report }
+        return scheduler
+            .armRetryOnce(
+                report = report,
+                scope = scope,
+                turnOrRequestId = turnOrRequestId,
+                payloadText = payloadText,
+                allowBackgroundExecution = allowBackgroundExecution,
+                nowMs = nowProvider(),
+            ).also { if (it is ArmRetryOutcome.Armed) armedReports[it.task.taskId] = report }
     }
 
     fun cancelArmedRetry(taskId: String): Boolean = scheduler.cancelByUser(taskId)
@@ -319,8 +319,10 @@ internal fun ErrorRecoveryCard(
         val actionItems =
             remember(report.actions, countdown != null, armedTask?.status) {
                 report.actions.filterNot { action ->
-                    countdown != null && action.kind == ErrorRecoveryActionKind.ARM_RETRY_AFTER ||
-                        armedTask?.isActive == true && action.kind == ErrorRecoveryActionKind.RETRY_IN_PLACE
+                    countdown != null &&
+                        action.kind == ErrorRecoveryActionKind.ARM_RETRY_AFTER ||
+                        armedTask?.isActive == true &&
+                        action.kind == ErrorRecoveryActionKind.RETRY_IN_PLACE
                 }
             }
 
@@ -336,8 +338,9 @@ internal fun ErrorRecoveryCard(
                             leadingIcon = action.kind.icon,
                             maxLines = Int.MAX_VALUE,
                             centerWrappedLabel = stacked,
-                            modifier = (if (stacked) Modifier.fillMaxWidth() else Modifier)
-                                .testTag("error-action:${action.kind.name}"),
+                            modifier =
+                                (if (stacked) Modifier.fillMaxWidth() else Modifier)
+                                    .testTag("error-action:${action.kind.name}"),
                         )
                     }
                 }
@@ -542,8 +545,10 @@ internal fun resolveErrorTaskForReport(
             it.scope.normalizedServerOrigin == scope.normalizedServerOrigin &&
                 it.scope.accountId == scope.accountId &&
                 it.scope.botProfile == scope.botProfile &&
-                it.scope.sessionId == scope.sessionId && it.scope.authEpoch == scope.authEpoch &&
-                it.scope.grantRevision == scope.grantRevision && it.scope.sessionTurnEpoch == scope.sessionTurnEpoch &&
+                it.scope.sessionId == scope.sessionId &&
+                it.scope.authEpoch == scope.authEpoch &&
+                it.scope.grantRevision == scope.grantRevision &&
+                it.scope.sessionTurnEpoch == scope.sessionTurnEpoch &&
                 it.armedAtEpochMs >= report.occurredAtMs
         }
     scoped.firstOrNull { it.isActive }?.let { return it }

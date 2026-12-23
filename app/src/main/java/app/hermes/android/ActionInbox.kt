@@ -34,7 +34,8 @@ internal fun InboxTarget.matches(selected: InboxTarget): Boolean =
         is InboxTarget.Directory -> selected is InboxTarget.Directory && entry == selected.entry && owner == selected.owner
         is InboxTarget.Group ->
             selected is InboxTarget.Group &&
-                room.profile == selected.room.profile && room.key == selected.room.key &&
+                room.profile == selected.room.profile &&
+                room.key == selected.room.key &&
                 pendingSend == selected.pendingSend &&
                 (selected.action == null || action?.sameCard(selected.action) == true)
     }
@@ -52,7 +53,8 @@ internal fun SessionState.pendingInboxTurn(
 ): LiveTurn? {
     if (hostedRoomKey != null ||
         !allowed(botProfile) ||
-        stale || previewUnavailable ||
+        stale ||
+        previewUnavailable ||
         isSessionDenied(botProfile, sessionId) ||
         isSessionDenied(botProfile, storedSessionId) ||
         isSessionDenied(botProfile, confirmedRealSid)

@@ -8,11 +8,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
@@ -24,7 +24,9 @@ import app.hermes.android.designsystem.prefersDarkInk
 internal sealed interface HermesWorkspace {
     sealed interface SidebarPage : HermesWorkspace
 
-    data class Directory(val tab: HomeTab) : SidebarPage {
+    data class Directory(
+        val tab: HomeTab,
+    ) : SidebarPage {
         init {
             require(tab == HomeTab.Activity || tab == HomeTab.Resources)
         }
@@ -65,16 +67,25 @@ internal sealed interface HermesWorkspace {
 internal fun directoryTab(name: String?): HomeTab? =
     HomeTab.entries.firstOrNull { it.name == name && (it == HomeTab.Activity || it == HomeTab.Resources) }
 
-internal fun workspaceFields(owner: String, page: HermesWorkspace?): List<String> =
+internal fun workspaceFields(
+    owner: String,
+    page: HermesWorkspace?,
+): List<String> =
     when (page) {
         is HermesWorkspace.Directory -> listOf(owner, "directory", page.tab.name)
         // A live grant cannot be reconstructed from a saved profile name alone.
         is HermesWorkspace.Settings ->
-            if (page.requestedOwner != null) emptyList()
-            else listOf(owner, "settings", page.profile.orEmpty(), page.initialSection?.name.orEmpty(), page.openBot.toString())
+            if (page.requestedOwner != null) {
+                emptyList()
+            } else {
+                listOf(owner, "settings", page.profile.orEmpty(), page.initialSection?.name.orEmpty(), page.openBot.toString())
+            }
         is HermesWorkspace.Library ->
-            if (page.requestedOwner != null || page.requestedArtifact != null) emptyList()
-            else listOf(owner, "library", page.profile.orEmpty(), page.artifactId.orEmpty())
+            if (page.requestedOwner != null || page.requestedArtifact != null) {
+                emptyList()
+            } else {
+                listOf(owner, "library", page.profile.orEmpty(), page.artifactId.orEmpty())
+            }
         is HermesWorkspace.Schedule ->
             if (page.prompt == null && page.blueprint == null && page.requestedOwner == null) {
                 listOf(owner, "schedule", page.sourceProfile.orEmpty(), page.taskId.orEmpty())
@@ -84,7 +95,10 @@ internal fun workspaceFields(owner: String, page: HermesWorkspace?): List<String
         else -> emptyList()
     }
 
-internal fun restoreWorkspace(owner: String, data: List<String>): HermesWorkspace? {
+internal fun restoreWorkspace(
+    owner: String,
+    data: List<String>,
+): HermesWorkspace? {
     if (data.firstOrNull() != owner) return null
     val profile = data.getOrNull(2)?.ifBlank { null }
     val source = data.getOrNull(3)?.ifBlank { null }
@@ -135,8 +149,11 @@ internal data class TimelineLocation(
             readAllowed?.invoke() != false &&
             (
                 owner == null ||
-                    owner === session && profile == session.botProfile && liveId == session.sessionId &&
-                    historyId == session.historySessionId && historyEpoch == session.historyEpoch &&
+                    owner === session &&
+                    profile == session.botProfile &&
+                    liveId == session.sessionId &&
+                    historyId == session.historySessionId &&
+                    historyEpoch == session.historyEpoch &&
                     grantRevision == session.accessRevision
             ) &&
             (

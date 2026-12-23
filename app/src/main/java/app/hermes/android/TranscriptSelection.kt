@@ -1,29 +1,18 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconTouchButton
 
@@ -132,7 +121,12 @@ internal fun TranscriptItemActions(
         Box {
             HermesIconTouchButton(HermesIcon.More, "更多消息操作", onClick = { opened = true })
             TranscriptItemMenu(
-                opened, keep, share, quote, regenerate, branches,
+                opened,
+                keep,
+                share,
+                quote,
+                regenerate,
+                branches,
                 reactionLabel = label.takeIf { onReact != null },
                 onReaction = { choosing = true },
             ) { opened = false }

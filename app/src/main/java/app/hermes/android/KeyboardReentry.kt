@@ -27,8 +27,14 @@ import androidx.compose.ui.text.TextRange
  * change the field before the posted release. A programmatic replace or moved selection cannot.
  * This transformation never changes the buffer, selection, composition or keyboard options.
  */
-internal class KeyboardEditWitness(val editor: TextFieldState) : InputTransformation {
-    private class Pending(val initial: CharSequence, var caret: TextRange, val changed: () -> Unit) {
+internal class KeyboardEditWitness(
+    val editor: TextFieldState,
+) : InputTransformation {
+    private class Pending(
+        val initial: CharSequence,
+        var caret: TextRange,
+        val changed: () -> Unit,
+    ) {
         var committed: String? = null
         var buffered = false
     }
@@ -49,11 +55,9 @@ internal class KeyboardEditWitness(val editor: TextFieldState) : InputTransforma
 
     // An IME can commit text instead of returning the consumed down. Only trust it after the
     // editor has applied the transformation and the selection is visible outside the edit.
-    fun hasCommittedInput(): Boolean =
-        pending?.committed != null && editor.composition == null && matches()
+    fun hasCommittedInput(): Boolean = pending?.committed != null && editor.composition == null && matches()
 
-    fun isComposingInput(): Boolean =
-        pending?.committed != null && editor.composition != null && matches()
+    fun isComposingInput(): Boolean = pending?.committed != null && editor.composition != null && matches()
 
     fun invalidate() {
         pending = null
@@ -175,9 +179,13 @@ internal class KeyboardReentry<K : Any, E : Any>(
         afterDispatch {
             current.checkingEdit = false
             if (opening === current && !current.openingDispatched) {
-                if (edits?.hasCommittedInput() == true) release(current)
-                else if (edits?.isComposingInput() == true) current.composing = true
-                else detach()
+                if (edits?.hasCommittedInput() == true) {
+                    release(current)
+                } else if (edits?.isComposingInput() == true) {
+                    current.composing = true
+                } else {
+                    detach()
+                }
             }
         }
     }
@@ -191,7 +199,11 @@ internal class KeyboardReentry<K : Any, E : Any>(
         }
     }
 
-    fun after(key: K, down: Boolean, copy: () -> E): Boolean {
+    fun after(
+        key: K,
+        down: Boolean,
+        copy: () -> E,
+    ): Boolean {
         if (delivering) return false
         val current = opening ?: return false
         if (!current.ownsFocus()) {
@@ -204,7 +216,8 @@ internal class KeyboardReentry<K : Any, E : Any>(
             return false
         }
         if (current.openingDispatched ||
-            current.deferred.isNotEmpty() && (!down || edits?.hasCommittedInput() == true)
+            current.deferred.isNotEmpty() &&
+            (!down || edits?.hasCommittedInput() == true)
         ) {
             // Only a down can be the opening key. The IME may return distinct copies
             // for subsequent downs and ups as well. None can overtake a buffered original.
@@ -219,7 +232,9 @@ internal class KeyboardReentry<K : Any, E : Any>(
                 if (current.deferred.isEmpty()) {
                     opening = null
                     edits?.invalidate()
-                } else afterDispatch { release(current) }
+                } else {
+                    afterDispatch { release(current) }
+                }
             }
             return false
         }
@@ -276,18 +291,31 @@ private data class PhysicalDispatch(
 /** A modifier never starts or releases a crossing. While one is pending, a literal Shift
  * character, a repeated printable key or a chat newline can follow the ordinary letters.
  * Never buffer a command, dead key, IME editor action or a system-generated control. */
-internal fun KeyEvent.isPlainReentryKey(waiting: Boolean = false, multiline: Boolean = false): Boolean {
-    if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP ||
-        !isFromSource(InputDevice.SOURCE_KEYBOARD) || isCanceled || isSystem ||
+internal fun KeyEvent.isPlainReentryKey(
+    waiting: Boolean = false,
+    multiline: Boolean = false,
+): Boolean {
+    if (action != KeyEvent.ACTION_DOWN &&
+        action != KeyEvent.ACTION_UP ||
+        !isFromSource(InputDevice.SOURCE_KEYBOARD) ||
+        isCanceled ||
+        isSystem ||
         flags and (KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_FALLBACK or KeyEvent.FLAG_EDITOR_ACTION) != 0 ||
-        !hasNoModifiers() && !(waiting && hasModifiers(KeyEvent.META_SHIFT_ON)) ||
-        !waiting && (repeatCount > 0 || isLongPress)
-    ) return false
+        !hasNoModifiers() &&
+        !(waiting && hasModifiers(KeyEvent.META_SHIFT_ON)) ||
+        !waiting &&
+        (repeatCount > 0 || isLongPress)
+    ) {
+        return false
+    }
     if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) return waiting && multiline
     return isPrintingKey && unicodeChar != 0 && unicodeChar and KeyCharacterMap.COMBINING_ACCENT == 0
 }
 
-private fun KeyEvent.physicalDispatch(waiting: Boolean, multiline: Boolean): PhysicalDispatch? {
+private fun KeyEvent.physicalDispatch(
+    waiting: Boolean,
+    multiline: Boolean,
+): PhysicalDispatch? {
     if (!isPlainReentryKey(waiting, multiline)) return null
     return PhysicalDispatch(System.identityHashCode(this), deviceId, source, scanCode, keyCode, action, isShiftPressed, repeatCount)
 }
@@ -308,17 +336,19 @@ internal fun Modifier.keepKeyboardOrder(
     val view = LocalView.current
     val permission = rememberUpdatedState(allowed)
     val accessibility = remember(view) { view.context.getSystemService(AccessibilityManager::class.java) }
-    val fence = remember(view, edits) {
-        KeyboardReentry<PhysicalDispatch, KeyEvent>(
-            onNoEcho = { callback -> view.postDelayed({ callback() }, NO_ECHO_LIMIT_MS) },
-            afterDispatch = { callback -> view.post { callback() } },
-            deliver = { view.dispatchKeyEvent(it) },
-            edits = edits,
-            // Equality of the physical dispatch only. Never inspect entered text or sort by time.
-            samePress = { original, copy -> original.copy(instance = copy.instance) == copy },
-        )
-    }
+    val fence =
+        remember(view, edits) {
+            KeyboardReentry<PhysicalDispatch, KeyEvent>(
+                onNoEcho = { callback -> view.postDelayed({ callback() }, NO_ECHO_LIMIT_MS) },
+                afterDispatch = { callback -> view.post { callback() } },
+                deliver = { view.dispatchKeyEvent(it) },
+                edits = edits,
+                // Equality of the physical dispatch only. Never inspect entered text or sort by time.
+                samePress = { original, copy -> original.copy(instance = copy.instance) == copy },
+            )
+        }
     val focused = remember(fence) { androidx.compose.runtime.mutableStateOf(false) }
+
     // Use the same window for both observations. The IME may already be hidden by the
     // next composition, and a search popup above it can have a zero bottom inset.
     fun observeIme(): Boolean? {
@@ -333,13 +363,19 @@ internal fun Modifier.keepKeyboardOrder(
         // Install with the editor, not one recomposition after it gains focus. Never replace
         // Compose's insets callbacks or read insets on each frame once visibility is known.
         val tree = view.viewTreeObserver
-        val draw = ViewTreeObserver.OnPreDrawListener {
-            if (!fence.visibleInFocus && focused.value) observeIme()
-            true
-        }
-        val focus = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-            if (!hasFocus) fence.detach() else if (focused.value) observeIme()
-        }
+        val draw =
+            ViewTreeObserver.OnPreDrawListener {
+                if (!fence.visibleInFocus && focused.value) observeIme()
+                true
+            }
+        val focus =
+            ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+                if (!hasFocus) {
+                    fence.detach()
+                } else if (focused.value) {
+                    observeIme()
+                }
+            }
         tree.addOnPreDrawListener(draw)
         tree.addOnWindowFocusChangeListener(focus)
         onDispose {
@@ -360,7 +396,8 @@ internal fun Modifier.keepKeyboardOrder(
         val event = e.nativeKeyEvent
         if (editor.composition != null) return@onPreInterceptKeyBeforeSoftKeyboard false
         val waiting = edits.awaitingInput
-        if (waiting && onUnsettledSend != null &&
+        if (waiting &&
+            onUnsettledSend != null &&
             e.hermesShortcut(composerFocused = true) == ExternalShortcutAction.SendMessage
         ) {
             // The IME can finish before this same chord reaches the post-IME queue.
@@ -374,11 +411,19 @@ internal fun Modifier.keepKeyboardOrder(
             val text = editor.text
             val selection = editor.selection
             fence.before(
-                key, event.action == KeyEvent.ACTION_DOWN, keyboardVisible = visible != false,
+                key,
+                event.action == KeyEvent.ACTION_DOWN,
+                keyboardVisible = visible != false,
                 ownsFocus = {
-                    window != null && view.windowToken === window && view.isAttachedToWindow &&
-                        view.isFocused && view.hasWindowFocus() && focused.value &&
-                        accessibility?.isTouchExplorationEnabled != true && allowed() && permission.value()
+                    window != null &&
+                        view.windowToken === window &&
+                        view.isAttachedToWindow &&
+                        view.isFocused &&
+                        view.hasWindowFocus() &&
+                        focused.value &&
+                        accessibility?.isTouchExplorationEnabled != true &&
+                        allowed() &&
+                        permission.value()
                 },
                 untouched = { editor.composition == null && editor.text === text && editor.selection == selection },
             )
@@ -389,10 +434,11 @@ internal fun Modifier.keepKeyboardOrder(
         // belong to the composing word, never to an earlier hardware crossing.
         if (editor.composition != null) return@onPreviewKeyEvent false
         val event = e.nativeKeyEvent
-        val key = event.physicalDispatch(
-            waiting = edits.awaitingInput,
-            multiline = onUnsettledSend != null,
-        ) ?: return@onPreviewKeyEvent false
+        val key =
+            event.physicalDispatch(
+                waiting = edits.awaitingInput,
+                multiline = onUnsettledSend != null,
+            ) ?: return@onPreviewKeyEvent false
         fence.after(key, event.action == KeyEvent.ACTION_DOWN) { KeyEvent(event) }
     }
 }

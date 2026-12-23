@@ -64,7 +64,11 @@ internal fun validateGroupMemberEdit(
 ): HostedGroupMemberEditValidation {
     val seatable = state.seatableProfiles.filter(nativeProfileName::matches).distinct()
     val seatableSet = seatable.toSet()
-    val currentProfiles = state.currentMembers.filter { it.isLocal }.map { it.profile }.distinct()
+    val currentProfiles =
+        state.currentMembers
+            .filter { it.isLocal }
+            .map { it.profile }
+            .distinct()
     val pinned = state.currentMembers.count { it.isRemote }
     val currentSet = currentProfiles.toSet()
     val normalizedSelected = selectedProfiles.distinct()
@@ -217,244 +221,244 @@ internal fun HostedGroupMembersSheet(
     }
 
     GroupMemberPage("管理群成员", onDismiss, busy = isBusy) {
-            if (roomName.isNotBlank()) {
-                Text(roomName, color = scheme.onSurfaceVariant, style = typography.bodyMedium)
-            }
-            val shownError = error?.takeIf { it.isNotBlank() } ?: localError
-            if (shownError != null) {
-                SettingsNoticeCard(text = shownError, tone = HermesBadgeTone.Danger)
-            }
+        if (roomName.isNotBlank()) {
+            Text(roomName, color = scheme.onSurfaceVariant, style = typography.bodyMedium)
+        }
+        val shownError = error?.takeIf { it.isNotBlank() } ?: localError
+        if (shownError != null) {
+            SettingsNoticeCard(text = shownError, tone = HermesBadgeTone.Danger)
+        }
 
-            if (!validation.canEditRoom && validation.blockingReason != null) {
-                SettingsNoticeCard(
-                    text = validation.blockingReason,
-                    tone = HermesBadgeTone.Secondary,
-                    iconRes = R.drawable.ic_info,
-                )
-            }
+        if (!validation.canEditRoom && validation.blockingReason != null) {
+            SettingsNoticeCard(
+                text = validation.blockingReason,
+                tone = HermesBadgeTone.Secondary,
+                iconRes = R.drawable.ic_info,
+            )
+        }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HermesTonalBadge(
+                text = "已选 ${updatedMembers.size} / $GROUP_MAX_MEMBERS",
+                tone =
+                    if (updatedMembers.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS) {
+                        HermesBadgeTone.Secondary
+                    } else {
+                        HermesBadgeTone.Warning
+                    },
+                tabular = true,
+            )
+            if (validation.addedProfiles.isNotEmpty()) {
                 HermesTonalBadge(
-                    text = "已选 ${updatedMembers.size} / $GROUP_MAX_MEMBERS",
-                    tone =
-                        if (updatedMembers.size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS) {
-                            HermesBadgeTone.Secondary
-                        } else {
-                            HermesBadgeTone.Warning
-                        },
+                    text = "+${validation.addedProfiles.size} 加入",
+                    tone = HermesBadgeTone.Success,
                     tabular = true,
                 )
-                if (validation.addedProfiles.isNotEmpty()) {
-                    HermesTonalBadge(
-                        text = "+${validation.addedProfiles.size} 加入",
-                        tone = HermesBadgeTone.Success,
-                        tabular = true,
-                    )
-                }
-                if (validation.removedProfiles.isNotEmpty()) {
-                    HermesTonalBadge(
-                        text = "-${validation.removedProfiles.size} 移出",
-                        tone = HermesBadgeTone.Danger,
-                        tabular = true,
-                    )
-                }
             }
+            if (validation.removedProfiles.isNotEmpty()) {
+                HermesTonalBadge(
+                    text = "-${validation.removedProfiles.size} 移出",
+                    tone = HermesBadgeTone.Danger,
+                    tabular = true,
+                )
+            }
+        }
 
-            if (state.leadMemberId?.isNotBlank() == true && canChangeLead && validation.canEditRoom && updatedMembers.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "负责人",
-                        color = scheme.onSurfaceVariant,
-                        style = typography.labelMedium,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (member in updatedMembers) {
-                            val isLead = member.id == selectedLeadId
-                            FilterChip(
-                                selected = isLead,
-                                enabled = !isBusy,
-                                onClick = {
-                                    selectedLeadId = member.id
-                                    localError = null
-                                },
-                                label = { Text("${member.label} · @${member.handle}") },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            )
-                        }
+        if (state.leadMemberId?.isNotBlank() == true && canChangeLead && validation.canEditRoom && updatedMembers.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "负责人",
+                    color = scheme.onSurfaceVariant,
+                    style = typography.labelMedium,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (member in updatedMembers) {
+                        val isLead = member.id == selectedLeadId
+                        FilterChip(
+                            selected = isLead,
+                            enabled = !isBusy,
+                            onClick = {
+                                selectedLeadId = member.id
+                                localError = null
+                            },
+                            label = { Text("${member.label} · @${member.handle}") },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
                     }
                 }
             }
+        }
 
-            if (remoteMembers.isNotEmpty()) {
-                SettingsNoticeCard("跨服务器成员已固定。可调整本服务器成员。要更换对端，请另建群聊，原群与历史保留。")
-                Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
-                    Text(
-                        text = "远程成员",
-                        color = scheme.onSurfaceVariant,
-                        style = typography.labelMedium,
-                    )
-                    remoteMembers.forEachIndexed { idx, remote ->
-                        val routeStatus = resolveMemberPeerRouteStatus(remote, peerLinkStatus)
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index = idx, count = remoteMembers.size)
-                                    .heightIn(min = 50.dp)
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BotAvatar(botKey = remote.id, size = 30.dp, isRemote = true)
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = remote.label,
-                                        color = scheme.onSurface,
-                                        style = typography.titleSmallEmphasized,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    HermesTonalBadge(
-                                        text = if (remote.targetKind == "peer") "远程" else "外部",
-                                        tone = if (remote.targetKind == "peer") HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
-                                        tabular = false,
-                                    )
-                                    if (routeStatus != null) {
-                                        val (statusText, tone) = formatPeerRouteStatus(routeStatus)
-                                        HermesTonalBadge(text = statusText, tone = tone, tabular = false)
-                                    }
-                                }
-                                Text(
-                                    text = listOfNotNull("@${remote.handle}", remote.profile, remote.pin?.installation).joinToString(" · "),
-                                    color = scheme.onSurfaceVariant,
-                                    style = typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
-            ) {
-                displayProfiles.forEachIndexed { index, profile ->
-                    val checked = profile in selectedProfiles
-                    val isSeatable = profile in seatable
-                    val memberId = existingByProfile[profile]?.id ?: profile
-                    val isLead = selectedLeadId != null && memberId == selectedLeadId
-                    val canToggle =
-                        !isBusy &&
-                            validation.canEditRoom &&
-                            (checked || isSeatable && updatedMembers.size < GROUP_MAX_MEMBERS)
-                    val label = displayNameFor(profile)
+        if (remoteMembers.isNotEmpty()) {
+            SettingsNoticeCard("跨服务器成员已固定。可调整本服务器成员。要更换对端，请另建群聊，原群与历史保留。")
+            Column(verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
+                Text(
+                    text = "远程成员",
+                    color = scheme.onSurfaceVariant,
+                    style = typography.labelMedium,
+                )
+                remoteMembers.forEachIndexed { idx, remote ->
+                    val routeStatus = resolveMemberPeerRouteStatus(remote, peerLinkStatus)
                     Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .hermesSegmentedCard(index = index, count = displayProfiles.size)
-                                .heightIn(min = 54.dp)
-                                .toggleable(
-                                    value = checked,
-                                    enabled = canToggle,
-                                    role = Role.Checkbox,
-                                    onValueChange = { nextChecked ->
-                                        if (!nextChecked && isLead) {
-                                            localError = "请先更换负责人"
-                                            return@toggleable
-                                        }
-                                        localError = null
-                                        selectedProfiles =
-                                            if (nextChecked) {
-                                                (selectedProfiles + profile).distinct()
-                                            } else {
-                                                selectedProfiles - profile
-                                            }
-                                    },
-                                ).semantics {
-                                    contentDescription = label
-                                    stateDescription = if (checked) "已选中" else "未选中"
-                                }.padding(horizontal = 14.dp, vertical = 8.dp),
+                                .hermesSegmentedCard(index = idx, count = remoteMembers.size)
+                                .heightIn(min = 50.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BotAvatar(botKey = profile, size = 30.dp)
+                        BotAvatar(botKey = remote.id, size = 30.dp, isRemote = true)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = label,
-                                    color = if (canToggle || checked) scheme.onSurface else scheme.onSurfaceVariant,
+                                    text = remote.label,
+                                    color = scheme.onSurface,
                                     style = typography.titleSmallEmphasized,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (isLead) {
-                                    HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
-                                }
-                                if (!isSeatable) {
-                                    HermesTonalBadge(text = "暂不可选", tone = HermesBadgeTone.Neutral, tabular = false)
-                                }
-                            }
-                            if (label != profile) {
-                                Text(
-                                    text = "@$profile",
-                                    color = scheme.onSurfaceVariant,
-                                    style = typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                HermesTonalBadge(
+                                    text = if (remote.targetKind == "peer") "远程" else "外部",
+                                    tone = if (remote.targetKind == "peer") HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
+                                    tabular = false,
                                 )
+                                if (routeStatus != null) {
+                                    val (statusText, tone) = formatPeerRouteStatus(routeStatus)
+                                    HermesTonalBadge(text = statusText, tone = tone, tabular = false)
+                                }
                             }
+                            Text(
+                                text = listOfNotNull("@${remote.handle}", remote.profile, remote.pin?.installation).joinToString(" · "),
+                                color = scheme.onSurfaceVariant,
+                                style = typography.bodySmall,
+                            )
                         }
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = null,
-                            enabled = canToggle,
-                        )
                     }
                 }
             }
+        }
 
-            if (validation.canEditRoom && validation.blockingReason != null && validation.blockingReason != shownError) {
-                Text(
-                    text = validation.blockingReason,
-                    color = scheme.error,
-                    style = typography.bodySmall,
-                )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+        ) {
+            displayProfiles.forEachIndexed { index, profile ->
+                val checked = profile in selectedProfiles
+                val isSeatable = profile in seatable
+                val memberId = existingByProfile[profile]?.id ?: profile
+                val isLead = selectedLeadId != null && memberId == selectedLeadId
+                val canToggle =
+                    !isBusy &&
+                        validation.canEditRoom &&
+                        (checked || isSeatable && updatedMembers.size < GROUP_MAX_MEMBERS)
+                val label = displayNameFor(profile)
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .hermesSegmentedCard(index = index, count = displayProfiles.size)
+                            .heightIn(min = 54.dp)
+                            .toggleable(
+                                value = checked,
+                                enabled = canToggle,
+                                role = Role.Checkbox,
+                                onValueChange = { nextChecked ->
+                                    if (!nextChecked && isLead) {
+                                        localError = "请先更换负责人"
+                                        return@toggleable
+                                    }
+                                    localError = null
+                                    selectedProfiles =
+                                        if (nextChecked) {
+                                            (selectedProfiles + profile).distinct()
+                                        } else {
+                                            selectedProfiles - profile
+                                        }
+                                },
+                            ).semantics {
+                                contentDescription = label
+                                stateDescription = if (checked) "已选中" else "未选中"
+                            }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BotAvatar(botKey = profile, size = 30.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (canToggle || checked) scheme.onSurface else scheme.onSurfaceVariant,
+                                style = typography.titleSmallEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isLead) {
+                                HermesTonalBadge(text = "负责人", tone = HermesBadgeTone.Primary, tabular = false)
+                            }
+                            if (!isSeatable) {
+                                HermesTonalBadge(text = "暂不可选", tone = HermesBadgeTone.Neutral, tabular = false)
+                            }
+                        }
+                        if (label != profile) {
+                            Text(
+                                text = "@$profile",
+                                color = scheme.onSurfaceVariant,
+                                style = typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = null,
+                        enabled = canToggle,
+                    )
+                }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+        if (validation.canEditRoom && validation.blockingReason != null && validation.blockingReason != shownError) {
+            Text(
+                text = validation.blockingReason,
+                color = scheme.error,
+                style = typography.bodySmall,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                enabled = !isBusy,
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                TextButton(
-                    enabled = !isBusy,
-                    onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
-                    enabled = !isBusy && validation.canSubmit,
-                    onClick = ::submit,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("保存")
-                }
+                Text("取消")
             }
+            Button(
+                enabled = !isBusy && validation.canSubmit,
+                onClick = ::submit,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("保存")
+            }
+        }
     }
 }

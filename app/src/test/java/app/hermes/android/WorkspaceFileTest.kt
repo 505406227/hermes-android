@@ -183,7 +183,11 @@ class WorkspaceFileTest {
                     ),
                 )
                 // 7. POST /api/files/mkdir
-                server.enqueue(MockResponse().setBody("""{"ok":true,"path":"/workspace/exports","entry":{"name":"exports","path":"/workspace/exports","is_directory":true,"size":null}}"""))
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"ok":true,"path":"/workspace/exports","entry":{"name":"exports","path":"/workspace/exports","is_directory":true,"size":null}}""",
+                    ),
+                )
                 // 8. POST /api/files/upload-stream
                 server.enqueue(
                     MockResponse().setBody(
@@ -208,7 +212,9 @@ class WorkspaceFileTest {
                 )
                 server.enqueue(
                     MockResponse().setBody(
-                        """{"ok":true,"out_dir":"/workspace/summary-export","snapshot_sha256":"${phoneTextDigest("# Title")}","formats":{"docx":{"available":true}},"outputs":{"docx":{"verified":true,"path":"/workspace/summary-export/summary.docx"}},"requested":["docx"]}""",
+                        """{"ok":true,"out_dir":"/workspace/summary-export","snapshot_sha256":"${phoneTextDigest(
+                            "# Title",
+                        )}","formats":{"docx":{"available":true}},"outputs":{"docx":{"verified":true,"path":"/workspace/summary-export/summary.docx"}},"requested":["docx"]}""",
                     ),
                 )
 
@@ -370,7 +376,11 @@ class WorkspaceFileTest {
     fun artifactDiscoveryTrackerEnforcesCapsDismissUntilRewrittenAndPersistence() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
         var now = 1_000L
-        val tracker = ArtifactDiscoveryTracker(prefs, accountKey = "acct-main", clock = { now += 10L; now })
+        val tracker =
+            ArtifactDiscoveryTracker(prefs, accountKey = "acct-main", clock = {
+                now += 10L
+                now
+            })
         val scope = ArtifactSession("acct-main", "https://hermes.example.com", "rose", "s-1")
 
         val toolV1 =
@@ -409,7 +419,11 @@ class WorkspaceFileTest {
 
         // Dismiss the card; reload from SharedPreferences -> must STAY dismissed across restarts!
         assertTrue(tracker.setDismissed(planV1, true))
-        val reloaded = ArtifactDiscoveryTracker(prefs, accountKey = "acct-main", clock = { now += 10L; now })
+        val reloaded =
+            ArtifactDiscoveryTracker(prefs, accountKey = "acct-main", clock = {
+                now += 10L
+                now
+            })
         val afterRestart = requireNotNull(reloaded.get(scope, planSlug))
         assertFalse(afterRestart.isCardVisible)
         assertTrue(reloaded.visibleDiscoveryCards(scope).none { it.slug == planSlug })

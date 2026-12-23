@@ -47,8 +47,9 @@ internal data class AgentActivity(
     val report: String? = null,
 ) {
     val active: Boolean get() = status == SubState.RUNNING || status == SubState.QUEUED
-    val child: String? get() = task?.childSessionId?.takeIf(String::isNotBlank)
-        ?: roster?.execution?.transcript?.takeIf(String::isNotBlank)
+    val child: String? get() =
+        task?.childSessionId?.takeIf(String::isNotBlank)
+            ?: roster?.execution?.transcript?.takeIf(String::isNotBlank)
 
     fun transcriptSource(): Part.Subagent? {
         val transcript = child ?: return null
@@ -56,20 +57,30 @@ internal data class AgentActivity(
         val row = roster ?: return null
         val execution = row.execution ?: return null
         return SubagentInfo(
-            row.subagentId, transcript, row.goal, 0, 0, row.model, row.status, "",
-            delegationId = execution.delegation.orEmpty(), parentId = execution.parent.orEmpty(),
+            row.subagentId,
+            transcript,
+            row.goal,
+            0,
+            0,
+            row.model,
+            row.status,
+            "",
+            delegationId = execution.delegation.orEmpty(),
+            parentId = execution.parent.orEmpty(),
         ).toPart()
     }
-    val detail: String get() = buildList {
-        if (title.length > 16 && report == null) add(title)
-        task?.let { part ->
-            part.summary.takeIf(String::isNotBlank)?.let(::add)
-            part.preview.takeIf(String::isNotBlank)?.let(::add)
-            part.currentTool.takeIf(String::isNotBlank)?.let { add(if (active) "正在使用 $it" else "上次使用 $it") }
-            part.outputTail.takeIf(String::isNotBlank)?.let(::add)
-        }
-        report?.takeIf(String::isNotBlank)?.let(::add)
-    }.distinct().joinToString("\n\n").ifBlank { title }
+
+    val detail: String get() =
+        buildList {
+            if (title.length > 16 && report == null) add(title)
+            task?.let { part ->
+                part.summary.takeIf(String::isNotBlank)?.let(::add)
+                part.preview.takeIf(String::isNotBlank)?.let(::add)
+                part.currentTool.takeIf(String::isNotBlank)?.let { add(if (active) "正在使用 $it" else "上次使用 $it") }
+                part.outputTail.takeIf(String::isNotBlank)?.let(::add)
+            }
+            report?.takeIf(String::isNotBlank)?.let(::add)
+        }.distinct().joinToString("\n\n").ifBlank { title }
 }
 
 /** Only the owning conversation contributes history. A roster ID is never a child transcript ID. */
@@ -83,16 +94,22 @@ internal fun agentHistory(
     val tasks = linkedMapOf<String, AgentActivity>()
     val reports = linkedMapOf<String, Part.DelegationNotice>()
     val withheldReports = hashSetOf<String>()
-    val current = roster.filter { item ->
-        item.sessionId in owners && !denied(item.subagentId) &&
-            item.execution?.transcript?.let { it in owners || denied(it) } != true
-    }.groupBy { it.subagentId }.mapNotNull { (id, candidates) ->
-        candidates.singleOrNull()?.let { id to it }
-    }.toMap()
+    val current =
+        roster
+            .filter { item ->
+                item.sessionId in owners &&
+                    !denied(item.subagentId) &&
+                    item.execution?.transcript?.let { it in owners || denied(it) } != true
+            }.groupBy { it.subagentId }
+            .mapNotNull { (id, candidates) ->
+                candidates.singleOrNull()?.let { id to it }
+            }.toMap()
     val consumed = hashSetOf<String>()
+
     fun add(part: Part.Subagent) {
         val source = part.sourceSubagentId.ifBlank { part.subagentId }
-        if (denied(source) || denied(part.subagentId) ||
+        if (denied(source) ||
+            denied(part.subagentId) ||
             part.childSessionId?.let { it in owners || it.isNotBlank() && denied(it) } == true
         ) {
             if (part.delegationId.isNotBlank()) withheldReports.add(part.delegationId)
@@ -102,45 +119,57 @@ internal fun agentHistory(
         val batch = part.delegationId.takeIf(String::isNotBlank)?.let { "batch:" + taskKey(it, part.taskIndex.toString()) }
         val key = batch ?: byId
         val earlier = tasks[key]?.task
-        val collision = earlier != null && (
-            !earlier.childSessionId.isNullOrBlank() && !part.childSessionId.isNullOrBlank() &&
-                earlier.childSessionId != part.childSessionId ||
-                earlier.sourceSubagentId.isNotBlank() && part.sourceSubagentId.isNotBlank() &&
-                earlier.sourceSubagentId != part.sourceSubagentId
-            )
+        val collision =
+            earlier != null &&
+                (
+                    !earlier.childSessionId.isNullOrBlank() &&
+                        !part.childSessionId.isNullOrBlank() &&
+                        earlier.childSessionId != part.childSessionId ||
+                        earlier.sourceSubagentId.isNotBlank() &&
+                        part.sourceSubagentId.isNotBlank() &&
+                        earlier.sourceSubagentId != part.sourceSubagentId
+                )
         val rowKey = if (collision) "task:" + taskKey(key, source, part.childSessionId) else key
-        val match = (current[source] ?: current[part.subagentId])?.takeIf {
-            it.execution == null || it.matchesTimeline(part) && (!part.isTerminalSubagent() || !it.controlEligible)
-        }
+        val match =
+            (current[source] ?: current[part.subagentId])?.takeIf {
+                it.execution == null || it.matchesTimeline(part) && (!part.isTerminalSubagent() || !it.controlEligible)
+            }
         if (match != null) consumed.add(match.subagentId)
         val old = tasks[rowKey]?.task
-        val item = when {
-            old == null -> part
-            old.isTerminalSubagent() && !part.isTerminalSubagent() -> old
-            else -> part.copy(
-                childSessionId = part.childSessionId?.takeIf(String::isNotBlank) ?: old.childSessionId,
-                goal = part.goal.ifBlank { old.goal },
-                summary = part.summary.ifBlank { old.summary },
-                outputTail = part.outputTail.ifBlank { old.outputTail },
-                filesRead = part.filesRead.ifEmpty { old.filesRead },
-                filesWritten = part.filesWritten.ifEmpty { old.filesWritten },
-                reasoning = part.reasoning.ifBlank { old.reasoning },
-                model = part.model ?: old.model,
-                toolCount = maxOf(part.toolCount, old.toolCount),
-            )
-        }
+        val item =
+            when {
+                old == null -> part
+                old.isTerminalSubagent() && !part.isTerminalSubagent() -> old
+                else ->
+                    part.copy(
+                        childSessionId = part.childSessionId?.takeIf(String::isNotBlank) ?: old.childSessionId,
+                        goal = part.goal.ifBlank { old.goal },
+                        summary = part.summary.ifBlank { old.summary },
+                        outputTail = part.outputTail.ifBlank { old.outputTail },
+                        filesRead = part.filesRead.ifEmpty { old.filesRead },
+                        filesWritten = part.filesWritten.ifEmpty { old.filesWritten },
+                        reasoning = part.reasoning.ifBlank { old.reasoning },
+                        model = part.model ?: old.model,
+                        toolCount = maxOf(part.toolCount, old.toolCount),
+                    )
+            }
         val status = if (item.isTerminalSubagent()) item.status else match?.status?.takeIf(String::isNotBlank) ?: item.status
-        tasks[rowKey] = AgentActivity(
-            rowKey,
-            item.goal.ifBlank { match?.goal.orEmpty() }.ifBlank { "子代理任务" },
-            subStateOf(status),
-            item,
-            match,
-        )
+        tasks[rowKey] =
+            AgentActivity(
+                rowKey,
+                item.goal.ifBlank { match?.goal.orEmpty() }.ifBlank { "子代理任务" },
+                subStateOf(status),
+                item,
+                match,
+            )
     }
+
     fun record(part: Part.DelegationNotice) {
-        val id = part.delegationId?.takeIf(String::isNotBlank)
-            ?: java.util.UUID.nameUUIDFromBytes(part.rawText.toByteArray()).toString()
+        val id =
+            part.delegationId?.takeIf(String::isNotBlank)
+                ?: java.util.UUID
+                    .nameUUIDFromBytes(part.rawText.toByteArray())
+                    .toString()
         reports[id] = part
     }
     for (row in timeline) {
@@ -174,11 +203,18 @@ internal fun agentHistory(
     for ((id, item) in current) {
         if (id in consumed) continue
         val rowId = if ("id:$id" in tasks) "roster:$id" else "id:$id"
-        tasks[rowId] = AgentActivity(
-            rowId, item.goal.ifBlank { "子代理任务" }, subStateOf(item.status), roster = item,
-        )
+        tasks[rowId] =
+            AgentActivity(
+                rowId,
+                item.goal.ifBlank { "子代理任务" },
+                subStateOf(item.status),
+                roster = item,
+            )
     }
-    return tasks.values.toList().asReversed().sortedByDescending { it.active }
+    return tasks.values
+        .toList()
+        .asReversed()
+        .sortedByDescending { it.active }
 }
 
 internal val LocalSubagentControlClient =
@@ -203,9 +239,18 @@ internal fun resolveSubagentControlSessionId(session: SessionState): String? =
  */
 internal fun resolveSubagentTargetId(activity: AgentActivity): String? {
     val fromTask =
-        activity.task?.sourceSubagentId?.trim()?.takeIf(String::isNotEmpty)
-            ?: activity.task?.subagentId?.trim()?.takeIf(String::isNotEmpty)
-    return fromTask ?: activity.roster?.subagentId?.trim()?.takeIf(String::isNotEmpty)
+        activity.task
+            ?.sourceSubagentId
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?: activity.task
+                ?.subagentId
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+    return fromTask ?: activity.roster
+        ?.subagentId
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
 }
 
 internal fun mergeSubagentSummaryWithTail(
@@ -213,7 +258,13 @@ internal fun mergeSubagentSummaryWithTail(
     tail: SubagentTailSnapshot?,
 ): String {
     val base = summary.trim()
-    val liveTail = tail?.takeIf { it.available }?.text?.let(::sanitizeFreeTextHostPaths)?.trim().orEmpty()
+    val liveTail =
+        tail
+            ?.takeIf { it.available }
+            ?.text
+            ?.let(::sanitizeFreeTextHostPaths)
+            ?.trim()
+            .orEmpty()
     if (liveTail.isEmpty()) return base
     val tailBlock =
         buildString {
@@ -297,10 +348,11 @@ internal class SubagentPaneControlController(
     }
 
     private fun publish(list: List<SubagentRosterItem>) {
-        val visible = list.mapNotNull { row ->
-            val retained = retain(row)
-            if (row.execution == null || !retained()) null else editors.select(row, retained)
-        }
+        val visible =
+            list.mapNotNull { row ->
+                val retained = retain(row)
+                if (row.execution == null || !retained()) null else editors.select(row, retained)
+            }
         editors.prune(visible)
         children = visible
         rosterFeedback = if (list.any { it.execution == null }) "部分执行记录缺少启动时间。只能查看。" else null
@@ -320,9 +372,12 @@ internal class SubagentPaneControlController(
             throw cancelled
         } catch (error: Exception) {
             if (isCurrent() && start == revision) {
-                rosterFeedback = if (isSubagentControlUnsupportedError(error)) {
-                    "当前服务器无法核对子代理。只能查看。"
-                } else "未能核对子代理。检查连接后刷新。"
+                rosterFeedback =
+                    if (isSubagentControlUnsupportedError(error)) {
+                        "当前服务器无法核对子代理。只能查看。"
+                    } else {
+                        "未能核对子代理。检查连接后刷新。"
+                    }
             }
             emptyList()
         } finally {
@@ -332,16 +387,25 @@ internal class SubagentPaneControlController(
 
     private fun owns(target: ReviewedSubagent): Boolean = isCurrent() && target.retained() && target in children
 
-    private suspend fun verifiedClient(target: ReviewedSubagent, method: String): SubagentControlClient? {
+    private suspend fun verifiedClient(
+        target: ReviewedSubagent,
+        method: String,
+    ): SubagentControlClient? {
         val shown = target.row
         val read = method == "subagent.tail"
         val steering = method == "subagent.steer"
-        fun valid() = owns(target) && shown.sameInstance(target.row) &&
-            (read || shown.sameChild(target.row) && !target.interruptRequested && (!steering || target.row.acceptingSteer != false))
+
+        fun valid() =
+            owns(target) &&
+                shown.sameInstance(target.row) &&
+                (read || shown.sameChild(target.row) && !target.interruptRequested && (!steering || target.row.acceptingSteer != false))
         if (!valid()) return null
         if (!connected("subagent.list") || !connected(method)) {
-            if (read) target.tailIssue = "暂时无法读取输出。请检查连接后刷新。"
-            else target.feedback = "无法连接。请检查连接后重新核对。"
+            if (read) {
+                target.tailIssue = "暂时无法读取输出。请检查连接后刷新。"
+            } else {
+                target.feedback = "无法连接。请检查连接后重新核对。"
+            }
             return null
         }
         val scoped = guarded.guarded(::valid)
@@ -352,9 +416,12 @@ internal class SubagentPaneControlController(
                 ++revision
                 refreshing = false
                 publish(latest)
-                rosterFeedback = if (steering && exact?.acceptingSteer == false) {
-                    "这个子代理暂不接受指令。"
-                } else "子代理已变化。请重新选择。"
+                rosterFeedback =
+                    if (steering && exact?.acceptingSteer == false) {
+                        "这个子代理暂不接受指令。"
+                    } else {
+                        "子代理已变化。请重新选择。"
+                    }
             }
             return null
         }
@@ -381,7 +448,10 @@ internal class SubagentPaneControlController(
         }
     }
 
-    suspend fun steer(target: ReviewedSubagent, input: String): SubagentSteerOutcome? {
+    suspend fun steer(
+        target: ReviewedSubagent,
+        input: String,
+    ): SubagentSteerOutcome? {
         if (target.busy || input.isBlank() || input != target.draft || !owns(target)) return null
         target.busy = true
         target.feedback = null
@@ -396,9 +466,12 @@ internal class SubagentPaneControlController(
             throw cancelled
         } catch (error: Exception) {
             if (owns(target)) {
-                target.feedback = if (isSubagentControlUnsupportedError(error)) {
-                    "当前服务器暂不支持引导运行中的子代理"
-                } else "未确认指令是否送达。请先核对原任务。"
+                target.feedback =
+                    if (isSubagentControlUnsupportedError(error)) {
+                        "当前服务器暂不支持引导运行中的子代理"
+                    } else {
+                        "未确认指令是否送达。请先核对原任务。"
+                    }
             }
             null
         } finally {
@@ -421,9 +494,12 @@ internal class SubagentPaneControlController(
             throw cancelled
         } catch (error: Exception) {
             if (owns(target)) {
-                target.feedback = if (isSubagentControlUnsupportedError(error)) {
-                    "当前服务器暂不支持中断子代理"
-                } else "未确认中断结果。请刷新原任务。"
+                target.feedback =
+                    if (isSubagentControlUnsupportedError(error)) {
+                        "当前服务器暂不支持中断子代理"
+                    } else {
+                        "未确认中断结果。请刷新原任务。"
+                    }
             }
             null
         } finally {
@@ -458,7 +534,9 @@ internal class SubagentPaneControlController(
 
     suspend fun killProcess(entry: BackgroundProcessEntry): ProcessKillOutcome? {
         if (!isCurrent() || processBusy || processesLoading) return null
-        if (!entry.canStop || entry.ownerProfile != profile || entry.sessionId != sessionId ||
+        if (!entry.canStop ||
+            entry.ownerProfile != profile ||
+            entry.sessionId != sessionId ||
             processes.none { it.sameProcess(entry) && it.canStop }
         ) {
             processFeedback = "进程已变化。请刷新后核对。"
@@ -567,8 +645,13 @@ internal fun SubagentHistoryPane(
 ) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    val ready = !session.noMore && !session.awaitingHistory && !session.directoryOpening &&
-        !session.historyRetrying && session.historyError == null && session.forkPreview.isEmpty()
+    val ready =
+        !session.noMore &&
+            !session.awaitingHistory &&
+            !session.directoryOpening &&
+            !session.historyRetrying &&
+            session.historyError == null &&
+            session.forkPreview.isEmpty()
     LaunchedEffect(session, session.historySessionId, profile, ready) {
         if (ready) completeParentHistory(session, page)
     }
@@ -581,15 +664,30 @@ internal fun SubagentHistoryPane(
     val rosterStamp = roster.map { Triple(it.subagentId, it.execution, it.status) }
     val eventStamp = live?.parts?.filterIsInstance<Part.Subagent>()?.map { Triple(it.subagentId, it.delegationId, it.status) }
     val location = access.locate(session)
-    val alive = remember(location, session, revision, profile, controlSessionId, controlClient, route, rosterStamp, eventStamp) { AtomicBoolean(true) }
+    val alive =
+        remember(
+            location,
+            session,
+            revision,
+            profile,
+            controlSessionId,
+            controlClient,
+            route,
+            rosterStamp,
+            eventStamp,
+        ) { AtomicBoolean(true) }
     DisposableEffect(alive) {
         alive.set(true)
         onDispose { alive.set(false) }
     }
     val paneControl =
         remember(alive) {
-            if (controlClient != null && controlSessionId != null && location != null && location.owner.profile == profile &&
-                !session.directoryViewOnly && session.hostedRoomKey == null
+            if (controlClient != null &&
+                controlSessionId != null &&
+                location != null &&
+                location.owner.profile == profile &&
+                !session.directoryViewOnly &&
+                session.hostedRoomKey == null
             ) {
                 val retained = controller.captureSessionRecheck(profile, setOf(controlSessionId))
                 SubagentPaneControlController(
@@ -600,10 +698,16 @@ internal fun SubagentHistoryPane(
                     retain = { row -> controller.retainChild(profile, row) },
                     connected = { access.canReachTarget(location, it) },
                     isCurrent = {
-                        alive.get() && retained() && route == access.routeEpoch && access.actionable(location) === session &&
-                            session.accessRevision == revision && session.hostedRoomKey == null &&
-                            session.botProfile == profile && resolveSubagentControlSessionId(session) == controlSessionId &&
-                            !session.stale && !session.directoryViewOnly &&
+                        alive.get() &&
+                            retained() &&
+                            route == access.routeEpoch &&
+                            access.actionable(location) === session &&
+                            session.accessRevision == revision &&
+                            session.hostedRoomKey == null &&
+                            session.botProfile == profile &&
+                            resolveSubagentControlSessionId(session) == controlSessionId &&
+                            !session.stale &&
+                            !session.directoryViewOnly &&
                             !controller.isPhysicalSessionDenied(profile, controlSessionId)
                     },
                 )
@@ -618,24 +722,35 @@ internal fun SubagentHistoryPane(
     val watch = session.subagentWatchStatus
     val confirmed = session.confirmedSubagentTargets
     val notice = live?.native?.delegationNoticeMessage(live.startedAt)
-    val rows = remember(messages, past, admission, watch, confirmed, notice) {
-        subagentTimelineMessages(
-            messages, past, admission,
-            observationUnconfirmed = watch != null && watch != NativeSubagentWatchStatus.Following,
-            confirmedTargets = confirmed, showUnanchored = true,
-        ).withLiveDelegationNotice(notice)
-    }
-    val listed = paneControl?.children.orEmpty().filter { it.retained() }.map { it.row }
-    val known = listed.mapTo(hashSetOf()) { it.subagentId }
-    val entries = roster.filter { it.subagentId !in known && (it.ownerProfile == null || it.ownerProfile == profile) } +
-        listed.map { item ->
-            val source = roster.singleOrNull { item.matchesSummary(it) }
-            if (source == null) item else item.copy(worktreeBranch = source.worktreeBranch, elapsedMs = source.elapsedMs)
+    val rows =
+        remember(messages, past, admission, watch, confirmed, notice) {
+            subagentTimelineMessages(
+                messages,
+                past,
+                admission,
+                observationUnconfirmed = watch != null && watch != NativeSubagentWatchStatus.Following,
+                confirmedTargets = confirmed,
+                showUnanchored = true,
+            ).withLiveDelegationNotice(notice)
         }
+    val listed =
+        paneControl
+            ?.children
+            .orEmpty()
+            .filter { it.retained() }
+            .map { it.row }
+    val known = listed.mapTo(hashSetOf()) { it.subagentId }
+    val entries =
+        roster.filter { it.subagentId !in known && (it.ownerProfile == null || it.ownerProfile == profile) } +
+            listed.map { item ->
+                val source = roster.singleOrNull { item.matchesSummary(it) }
+                if (source == null) item else item.copy(worktreeBranch = source.worktreeBranch, elapsedMs = source.elapsedMs)
+            }
     val threads = controller.subagentThreadsFor(profile, parent)
-    val activities = agentHistory(rows, live?.parts.orEmpty(), entries, owners) {
-        controller.isPhysicalSessionDenied(profile, it) || threads[it]?.denied == true
-    }
+    val activities =
+        agentHistory(rows, live?.parts.orEmpty(), entries, owners) {
+            controller.isPhysicalSessionDenied(profile, it) || threads[it]?.denied == true
+        }
     val waits = controller.teammateWaits[profile].orEmpty()
     var focus by remember(session, profile, parent, revision) { mutableStateOf<SubagentFocus?>(null) }
     var stale by remember(session, profile, parent, revision) { mutableStateOf(false) }
@@ -650,9 +765,11 @@ internal fun SubagentHistoryPane(
     var expanded by remember(paneControl) { mutableStateOf<ReviewedSubagent?>(null) }
     val selection = activities.singleOrNull { focus?.matches(it) == true }
     val list = rememberLazyListState()
-    if (focus != null && selection == null) LaunchedEffect(focus) {
-        stale = true
-        focus = null
+    if (focus != null && selection == null) {
+        LaunchedEffect(focus) {
+            stale = true
+            focus = null
+        }
     }
     LaunchedEffect(paneControl, rosterStamp, eventStamp) {
         paneControl?.refreshChildren()
@@ -701,9 +818,13 @@ internal fun SubagentHistoryPane(
                 initialAnchorKey = anchor?.first,
                 initialAnchorOffset = anchor?.second ?: 0,
                 onAnchorChanged = { name, offset ->
-                    if (child != null && access.resolve(location) === session && !controller.isPhysicalSessionDenied(profile, child) &&
+                    if (child != null &&
+                        access.resolve(location) === session &&
+                        !controller.isPhysicalSessionDenied(profile, child) &&
                         controller.subagentThreadsFor(profile, parent)[child]?.denied != true
-                    ) controller.saveSubagentScrollAnchor(profile, parent, child, name, offset)
+                    ) {
+                        controller.saveSubagentScrollAnchor(profile, parent, child, name, offset)
+                    }
                 },
                 error = thread?.error,
                 denied = thread?.denied == true,
@@ -711,16 +832,20 @@ internal fun SubagentHistoryPane(
                 status = selection.status,
                 activity = selection,
                 tailIssue = target?.tailIssue,
-                intervention = if (paneControl != null && target != null && target.row.controlEligible && thread?.denied != true) {
-                    { SubagentInterventionBar(paneControl, target, scope) }
-                } else null,
+                intervention =
+                    if (paneControl != null && target != null && target.row.controlEligible && thread?.denied != true) {
+                        { SubagentInterventionBar(paneControl, target, scope) }
+                    } else {
+                        null
+                    },
             )
         }
         return
     }
     val processes = paneControl?.processes.orEmpty()
     val hasProcessFeedback = !paneControl?.processFeedback.isNullOrBlank()
-    if (sessionActions == null && paneControl == null &&
+    if (sessionActions == null &&
+        paneControl == null &&
         activities.isEmpty() &&
         worktrees.isEmpty() &&
         processes.isEmpty() &&
@@ -768,7 +893,8 @@ internal fun SubagentHistoryPane(
             items(paneControl.detachedDrafts) { original ->
                 Column(Modifier.fillMaxWidth().padding(6.dp)) {
                     Text("原任务的指令草稿 · ${original.row.goal}", style = MaterialTheme.typography.labelMedium)
-                    androidx.compose.foundation.text.selection.SelectionContainer { Text(original.draft) }
+                    androidx.compose.foundation.text.selection
+                        .SelectionContainer { Text(original.draft) }
                 }
             }
         }
@@ -800,7 +926,8 @@ internal fun SubagentHistoryPane(
                     (if (active) "子代理 · 进行中" else "子代理 · 历史记录") + "  ${section.size}",
                     Modifier.padding(start = 6.dp, top = 9.dp, bottom = 3.dp),
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold, color = colors.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary,
                 )
             }
             items(section, key = { it.id }) { row ->
@@ -809,7 +936,9 @@ internal fun SubagentHistoryPane(
                 val interventionExpanded = canInlineIntervene && expanded === target
                 val inlineFeedback = target?.feedback
                 Column(
-                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
                         .background(colors.surfaceContainerLow),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -818,25 +947,43 @@ internal fun SubagentHistoryPane(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(
-                            Modifier.weight(1f).heightIn(min = HandTarget)
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = HandTarget)
                                 .clickable(role = Role.Button, onClickLabel = "查看过程") {
                                     stale = false
                                     focus = row.focus()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                }.padding(horizontal = 8.dp, vertical = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             AgentStatusLine(row.title, row.status)
-                            val meta = listOfNotNull(
-                                (row.task?.model ?: row.roster?.model)?.takeIf(String::isNotBlank)?.let(::shortModelDisplayName),
-                                row.task?.toolCount?.takeIf { it > 0 }?.let { "$it 次工具调用" },
-                                row.task?.durationSeconds?.takeIf { it > 0 }?.let { "${it.toInt()} 秒" }
-                                    ?: row.roster?.elapsedMs?.takeIf { it > 0 }?.let { "${it / 1000} 秒" },
-                                row.roster?.worktreeBranch?.takeIf(String::isNotBlank)?.let(::sanitizeWorktreeBranch),
-                            )
+                            val meta =
+                                listOfNotNull(
+                                    (row.task?.model ?: row.roster?.model)?.takeIf(String::isNotBlank)?.let(::shortModelDisplayName),
+                                    row.task
+                                        ?.toolCount
+                                        ?.takeIf { it > 0 }
+                                        ?.let { "$it 次工具调用" },
+                                    row.task
+                                        ?.durationSeconds
+                                        ?.takeIf { it > 0 }
+                                        ?.let { "${it.toInt()} 秒" }
+                                        ?: row.roster
+                                            ?.elapsedMs
+                                            ?.takeIf { it > 0 }
+                                            ?.let { "${it / 1000} 秒" },
+                                    row.roster
+                                        ?.worktreeBranch
+                                        ?.takeIf(String::isNotBlank)
+                                        ?.let(::sanitizeWorktreeBranch),
+                                )
                             if (meta.isNotEmpty()) {
-                                Text(meta.joinToString(" · "), Modifier.padding(horizontal = 6.dp),
-                                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                Text(
+                                    meta.joinToString(" · "),
+                                    Modifier.padding(horizontal = 6.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                )
                             }
                             if (!interventionExpanded && !inlineFeedback.isNullOrBlank()) {
                                 Text(
@@ -860,7 +1007,9 @@ internal fun SubagentHistoryPane(
                     }
                     if (interventionExpanded && paneControl != null && target != null) {
                         SubagentInterventionBar(
-                            paneControl, target, scope,
+                            paneControl,
+                            target,
+                            scope,
                             modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                         )
                     }
@@ -884,13 +1033,15 @@ internal fun SubagentHistoryPane(
                             color = colors.primary,
                         )
                     }
-                    if (processes.isNotEmpty()) key(paneControl) {
-                        BackgroundProcessControlList(
-                            processes = processes,
-                            busy = paneControl.processBusy || paneControl.processesLoading,
-                            onKillProcess = { entry -> scope.launch { paneControl.killProcess(entry) } },
-                            onStopAllProcesses = { reviewed -> scope.launch { paneControl.stopAllProcesses(reviewed) } },
-                        )
+                    if (processes.isNotEmpty()) {
+                        key(paneControl) {
+                            BackgroundProcessControlList(
+                                processes = processes,
+                                busy = paneControl.processBusy || paneControl.processesLoading,
+                                onKillProcess = { entry -> scope.launch { paneControl.killProcess(entry) } },
+                                onStopAllProcesses = { reviewed -> scope.launch { paneControl.stopAllProcesses(reviewed) } },
+                            )
+                        }
                     }
                 }
             }
@@ -898,8 +1049,10 @@ internal fun SubagentHistoryPane(
         items(worktrees) { wt ->
             HermesListRow(
                 title = sanitizeWorktreeBranch(wt.branch),
-                subtitle = listOfNotNull(sanitizeWorktreeShortName(wt.repoShortName), wt.goal?.takeIf(String::isNotBlank))
-                    .joinToString(" · ").ifBlank { "工作分支" },
+                subtitle =
+                    listOfNotNull(sanitizeWorktreeShortName(wt.repoShortName), wt.goal?.takeIf(String::isNotBlank))
+                        .joinToString(" · ")
+                        .ifBlank { "工作分支" },
                 icon = AppIconName.Tool,
             )
         }

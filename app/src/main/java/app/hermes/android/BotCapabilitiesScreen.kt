@@ -1322,7 +1322,10 @@ private fun MemorySummarySection(
 
 // Native replies may contain configuration fragments, local paths or provider errors.
 // Render only known status codes and messages authored by the client.
-internal fun capabilityActionNotice(failure: Exception, fallback: String): String =
+internal fun capabilityActionNotice(
+    failure: Exception,
+    fallback: String,
+): String =
     when {
         failure is CancellationException -> throw failure
         failure is ServiceReadDeferred -> serverRetryHint(failure.retryAtMs) ?: connectionProblem(failure.issue)

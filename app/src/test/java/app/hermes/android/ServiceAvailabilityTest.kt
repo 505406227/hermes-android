@@ -242,4 +242,113 @@ class ServiceAvailabilityTest {
             assertEquals((0..7).toList(), jobs.map { it.await() })
             assertEquals(2, maximum)
         }
+
+    @Test
+    fun evaluateTargetsSeparatesOfflineRestrictedLanLoopbackRateLimitRevocationAndExpiry() {
+        val rpc = services.rpc("session.context_breakdown", "alpha", "s1")
+        val socket = services.socket("alpha")
+        val initialEpoch = services.epochFor(rpc)
+        assertTrue(services.evaluateTargets(listOf(socket, rpc), manual = false, expectedEpoch = initialEpoch).allowed)
+
+        // Offline and app-restricted block remote gateway, never loopback.
+        val local = ServiceAvailability(local = true, routes = routes, elapsed = { now })
+        val localRpc = local.rpc("session.context_breakdown", "alpha", "s1")
+        routes.value = wifi.transition(NetworkEnvironment(RouteKind.NONE), true)
+        val offline = services.evaluateTargets(listOf(socket, rpc), manual = true, expectedEpoch = initialEpoch)
+        assertFalse(offline.allowed)
+        assertEquals(ServiceIssue.OFFLINE, offline.issue)
+        assertFalse(offline.epochChanged)
+        assertTrue(local.evaluateTargets(listOf(local.socket("alpha"), localRpc), manual = false, expectedEpoch = 0L).allowed)
+
+        routes.value = routes.value.transition(wifi.copy(blocked = true), false)
+        val restricted = services.evaluateTargets(listOf(socket, rpc), manual = true, expectedEpoch = initialEpoch)
+        assertFalse(restricted.allowed)
+        assertEquals(ServiceIssue.APP_RESTRICTED, restricted.issue)
+        assertTrue(local.evaluateTargets(listOf(local.socket("alpha"), localRpc), manual = false, expectedEpoch = 0L).allowed)
+
+        // Unvalidated LAN without public internet remains reachable for gateway RPCs.
+        routes.value = routes.value.transition(wifi.copy(internet = false, validated = false, blocked = false), true)
+        val lanEpoch = services.epochFor(rpc)
+        assertTrue(services.evaluateTargets(listOf(socket, rpc), manual = false, expectedEpoch = lanEpoch).allowed)
+
+        // Route switch trips expectedEpoch only while online; rate-limit wait takes precedence over route switch.
+        routes.value = routes.value.transition(wifi.copy(kind = RouteKind.MOBILE), true)
+        val switched = services.evaluateTargets(listOf(socket, rpc), manual = true, expectedEpoch = lanEpoch)
+        assertFalse(switched.allowed)
+        assertTrue(switched.epochChanged)
+        assertEquals(ServiceIssue.INTERRUPTED, switched.issue)
+
+        val mobileEpoch = services.epochFor(rpc)
+        services.begin(rpc).failure(ServiceIssue.RATE_LIMITED, 90_000L)
+        routes.value = routes.value.transition(wifi, true)
+        val throttled = services.evaluateTargets(listOf(socket, rpc), manual = true, expectedEpoch = mobileEpoch)
+        assertFalse(throttled.allowed)
+        assertFalse(throttled.epochChanged)
+        assertEquals(ServiceIssue.RATE_LIMITED, throttled.issue)
+        assertNotEquals(null, throttled.retryAtMs)
+
+        // Expiration restores UNKNOWN without blocking new requests.
+        now += 90_000L
+        assertTrue(services.evaluateTargets(listOf(socket, rpc), manual = false).allowed)
+
+        // Local transient timeout blocks automatic reads, allows manual retry, and clears cleanly.
+        services.begin(rpc).failure(ServiceIssue.TIMEOUT)
+        assertFalse(services.evaluateTargets(listOf(socket, rpc), manual = false).allowed)
+        assertTrue(services.evaluateTargets(listOf(socket, rpc), manual = true).allowed)
+
+        // Revocation takes precedence even while offline or throttled.
+        routes.value = routes.value.transition(NetworkEnvironment(RouteKind.NONE), true)
+        services.restrictProfiles(setOf("beta"))
+        val revokedBot = services.evaluateTargets(listOf(socket, rpc), manual = true)
+        assertFalse(revokedBot.allowed)
+        assertTrue(revokedBot.revoked)
+        assertEquals(ServiceIssue.PERMISSION, revokedBot.issue)
+
+        services.retire()
+        val retired = services.evaluateTargets(listOf(services.socket("beta")), manual = true)
+        assertFalse(retired.allowed)
+        assertTrue(retired.revoked)
+        assertEquals(ServiceIssue.AUTHENTICATION, retired.issue)
+        local.retire()
+    }
+
+    @Test
+    fun settledWithoutFaultClearsTransientBackoffWithoutRecordingFailureOrErasingServerWait() {
+        val target = services.rpc("session.mutate", "alpha", "s1", subOperation = "compress")
+        services.begin(target).settledWithoutFault()
+        assertEquals(ServiceStatus.UNKNOWN, services.state(target).status)
+        assertNull(services.state(target).retryAtMs)
+
+        services.begin(target).failure(ServiceIssue.TIMEOUT)
+        assertEquals(ServiceIssue.TIMEOUT, services.state(target).issue)
+        services.begin(target).settledWithoutFault()
+        assertEquals(ServiceStatus.UNKNOWN, services.state(target).status)
+        assertNull(services.state(target).retryAtMs)
+
+        services.begin(target).success()
+        services.begin(target).settledWithoutFault()
+        assertEquals(ServiceStatus.AVAILABLE, services.state(target).status)
+
+        services.begin(target).failure(ServiceIssue.RATE_LIMITED, 120_000L)
+        services.begin(target).settledWithoutFault()
+        assertEquals(ServiceIssue.RATE_LIMITED, services.state(target).issue)
+        assertFalse(services.mayRead(target, manual = true))
+    }
+
+    @Test
+    fun expiredEntriesAreRecycledBeforeLiveObservationsAtCapacity() {
+        val local = ServiceAvailability(local = true, routes = routes, elapsed = { now })
+        val live = local.rest("/api/fs/stat", profile = "alpha", subject = ServiceScope.of("live", null))
+        val expiring = local.downstream(ServiceId.MODEL_CHAT, ServiceAction.SEND, ServiceScope.of("p", "m"), "alpha")
+        local.begin(live).success()
+        local.beginRelayResult(expiring) { 5_000L }.success()
+        now += 10_000L
+        repeat(255) { index ->
+            val item = local.rest("/api/fs/stat", profile = "alpha", subject = ServiceScope.of("f-$index", null))
+            local.begin(item).success()
+        }
+        assertEquals(ServiceStatus.AVAILABLE, local.state(live).status)
+        assertEquals(ServiceStatus.UNKNOWN, local.state(expiring).status)
+        local.retire()
+    }
 }

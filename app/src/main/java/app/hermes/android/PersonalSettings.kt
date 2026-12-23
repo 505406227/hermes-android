@@ -45,6 +45,7 @@ internal class ImportReview(
     val skipped: Int,
     val imageMissing: Boolean,
     private val source: PersonalSettingsStore,
+    val appearanceRejectedReason: String? = null,
 ) {
     val added get() = after.templates.drop(before.templates.size)
 
@@ -118,8 +119,27 @@ internal class PersonalSettingsStore(
 
         val rate = readPortable("speechRateTenths", before.speech?.rate) { it as Int }
         val skip = readPortable("skipCodeBlocks", before.speech?.skipCode) { it as Boolean }
-        val manifest = if (file.has("appearance")) file.getJSONObject("appearance") else null
-        val appearance = manifest?.let { decodeThemeManifest(readThemeManifest(it.toString())) } ?: before.appearance
+        var appearance = before.appearance
+        var imageMissing = false
+        var appearanceRejectedReason: String? = null
+        if (file.has("appearance")) {
+            val rawAppearance = file.get("appearance")
+            if (rawAppearance !is JSONObject) {
+                skipped++
+                appearanceRejectedReason = "外观配置格式无效"
+            } else {
+                val parsed = runCatching { decodeThemeManifest(readThemeManifest(rawAppearance.toString())) }
+                val decoded = parsed.getOrNull()
+                if (decoded != null) {
+                    appearance = decoded
+                    imageMissing = rawAppearance.opt("photoOmitted") == true
+                } else {
+                    skipped++
+                    val reason = parsed.exceptionOrNull()?.message?.takeIf { it.isNotBlank() && it != "Failed requirement." }
+                    appearanceRejectedReason = reason ?: "外观配置包含无效参数"
+                }
+            }
+        }
 
         val after =
             PersonalSettings(
@@ -129,8 +149,7 @@ internal class PersonalSettingsStore(
                 speech = if (rate != null && skip != null) PortableSpeech(rate, skip) else null,
                 transcript = setting("transcript", TranscriptDisplayMode.entries, before.transcript),
             )
-        val imageMissing = manifest?.opt("photoOmitted") == true
-        return ImportReview(before, after, skipped, imageMissing, this)
+        return ImportReview(before, after, skipped, imageMissing, this, appearanceRejectedReason)
     }
 
     /** A plan is valid only in the page that inspected it, against the same settings. */

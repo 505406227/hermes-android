@@ -26,9 +26,12 @@ internal val DeliveryReference.canPreviewReport: Boolean
     get() = mime == "text/markdown" && size in 1L..MAX_REPORT_SOURCE_BYTES
 
 internal val DeliveryReference.hasLibraryPreview: Boolean
-    get() = canPreviewReport || !large && (
-        mime.startsWith("image/") || mime in setOf("text/plain", "text/csv", "text/tab-separated-values")
-    )
+    get() =
+        canPreviewReport ||
+            !large &&
+            (
+                mime.startsWith("image/") || mime in setOf("text/plain", "text/csv", "text/tab-separated-values")
+            )
 
 /** The editor rechecks a full UTF-8 snapshot against the pinned preview digest.
  * Only Markdown has a streaming preview beyond the composer limit. */
@@ -43,7 +46,10 @@ internal data class TextDeliveryPreview(
 
 /** Decode only the confirmed original. Never render HTML, resolve embedded links,
  * or publish sanitized display text in place of the original attachment. */
-internal fun textDeliveryPreview(bytes: ByteArray, mime: String): TextDeliveryPreview {
+internal fun textDeliveryPreview(
+    bytes: ByteArray,
+    mime: String,
+): TextDeliveryPreview {
     val decoded = bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
     if ('\u0000' in decoded) throw ApiException("文件含有二进制内容。请保存原件后查看。")
     // The shared prose sanitizer trims. In a file those tabs can be empty TSV
@@ -57,35 +63,44 @@ internal fun textDeliveryPreview(bytes: ByteArray, mime: String): TextDeliveryPr
     if (text.isBlank() || containsForbiddenHostPath(text) || hasPrivateLibraryUrl(text)) {
         throw ApiException("无法安全预览。请保存原件后查看。")
     }
-    val table = if (partial) null else when (mime) {
-        "text/csv" -> delimitedLibraryTable(text, ',')
-        "text/tab-separated-values" -> delimitedLibraryTable(text, '\t')
-        else -> null
-    }
+    val table =
+        if (partial) {
+            null
+        } else {
+            when (mime) {
+                "text/csv" -> delimitedLibraryTable(text, ',')
+                "text/tab-separated-values" -> delimitedLibraryTable(text, '\t')
+                else -> null
+            }
+        }
     return TextDeliveryPreview(text, table, partial)
 }
 
 @Composable
 internal fun LibraryBodyText(text: String) {
-    val sections = remember(text) {
-        buildList {
-            var start = 0
-            while (start < text.length) {
-                var end = minOf(start + 1024, text.length)
-                if (end < text.length) {
-                    val line = text.lastIndexOf('\n', end - 1)
-                    if (line > start + 512) end = line + 1
-                    if (text[end - 1].isHighSurrogate() || text[end - 1] == '\r' && text[end] == '\n') end--
+    val sections =
+        remember(text) {
+            buildList {
+                var start = 0
+                while (start < text.length) {
+                    var end = minOf(start + 1024, text.length)
+                    if (end < text.length) {
+                        val line = text.lastIndexOf('\n', end - 1)
+                        if (line > start + 512) end = line + 1
+                        if (text[end - 1].isHighSurrogate() || text[end - 1] == '\r' && text[end] == '\n') end--
+                    }
+                    add(text.substring(start, end))
+                    start = end
                 }
-                add(text.substring(start, end))
-                start = end
             }
         }
-    }
     SelectionContainer {
         Column(
-            Modifier.fillMaxWidth().hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large)
-                .padding(12.dp).testTag("library-text-body"),
+            Modifier
+                .fillMaxWidth()
+                .hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large)
+                .padding(12.dp)
+                .testTag("library-text-body"),
         ) {
             for (section in sections) Text(section, style = MaterialTheme.typography.bodyMedium)
         }
@@ -132,11 +147,13 @@ internal fun GeneratedTextPreview(
                 WorkspaceFileButton("重新读取", icon = AppIconName.Refresh) { retry++ }
             }
             current == null -> FileHint("正在核对原件")
-            current.table != null -> AssistantTableView(
-                LocalPalette.current, current.table,
-                AssistantRichBlock(0, 0, current.text.length, emptyList(), false, table = current.table),
-                Int.MAX_VALUE,
-            )
+            current.table != null ->
+                AssistantTableView(
+                    LocalPalette.current,
+                    current.table,
+                    AssistantRichBlock(0, 0, current.text.length, emptyList(), false, table = current.table),
+                    Int.MAX_VALUE,
+                )
             else -> {
                 if (current.partial) FileHint("只显示开头。请保存原件查看全文。")
                 LibraryBodyText(current.text)

@@ -1,6 +1,11 @@
 package app.hermes.android
 
-import org.junit.Assert.*
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneFolderTest {
@@ -78,5 +83,39 @@ class PhoneFolderTest {
         assertTrue(output.getString("output").encodeToByteArray().size <= 1024 * 1024)
         assertFalse(output.getString("output").contains('\uFFFD'))
         assertTrue(output.getString("output").endsWith("OK"))
+    }
+
+    @Test fun phoneFolderMatchesOwnerProfileIsolatesOwnerProfileAndLegacyRecords() {
+        val ownerA = "https://site-a.invalid|nous|user-a"
+        val ownerB = "https://site-a.invalid|nous|user-b"
+        val ghostKey = PhoneFolders.key(ownerA, "ghost")
+        val keeperKey = PhoneFolders.key(ownerA, "keeper")
+        val otherOwnerKey = PhoneFolders.key(ownerB, "ghost")
+
+        fun record(
+            owner: String,
+            profile: String?,
+        ): JSONObject =
+            JSONObject()
+                .put("tree", "content://docs/tree/shared")
+                .put("label", "Shared")
+                .put("edit", true)
+                .put("revision", "rev-1")
+                .put("owner", phoneTextDigest(owner))
+                .put("site", phoneTextDigest("https://site-a.invalid"))
+                .put("id", "dev-1")
+                .apply { if (profile != null) put("profile", profile) }
+
+        val ghostRecord = record(ownerA, "ghost")
+        val keeperRecord = record(ownerA, "keeper")
+        val otherOwnerRecord = record(ownerB, "ghost")
+        val legacyWithoutProfile = record(ownerA, null)
+
+        assertTrue(phoneFolderMatchesOwnerProfile(ghostKey, ghostRecord, ownerA) { it == "ghost" })
+        assertFalse(phoneFolderMatchesOwnerProfile(ghostKey, ghostRecord, ownerA) { it == "keeper" })
+        assertFalse(phoneFolderMatchesOwnerProfile(keeperKey, keeperRecord, ownerA) { it == "ghost" })
+        assertFalse(phoneFolderMatchesOwnerProfile(otherOwnerKey, otherOwnerRecord, ownerA) { it == "ghost" })
+        assertFalse(phoneFolderMatchesOwnerProfile(keeperKey, ghostRecord, ownerA) { it == "ghost" })
+        assertFalse(phoneFolderMatchesOwnerProfile(ghostKey, legacyWithoutProfile, ownerA) { true })
     }
 }

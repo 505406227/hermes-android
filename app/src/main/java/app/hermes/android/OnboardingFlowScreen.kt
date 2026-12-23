@@ -113,7 +113,8 @@ internal fun OnboardingFlowScreen(
 
         SettingsControlSection("操作提示") {
             Row(
-                Modifier.fillMaxWidth()
+                Modifier
+                    .fillMaxWidth()
                     .heightIn(min = dims.sizes.minTouchTarget)
                     .testTag("guide-enabled")
                     .toggleable(value = settings.hintsEnabled, role = Role.Switch, onValueChange = store::setHintsEnabled),
@@ -161,7 +162,11 @@ internal fun OnboardingFlowScreen(
 }
 
 @Composable
-private fun GuideExamples(bot: String, issue: String?, onUseExample: (String) -> String?) {
+private fun GuideExamples(
+    bot: String,
+    issue: String?,
+    onUseExample: (String) -> String?,
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var failure by remember(bot, issue) { mutableStateOf<String?>(null) }
     var applied by remember(bot) { mutableStateOf(false) }
@@ -198,7 +203,10 @@ private fun GuideExamples(bot: String, issue: String?, onUseExample: (String) ->
 }
 
 @Composable
-private fun GuideTopic(title: String, body: String) {
+private fun GuideTopic(
+    title: String,
+    body: String,
+) {
     Column(Modifier.padding(vertical = 4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

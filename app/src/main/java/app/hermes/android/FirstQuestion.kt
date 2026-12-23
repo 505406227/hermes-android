@@ -55,6 +55,7 @@ internal fun FirstQuestion(
     var editing by remember(saved?.id) { mutableStateOf(false) }
     var value by remember(saved) { mutableStateOf(saved?.text.orEmpty()) }
     var problem by remember(saved) { mutableStateOf(false) }
+
     fun close() {
         value = saved?.text.orEmpty()
         problem = false

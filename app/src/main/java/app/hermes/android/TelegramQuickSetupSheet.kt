@@ -269,7 +269,8 @@ internal object QrCodeEncoder {
                     val c = left + dc
                     if (r !in 0 until size || c !in 0 until size) continue
                     val dark =
-                        dr in 0..6 && dc in 0..6 &&
+                        dr in 0..6 &&
+                            dc in 0..6 &&
                             (dr == 0 || dr == 6 || dc == 0 || dc == 6 || (dr in 2..4 && dc in 2..4))
                     setFunction(r, c, dark)
                 }
@@ -1065,7 +1066,12 @@ internal fun isSafeExternalDeepLink(url: String): Boolean {
     if (scheme !in setOf("https", "tg")) return false
     val afterScheme = trimmed.substringAfter(':', missingDelimiterValue = "")
     if (!afterScheme.startsWith("//")) return false
-    val authority = afterScheme.removePrefix("//").substringBefore('/').substringBefore('?').substringBefore('#')
+    val authority =
+        afterScheme
+            .removePrefix("//")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
     return authority.isNotBlank() && !authority.contains('@')
 }
 

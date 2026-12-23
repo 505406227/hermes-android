@@ -143,13 +143,35 @@ class ProviderManagementTest {
         assertEquals("gzip", kimiCoding.requiredHeaders["Accept-Encoding"])
 
         // Multi-region providers expose Global & CN variants
-        val alibabaRegions = ProviderCatalog.byId("alibaba")!!.regions.map { it.id }.toSet()
-        assertTrue(setOf("alibaba", "alibaba-cn", "alibaba-coding-plan", "alibaba-coding-plan-cn", "qwen-oauth").all { it in alibabaRegions })
-        val minimaxRegions = ProviderCatalog.byId("minimax")!!.regions.map { it.id }.toSet()
+        val alibabaRegions =
+            ProviderCatalog
+                .byId("alibaba")!!
+                .regions
+                .map { it.id }
+                .toSet()
+        assertTrue(
+            setOf("alibaba", "alibaba-cn", "alibaba-coding-plan", "alibaba-coding-plan-cn", "qwen-oauth").all { it in alibabaRegions },
+        )
+        val minimaxRegions =
+            ProviderCatalog
+                .byId("minimax")!!
+                .regions
+                .map { it.id }
+                .toSet()
         assertTrue(setOf("minimax", "minimax-cn", "minimax-oauth").all { it in minimaxRegions })
-        val siliconRegions = ProviderCatalog.byId("siliconflow")!!.regions.map { it.id }.toSet()
+        val siliconRegions =
+            ProviderCatalog
+                .byId("siliconflow")!!
+                .regions
+                .map { it.id }
+                .toSet()
         assertEquals(setOf("siliconflow", "siliconflow-cn"), siliconRegions)
-        val volcRegions = ProviderCatalog.byId("volcengine")!!.regions.map { it.id }.toSet()
+        val volcRegions =
+            ProviderCatalog
+                .byId("volcengine")!!
+                .regions
+                .map { it.id }
+                .toSet()
         assertEquals(setOf("volcengine", "volcengine-coding-plan", "byteplus"), volcRegions)
     }
 
@@ -291,7 +313,10 @@ class ProviderManagementTest {
                 val activated = client.activateCustomEndpoint("qianfan")
                 assertTrue(activated.ok)
                 assertEquals("qianfan", activated.provider)
-                assertEquals("/api/providers/custom-endpoints/qianfan/activate?profile=work", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+                assertEquals(
+                    "/api/providers/custom-endpoints/qianfan/activate?profile=work",
+                    server.takeRequest(2, TimeUnit.SECONDS)!!.path,
+                )
 
                 server.enqueue(
                     jsonResponse(
@@ -348,17 +373,26 @@ class ProviderManagementTest {
                 assertEquals("ABCD-1234", started.userCode)
                 assertEquals("/api/providers/oauth/openai-codex/start?profile=work", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
 
-                server.enqueue(jsonResponse("""{"session_id":"sess-42","status":"approved","account_email":"u@example.com","model":"gpt-5.4"}"""))
+                server.enqueue(
+                    jsonResponse("""{"session_id":"sess-42","status":"approved","account_email":"u@example.com","model":"gpt-5.4"}"""),
+                )
                 val polled = client.pollOAuthSession("openai-codex", "sess-42", waitSeconds = 5.0)
                 assertEquals("approved", polled.status)
                 assertEquals("gpt-5.4", polled.model)
-                assertEquals("/api/providers/oauth/openai-codex/poll/sess-42?profile=work&wait=5.0", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+                assertEquals(
+                    "/api/providers/oauth/openai-codex/poll/sess-42?profile=work&wait=5.0",
+                    server.takeRequest(2, TimeUnit.SECONDS)!!.path,
+                )
 
                 server.enqueue(jsonResponse("""{"ok":true,"status":"approved","message":""}"""))
                 assertTrue(client.submitOAuthCode("openrouter", "pkce-1", "auth-code-xyz").ok)
                 assertEquals("/api/providers/oauth/openrouter/submit?profile=work", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
 
-                server.enqueue(jsonResponse("""{"provider":"claude-code","accounts":[{"id":"acc1","label":"Work","status":"ready","is_current":true}]}"""))
+                server.enqueue(
+                    jsonResponse(
+                        """{"provider":"claude-code","accounts":[{"id":"acc1","label":"Work","status":"ready","is_current":true}]}""",
+                    ),
+                )
                 val accounts = client.listOAuthAccounts("claude-code")
                 assertEquals(1, accounts.size)
                 assertEquals("acc1", accounts[0].id)
@@ -528,7 +562,11 @@ class ProviderManagementTest {
             }
         }
         assertEquals(setOf("openai-api", "gemini", "xai", "openrouter"), checked)
-        fun route(entry: String, variant: String): ProviderSetupRoute {
+
+        fun route(
+            entry: String,
+            variant: String,
+        ): ProviderSetupRoute {
             val item = requireNotNull(ProviderCatalog.byId(entry))
             return item.setupRoute(item.regions.single { it.id == variant })
         }
@@ -547,9 +585,11 @@ class ProviderManagementTest {
         val existing = CustomEndpointEntry("abc", "Test", "https://first.example/v1", "model", hasApiKey = true)
         assertTrue(endpointDraftProblem(existing, "https://other.example", "", false, "") != null)
         assertTrue(endpointDraftProblem(existing, "https://first.example/other-tenant", "", false, "") != null)
-        assertTrue(runCatching {
-            checkedEndpointId(listOf(existing, existing.copy(id = "def", name = "Tenant B")), existing, "Tenant B")
-        }.isFailure)
+        assertTrue(
+            runCatching {
+                checkedEndpointId(listOf(existing, existing.copy(id = "def", name = "Tenant B")), existing, "Tenant B")
+            }.isFailure,
+        )
         assertEquals(null, endpointDraftProblem(existing, "https://other.example", "new", false, "2048"))
         assertEquals(null, endpointDraftProblem(existing, "https://other.example", "", true, ""))
         assertTrue(endpointDraftProblem(existing, existing.baseUrl, "***", false, "") != null)
@@ -595,9 +635,11 @@ class ProviderManagementTest {
     @Test
     fun deviceAuthorizationHonorsLongRetryWindowsAndRejectsForeignSessionReceipts() =
         runTest {
-            val action = nextOAuthPollAction(
-                OAuthPollResult("session", "slow_down", retryAfterSeconds = 180), 5,
-            )
+            val action =
+                nextOAuthPollAction(
+                    OAuthPollResult("session", "slow_down", retryAfterSeconds = 180),
+                    5,
+                )
             assertEquals(180, (action as OAuthPollAction.Continue).delaySeconds)
             assertEquals(null, verifiedAuthorizationUrl("http://example.com/"))
             assertEquals(null, verifiedAuthorizationUrl("https://person@example.com/"))
@@ -621,9 +663,11 @@ class ProviderManagementTest {
         runTest {
             withHttpsServer { server, http ->
                 val client = ProviderManagementClient(server.url("/"), http) { "work" }
-                server.enqueue(jsonResponse(
-                    """{"ok":true,"reachable":true,"models":["m"],"resolved_base_url":"https://another.example/v1"}""",
-                ))
+                server.enqueue(
+                    jsonResponse(
+                        """{"ok":true,"reachable":true,"models":["m"],"resolved_base_url":"https://another.example/v1"}""",
+                    ),
+                )
                 assertTrue(runCatching { client.validateCustomEndpoint("https://proxy.example") }.isFailure)
                 server.enqueue(jsonResponse("""{"ok":false}"""))
                 assertTrue(runCatching { client.saveProviderEnvVar("OPENAI_API_KEY", "synthetic") }.isFailure)
@@ -661,8 +705,7 @@ class ProviderManagementTest {
             }
         }
 
-    private fun jsonResponse(body: String): MockResponse =
-        MockResponse().addHeader("Content-Type", "application/json").setBody(body)
+    private fun jsonResponse(body: String): MockResponse = MockResponse().addHeader("Content-Type", "application/json").setBody(body)
 
     private suspend fun withHttpsServer(block: suspend (MockWebServer, OkHttpClient) -> Unit) {
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()

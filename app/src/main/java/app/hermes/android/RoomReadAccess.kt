@@ -9,7 +9,11 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** Match the actual room RPC on the wire. Checking a possible disband is a distinct read. */
-internal fun ServiceAvailability.groupTarget(method: String, profile: String, params: JSONObject): ServiceTarget {
+internal fun ServiceAvailability.groupTarget(
+    method: String,
+    profile: String,
+    params: JSONObject,
+): ServiceTarget {
     val room = (params.opt("room_id") as? String)?.takeIf { it.isNotBlank() }
     val normal = rpc(method, profile, room)
     return if (method == "groups.state" && params.optBoolean("include_disbanded") && room != null) {
@@ -44,12 +48,13 @@ internal class RoomReadAccess(
         }
     }
 
-    fun restrict(read: GroupRpc): GroupRpc = { method, params ->
-        check(method == "groups.list" || method == "groups.state" || method == "groups.log")
-        verify()
-        services.requireRead(services.groupTarget(method, profile, params), manual)
-        read(method, params).also { verify() }
-    }
+    fun restrict(read: GroupRpc): GroupRpc =
+        { method, params ->
+            check(method == "groups.list" || method == "groups.state" || method == "groups.log")
+            verify()
+            services.requireRead(services.groupTarget(method, profile, params), manual)
+            read(method, params).also { verify() }
+        }
 }
 
 /** Notify live chats immediately. Union queued unopened room IDs instead of dropping the last
@@ -63,19 +68,21 @@ internal suspend fun Flow<GroupChangeHint>.collectRoomRefreshes(
     val wake = Channel<Unit>(Channel.CONFLATED)
     val rooms = linkedSetOf<String>()
     var entireList = false
-    val worker = launch {
-        for (signal in wake) {
-            delay(100)
-            val (full, ids) = synchronized(rooms) {
-                val batch = entireList to rooms.toSet()
-                entireList = false
-                rooms.clear()
-                batch
+    val worker =
+        launch {
+            for (signal in wake) {
+                delay(100)
+                val (full, ids) =
+                    synchronized(rooms) {
+                        val batch = entireList to rooms.toSet()
+                        entireList = false
+                        rooms.clear()
+                        batch
+                    }
+                if (full) refresh(emptySet())
+                if (ids.isNotEmpty()) refresh(ids)
             }
-            if (full) refresh(emptySet())
-            if (ids.isNotEmpty()) refresh(ids)
         }
-    }
     try {
         collect { hint ->
             if (hint.profile != profile) return@collect

@@ -56,11 +56,12 @@ class InboundRoutingTest {
     @Test
     fun aRestoredWorkspaceDoesNotReuseAProfileNameWithoutTheOriginalAuthority() {
         val owner = TaskOwner("https://hermes.invalid", "test", 1, 2, "rose", 1, 1L to 1L)
-        val guarded = listOf(
-            HermesWorkspace.Library("rose", "item", requestedOwner = owner),
-            HermesWorkspace.Schedule(sourceProfile = "rose", taskId = "reused", requestedOwner = owner),
-            HermesWorkspace.Settings("rose", requestedOwner = owner),
-        )
+        val guarded =
+            listOf(
+                HermesWorkspace.Library("rose", "item", requestedOwner = owner),
+                HermesWorkspace.Schedule(sourceProfile = "rose", taskId = "reused", requestedOwner = owner),
+                HermesWorkspace.Settings("rose", requestedOwner = owner),
+            )
         guarded.forEach { assertNull(restoreWorkspace("test", workspaceFields("test", it))) }
         val groups = HermesWorkspace.Directory(HomeTab.Activity)
         assertEquals(groups, restoreWorkspace("test", workspaceFields("test", groups)))
@@ -139,8 +140,17 @@ class InboundRoutingTest {
 
     @Test
     fun textHandoffRequiresOriginalAccountAndNeverSilentlyTruncatesTheRequest() {
-        fun parse(id: String, target: String, body: String) = parseExternalHandoffParams(
-            HERMES_ACTION_EXTERNAL_HANDOFF, "process_text", target, body, id, "account",
+        fun parse(
+            id: String,
+            target: String,
+            body: String,
+        ) = parseExternalHandoffParams(
+            HERMES_ACTION_EXTERNAL_HANDOFF,
+            "process_text",
+            target,
+            body,
+            id,
+            "account",
         )
         assertNull(parse("new", "rose", "private-text"))
         assertNull(parse("account", "all", "private-text"))

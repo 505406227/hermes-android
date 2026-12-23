@@ -56,7 +56,12 @@ class ComposerPasteDeviceTest {
             }
             ui.onNodeWithText("粘贴的长文").performClick()
             ui.waitUntil(5_000L) {
-                ui.onAllNodes(androidx.compose.ui.test.hasText("查看全文")).fetchSemanticsNodes().isNotEmpty()
+                ui
+                    .onAllNodes(
+                        androidx.compose.ui.test
+                            .hasText("查看全文"),
+                    ).fetchSemanticsNodes()
+                    .isNotEmpty()
             }
             ui.onNodeWithText("查看全文").performScrollTo().performClick()
             ui.onNodeWithText("收起").assertIsDisplayed().performClick()

@@ -14,11 +14,12 @@ class MessageReplyTest {
     private val reply = DraftReply("default", "chat-a", source.selectedReply("具体数字")!!)
 
     @Test fun proposalRequiresOneCompleteOriginalInTheSameGrantAndConversation() {
-        fun conversation() = SessionState("a").apply {
-            botProfile = "default"
-            sessionId = "chat-a"
-            messages = listOf(source)
-        }
+        fun conversation() =
+            SessionState("a").apply {
+                botProfile = "default"
+                sessionId = "chat-a"
+                messages = listOf(source)
+            }
         val original = conversation()
         val selection = ReplySelection().apply { touched = source }
         assertTrue(selection.propose(original, "具体数字"))

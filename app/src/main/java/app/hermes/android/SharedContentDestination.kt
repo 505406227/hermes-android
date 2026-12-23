@@ -110,55 +110,69 @@ internal fun SharedContentDestination(
     }
     val current = state.current
     val currentId = "current:${current.botProfile}:${current.key}:${current.hostedRoomKey.orEmpty()}"
-    val recent = sessionSidebarItems(
-        state, onLocal = {}, onRemote = {}, canDisplayProfile = canDisplayProfile, includeCached = true,
-    )
-    val choices = buildList {
-        val currentOwner = current.botProfile?.let(access::owner)
-        val currentEditor = intake.dropOwner(current)
-        if (currentOwner != null && currentEditor != null && canEdit(current)) {
-            val label = currentRoom?.name ?: current.displayTitle.ifBlank { "新会话" }
-            val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
-            add(ShareChoice(id, "当前 · $label") { if (state.current === current) onLocal(current, batch) })
-        }
-        for (draft in newDrafts) {
-            val profile = draft.owner.profile
-            if (current === state.composer && current.botProfile == profile && currentRoom == null) continue
-            val id = ShareRecipient("new:$profile", draft.owner, slot = draft)
-            add(ShareChoice(id, "新建私聊") { onNew(draft, batch) })
-        }
-        for (row in recent) {
-            if (row.selected || row.key == "local:${state.composer.key}" || row.cloudArchived) continue
-            if (row.isExternalChannelItem() || row.hasUnknownSourceChannel()) continue
-            val profile = row.resolvedProfileName() ?: continue
-            val owner = access.owner(profile) ?: continue
-            val entry = row.directoryEntry
-            val local = when {
-                entry != null -> entry.findLocal(state.sessions.values)
-                row.key.startsWith("local:") -> state.sessions[row.key.removePrefix("local:")]
-                else -> state.sessions.values.singleOrNull {
-                    val id = it.sessionId
-                    id != null && it.botProfile == profile && profileSessionKey(profile, id) in row.sessionIds
-                }
+    val recent =
+        sessionSidebarItems(
+            state,
+            onLocal = {},
+            onRemote = {},
+            canDisplayProfile = canDisplayProfile,
+            includeCached = true,
+        )
+    val choices =
+        buildList {
+            val currentOwner = current.botProfile?.let(access::owner)
+            val currentEditor = intake.dropOwner(current)
+            if (currentOwner != null && currentEditor != null && canEdit(current)) {
+                val label = currentRoom?.name ?: current.displayTitle.ifBlank { "新会话" }
+                val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
+                add(ShareChoice(id, "当前 · $label") { if (state.current === current) onLocal(current, batch) })
             }
-            val editor = local?.let(intake::dropOwner)
-            if (local != null && (editor == null || !canEdit(local) || local.botProfile != profile)) continue
-            if (entry == null && local == null) continue
-            if (entry != null && !canUseEntry(entry)) continue
-            if (!canDisplayProfile(profile) || row.sessionIds.any { it.sessionProfile() != profile }) continue
-            val address = "private:$profile:${entry?.sessionId ?: row.key}"
-            val id = ShareRecipient(address, owner, editor = editor, entry = entry)
-            add(ShareChoice(id, row.title) {
-                if (entry != null) onRemote(entry, batch) else if (local != null) onLocal(local, batch)
-            })
+            for (draft in newDrafts) {
+                val profile = draft.owner.profile
+                if (current === state.composer && current.botProfile == profile && currentRoom == null) continue
+                val id = ShareRecipient("new:$profile", draft.owner, slot = draft)
+                add(ShareChoice(id, "新建私聊") { onNew(draft, batch) })
+            }
+            for (row in recent) {
+                if (row.selected || row.key == "local:${state.composer.key}" || row.cloudArchived) continue
+                if (row.isExternalChannelItem() || row.hasUnknownSourceChannel()) continue
+                val profile = row.resolvedProfileName() ?: continue
+                val owner = access.owner(profile) ?: continue
+                val entry = row.directoryEntry
+                val local =
+                    when {
+                        entry != null -> entry.findLocal(state.sessions.values)
+                        row.key.startsWith("local:") -> state.sessions[row.key.removePrefix("local:")]
+                        else ->
+                            state.sessions.values.singleOrNull {
+                                val id = it.sessionId
+                                id != null && it.botProfile == profile && profileSessionKey(profile, id) in row.sessionIds
+                            }
+                    }
+                val editor = local?.let(intake::dropOwner)
+                if (local != null && (editor == null || !canEdit(local) || local.botProfile != profile)) continue
+                if (entry == null && local == null) continue
+                if (entry != null && !canUseEntry(entry)) continue
+                if (!canDisplayProfile(profile) || row.sessionIds.any { it.sessionProfile() != profile }) continue
+                val address = "private:$profile:${entry?.sessionId ?: row.key}"
+                val id = ShareRecipient(address, owner, editor = editor, entry = entry)
+                add(
+                    ShareChoice(id, row.title) {
+                        if (entry != null) {
+                            onRemote(entry, batch)
+                        } else if (local != null) {
+                            onLocal(local, batch)
+                        }
+                    },
+                )
+            }
+            for (group in rooms) {
+                if (group.key == currentRoom?.key || group.members.isEmpty() || !canDisplayProfile(group.profile)) continue
+                val owner = access.owner(group.profile) ?: continue
+                val id = ShareRecipient("group:${group.profile}:${group.key}", owner, group = group, binding = groupScope(group.key))
+                add(ShareChoice(id, group.name) { onGroup(group, batch) })
+            }
         }
-        for (group in rooms) {
-            if (group.key == currentRoom?.key || group.members.isEmpty() || !canDisplayProfile(group.profile)) continue
-            val owner = access.owner(group.profile) ?: continue
-            val id = ShareRecipient("group:${group.profile}:${group.key}", owner, group = group, binding = groupScope(group.key))
-            add(ShareChoice(id, group.name) { onGroup(group, batch) })
-        }
-    }
     var chosen by remember(inbox, batch) {
         mutableStateOf(if (library == null && !batch.isFirstQuestion) choices.singleOrNull { it.key == currentId }?.recipient else null)
     }
@@ -172,39 +186,51 @@ internal fun SharedContentDestination(
         }
     // Removing a chosen row, changing the Bot for new conversations or filtering the list cannot retarget a share.
     var election by remember(inbox, batch) { mutableStateOf(0L) }
-    val permission = remember(access, chosen, election) {
-        chosen?.let { receipt ->
-            val keys = buildSet<String> {
-                receipt.entry?.allKnownKeys()?.let { addAll(it) }
-                receipt.editor?.session?.historySessionId?.let { add(it) }
+    val permission =
+        remember(access, chosen, election) {
+            chosen?.let { receipt ->
+                val keys =
+                    buildSet<String> {
+                        receipt.entry?.allKnownKeys()?.let { addAll(it) }
+                        receipt.editor
+                            ?.session
+                            ?.historySessionId
+                            ?.let { add(it) }
+                    }
+                access.captureDirectoryPermission(receipt.owner, keys)
             }
-            access.captureDirectoryPermission(receipt.owner, keys)
         }
-    }
     val revoked = chosen != null && (permission?.invoke() != true || choices.none { it.recipient == chosen })
     val selected = if (revoked) null else matches.singleOrNull { it.recipient == chosen }
     val existing = selected?.recipient?.let { target -> (target.editor?.session ?: target.slot?.editor)?.draftAttachments }
-    val versionNotice = remember(batch, existing, store) {
-        existing?.let { batch.versionNotice(it, store::hasFile) }
-    }
+    val versionNotice =
+        remember(batch, existing, store) {
+            existing?.let { batch.versionNotice(it, store::hasFile) }
+        }
+
     fun confirm() {
         val choice = selected ?: return
         val receipt = choice.recipient
-        val currentSelection = receipt == chosen && permission?.invoke() == true && access.retains(receipt.owner) &&
-            receipt.editor?.let(intake::owns) != false &&
-            receipt.binding?.let { groupScope(it.slot) == it } != false &&
-            receipt.entry?.let {
-                state.directory.sessions().singleOrNull { row -> row.sessionId == it.sessionId } == it &&
-                    it.findLocal(state.sessions.values) === receipt.editor?.session && canUseEntry(it)
-            } != false
+        val currentSelection =
+            receipt == chosen &&
+                permission?.invoke() == true &&
+                access.retains(receipt.owner) &&
+                receipt.editor?.let(intake::owns) != false &&
+                receipt.binding?.let { groupScope(it.slot) == it } != false &&
+                receipt.entry?.let {
+                    state.directory.sessions().singleOrNull { row -> row.sessionId == it.sessionId } == it &&
+                        it.findLocal(state.sessions.values) === receipt.editor?.session &&
+                        canUseEntry(it)
+                } != false
         if (currentSelection) choice.select() else chosen = null
     }
-    val dismiss: () -> Unit = when {
-        batch.isFirstQuestion -> postponeFirstQuestion
-        page != null -> page.dismiss
-        library != null -> cancelLibrary
-        else -> ({ inbox?.discard(batch.id) })
-    }
+    val dismiss: () -> Unit =
+        when {
+            batch.isFirstQuestion -> postponeFirstQuestion
+            page != null -> page.dismiss
+            library != null -> cancelLibrary
+            else -> ({ inbox?.discard(batch.id) })
+        }
     val title =
         when {
             page != null -> "将页面摘录加入私聊"
@@ -226,8 +252,11 @@ internal fun SharedContentDestination(
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 460.dp)) {
                 item {
                     SharedContentPreviews(batch, store)
-                    if (notice != null) Text(notice, color = LocalPalette.current.accent)
-                    else if (versionNotice != null) Text(versionNotice, style = MaterialTheme.typography.bodySmall)
+                    if (notice != null) {
+                        Text(notice, color = LocalPalette.current.accent)
+                    } else if (versionNotice != null) {
+                        Text(versionNotice, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (revoked) Text("原目标已变化。请重新选择。", color = MaterialTheme.colorScheme.error)
                     if (choices.size > 6 || query.isNotEmpty()) {
                         OutlinedTextField(

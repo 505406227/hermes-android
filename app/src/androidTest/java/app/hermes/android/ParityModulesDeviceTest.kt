@@ -17,10 +17,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
@@ -58,6 +60,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -253,6 +256,7 @@ class ParityModulesDeviceTest {
         ui.onNodeWithText(HermesThemePack.Forest.label).performClick()
         ui.runOnIdle { assertEquals(HermesThemePack.Forest, activePack.themePack) }
 
+        ui.onNodeWithText("强调色与润色").performScrollTo().performClick()
         ui.onNodeWithText("OKLCH 背景与表面润色").performScrollTo()
         ui.onNodeWithText(AccentSwatch.CYAN.label).performScrollTo().performClick()
         ui.runOnIdle {
@@ -399,7 +403,12 @@ class ParityModulesDeviceTest {
             assertEquals(1, dispatched.size)
             assertEquals(firstModelHit.item.id, dispatched.last().second.id)
             assertEquals(expected, dispatched.single().first)
-            assertEquals("sess-42", dispatched.single().second.scope.sessionId)
+            assertEquals(
+                "sess-42",
+                dispatched
+                    .single()
+                    .second.scope.sessionId,
+            )
             assertFalse(controller.visible)
         }
 
@@ -426,23 +435,30 @@ class ParityModulesDeviceTest {
     @Test
     fun paletteSearchFindsTheLastModelAndRechecksTheChosenProviderAndOwner() {
         val dispatches = mutableListOf<CommandPaletteItem>()
-        val controller = CommandPaletteController(
-            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
-            onDispatchTarget = { _, item -> dispatches.add(item) },
-        )
+        val controller =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { _, item -> dispatches.add(item) },
+            )
         val scope = CommandPaletteScope("https://hermes.invalid", "demo", "work", "s1", SessionModelOwner())
         val model = "probe-last-519"
-        val catalog = buildList {
-            listOf("a", "b").forEach { provider ->
-                repeat(260) { position ->
-                    val name = if (position == 259) model else "ordinary-$position"
-                    add(CommandPaletteModelEntry(name, name, provider, "Same · $provider", isFavorite = provider == "b"))
+        val catalog =
+            buildList {
+                listOf("a", "b").forEach { provider ->
+                    repeat(260) { position ->
+                        val name = if (position == 259) model else "ordinary-$position"
+                        add(CommandPaletteModelEntry(name, name, provider, "Same · $provider", isFavorite = provider == "b"))
+                    }
                 }
             }
-        }
-        val snapshot = CommandPaletteDataSourceSnapshot(
-            scope = scope, connected = true, activeSessionId = "s1", activeProfileId = "work", models = catalog,
-        )
+        val snapshot =
+            CommandPaletteDataSourceSnapshot(
+                scope = scope,
+                connected = true,
+                activeSessionId = "s1",
+                activeProfileId = "work",
+                models = catalog,
+            )
         controller.updateSnapshot(snapshot)
         controller.open()
         ui.setContent { HermesTheme { CommandPaletteSheet(controller) } }
@@ -520,7 +536,11 @@ class ParityModulesDeviceTest {
 
         // Bookmark node 1 and filter by bookmarked-only chip
         ui.onNodeWithTag("timeline-questions").performScrollToIndex(0)
-        ui.onAllNodesWithContentDescription("标记为重点提问")[0].performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onAllNodesWithContentDescription("标记为重点提问")[0]
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
         ui.runOnIdle { assertTrue(nodes.first().bookmarked) }
 
         ui.onNodeWithText("重点标记").performScrollTo().performClick()
@@ -530,7 +550,11 @@ class ParityModulesDeviceTest {
         // Clear bookmark filter and jump to node 3
         ui.onNodeWithText("重点标记").performScrollTo().performClick()
         ui.onNodeWithTag("timeline-questions").performScrollToIndex(2)
-        ui.onNodeWithText("第3轮问题：核对 Android 14 特性清单").performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNodeWithText("第3轮问题：核对 Android 14 特性清单")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
         ui.runOnIdle {
             assertEquals("node-3", jumpedNode?.id)
             assertTrue(dismissed)
@@ -695,10 +719,22 @@ class ParityModulesDeviceTest {
                 deviceId = "device-api34",
                 botProfile = "default",
             )
+        val otherSubject = subject.copy(botProfile = "other")
         val store = MobileGrantStore(storage)
         val coordinator = MobileExecutionCoordinator(store)
 
         try {
+            store.upsert(
+                MobileCapabilityGrant(
+                    subject = otherSubject,
+                    capability = MobileCapability.REMINDERS,
+                    allowedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(allReminders = true),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = System.currentTimeMillis(),
+                ),
+            )
             ui.setContent {
                 HermesTheme {
                     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -732,14 +768,158 @@ class ParityModulesDeviceTest {
                 assertTrue(grant.allowBackground)
             }
 
-            // Revoke all grants immediately from overview
+            // Clarify capability-only revoke boundary (never silently revokes folders or other Bots)
+            ui.onNodeWithText("不会自动收回共享文件夹", substring = true).performScrollTo().assertIsDisplayed()
+
+            // Revoke all grants immediately from overview without touching other Bots
             ui.onNodeWithText("全部撤销并立即停止", substring = true).performScrollTo().performClick()
             ui.runOnIdle {
                 assertTrue(store.activeGrantsFor(subject).isEmpty())
                 assertTrue(store.subjectGenerationFor(subject) > 0L)
+                assertEquals(1, store.activeGrantsFor(otherSubject).size)
             }
         } finally {
             storage.remove(subject.storageKey())
+            storage.remove(otherSubject.storageKey())
+        }
+    }
+
+    @Test
+    fun mobileExecutionLedgerAndLiveBannerExposeTargetSpecificAccessibilitySemantics() {
+        val subject =
+            MobileGrantSubject(
+                serverOrigin = "https://hermes.invalid",
+                accountIdentity = "acct-a11y-${UUID.randomUUID()}",
+                deviceId = "device-a11y",
+                botProfile = "default",
+            )
+        val store = MobileGrantStore(InMemoryMobileGrantStorage())
+        val coordinator = MobileExecutionCoordinator(store)
+        val now = System.currentTimeMillis()
+        val calGrant =
+            store.upsert(
+                MobileCapabilityGrant(
+                    subject = subject,
+                    capability = MobileCapability.CALENDAR,
+                    allowedOperations = setOf(MobileOperationType.CREATE),
+                    dataScope = MobileDataScope(allCalendars = true),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = now,
+                ),
+            )
+        val handle =
+            requireNotNull(
+                coordinator.begin(
+                    request =
+                        MobileActionAccessRequest(
+                            subject = subject,
+                            capability = MobileCapability.CALENDAR,
+                            operation = MobileOperationType.CREATE,
+                            actionName = "calendar.create",
+                            requestId = "req-a11y-1",
+                            nowWallMs = now,
+                        ),
+                    grant = calGrant,
+                    autonomous = true,
+                    scopeSummary = "工作日程",
+                    initialStatus = MobileExecutionStatus.RUNNING,
+                ),
+            )
+
+        ui.setContent {
+            HermesTheme {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    MobileLiveExecutionBanner(
+                        subject = subject,
+                        coordinator = coordinator,
+                    )
+                    MobileExecutionLedgerSection(
+                        entries = coordinator.entriesFor(subject),
+                        onStopEntry = { coordinator.stopExecution(it) },
+                        onRevokeEntryGrant = { entry ->
+                            entry.grantId?.let { coordinator.revokeGrant(subject, it) }
+                        },
+                    )
+                }
+            }
+        }
+
+        ui.onNodeWithContentDescription("停止 default 的日历 新增日程").assertExists()
+        ui.onNodeWithContentDescription("撤销 default 的全部能力授权").assertExists()
+        ui.onNodeWithContentDescription("停止 日历 新增日程").assertExists()
+        ui.onNodeWithContentDescription("撤权 日历 新增日程").assertExists()
+
+        val liveRegionNodes =
+            ui
+                .onAllNodes(hasText("工作日程", substring = true))
+                .fetchSemanticsNodes()
+                .filter { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite }
+        assertTrue("Expected Polite liveRegion on active mobile execution banner", liveRegionNodes.isNotEmpty())
+
+        ui.runOnIdle { coordinator.stopExecution(handle.entryId) }
+    }
+
+    @Test
+    fun resolveEnrolledMobileGrantSubjectTracksActiveStateAndReactsToRegistrationChanges() {
+        val origin = "https://grants-parity.invalid/".toHttpUrl()
+        val api = Api(context, origin)
+        val userId = "user-${UUID.randomUUID()}"
+        val scope = AccountStorageScope.forAccount(origin, NativeAccountIdentity(userId, "test"))
+        val account = DashboardAccount(api, scope, userId)
+        val reg = MobileRegistration(context, scope, "alpha", previous = false)
+        val deviceId = "android-parity-1"
+
+        try {
+            ui.setContent {
+                val regRev by MobileRegistration.revision.collectAsState()
+                val resolved =
+                    remember(api.origin, account, regRev) {
+                        resolveEnrolledMobileGrantSubject(context, api, account, "alpha")
+                    }
+                HermesTheme {
+                    Text(if (resolved != null) "paired:${resolved.deviceId}" else "unpaired")
+                }
+            }
+
+            ui.onNodeWithText("unpaired").assertIsDisplayed()
+
+            // Incomplete pairing must NOT be treated as an active enrolled subject
+            ui.runOnIdle {
+                reg.prepare(deviceId, withdrawing = false)
+                assertNull(resolveEnrolledMobileGrantSubject(context, api, account, "alpha"))
+            }
+            ui.onNodeWithText("unpaired").assertIsDisplayed()
+
+            // Completed pairing immediately surfaces via MobileRegistration.revision
+            ui.runOnIdle {
+                reg.acknowledge(deviceId, withdrawn = false)
+                assertEquals(deviceId, resolveEnrolledMobileGrantSubject(context, api, account, "alpha")?.deviceId)
+            }
+            ui.onNodeWithText("paired:$deviceId").assertIsDisplayed()
+
+            // Manual pause keeps enrolled subject active (distinct from permanent withdrawal)
+            ui.runOnIdle {
+                reg.setPaused(true)
+                assertEquals(deviceId, resolveEnrolledMobileGrantSubject(context, api, account, "alpha")?.deviceId)
+            }
+            ui.onNodeWithText("paired:$deviceId").assertIsDisplayed()
+
+            // Offline withdrawal and confirmed withdrawal both immediately clear active subject
+            ui.runOnIdle {
+                reg.prepare(deviceId, withdrawing = true)
+                assertNull(resolveEnrolledMobileGrantSubject(context, api, account, "alpha"))
+            }
+            ui.onNodeWithText("unpaired").assertIsDisplayed()
+
+            ui.runOnIdle {
+                reg.acknowledge(deviceId, withdrawn = true)
+                assertNull(resolveEnrolledMobileGrantSubject(context, api, account, "alpha"))
+            }
+            ui.onNodeWithText("unpaired").assertIsDisplayed()
+        } finally {
+            val prefKey = UUID.nameUUIDFromBytes(scope.identity.encodeToByteArray())
+            context.deleteSharedPreferences(accountPreferenceName("calendar_registration", prefKey))
         }
     }
 

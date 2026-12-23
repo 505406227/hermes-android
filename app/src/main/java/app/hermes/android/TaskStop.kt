@@ -79,11 +79,21 @@ private class StopSelection(
     private val processOnly = source?.processId != null
 
     fun current(): Boolean =
-        access.routeEpoch == route && session != null && access.actionable(target) === session && connection === session.live?.native?.connection &&
-            (source == null || source.owner == target.owner && source.profile == profile &&
-                source.sessionId.orEmpty() == sid && source.serverId.trimEnd('/') == target.owner.server.trimEnd('/') &&
-                source.requestId == null && source.schedule == null && !(childOnly && processOnly) &&
-                (childOnly || processOnly || source.location == target))
+        access.routeEpoch == route &&
+            session != null &&
+            access.actionable(target) === session &&
+            connection === session.live?.native?.connection &&
+            (
+                source == null ||
+                    source.owner == target.owner &&
+                    source.profile == profile &&
+                    source.sessionId.orEmpty() == sid &&
+                    source.serverId.trimEnd('/') == target.owner.server.trimEnd('/') &&
+                    source.requestId == null &&
+                    source.schedule == null &&
+                    !(childOnly && processOnly) &&
+                    (childOnly || processOnly || source.location == target)
+            )
 
     private fun verify() {
         if (!current()) throw NativeTurnUnconfirmed()
@@ -99,14 +109,23 @@ private class StopSelection(
         verify()
         if (change == null) return access.inspectGoal(target, ::current)
         return sprint.withAttachedAuthoritySession(
-            owner, profile, true, target.owner.login, target.owner.profileEpoch, target.sessionEpoch,
+            owner,
+            profile,
+            true,
+            target.owner.login,
+            target.owner.profileEpoch,
+            target.sessionEpoch,
             beforeAttach = ::verify,
         ) { handle ->
             verify()
             val epoch = handle.attached.snapshot.nativeText("replay_epoch")
-            if (handle.attached.sessionId != sid || epoch.isBlank() ||
-                !target.replayEpoch.isNullOrBlank() && epoch != target.replayEpoch
-            ) throw NativeTurnUnconfirmed()
+            if (handle.attached.sessionId != sid ||
+                epoch.isBlank() ||
+                !target.replayEpoch.isNullOrBlank() &&
+                epoch != target.replayEpoch
+            ) {
+                throw NativeTurnUnconfirmed()
+            }
             val answer = handle.connection.call("session.control.read", JSONObject().put("session_id", sid), ::verify)
             verify()
             if (!answer.matchesActionOwner(profile, sid) || !answer.actionSignalsAgree()) throw NativeTurnUnconfirmed()
@@ -127,36 +146,54 @@ private class StopSelection(
     suspend fun load(): StopInventory {
         if (sid.isBlank() || !current() || source != null && !childOnly && !processOnly) return StopInventory()
         val warnings = mutableListOf<String>()
-        suspend fun <T> read(name: String, run: suspend () -> T): T? = try {
-            verify()
-            run()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            warnings += name
-            null
-        }
+
+        suspend fun <T> read(
+            name: String,
+            run: suspend () -> T,
+        ): T? =
+            try {
+                verify()
+                run()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                warnings += name
+                null
+            }
         val processes = if (childOnly) emptyList() else read("进程") { scoped.listProcesses(profile, sid) }.orEmpty()
-        val jobs = processes.filter { process ->
-            process.canStop && (!processOnly ||
-                source?.processId == process.processId && source.process?.sameProcess(process) == true)
-        }
+        val jobs =
+            processes.filter { process ->
+                process.canStop &&
+                    (
+                        !processOnly ||
+                            source?.processId == process.processId &&
+                            source.process?.sameProcess(process) == true
+                    )
+            }
         val agents =
-            if (processOnly) emptyList() else read("子代理") { children() }.orEmpty().filter { child ->
-                !childOnly || source?.subagentId == child.subagentId && source.child?.let(child::matchesSummary) == true
+            if (processOnly) {
+                emptyList()
+            } else {
+                read("子代理") { children() }.orEmpty().filter { child ->
+                    !childOnly || source?.subagentId == child.subagentId && source.child?.let(child::matchesSummary) == true
+                }
             }
         val objective =
             if (source != null || connection?.contract == NativeChatContract.PlainDesktop) null else read("目标") { goal() }
-        val warning = when {
-            warnings.isNotEmpty() -> "未能核对${warnings.joinToString("、")}。请检查连接。"
-            childOnly && agents.isEmpty() || processOnly && jobs.isEmpty() -> CHANGED
-            !processOnly && processes.any { !it.isExited && !it.canStop } -> "部分进程信息不全。只能停止已核对的进程。"
-            else -> null
-        }
+        val warning =
+            when {
+                warnings.isNotEmpty() -> "未能核对${warnings.joinToString("、")}。请检查连接。"
+                childOnly && agents.isEmpty() || processOnly && jobs.isEmpty() -> CHANGED
+                !processOnly && processes.any { !it.isExited && !it.canStop } -> "部分进程信息不全。只能停止已核对的进程。"
+                else -> null
+            }
         return StopInventory(objective, jobs, agents, agents.associate { it.subagentId to sprint.retainChild(profile, it) }, warning)
     }
 
-    fun choices(inventory: StopInventory, running: Boolean): List<GranularStopTarget> =
+    fun choices(
+        inventory: StopInventory,
+        running: Boolean,
+    ): List<GranularStopTarget> =
         buildGranularStopTargets(
             sessionId = sid.ifBlank { target.sessionKey },
             turnRunning = !childOnly && !processOnly && running,
@@ -167,26 +204,37 @@ private class StopSelection(
             activeSubagents = inventory.children.map { ActiveStopSubagent(it.subagentId, it.goal, it.status) },
         )
 
-    suspend fun submit(choice: GranularStopTarget, inventory: StopInventory): TaskReceipt {
+    suspend fun submit(
+        choice: GranularStopTarget,
+        inventory: StopInventory,
+    ): TaskReceipt {
         if (!current()) return TaskReceipt.Refused(CHANGED)
         return try {
             performTargetStop(
-                choice, ::current, running = target.startedAt != null,
+                choice,
+                ::current,
+                running = target.startedAt != null,
                 pauseGoal = {
                     val original = inventory.goal
-                    original != null && original.revision == choice.targetEntityId &&
+                    original != null &&
+                        original.revision == choice.targetEntityId &&
                         goal(GoalChange(original, GoalAction.Pause))?.goal?.status == "paused"
                 },
                 interrupt = { stopTurn(target) },
                 stopChild = childStop@{ id ->
-                    val child = inventory.children.singleOrNull { it.subagentId == id }
-                        ?: return@childStop TaskReceipt.Refused(CHANGED)
+                    val child =
+                        inventory.children.singleOrNull { it.subagentId == id }
+                            ?: return@childStop TaskReceipt.Refused(CHANGED)
                     val retained = inventory.retainedChildren[id] ?: return@childStop TaskReceipt.Refused(CHANGED)
                     if (!retained() || children().count(child::sameChild) != 1) return@childStop TaskReceipt.Refused(CHANGED)
                     val reply = scoped.guarded(retained).forChild(child).interruptSubagent(profile, sid, child.subagentId)
-                    if (!current()) TaskReceipt.Unconfirmed(UNVERIFIED)
-                    else if (reply.found) TaskReceipt.Acknowledged("已送达停止请求。请等待子代理结束。")
-                    else TaskReceipt.Refused("未找到这个子代理。请刷新任务。")
+                    if (!current()) {
+                        TaskReceipt.Unconfirmed(UNVERIFIED)
+                    } else if (reply.found) {
+                        TaskReceipt.Acknowledged("已送达停止请求。请等待子代理结束。")
+                    } else {
+                        TaskReceipt.Refused("未找到这个子代理。请刷新任务。")
+                    }
                 },
                 stopProcesses = processStop@{ id ->
                     val picked = inventory.processes.filter { id == null || id == it.processId }
@@ -195,8 +243,11 @@ private class StopSelection(
                     }
                     val outcome = scoped.killSelectedProcesses(profile, sid, picked, ::current)
                     val text = "已结束 ${outcome.killed} 个进程，已退出 ${outcome.alreadyExited} 个。"
-                    if (outcome.unconfirmed > 0) TaskReceipt.Unconfirmed("${text}另有 ${outcome.unconfirmed} 个待核对。")
-                    else TaskReceipt.Completed(text)
+                    if (outcome.unconfirmed > 0) {
+                        TaskReceipt.Unconfirmed("${text}另有 ${outcome.unconfirmed} 个待核对。")
+                    } else {
+                        TaskReceipt.Completed(text)
+                    }
                 },
             )
         } catch (cancelled: CancellationException) {
@@ -224,9 +275,10 @@ internal fun TargetStopSheet(
     val gate = remember(request) { TaskActionGate() }
     val busy = gate.busy
     var receipt by remember(request) { mutableStateOf<TaskReceipt?>(null) }
-    val selection = remember(request, access) {
-        target?.let { StopSelection(it, request.item?.source, access, sprint, tools, stopTurn) }
-    }
+    val selection =
+        remember(request, access) {
+            target?.let { StopSelection(it, request.item?.source, access, sprint, tools, stopTurn) }
+        }
     val active = selection?.current() == true
     val running = owner?.live?.let { owner.canRequestStop(it) } == true
     LaunchedEffect(selection) {
@@ -236,17 +288,19 @@ internal fun TargetStopSheet(
             loading = false
         }
     }
-    val options = remember(selection, active, inventory, running) {
-        if (active && selection != null) selection.choices(inventory, running) else emptyList()
-    }
+    val options =
+        remember(selection, active, inventory, running) {
+            if (active && selection != null) selection.choices(inventory, running) else emptyList()
+        }
     val pending = owner?.feedback?.pendingStop()?.text
-    val message = when {
-        receipt != null -> pending ?: receipt?.message
-        !active -> CHANGED
-        busy -> "正在核对并提交…"
-        loading -> "正在核对目标、进程和子代理…"
-        else -> inventory.warning ?: pending
-    }
+    val message =
+        when {
+            receipt != null -> pending ?: receipt?.message
+            !active -> CHANGED
+            busy -> "正在核对并提交…"
+            loading -> "正在核对目标、进程和子代理…"
+            else -> inventory.warning ?: pending
+        }
     FourTierStopSheet(
         owner = if (active) listOfNotNull(target?.owner?.server, owner?.botProfile, owner?.displayTitle).joinToString(" · ") else "",
         status = message,

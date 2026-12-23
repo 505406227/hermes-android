@@ -67,6 +67,10 @@ internal data class LiveVoiceCallUiState(
     val speakerphone: Boolean = true,
     val loading: Boolean = false,
     val error: String? = null,
+    val activeDisclosure: LiveVoiceEngineDisclosure? = null,
+    val blockedReason: String? = null,
+    val pendingStartConfirmation: LiveVoiceStartPlan.Ready? = null,
+    val micPermissionPermanentlyDenied: Boolean = false,
 ) {
     val inCall: Boolean
         get() =
@@ -98,6 +102,9 @@ internal fun LiveVoiceCallScreen(
     onSelectElevenLabsVoice: (String) -> Unit = {},
     onRefreshConfig: () -> Unit = {},
     onOpenSystemTtsSettings: (() -> Unit)? = null,
+    onConfirmStartCall: () -> Unit = {},
+    onDismissStartConfirmation: () -> Unit = {},
+    onOpenMicSettings: (() -> Unit)? = null,
     onBack: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -208,8 +215,41 @@ internal fun LiveVoiceCallScreen(
             }
         }
 
+        val activeDisclosure = state.activeDisclosure
+        if (!state.inCall && (activeDisclosure != null || !state.blockedReason.isNullOrBlank())) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .hermesTonalSurface(HermesSurfaceLevel.Low, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (activeDisclosure != null) {
+                    Text(
+                        text = "目标服务：${activeDisclosure.externalDestination}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        text = activeDisclosure.billingNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (!state.blockedReason.isNullOrBlank()) {
+                    Text(
+                        text = state.blockedReason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.danger,
+                    )
+                }
+            }
+        }
+
         if (!state.error.isNullOrBlank()) {
-            Box(
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
@@ -217,8 +257,16 @@ internal fun LiveVoiceCallScreen(
                         .clip(RoundedCornerShape(12.dp))
                         .background(semantic.dangerContainer)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(text = state.error, color = semantic.onDangerContainer, style = MaterialTheme.typography.bodySmall)
+                if (state.micPermissionPermanentlyDenied && onOpenMicSettings != null) {
+                    HermesButton(
+                        text = "前往系统设置开启麦克风",
+                        style = HermesButtonStyle.Tonal,
+                        onClick = onOpenMicSettings,
+                    )
+                }
             }
         }
 
@@ -337,11 +385,49 @@ internal fun LiveVoiceCallScreen(
                 HermesButton(
                     text = "开始实时语音",
                     leadingIcon = AppIconName.Mic,
-                    enabled = !state.loading,
+                    enabled = !state.loading && state.blockedReason.isNullOrBlank(),
                     onClick = onStartCall,
                 )
             }
         }
+    }
+
+    val confirmPlan = state.pendingStartConfirmation
+    if (confirmPlan != null) {
+        AlertDialog(
+            onDismissRequest = onDismissStartConfirmation,
+            title = { Text("确认发起 ${confirmPlan.targetEngine.label} 通话") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "实例：${state.serverLabel} · Agent：${state.profile}",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        text = "外发目标：${confirmPlan.disclosure.externalDestination}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    confirmPlan.disclosure.authSource?.takeIf { it.isNotBlank() }?.let { src ->
+                        Text(
+                            text = "凭据来源：$src",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = confirmPlan.disclosure.billingNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmStartCall) { Text("确认开始通话") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissStartConfirmation) { Text("取消") }
+            },
+        )
     }
 
     if (showVoiceSettingsDialog) {

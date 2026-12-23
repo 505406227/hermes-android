@@ -3,25 +3,25 @@ package app.hermes.android
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -124,7 +124,17 @@ private fun PictureChoice(
                         Column(Modifier.weight(1f)) {
                             Text(option.name, fontSize = 14.sp)
                             val slot = "所选第 ${option.round} 轮 · 附件 ${option.slot.index + 1}"
-                            Text(if (!available) "已不可用 · $slot" else if (option.source.fromGroup) "从群聊读取 · $slot" else slot, color = LocalPalette.current.ink2, fontSize = 12.sp)
+                            Text(
+                                if (!available) {
+                                    "已不可用 · $slot"
+                                } else if (option.source.fromGroup) {
+                                    "从群聊读取 · $slot"
+                                } else {
+                                    slot
+                                },
+                                color = LocalPalette.current.ink2,
+                                fontSize = 12.sp,
+                            )
                         }
                     }
                 }
@@ -169,7 +179,8 @@ internal fun ColumnScope.TranscriptPreview(
         ) {
             TextButton(onClick = flow::back) { Text("返回勾选") }
             Row(
-                Modifier.heightIn(min = HandTarget)
+                Modifier
+                    .heightIn(min = HandTarget)
                     .clip(CircleShape)
                     .toggleable(hide, role = Role.Checkbox) { flow.hideNames = it }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -261,11 +272,12 @@ private fun ColumnScope.PreparePreview(
             currentCoroutineContext().ensureActive()
             issue = "读取中断。请核对所选图片后重试。"
         } catch (failure: Exception) {
-            issue = when {
-                failure is ServiceReadDeferred -> connectionProblem(failure.issue)
-                images.isEmpty() -> "无法生成预览。请检查可用空间。"
-                else -> "图片无法读取。可重新选择或只保留文件名。"
-            }
+            issue =
+                when {
+                    failure is ServiceReadDeferred -> connectionProblem(failure.issue)
+                    images.isEmpty() -> "无法生成预览。请检查可用空间。"
+                    else -> "图片无法读取。可重新选择或只保留文件名。"
+                }
         } finally {
             owner?.close()
         }
@@ -278,10 +290,14 @@ private fun ColumnScope.PreparePreview(
                 Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(message, color = LocalPalette.current.ink2)
                     TextButton(onClick = { if (permission()) retry++ }) { Text("重试") }
-                    if (images.isNotEmpty()) TextButton(onClick = flowBack@{
-                        if (!permission()) return@flowBack
-                        withoutImages()
-                    }) { Text("只保留文件名") }
+                    if (images.isNotEmpty()) {
+                        TextButton(
+                            onClick = flowBack@{
+                                if (!permission()) return@flowBack
+                                withoutImages()
+                            },
+                        ) { Text("只保留文件名") }
+                    }
                 }
             } else {
                 CircularProgressIndicator()
@@ -293,8 +309,13 @@ private fun ColumnScope.PreparePreview(
     if (result.text != null) {
         TranscriptTextReader(
             result.text,
-            Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)
-                .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface.copy(.88f)).padding(14.dp),
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(top = 10.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surface.copy(.88f))
+                .padding(14.dp),
         )
     } else {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -26,21 +26,25 @@ class ComposerCommandTest {
 
     private val photo = ComposerAttachment("photo", "photo.png", "image/png", 7)
     private val reply = DraftReply("bot", "sid", MessageReply("assistant", "原回复", 12, null))
-    private val capabilities = SlashCommandCapabilities(
-        sessionAuthority = true,
-        supportedWorkflowCommands = WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES,
-        canLoadHandoff = true,
-        canDiscardWaiting = true,
-    )
+    private val capabilities =
+        SlashCommandCapabilities(
+            sessionAuthority = true,
+            supportedWorkflowCommands = WAVE2_SAFE_WORKFLOW_DISPATCH_NAMES,
+            canLoadHandoff = true,
+            canDiscardWaiting = true,
+        )
 
-    private fun editor(command: String): SessionState = SessionState("slot").apply {
-        botProfile = "bot"
-        sessionId = "sid"
-        input = command
-    }
+    private fun editor(command: String): SessionState =
+        SessionState("slot").apply {
+            botProfile = "bot"
+            sessionId = "sid"
+            input = command
+        }
 
-    private fun review(session: SessionState, allowed: () -> Boolean = { true }) =
-        ComposerCommand(ComposerCommandDraft(session, allowed), requireNotNull(typedSlashCommand(session.input, capabilities)), false)
+    private fun review(
+        session: SessionState,
+        allowed: () -> Boolean = { true },
+    ) = ComposerCommand(ComposerCommandDraft(session, allowed), requireNotNull(typedSlashCommand(session.input, capabilities)), false)
 
     @Test fun stoppingCannotConsumeAFileOrReferenceAndMoaRequiresItsOwnGrant() {
         val current = editor("/stop")
@@ -63,10 +67,15 @@ class ComposerCommandTest {
 
     @Test fun extraCostAndCompactionAreReviewedAgainstTheOriginalConversationAndModel() {
         val session = editor("/fast")
-        val params = SessionParameterState(
-            visible = true, provider = "test", model = "model", canToggleFast = true, serviceTier = "normal",
-            supportedServiceTiers = listOf("normal", "fast"),
-        )
+        val params =
+            SessionParameterState(
+                visible = true,
+                provider = "test",
+                model = "model",
+                canToggleFast = true,
+                serviceTier = "normal",
+                supportedServiceTiers = listOf("normal", "fast"),
+            )
         val request = reviewWithParams(session)
         var permitted = true
         val fast = SessionControlReview(SlashCommandId.Fast, request, session, params) { permitted }
@@ -79,8 +88,14 @@ class ComposerCommandTest {
         assertTrue(compact.current(params))
         val quicker = params.copy(serviceTier = "fast")
         assertFalse(SessionControlReview(SlashCommandId.Fast, request, session, quicker) { true }.needsConfirmation)
-        for (changed in listOf(quicker, params.copy(provider = "other"), params.copy(model = "different"),
-            params.copy(applying = true), params.copy(canToggleFast = false), params.copy(supportedServiceTiers = emptyList()))) {
+        for (changed in listOf(
+            quicker,
+            params.copy(provider = "other"),
+            params.copy(model = "different"),
+            params.copy(applying = true),
+            params.copy(canToggleFast = false),
+            params.copy(supportedServiceTiers = emptyList()),
+        )) {
             assertFalse(fast.current(changed))
         }
         permitted = false
@@ -94,11 +109,12 @@ class ComposerCommandTest {
         assertEquals("另一份草稿", session.input)
     }
 
-    private fun reviewWithParams(session: SessionState) = ComposerCommand(
-        ComposerCommandDraft(session) { true },
-        requireNotNull(typedSlashCommand(session.input, capabilities.copy(canToggleFast = true))),
-        selected = false,
-    )
+    private fun reviewWithParams(session: SessionState) =
+        ComposerCommand(
+            ComposerCommandDraft(session) { true },
+            requireNotNull(typedSlashCommand(session.input, capabilities.copy(canToggleFast = true))),
+            selected = false,
+        )
 
     @Test fun persistingAnEditorDoesNotReinsertTheFirstCharacterOrResetTheCaret() {
         val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
@@ -138,7 +154,11 @@ class ComposerCommandTest {
         for (spec in SLASH_CATALOG) {
             for (token in spec.allCommandTokens) {
                 assertTrue(token, seen.add(token))
-                for (mode in listOf(capabilities, capabilities.copy(isRunning = true), capabilities.copy(routeIssue = ControlIssue.Denied))) {
+                for (mode in listOf(
+                    capabilities,
+                    capabilities.copy(isRunning = true),
+                    capabilities.copy(routeIssue = ControlIssue.Denied),
+                )) {
                     val typed = typedSlashCommand("  " + token.uppercase() + "  说明", mode)
                     val selected = filterSlashCommands(token, mode).first()
                     assertEquals(token, spec.id, selected.id)
@@ -262,9 +282,10 @@ class ComposerCommandTest {
         assertNotNull(check.issue())
         val again = ComposerRetry(review(session).draft)
         assertTrue("扣费" in again.effect)
-        session.live?.native = NativeTurnStream(NativeCheckpoint(admissionId = "b")).apply {
-            recoveryAction = NativeRecoveryAction.RetryMessage
-        }
+        session.live?.native =
+            NativeTurnStream(NativeCheckpoint(admissionId = "b")).apply {
+                recoveryAction = NativeRecoveryAction.RetryMessage
+            }
         assertNotNull(again.issue())
         session.live?.native?.recoveryAction = NativeRecoveryAction.BeforeAdmission
         assertTrue("再次提交" in ComposerRetry(review(session).draft).effect)
@@ -288,47 +309,67 @@ class ComposerCommandTest {
 
     @Test fun handoffAcknowledgementMustBelongToTheReviewedHomeRoute() {
         fun valid() = JSONObject().put("session_key", "sid").put("platform", "telegram").put("queued", true)
+
         fun receipt(value: JSONObject) = value.handoffReceipt("bot", "sid", "telegram")
         val accepted = receipt(valid())
         assertTrue(accepted is SessionMutationOutcome.Applied && accepted.value.state == "pending")
         for (bad in listOf(
-            JSONObject(), valid().put("queued", false), valid().put("session_key", "another"),
-            valid().put("success", false), valid().put("platform", "other"), valid().put("state", "failed"),
-            valid().put("profile", "other"), valid().put("ref", JSONObject().put("session_id", "another")),
+            JSONObject(),
+            valid().put("queued", false),
+            valid().put("session_key", "another"),
+            valid().put("success", false),
+            valid().put("platform", "other"),
+            valid().put("state", "failed"),
+            valid().put("profile", "other"),
+            valid().put("ref", JSONObject().put("session_id", "another")),
             valid().put("ref", JSONObject().put("accepted", false)),
-        )) assertTrue(receipt(bad) is SessionMutationOutcome.UnknownOutcome)
+        )) {
+            assertTrue(receipt(bad) is SessionMutationOutcome.UnknownOutcome)
+        }
     }
 
-    @Test fun attachmentFallbackRechecksGrantAndMalformedPagesNeverBecomePartialReceipts() = runBlocking {
-        val pdf = ComposerAttachment("doc", "contract.pdf", "application/pdf", 8)
-        val original = NativeCheckpoint(attachments = listOf(pdf))
-        val calls = mutableListOf<String>()
-        var granted = true
-        val revoked = runCatching {
-            original.stageAttachments(
-                "sid",
-                { method, _ ->
-                    calls += method
-                    granted = false
-                    throw NativeGatewayRpcException(-32601, "method_not_found")
-                },
-                { ByteArray(8) }, null, { true }, { granted },
-            )
-        }
-        assertTrue(revoked.exceptionOrNull() is ApiException)
-        assertEquals(listOf("pdf.attach"), calls)
-        fun valid() = JSONObject().put("attached", true).put("pages", JSONArray().put(JSONObject().put("path", "/cache/p.png")))
-        for (bad in listOf(
-            valid().put("pages_attached", 2), valid().put("ref", JSONObject().put("ok", false)),
-            valid().put("success", false), valid().apply { getJSONArray("pages").put(JSONObject().put("path", "../bad")) },
-        )) {
-            var saved = original
-            val failed = runCatching {
-                original.stageAttachments("sid", { _, _ -> bad }, { ByteArray(8) }, null, { saved = it; true }, allowUpload = { true })
+    @Test fun attachmentFallbackRechecksGrantAndMalformedPagesNeverBecomePartialReceipts() =
+        runBlocking {
+            val pdf = ComposerAttachment("doc", "contract.pdf", "application/pdf", 8)
+            val original = NativeCheckpoint(attachments = listOf(pdf))
+            val calls = mutableListOf<String>()
+            var granted = true
+            val revoked =
+                runCatching {
+                    original.stageAttachments(
+                        "sid",
+                        { method, _ ->
+                            calls += method
+                            granted = false
+                            throw NativeGatewayRpcException(-32601, "method_not_found")
+                        },
+                        { ByteArray(8) },
+                        null,
+                        { true },
+                        { granted },
+                    )
+                }
+            assertTrue(revoked.exceptionOrNull() is ApiException)
+            assertEquals(listOf("pdf.attach"), calls)
+
+            fun valid() = JSONObject().put("attached", true).put("pages", JSONArray().put(JSONObject().put("path", "/cache/p.png")))
+            for (bad in listOf(
+                valid().put("pages_attached", 2),
+                valid().put("ref", JSONObject().put("ok", false)),
+                valid().put("success", false),
+                valid().apply { getJSONArray("pages").put(JSONObject().put("path", "../bad")) },
+            )) {
+                var saved = original
+                val failed =
+                    runCatching {
+                        original.stageAttachments("sid", { _, _ -> bad }, { ByteArray(8) }, null, {
+                            saved = it
+                            true
+                        }, allowUpload = { true })
+                    }
+                assertTrue(failed.exceptionOrNull() is NativeSubmissionUnconfirmed)
+                assertEquals("doc", saved.uploads.inFlight)
+                assertTrue(saved.uploads.receipts.isEmpty())
             }
-            assertTrue(failed.exceptionOrNull() is NativeSubmissionUnconfirmed)
-            assertEquals("doc", saved.uploads.inFlight)
-            assertTrue(saved.uploads.receipts.isEmpty())
         }
-    }
 }

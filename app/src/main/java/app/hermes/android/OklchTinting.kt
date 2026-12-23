@@ -67,16 +67,14 @@ internal fun parseHexArgb(
 }
 
 /** Formats an ARGB integer as `#RRGGBB` uppercase. */
-internal fun formatHexRgb(argb: Int): String =
-    "#%06X".format(argb and 0x00FFFFFF)
+internal fun formatHexRgb(argb: Int): String = "#%06X".format(argb and 0x00FFFFFF)
 
 /** Returns true if [raw] is a strict 6-digit `#RRGGBB` accent hex. */
 internal fun isValidHexRgb(raw: String): Boolean = HEX_6.matches(raw.trim())
 
 internal fun Int.toComposeColor(): Color = Color(this)
 
-private fun srgbChannelToLinear(c: Double): Double =
-    if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+private fun srgbChannelToLinear(c: Double): Double = if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
 
 private fun linearChannelToSrgb(c: Double): Double {
     val clamped = c.coerceIn(0.0, 1.0)

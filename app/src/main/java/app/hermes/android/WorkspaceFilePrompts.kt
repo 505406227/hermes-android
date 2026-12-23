@@ -44,23 +44,32 @@ internal fun WorkspaceFilePrompt(
                 val file = choice.document.file
                 if (page.current(file.artifact)) {
                     PhotoReader(
-                        phoneTextDigest(taskKey(file.profile, file.sessionId, file.area.name, file.path, file.stat?.stamp, file.entry.version)),
+                        phoneTextDigest(
+                            taskKey(file.profile, file.sessionId, file.area.name, file.path, file.stat?.stamp, file.entry.version),
+                        ),
                         file.entry.name,
                         Modifier.fillMaxWidth().weight(1f),
                         MaterialTheme.colorScheme.onSurface,
                     ) { page.picture(choice) }
-                } else Text(FILE_SOURCE_CHANGED)
+                } else {
+                    Text(FILE_SOURCE_CHANGED)
+                }
             }
         }
         return
     }
+
     fun accept(action: () -> Unit) = page.confirm(choice, action)
     Dialog(
         onDismissRequest = page::rejectPrompt,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(
-            Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(12.dp),
+            Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .imePadding()
+                .padding(12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -69,7 +78,11 @@ internal fun WorkspaceFilePrompt(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Column(
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("workspace-confirm").padding(18.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("workspace-confirm")
+                        .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     when (choice) {
@@ -126,9 +139,12 @@ internal fun WorkspaceFilePrompt(
                             FileScope(page, page.folder.area, listing?.path)
                             listing?.lockedRoot?.let { FileHint("授权目录 $it") }
                             NameInput(
-                                listing?.path.orEmpty(), "完整目录", "打开",
+                                listing?.path.orEmpty(),
+                                "完整目录",
+                                "打开",
                                 valid = {
-                                    isValidWorkspaceRemotePath(it) && it != listing?.path &&
+                                    isValidWorkspaceRemotePath(it) &&
+                                        it != listing?.path &&
                                         (it.startsWith('/') || Regex("""[A-Za-z]:[/\\].*""").matches(it))
                                 },
                             ) { value -> accept { page.openDirectory(value) } }
@@ -176,14 +192,19 @@ internal fun WorkspaceFilePrompt(
                                 item.versions.asReversed().forEach { version ->
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text("第 ${version.versionNumber} 版 · ${workspaceTimestamp(version.timestampMs)}")
-                                        val label = if (version.edited) "在手机上编辑" else when (version.sourceKind) {
-                                            ArtifactSourceKind.REPORT_EXPORT -> version.summary
-                                            ArtifactSourceKind.MEDIA_DIRECTIVE -> "回复中的媒体"
-                                            ArtifactSourceKind.MARKDOWN_IMAGE -> "回复中的图片"
-                                            ArtifactSourceKind.MARKDOWN_LINK -> "回复中的链接"
-                                            ArtifactSourceKind.API_FILE_URL -> "回复中的文件"
-                                            ArtifactSourceKind.TOOL_OUTPUT -> "工具写入"
-                                        }
+                                        val label =
+                                            if (version.edited) {
+                                                "在手机上编辑"
+                                            } else {
+                                                when (version.sourceKind) {
+                                                    ArtifactSourceKind.REPORT_EXPORT -> version.summary
+                                                    ArtifactSourceKind.MEDIA_DIRECTIVE -> "回复中的媒体"
+                                                    ArtifactSourceKind.MARKDOWN_IMAGE -> "回复中的图片"
+                                                    ArtifactSourceKind.MARKDOWN_LINK -> "回复中的链接"
+                                                    ArtifactSourceKind.API_FILE_URL -> "回复中的文件"
+                                                    ArtifactSourceKind.TOOL_OUTPUT -> "工具写入"
+                                                }
+                                            }
                                         FileHint(listOfNotNull(label, version.sizeBytes?.let(::formatArtifactSize)).joinToString(" · "))
                                     }
                                     HorizontalDivider()
@@ -191,7 +212,9 @@ internal fun WorkspaceFilePrompt(
                                 WorkspaceFileButton(if (item.path == null) "打开链接" else "打开当前文件") {
                                     accept { page.openArtifact(item) }
                                 }
-                            } else Text(FILE_SOURCE_CHANGED)
+                            } else {
+                                Text(FILE_SOURCE_CHANGED)
+                            }
                         }
                         is FilePrompt.Copy -> {
                             val file = choice.document.file
@@ -213,7 +236,8 @@ internal fun WorkspaceFilePrompt(
                                 Text("上次导出未确认。请先检查原目录，避免重复生成。", color = MaterialTheme.colorScheme.error)
                             }
                             WorkspaceFileButton(
-                                if (choice.uncertain) "已核对，重新导出" else "导出", HermesButtonStyle.Primary,
+                                if (choice.uncertain) "已核对，重新导出" else "导出",
+                                HermesButtonStyle.Primary,
                             ) { accept { page.publish(choice) } }
                         }
                         is FilePrompt.Overwrite -> {
@@ -247,7 +271,8 @@ internal fun WorkspaceFilePrompt(
                             is FilePrompt.History -> "关闭"
                             else -> "取消"
                         },
-                        HermesButtonStyle.Text, click = page::rejectPrompt,
+                        HermesButtonStyle.Text,
+                        click = page::rejectPrompt,
                     )
                 }
             }

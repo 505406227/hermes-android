@@ -22,8 +22,11 @@ internal class MobileReader(
     ): Boolean =
         this.account == account &&
             this.profile == profile &&
-            session.isNotBlank() && this.profile.isNotBlank() && this.account.isNotBlank() &&
-            session.length <= 256 && session.none(Char::isISOControl)
+            session.isNotBlank() &&
+            this.profile.isNotBlank() &&
+            this.account.isNotBlank() &&
+            session.length <= 256 &&
+            session.none(Char::isISOControl)
 
     fun report(
         now: Long,
@@ -48,18 +51,35 @@ internal class MobileReader(
 }
 
 /** A reported page is one authorized transcript, not a directory preview or a covered pane. */
-internal class ReadingPage(private val session: SessionState) {
+internal class ReadingPage(
+    private val session: SessionState,
+) {
     private val profile = session.botProfile
     private val id = session.sessionId
     private val stored = session.storedSessionId
     private val access = session.accessRevision
 
-    fun matches(current: SessionState, visible: Boolean): Boolean =
-        visible && current === session && current.accessRevision == access &&
-            !profile.isNullOrBlank() && profile == current.botProfile && !id.isNullOrBlank() && id == current.sessionId &&
-            stored == current.storedSessionId && current.hostedRoomKey == null && !current.placeholderSid &&
-            !current.directoryLegacy && !current.directoryViewOnly && !current.stale && !current.previewUnavailable &&
-            !current.showingPreview && current.forkPreview.isEmpty() && !isExternalChannelSource(current.sourceChannel)
+    fun matches(
+        current: SessionState,
+        visible: Boolean,
+    ): Boolean =
+        visible &&
+            current === session &&
+            current.accessRevision == access &&
+            !profile.isNullOrBlank() &&
+            profile == current.botProfile &&
+            !id.isNullOrBlank() &&
+            id == current.sessionId &&
+            stored == current.storedSessionId &&
+            current.hostedRoomKey == null &&
+            !current.placeholderSid &&
+            !current.directoryLegacy &&
+            !current.directoryViewOnly &&
+            !current.stale &&
+            !current.previewUnavailable &&
+            !current.showingPreview &&
+            current.forkPreview.isEmpty() &&
+            !isExternalChannelSource(current.sourceChannel)
 }
 
 @Composable
@@ -87,16 +107,17 @@ internal fun ReadingPresence(
         val endFocus = RelayReading.focus(account, profile, setOfNotNull(sid, stored))
         var current: NativeGatewaySocket? = null
         var locked = false
-        val listener = runCatching {
-            lock.observe {
-                locked = true
+        val listener =
+            runCatching {
+                lock.observe {
+                    locked = true
+                    endFocus()
+                    current?.withdrawReading(reader)
+                }
+            }.getOrElse {
                 endFocus()
-                current?.withdrawReading(reader)
+                return@WhileReaderFocused
             }
-        }.getOrElse {
-            endFocus()
-            return@WhileReaderFocused
-        }
         try {
             var lastInput = -1L
             var lastAlert: Boolean? = null
@@ -114,8 +135,12 @@ internal fun ReadingPresence(
                     lastAlert = null
                 }
                 // Without any observed input, elapsedRealtime would expose device uptime as fictitious idle time.
-                if (online != null && input > 0L && (lastInput != input || lastAlert != alerts) &&
-                    !locked && live() && gateway.readingSocket(reader, auth) === online
+                if (online != null &&
+                    input > 0L &&
+                    (lastInput != input || lastAlert != alerts) &&
+                    !locked &&
+                    live() &&
+                    gateway.readingSocket(reader, auth) === online
                 ) {
                     if (online.showReading(reader, SystemClock.elapsedRealtime(), input, alerts)) {
                         lastInput = input

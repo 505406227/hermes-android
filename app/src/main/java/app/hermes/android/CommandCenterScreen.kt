@@ -243,8 +243,11 @@ internal fun CommandCenterScreen(
                                 onAction = { action ->
                                     when (action) {
                                         is CommandCenterAction.StopTask -> {
-                                            if (action.item.category == CommandCenterCategory.ACTIVE_RUN) onAction(action)
-                                            else pendingStop = action.item
+                                            if (action.item.category == CommandCenterCategory.ACTIVE_RUN) {
+                                                onAction(action)
+                                            } else {
+                                                pendingStop = action.item
+                                            }
                                         }
                                         else -> onAction(action)
                                     }
@@ -391,7 +394,14 @@ private fun CommandCenterItemCard(
                 if (item.unread) HermesTonalBadge(text = "未读", tone = HermesBadgeTone.Primary, tabular = false)
                 if (item.subagentCount > 0) {
                     HermesTonalBadge(
-                        text = if (item.activeSubagentCount > 0) "子代理 ${item.activeSubagentCount}/${item.subagentCount}" else "子代理 ${item.subagentCount}",
+                        text =
+                            if (item.activeSubagentCount >
+                                0
+                            ) {
+                                "子代理 ${item.activeSubagentCount}/${item.subagentCount}"
+                            } else {
+                                "子代理 ${item.subagentCount}"
+                            },
                         tone = HermesBadgeTone.Secondary,
                     )
                 }

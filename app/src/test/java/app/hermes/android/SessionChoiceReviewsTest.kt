@@ -119,4 +119,170 @@ class SessionChoiceReviewsTest {
         assertNull(ledger.current("work", "chat"))
         assertEquals(other.target, ledger.current("other", "chat"))
     }
+
+    @Test fun sameModelIdOnAnotherProviderStaysDifferentUntilExactProviderMatches() {
+        val targetModel = DeferredChoice("b", "shared")
+        val attempt = ledger.start("work", "chat", targetModel)
+        assertTrue(attempt.record())
+        assertTrue(attempt.finish(SessionMutationOutcome.Applied(SessionModelApplied("shared", "b", 1L))))
+        val wrongProvider = reported.copy(provider = "a", model = "shared")
+        val diff = ledger.compare("work", "chat", attempt.target, wrongProvider, running = false)
+        assertEquals(ChoiceReview.Different, diff?.review)
+        assertEquals(diff, ledger.current("work", "chat"))
+        val rightProvider = reported.copy(provider = "B", model = "shared")
+        assertNull(ledger.compare("work", "chat", requireNotNull(diff), rightProvider, running = false))
+        assertNull(ledger.current("work", "chat"))
+
+        val targetEffort = DeferredChoice("b", "shared", "medium")
+        val effortAttempt = ledger.start("work", "chat", targetEffort)
+        assertTrue(effortAttempt.record())
+        assertTrue(effortAttempt.finish(SessionMutationOutcome.Applied(true)))
+        val waiting = requireNotNull(ledger.current("work", "chat"))
+        assertEquals(ChoiceReview.Waiting, waiting.review)
+        val sameModelEffortWrongProvider =
+            ledger.compare("work", "chat", waiting, wrongProvider.copy(reasoningEffort = "medium"), running = false)
+        assertEquals(ChoiceReview.Different, sameModelEffortWrongProvider?.review)
+        assertNull(
+            ledger.compare(
+                "work",
+                "chat",
+                requireNotNull(sameModelEffortWrongProvider),
+                rightProvider.copy(reasoningEffort = "medium"),
+                running = false,
+            ),
+        )
+    }
+
+    @Test fun modelButtonPresentationDisambiguatesSharedModelsAndCollidingProviderNames() {
+        val catalog =
+            ModelCatalogSnapshot(
+                listOf(
+                    DesensitizedModelProvider("a", "服务甲", listOf("new", "shared")),
+                    DesensitizedModelProvider("b", "服务乙", listOf("shared", "unique-b")),
+                ),
+            )
+        val sharedB =
+            resolveModelButtonPresentation(
+                SessionParameterState(visible = true, provider = "b", model = "shared", canSwitchModel = true),
+                catalog,
+            )
+        assertEquals("shared", sharedB.label)
+        assertEquals("服务乙", sharedB.providerHint)
+        assertEquals("选择模型，当前 服务乙，shared", sharedB.description)
+
+        val fastA =
+            resolveModelButtonPresentation(
+                SessionParameterState(
+                    visible = true,
+                    provider = "a",
+                    model = "shared",
+                    serviceTier = "fast",
+                    canSwitchModel = true,
+                ),
+                catalog,
+            )
+        assertEquals("shared · 极速", fastA.label)
+        assertEquals("服务甲", fastA.providerHint)
+        assertEquals("选择模型，当前 服务甲，shared，极速", fastA.description)
+
+        val unique =
+            resolveModelButtonPresentation(
+                SessionParameterState(visible = true, provider = "b", model = "unique-b", canSwitchModel = true),
+                catalog,
+            )
+        assertNull(unique.providerHint)
+        assertEquals("选择模型，当前 unique-b", unique.description)
+
+        val sameDisplayName =
+            ModelCatalogSnapshot(
+                listOf(
+                    DesensitizedModelProvider("a", "同名", listOf("shared")),
+                    DesensitizedModelProvider("b", "同名", listOf("shared")),
+                ),
+            )
+        val disambiguated =
+            resolveModelButtonPresentation(
+                SessionParameterState(visible = true, provider = "b", model = "shared", canSwitchModel = true),
+                sameDisplayName,
+            )
+        assertEquals("同名 · b", disambiguated.providerHint)
+        assertEquals("选择模型，当前 同名 · b，shared", disambiguated.description)
+
+        val collidingSlugs =
+            ModelCatalogSnapshot(
+                listOf(
+                    DesensitizedModelProvider("dup", "甲", listOf("shared")),
+                    DesensitizedModelProvider("dup", "乙", listOf("shared")),
+                ),
+            )
+        val unsafeCollision =
+            resolveModelButtonPresentation(
+                SessionParameterState(visible = true, provider = "dup", model = "shared", canSwitchModel = true),
+                collidingSlugs,
+            )
+        assertNull(unsafeCollision.providerHint)
+    }
+
+    @Test fun effortAndModelExecutionStatusDistinguishIdleFromExecutionAndPendingStates() {
+        val baseState =
+            SessionParameterState(
+                visible = true,
+                provider = "b",
+                model = "shared",
+                reasoningEffort = "medium",
+                supportedReasoningEfforts = listOf("low", "medium", "high"),
+                canSwitchModel = true,
+                canSwitchReasoning = true,
+            )
+
+        fun controls(
+            state: SessionParameterState = baseState,
+            busy: Boolean = false,
+            compacting: Boolean = false,
+            pending: DeferredChoice? = null,
+        ) = SessionChoiceControls(
+            state = state,
+            menu = null,
+            catalog = null,
+            summary = null,
+            busy = busy,
+            compacting = compacting,
+            pending = pending,
+            open = {},
+            dismiss = {},
+            selectModel = { _, _ -> },
+            selectEffort = {},
+        )
+
+        assertNull(resolveEffortStatus(controls()))
+        assertNull(resolveModelStatus(controls()))
+
+        val runningStatus = requireNotNull(resolveEffortStatus(controls(busy = true)))
+        assertEquals("执行中", runningStatus.label)
+        assertEquals(ChoiceStatusTone.Active, runningStatus.tone)
+        assertTrue(runningStatus.description.contains("执行中"))
+
+        val applyingStatus = requireNotNull(resolveEffortStatus(controls(state = baseState.copy(applying = true))))
+        assertEquals("切换中", applyingStatus.label)
+        assertEquals(ChoiceStatusTone.Active, applyingStatus.tone)
+
+        val compactingStatus = requireNotNull(resolveEffortStatus(controls(compacting = true)))
+        assertEquals("整理中", compactingStatus.label)
+
+        val waiting = DeferredChoice("b", "shared", "high", ChoiceReview.Waiting)
+        val waitingStatus = requireNotNull(resolveEffortStatus(controls(busy = true, pending = waiting)))
+        assertEquals("待切 · 高", waitingStatus.label)
+        assertEquals(waiting.hint, waitingStatus.description)
+        assertEquals("执行中", resolveModelStatus(controls(busy = true, pending = waiting))?.label)
+
+        val unverified = waiting.copy(review = ChoiceReview.Unverified)
+        val unverifiedStatus = requireNotNull(resolveEffortStatus(controls(pending = unverified)))
+        assertEquals("待核对", unverifiedStatus.label)
+        assertEquals(ChoiceStatusTone.Warning, unverifiedStatus.tone)
+
+        val different = waiting.copy(review = ChoiceReview.Different)
+        val differentStatus = requireNotNull(resolveEffortStatus(controls(pending = different)))
+        assertEquals("未生效", differentStatus.label)
+        assertEquals(ChoiceStatusTone.Error, differentStatus.tone)
+    }
 }

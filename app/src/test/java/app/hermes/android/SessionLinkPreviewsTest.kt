@@ -30,60 +30,75 @@ class SessionLinkPreviewsTest {
             "$github/other",
             "https://linear.app/team/issue/TOOLONGIDENTIFIER-9",
             "https://linear.app/team/issue/RD-0",
-        )) assertNull(bad, parseExternalPreviewUrl(bad))
-    }
-
-    @Test
-    fun authenticatedReadSendsOnlyThatResourceAndProfileAndRevalidatesAfterResponse() = runBlocking {
-        withDashboardTestApi { server, api ->
-            val client = api.analyticsAndPreview("local", GatewayCapabilityCache())
-            val ref = requireNotNull(parseExternalPreviewUrl("$github#private"))
-            val pr = JSONObject().put("owner", "Alpha").put("repo", "reader").put("number", 9)
-                .put("url", github).put("title", "Question").put("state", "open")
-            fun enqueue(body: JSONObject) {
-                server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString()))
-            }
-            try {
-                client.fetchExternalPreview("alpha", ref) { throw CancellationException("revoked") }
-                fail("request after revocation")
-            } catch (_: CancellationException) {
-                assertEquals(0, server.requestCount)
-            }
-            enqueue(pr)
-            val result = client.fetchExternalPreview("alpha", ref) {}
-            assertEquals(ref.cacheKey, result.cacheKey)
-            assertEquals(github, result.url)
-            val request = server.takeRequest()
-            assertEquals("GET", request.method)
-            assertEquals("/api/git/github-pr?owner=alpha&repo=reader&number=9&profile=alpha", request.path)
-            val issue = JSONObject().put("workspace", "Team_one").put("identifier", "RD-123").put("title", "Read")
-                .put("url", "$linear/some-label")
-            enqueue(issue)
-            val untracked = requireNotNull(parseExternalPreviewUrl("$linear?tracking=private"))
-            assertEquals(linear, client.fetchExternalPreview("beta", untracked) {}.url)
-            assertEquals("/api/linear/issue?workspace=team_one&identifier=RD-123&profile=beta", server.takeRequest().path)
-            enqueue(pr)
-            try {
-                client.fetchExternalPreview("alpha", ref) {
-                    if (server.requestCount == 3) throw CancellationException("switched")
-                }
-                fail("published response after switch")
-            } catch (_: CancellationException) {
-                assertEquals(3, server.requestCount)
-            }
-            enqueue(pr.put("profile", "beta"))
-            try {
-                client.fetchExternalPreview("alpha", ref) {}
-                fail("accepted another profile")
-            } catch (failure: ApiException) {
-                assertEquals(502, failure.httpCode)
-            }
+        )) {
+            assertNull(bad, parseExternalPreviewUrl(bad))
         }
     }
 
     @Test
+    fun authenticatedReadSendsOnlyThatResourceAndProfileAndRevalidatesAfterResponse() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = api.analyticsAndPreview("local", GatewayCapabilityCache())
+                val ref = requireNotNull(parseExternalPreviewUrl("$github#private"))
+                val pr =
+                    JSONObject()
+                        .put("owner", "Alpha")
+                        .put("repo", "reader")
+                        .put("number", 9)
+                        .put("url", github)
+                        .put("title", "Question")
+                        .put("state", "open")
+
+                fun enqueue(body: JSONObject) {
+                    server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString()))
+                }
+                try {
+                    client.fetchExternalPreview("alpha", ref) { throw CancellationException("revoked") }
+                    fail("request after revocation")
+                } catch (_: CancellationException) {
+                    assertEquals(0, server.requestCount)
+                }
+                enqueue(pr)
+                val result = client.fetchExternalPreview("alpha", ref) {}
+                assertEquals(ref.cacheKey, result.cacheKey)
+                assertEquals(github, result.url)
+                val request = server.takeRequest()
+                assertEquals("GET", request.method)
+                assertEquals("/api/git/github-pr?owner=alpha&repo=reader&number=9&profile=alpha", request.path)
+                val issue =
+                    JSONObject()
+                        .put("workspace", "Team_one")
+                        .put("identifier", "RD-123")
+                        .put("title", "Read")
+                        .put("url", "$linear/some-label")
+                enqueue(issue)
+                val untracked = requireNotNull(parseExternalPreviewUrl("$linear?tracking=private"))
+                assertEquals(linear, client.fetchExternalPreview("beta", untracked) {}.url)
+                assertEquals("/api/linear/issue?workspace=team_one&identifier=RD-123&profile=beta", server.takeRequest().path)
+                enqueue(pr)
+                try {
+                    client.fetchExternalPreview("alpha", ref) {
+                        if (server.requestCount == 3) throw CancellationException("switched")
+                    }
+                    fail("published response after switch")
+                } catch (_: CancellationException) {
+                    assertEquals(3, server.requestCount)
+                }
+                enqueue(pr.put("profile", "beta"))
+                try {
+                    client.fetchExternalPreview("alpha", ref) {}
+                    fail("accepted another profile")
+                } catch (failure: ApiException) {
+                    assertEquals(502, failure.httpCode)
+                }
+            }
+        }
+
+    @Test
     fun rejectsMismatchedIdentitiesAndDoesNotInventOpenStatus() {
         val row = JSONObject().put("title", "Task").put("owner", "alpha").put("repo", "reader")
+
         fun read() = projectGitHubPrPreview(row, "alpha", "reader", 9, requireIdentity = true)
         assertNull(read())
         row.put("number", 9)

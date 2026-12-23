@@ -14,39 +14,50 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-
-private enum class ProviderTab(val label: String, val icon: AppIconName) {
+private enum class ProviderTab(
+    val label: String,
+    val icon: AppIconName,
+) {
     CATALOG("服务商", AppIconName.Cloud),
     CUSTOM("兼容接口", AppIconName.Server),
     OAUTH("账号授权", AppIconName.Shield),
     POOL("密钥池", AppIconName.Group),
 }
 
-private data class LoginRequest(val provider: OAuthProviderStatus, val account: String?, val accountLabel: String?)
+private data class LoginRequest(
+    val provider: OAuthProviderStatus,
+    val account: String?,
+    val accountLabel: String?,
+)
 
 private class ActiveLogin(
     val request: LoginRequest,
     val session: OAuthStartSession,
     val observation: ServiceObservation?,
 ) {
-    val deadline = android.os.SystemClock.elapsedRealtime() +
-        session.expiresInSeconds.takeIf { it > 0 }?.times(1000L).let { it ?: 900_000L }
+    val deadline =
+        android.os.SystemClock.elapsedRealtime() +
+            session.expiresInSeconds
+                .takeIf { it > 0 }
+                ?.times(1000L)
+                .let { it ?: 900_000L }
     var interval = session.pollIntervalSeconds.coerceAtLeast(2)
     var nextRead = 0L
+
     fun remaining() = (deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
 }
 
@@ -104,7 +115,9 @@ internal fun ProviderManagementScreen(
     var pendingRemovePool by remember { mutableStateOf<Pair<String, CredentialPoolEntry>?>(null) }
     val scroll = rememberScrollState()
 
-    fun triggerRefresh() { if (!busy) refreshTick++ }
+    fun triggerRefresh() {
+        if (!busy) refreshTick++
+    }
 
     fun choose(tab: ProviderTab) {
         if (busy) return
@@ -201,22 +214,27 @@ internal fun ProviderManagementScreen(
                     delay(minOf(wait, left))
                     continue
                 }
-                val result = try {
-                    client.pollOAuthSession(
-                        providerId = login.request.provider.id, sessionId = session.sessionId,
-                        waitSeconds = 5.0, profile = profile,
-                    )
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    if (activeLogin === login && !busy) {
-                        poll = OAuthPollResult(
-                            session.sessionId, "interrupted",
-                            providerOperationProblem(failure, "未取得授权状态。可重新核对。"),
+                val result =
+                    try {
+                        client.pollOAuthSession(
+                            providerId = login.request.provider.id,
+                            sessionId = session.sessionId,
+                            waitSeconds = 5.0,
+                            profile = profile,
                         )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if (activeLogin === login && !busy) {
+                            poll =
+                                OAuthPollResult(
+                                    session.sessionId,
+                                    "interrupted",
+                                    providerOperationProblem(failure, "未取得授权状态。可重新核对。"),
+                                )
+                        }
+                        break
                     }
-                    break
-                }
                 if (activeLogin !== login || busy) break
                 poll = result.copy(verificationUrl = result.verificationUrl.ifBlank { poll?.verificationUrl.orEmpty() })
                 when (val action = nextOAuthPollAction(result, login.interval)) {
@@ -230,12 +248,16 @@ internal fun ProviderManagementScreen(
                     }
                     is OAuthPollAction.TerminalFailure -> {
                         if (result.status == "denied") login.observation?.failure(ServiceIssue.PERMISSION)
-                        poll = result.copy(errorMessage = when (result.status) {
-                            "expired" -> "授权已过期。请重新登录。"
-                            "denied" -> "未获得授权。可取消后选择其他账号。"
-                            "cancelled" -> "授权已取消。"
-                            else -> "未能完成授权。请核对服务商账号。"
-                        })
+                        poll =
+                            result.copy(
+                                errorMessage =
+                                    when (result.status) {
+                                        "expired" -> "授权已过期。请重新登录。"
+                                        "denied" -> "未获得授权。可取消后选择其他账号。"
+                                        "cancelled" -> "授权已取消。"
+                                        else -> "未能完成授权。请核对服务商账号。"
+                                    },
+                            )
                         break
                     }
                 }
@@ -259,8 +281,10 @@ internal fun ProviderManagementScreen(
         },
     ) {
         ModelWorkspaceSections(
-            client.access, ProviderTab.entries.map { it.icon to it.label },
-            activeTab.ordinal, enabled = !busy,
+            client.access,
+            ProviderTab.entries.map { it.icon to it.label },
+            activeTab.ordinal,
+            enabled = !busy,
         ) { choose(ProviderTab.entries[it]) }
         ModelAccessNotice(client.access, page)
         if (loading || busy) SettingsProgress()
@@ -268,57 +292,90 @@ internal fun ProviderManagementScreen(
         statusNotice?.let { ModelFeedback(it) }
         val ready = page.remote && !busy && !loading && errorNotice == null
         when (activeTab) {
-            ProviderTab.CATALOG -> CatalogTabContent(
-                query = catalogQuery, onQueryChange = { catalogQuery = it },
-                selectedTier = selectedTier, onSelectTier = { selectedTier = it },
-                envStatus = envStatus, oauthProviders = oauthProviders,
-                onSelectEntry = { if (!busy) configuringCatalogEntry = it },
-            )
-            ProviderTab.CUSTOM -> CustomEndpointsTabContent(
-                snapshot = endpointsSnapshot, ready = ready, onCreate = { creatingEndpoint = true },
-                requested = filterEndpoint, showAll = { filterEndpoint = null },
-                onEdit = { editingEndpoint = it }, onActivate = { pendingActivate = it },
-                onDelete = { pendingDeleteEndpoint = it },
-            )
-            ProviderTab.OAUTH -> OAuthTabContent(
-                providers = oauthProviders, ready = ready, requested = requestedProvider,
-                onCheckHandoff = {
-                    perform { client.getNousHandoffStatus(profile = profile).summary() }
-                },
-                onStart = { pendingLogin = LoginRequest(it, null, null) },
-                onManageAccounts = { inspectingAccountsFor = it },
-                onDisconnect = { pendingDisconnectOAuth = it },
-            )
-            ProviderTab.POOL -> CredentialPoolTabContent(
-                groups = poolGroups, ready = ready, onAdd = { addingPoolEntry = true },
-                onRemove = { provider, entry -> pendingRemovePool = provider to entry },
-            )
+            ProviderTab.CATALOG ->
+                CatalogTabContent(
+                    query = catalogQuery,
+                    onQueryChange = { catalogQuery = it },
+                    selectedTier = selectedTier,
+                    onSelectTier = { selectedTier = it },
+                    envStatus = envStatus,
+                    oauthProviders = oauthProviders,
+                    onSelectEntry = { if (!busy) configuringCatalogEntry = it },
+                )
+            ProviderTab.CUSTOM ->
+                CustomEndpointsTabContent(
+                    snapshot = endpointsSnapshot,
+                    ready = ready,
+                    onCreate = { creatingEndpoint = true },
+                    requested = filterEndpoint,
+                    showAll = { filterEndpoint = null },
+                    onEdit = { editingEndpoint = it },
+                    onActivate = { pendingActivate = it },
+                    onDelete = { pendingDeleteEndpoint = it },
+                )
+            ProviderTab.OAUTH ->
+                OAuthTabContent(
+                    providers = oauthProviders,
+                    ready = ready,
+                    requested = requestedProvider,
+                    onCheckHandoff = {
+                        perform { client.getNousHandoffStatus(profile = profile).summary() }
+                    },
+                    onStart = { pendingLogin = LoginRequest(it, null, null) },
+                    onManageAccounts = { inspectingAccountsFor = it },
+                    onDisconnect = { pendingDisconnectOAuth = it },
+                )
+            ProviderTab.POOL ->
+                CredentialPoolTabContent(
+                    groups = poolGroups,
+                    ready = ready,
+                    onAdd = { addingPoolEntry = true },
+                    onRemove = { provider, entry -> pendingRemovePool = provider to entry },
+                )
         }
     }
 
     configuringCatalogEntry?.let { entry ->
         if (entry.storedAsCustomTemplate || entry.id == "llamacpp") {
             CustomEndpointEditorDialog(
-                initial = null, template = entry, client = client, profile = profile,
+                initial = null,
+                template = entry,
+                client = client,
+                profile = profile,
                 onDismiss = { configuringCatalogEntry = null },
-                onSaved = { message -> configuringCatalogEntry = null; saved(message) },
+                onSaved = { message ->
+                    configuringCatalogEntry = null
+                    saved(message)
+                },
             )
-        } else CatalogSetupDialog(
-            entry = entry, client = client, profile = profile,
-            onDismiss = { configuringCatalogEntry = null },
-            onSaved = { message -> configuringCatalogEntry = null; saved(message) },
-            onStartOAuth = { oauthId ->
-                configuringCatalogEntry = null
-                choose(ProviderTab.OAUTH)
-                requestedProvider = oauthId
-            },
-        )
+        } else {
+            CatalogSetupDialog(
+                entry = entry,
+                client = client,
+                profile = profile,
+                onDismiss = { configuringCatalogEntry = null },
+                onSaved = { message ->
+                    configuringCatalogEntry = null
+                    saved(message)
+                },
+                onStartOAuth = { oauthId ->
+                    configuringCatalogEntry = null
+                    choose(ProviderTab.OAUTH)
+                    requestedProvider = oauthId
+                },
+            )
+        }
     }
 
     if (creatingEndpoint || editingEndpoint != null) {
         CustomEndpointEditorDialog(
-            initial = editingEndpoint, client = client, profile = profile,
-            onDismiss = { creatingEndpoint = false; editingEndpoint = null },
+            initial = editingEndpoint,
+            client = client,
+            profile = profile,
+            onDismiss = {
+                creatingEndpoint = false
+                editingEndpoint = null
+            },
             onSaved = { message ->
                 creatingEndpoint = false
                 editingEndpoint = null
@@ -331,7 +388,8 @@ internal fun ProviderManagementScreen(
         ModelDecision(
             "设为默认接口？",
             "${target.name} · ${target.model}\n${target.baseUrl}\n后续使用默认模型的对话将采用此接口。",
-            "设为默认", { pendingActivate = null },
+            "设为默认",
+            { pendingActivate = null },
         ) {
             if (pendingActivate != target) return@ModelDecision
             pendingActivate = null
@@ -347,7 +405,9 @@ internal fun ProviderManagementScreen(
         ModelDecision(
             "删除接口？",
             "删除 ${target.name} 和不再被引用的密钥。\n${target.baseUrl}\n原对话记录会保留。",
-            "删除接口", { pendingDeleteEndpoint = null }, destructive = true,
+            "删除接口",
+            { pendingDeleteEndpoint = null },
+            destructive = true,
         ) {
             if (pendingDeleteEndpoint != target) return@ModelDecision
             pendingDeleteEndpoint = null
@@ -365,16 +425,23 @@ internal fun ProviderManagementScreen(
         ModelDecision(
             "断开 ${target.name}？",
             "清除当前 Bot 保存的授权凭据。使用这个账号的模型可能暂时不可用。",
-            "断开授权", { pendingDisconnectOAuth = null }, destructive = true,
+            "断开授权",
+            { pendingDisconnectOAuth = null },
+            destructive = true,
         ) {
             if (pendingDisconnectOAuth != target) return@ModelDecision
             pendingDisconnectOAuth = null
             perform {
                 val latest = client.listOAuthProviders(profile).singleOrNull { it.id == target.id }
-                if (latest == null || !latest.disconnectable || !latest.loggedIn ||
-                    latest.tokenPreview != target.tokenPreview || latest.source != target.source ||
+                if (latest == null ||
+                    !latest.disconnectable ||
+                    !latest.loggedIn ||
+                    latest.tokenPreview != target.tokenPreview ||
+                    latest.source != target.source ||
                     latest.inherited != target.inherited
-                ) throw ApiException("授权已变化。请刷新后重新选择。", 409)
+                ) {
+                    throw ApiException("授权已变化。请刷新后重新选择。", 409)
+                }
                 if (!client.disconnectOAuthProvider(target.id, profile = profile)) {
                     throw ApiException("未确认断开结果。请刷新后核对。", 409)
                 }
@@ -393,19 +460,25 @@ internal fun ProviderManagementScreen(
                 if (provider.cliLogin) append("\n授权将在实例上运行该服务商的登录工具。")
                 if (provider.loggedIn && request.account != "new") append("\n重新登录可能替换原有授权。")
             },
-            "开始授权", { pendingLogin = null },
+            "开始授权",
+            { pendingLogin = null },
         ) {
             if (pendingLogin != request || activeLogin != null) return@ModelDecision
             pendingLogin = null
             perform {
-                val observation = client.access?.let { owner ->
-                    owner.verify()
-                    val route = owner.services.downstream(
-                        ServiceId.OAUTH_HERMES, ServiceAction.CONNECT, ServiceScope.of(provider.id, request.account), owner.profile,
-                    )
-                    owner.services.requireRead(route, manual = true)
-                    owner.services.begin(route)
-                }
+                val observation =
+                    client.access?.let { owner ->
+                        owner.verify()
+                        val route =
+                            owner.services.downstream(
+                                ServiceId.OAUTH_HERMES,
+                                ServiceAction.CONNECT,
+                                ServiceScope.of(provider.id, request.account),
+                                owner.profile,
+                            )
+                        owner.services.requireRead(route, manual = true)
+                        owner.services.begin(route)
+                    }
                 val session = client.startOAuthLogin(provider.id, request.account, profile)
                 poll = null
                 activeLogin = ActiveLogin(request, session, observation)
@@ -416,8 +489,11 @@ internal fun ProviderManagementScreen(
 
     activeLogin?.let { login ->
         OAuthSessionDialog(
-            provider = login.request.provider, session = login.session, pollResult = poll,
-            busy = busy, onOpenUrl = onOpenVerificationUrl,
+            provider = login.request.provider,
+            session = login.session,
+            pollResult = poll,
+            busy = busy,
+            onOpenUrl = onOpenVerificationUrl,
             onCheck = {
                 if (login === activeLogin && !busy) {
                     poll = OAuthPollResult(login.session.sessionId, "pending", verificationUrl = poll?.verificationUrl.orEmpty())
@@ -428,14 +504,23 @@ internal fun ProviderManagementScreen(
                 if (login === activeLogin && !busy && login.remaining() > 0L) {
                     perform {
                         try {
-                            val result = client.submitOAuthCode(
-                                login.request.provider.id, login.session.sessionId, code, profile,
-                            )
+                            val result =
+                                client.submitOAuthCode(
+                                    login.request.provider.id,
+                                    login.session.sessionId,
+                                    code,
+                                    profile,
+                                )
                             if (login === activeLogin) {
                                 when {
                                     result.ok && result.status == "approved" -> finishLogin(login)
                                     result.ok && result.status == "pending" -> {
-                                        poll = OAuthPollResult(login.session.sessionId, "pending", verificationUrl = poll?.verificationUrl.orEmpty())
+                                        poll =
+                                            OAuthPollResult(
+                                                login.session.sessionId,
+                                                "pending",
+                                                verificationUrl = poll?.verificationUrl.orEmpty(),
+                                            )
                                         pollTick++
                                     }
                                     else -> poll = OAuthPollResult(login.session.sessionId, "interrupted", "授权未确认。请核对状态。")
@@ -444,9 +529,14 @@ internal fun ProviderManagementScreen(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
-                            if (login === activeLogin) poll = OAuthPollResult(
-                                login.session.sessionId, "interrupted", providerOperationProblem(failure, "请核对状态，不要重复提交。"),
-                            )
+                            if (login === activeLogin) {
+                                poll =
+                                    OAuthPollResult(
+                                        login.session.sessionId,
+                                        "interrupted",
+                                        providerOperationProblem(failure, "请核对状态，不要重复提交。"),
+                                    )
+                            }
                         }
                         null
                     }
@@ -465,7 +555,13 @@ internal fun ProviderManagementScreen(
                     }
                 }
             },
-            onClose = { if (!busy) { activeLogin = null; poll = null; triggerRefresh() } },
+            onClose = {
+                if (!busy) {
+                    activeLogin = null
+                    poll = null
+                    triggerRefresh()
+                }
+            },
         )
     }
 
@@ -484,7 +580,11 @@ internal fun ProviderManagementScreen(
                 issue = providerOperationProblem(failure, "暂时无法读取账号。")
             }
         }
-        fun close() { inspectingAccountsFor = null; pendingRemoveAccount = null }
+
+        fun close() {
+            inspectingAccountsFor = null
+            pendingRemoveAccount = null
+        }
         ModelEditorPane("${provider.name} 的账号", ::close) {
             if (list == null && issue == null) SettingsProgress()
             issue?.let {
@@ -495,10 +595,12 @@ internal fun ProviderManagementScreen(
                 if (accounts.isEmpty()) Text("没有额外账号。")
                 accounts.forEach { account ->
                     Text(account.label, style = MaterialTheme.typography.titleMedium)
-                    val summary = listOfNotNull(
-                        "当前使用".takeIf { account.isCurrent },
-                        account.email, account.status.ifBlank { null },
-                    ).joinToString(" · ")
+                    val summary =
+                        listOfNotNull(
+                            "当前使用".takeIf { account.isCurrent },
+                            account.email,
+                            account.status.ifBlank { null },
+                        ).joinToString(" · ")
                     if (summary.isNotEmpty()) Text(summary, style = MaterialTheme.typography.bodySmall)
                     ModelActions {
                         if (provider.cliLogin && account.canSignIn) {
@@ -521,8 +623,11 @@ internal fun ProviderManagementScreen(
         }
         pendingRemoveAccount?.let { account ->
             ModelDecision(
-                "移除账号？", "从 ${provider.name} 移除 ${account.label}，并删除由 Hermes 为此账号创建的登录目录。",
-                "移除", { pendingRemoveAccount = null }, destructive = true,
+                "移除账号？",
+                "从 ${provider.name} 移除 ${account.label}，并删除由 Hermes 为此账号创建的登录目录。",
+                "移除",
+                { pendingRemoveAccount = null },
+                destructive = true,
             ) {
                 if (pendingRemoveAccount != account) return@ModelDecision
                 close()
@@ -552,8 +657,11 @@ internal fun ProviderManagementScreen(
 
     pendingRemovePool?.let { (providerId, entry) ->
         ModelDecision(
-            "移除密钥？", "从 $providerId 移除 ${entry.label}。Hermes 将停止自动导入该条目。",
-            "移除", { pendingRemovePool = null }, destructive = true,
+            "移除密钥？",
+            "从 $providerId 移除 ${entry.label}。Hermes 将停止自动导入该条目。",
+            "移除",
+            { pendingRemovePool = null },
+            destructive = true,
         ) {
             if (pendingRemovePool != (providerId to entry)) return@ModelDecision
             pendingRemovePool = null
@@ -572,7 +680,6 @@ internal fun ProviderManagementScreen(
     }
 }
 
-
 @Composable
 private fun CatalogTabContent(
     query: String,
@@ -583,17 +690,20 @@ private fun CatalogTabContent(
     oauthProviders: List<OAuthProviderStatus>,
     onSelectEntry: (ProviderCatalogEntry) -> Unit,
 ) {
-    val entries = remember(query, selectedTier) {
-        val exact = ProviderCatalog.entries.singleOrNull { it.id == query } ?: ProviderCatalog.byId(query)
-        if (exact != null && selectedTier == null) listOf(exact) else ProviderCatalog.search(query, selectedTier)
-    }
+    val entries =
+        remember(query, selectedTier) {
+            val exact = ProviderCatalog.entries.singleOrNull { it.id == query } ?: ProviderCatalog.byId(query)
+            if (exact != null && selectedTier == null) listOf(exact) else ProviderCatalog.search(query, selectedTier)
+        }
     val signedIn = remember(oauthProviders) { oauthProviders.filter { it.loggedIn }.mapTo(mutableSetOf()) { it.id } }
     CatalogSearchBar(query = query, onQueryChange = onQueryChange, placeholder = "搜索服务商、别名或区域")
     ModelActions {
         HermesFilterChip("全部", selectedTier == null, count = ProviderCatalog.entries.size, onClick = { onSelectTier(null) })
         ProviderTier.entries.forEach { tier ->
             HermesFilterChip(
-                label = tier.badgeLabel, selected = selectedTier == tier, count = ProviderCatalog.byTier(tier).size,
+                label = tier.badgeLabel,
+                selected = selectedTier == tier,
+                count = ProviderCatalog.byTier(tier).size,
                 onClick = { onSelectTier(tier.takeUnless { it == selectedTier }) },
             )
         }
@@ -602,10 +712,12 @@ private fun CatalogTabContent(
         Text("没有匹配的服务商。请修改搜索词或选择全部。")
         return
     }
-    val (configured, others) = entries.partition { entry ->
-        entry.allApiKeyEnvVars.any { envStatus[it]?.isSet == true } ||
-            entry.id in signedIn || entry.regions.any { it.id in signedIn || envStatus[it.apiKeyEnvVar]?.isSet == true }
-    }
+    val (configured, others) =
+        entries.partition { entry ->
+            entry.allApiKeyEnvVars.any { envStatus[it]?.isSet == true } ||
+                entry.id in signedIn ||
+                entry.regions.any { it.id in signedIn || envStatus[it.apiKeyEnvVar]?.isSet == true }
+        }
     for ((label, section) in listOf("已存凭据" to configured, "服务商目录" to others)) {
         if (section.isEmpty()) continue
         SettingsSectionHeader("$label · ${section.size}")
@@ -613,14 +725,18 @@ private fun CatalogTabContent(
             section.forEachIndexed { index, entry ->
                 HermesListRow(
                     title = entry.displayName,
-                    subtitle = listOf(
-                        entry.id, entry.tier.badgeLabel, entry.authMethods.joinToString(" / ") { it.label },
-                    ).joinToString(" · "),
-                    icon = when {
-                        entry.isLocalDefault -> AppIconName.Server
-                        entry.storedAsCustomTemplate -> AppIconName.Tool
-                        else -> AppIconName.Cloud
-                    },
+                    subtitle =
+                        listOf(
+                            entry.id,
+                            entry.tier.badgeLabel,
+                            entry.authMethods.joinToString(" / ") { it.label },
+                        ).joinToString(" · "),
+                    icon =
+                        when {
+                            entry.isLocalDefault -> AppIconName.Server
+                            entry.storedAsCustomTemplate -> AppIconName.Tool
+                            else -> AppIconName.Cloud
+                        },
                     modifier = Modifier.hermesSegmentedCard(index, section.size),
                     onClick = { onSelectEntry(entry) },
                 )
@@ -641,8 +757,11 @@ private fun CustomEndpointsTabContent(
     onDelete: (CustomEndpointEntry) -> Unit,
 ) {
     HermesButton(
-        text = "添加兼容接口", leadingIcon = AppIconName.Add, onClick = onCreate,
-        modifier = Modifier.fillMaxWidth(), maxLines = 2,
+        text = "添加兼容接口",
+        leadingIcon = AppIconName.Add,
+        onClick = onCreate,
+        modifier = Modifier.fillMaxWidth(),
+        maxLines = 2,
     )
     val all = snapshot?.endpoints.orEmpty()
     val endpoints = if (requested == null) all else listOfNotNull(all.requestedEndpoint(requested))
@@ -666,7 +785,8 @@ private fun CustomEndpointsTabContent(
                     entry.contextLength?.let { "上下文 ${ModelDisplayFormatters.formatContextWindow(it.toLong())}" },
                     entry.source,
                 ).joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             ModelActions {
                 if (!entry.isCurrent) {
@@ -697,18 +817,23 @@ private fun OAuthTabContent(
     if (ready && requested != null && providers.none { it.id == requested }) {
         Text("此实例未提供 $requested 的登录方式。可选择其他服务商。")
     }
-    providers.sortedWith(compareByDescending<OAuthProviderStatus> { it.id == requested }.thenByDescending { it.loggedIn })
+    providers
+        .sortedWith(compareByDescending<OAuthProviderStatus> { it.id == requested }.thenByDescending { it.loggedIn })
         .forEach { provider ->
             SettingsControlSection(provider.name) {
-                val type = when {
-                    provider.cliLogin -> "实例登录工具"
-                    provider.flow == "device_code" -> "设备码"
-                    provider.flow == "pkce" -> "浏览器授权"
-                    else -> "外部登录"
-                }
+                val type =
+                    when {
+                        provider.cliLogin -> "实例登录工具"
+                        provider.flow == "device_code" -> "设备码"
+                        provider.flow == "pkce" -> "浏览器授权"
+                        else -> "外部登录"
+                    }
                 Text(
                     listOfNotNull(
-                        if (provider.loggedIn) "已登录" else "未登录", type, provider.id, provider.accountTier,
+                        if (provider.loggedIn) "已登录" else "未登录",
+                        type,
+                        provider.id,
+                        provider.accountTier,
                         "继承自默认 Bot".takeIf { provider.inherited },
                         provider.tokenPreview?.maskedProviderSuffix()?.let { "令牌 $it" },
                         provider.sourceLabel.ifBlank { null },
@@ -724,8 +849,11 @@ private fun OAuthTabContent(
                 ModelActions {
                     if (provider.flow in setOf("device_code", "pkce") || provider.cliLogin) {
                         HermesButton(
-                            if (provider.loggedIn) "重新授权" else "登录", { onStart(provider) },
-                            style = HermesButtonStyle.Tonal, enabled = ready, maxLines = 2,
+                            if (provider.loggedIn) "重新授权" else "登录",
+                            { onStart(provider) },
+                            style = HermesButtonStyle.Tonal,
+                            enabled = ready,
+                            maxLines = 2,
                         )
                     }
                     if (provider.cliLogin || provider.multiAccount) {
@@ -733,14 +861,21 @@ private fun OAuthTabContent(
                     }
                     if (provider.id == "nous") {
                         HermesButton(
-                            "查看访客账号转接", onCheckHandoff, style = HermesButtonStyle.Text,
-                            enabled = ready, maxLines = 3,
+                            "查看访客账号转接",
+                            onCheckHandoff,
+                            style = HermesButtonStyle.Text,
+                            enabled = ready,
+                            maxLines = 3,
                         )
                     }
                     if (provider.loggedIn && provider.disconnectable) {
                         HermesButton(
-                            "断开授权", { onDisconnect(provider) },
-                            style = HermesButtonStyle.Text, destructive = true, enabled = ready, maxLines = 2,
+                            "断开授权",
+                            { onDisconnect(provider) },
+                            style = HermesButtonStyle.Text,
+                            destructive = true,
+                            enabled = ready,
+                            maxLines = 2,
                         )
                     }
                 }
@@ -765,13 +900,17 @@ private fun CredentialPoolTabContent(
                 HermesListRow(
                     title = "#${entry.index} ${entry.label}",
                     modifier = Modifier.hermesSegmentedCard(idx, group.entries.size),
-                    subtitle = listOfNotNull(
-                        entry.authType, entry.source.ifBlank { null },
-                        "请求 ${entry.requestCount} 次", entry.lastStatus.ifBlank { null },
-                    ).joinToString(" · "),
+                    subtitle =
+                        listOfNotNull(
+                            entry.authType,
+                            entry.source.ifBlank { null },
+                            "请求 ${entry.requestCount} 次",
+                            entry.lastStatus.ifBlank { null },
+                        ).joinToString(" · "),
                     trailingContent = {
                         HermesIconButton(
-                            icon = AppIconName.Trash, enabled = ready,
+                            icon = AppIconName.Trash,
+                            enabled = ready,
                             contentDescription = "移除 ${group.provider} 的 ${entry.label}",
                             onClick = { onRemove(group.provider, entry) },
                         )
@@ -817,29 +956,36 @@ private fun CatalogSetupDialog(
     // Never carry credentials into another region, protocol owner or authentication flow.
     var apiKey by remember(entry, selectedRegion, azureAuth, mantle) { mutableStateOf("") }
     val usesKey = route.keyEnv.isNotBlank() && (!bedrock || mantle) && (!azure || azureAuth == "api_key")
-    val address = when {
-        vertex -> runCatching { ProviderCatalog.buildVertexOpenAiEndpoint(vertexProject, vertexRegion) }.getOrNull()
-        bedrock -> runCatching { ProviderCatalog.buildBedrockEndpoint(bedrockRegion, mantle) }.getOrNull()
-        else -> baseUrl.trim().trimEnd('/').takeIf { checkedEndpointOrigin(it) != null }
-    }
+    val address =
+        when {
+            vertex -> runCatching { ProviderCatalog.buildVertexOpenAiEndpoint(vertexProject, vertexRegion) }.getOrNull()
+            bedrock -> runCatching { ProviderCatalog.buildBedrockEndpoint(bedrockRegion, mantle) }.getOrNull()
+            else -> baseUrl.trim().trimEnd('/').takeIf { checkedEndpointOrigin(it) != null }
+        }
     var issue by remember(entry) { mutableStateOf<String?>(null) }
     var note by remember(entry) { mutableStateOf<String?>(null) }
     var busy by remember(entry) { mutableStateOf(false) }
     var confirmCheck by remember(entry) { mutableStateOf(false) }
     var confirmSave by remember(entry) { mutableStateOf(false) }
-    fun clearResult() { note = null; issue = null }
 
-    fun problem(): String? = when {
-        address == null && vertex -> "请核对项目 ID 和区域。"
-        address == null && bedrock -> "请核对 AWS 区域。"
-        address == null -> "请填写接口地址，移除账号、密钥或查询参数。"
-        azure && checkedEndpointOrigin(address)?.isHttps != true -> "请填写 Azure 的 HTTPS 地址。"
-        usesKey && apiKey.isBlank() && !local -> "先输入 ${route.keyEnv}。"
-        usesKey && isRedactedSecretPreview(apiKey) -> "请输入完整的密钥。预览值不能用于保存或测试。"
-        entry.id == "kimi-coding" && apiKey.trim().startsWith("sk-kimi-") &&
-            selectedRegion?.id != "kimi-coding-plan" -> "此密钥需要 Coding Plan。请切换后重新输入。"
-        else -> null
+    fun clearResult() {
+        note = null
+        issue = null
     }
+
+    fun problem(): String? =
+        when {
+            address == null && vertex -> "请核对项目 ID 和区域。"
+            address == null && bedrock -> "请核对 AWS 区域。"
+            address == null -> "请填写接口地址，移除账号、密钥或查询参数。"
+            azure && checkedEndpointOrigin(address)?.isHttps != true -> "请填写 Azure 的 HTTPS 地址。"
+            usesKey && apiKey.isBlank() && !local -> "先输入 ${route.keyEnv}。"
+            usesKey && isRedactedSecretPreview(apiKey) -> "请输入完整的密钥。预览值不能用于保存或测试。"
+            entry.id == "kimi-coding" &&
+                apiKey.trim().startsWith("sk-kimi-") &&
+                selectedRegion?.id != "kimi-coding-plan" -> "此密钥需要 Coding Plan。请切换后重新输入。"
+            else -> null
+        }
 
     fun check() {
         if (busy || !confirmCheck || !route.offersCheck || problem() != null) return
@@ -868,12 +1014,20 @@ private fun CatalogSetupDialog(
         clearResult()
         scope.launch {
             var completed = 0
-            suspend fun env(name: String, value: String) {
+
+            suspend fun env(
+                name: String,
+                value: String,
+            ) {
                 if (name.isBlank() || value.isBlank()) return
                 client.saveProviderEnvVar(name, value.trim(), true, profile)
                 completed++
             }
-            suspend fun patch(group: String, values: JSONObject) {
+
+            suspend fun patch(
+                group: String,
+                values: JSONObject,
+            ) {
                 client.saveProviderConfigPatch(JSONObject().put(group, values), profile)
                 completed++
             }
@@ -889,23 +1043,39 @@ private fun CatalogSetupDialog(
                     bedrock -> {
                         val region = bedrockRegion.trim().lowercase().ifBlank { "us-east-1" }
                         val name = "AWS Bedrock Mantle ($region)"
-                        val endpoint = if (mantle) checkedEndpointId(
-                            client.listCustomEndpoints(profile).endpoints, null, name, "bedrock-mantle",
-                        ) else null
+                        val endpoint =
+                            if (mantle) {
+                                checkedEndpointId(
+                                    client.listCustomEndpoints(profile).endpoints,
+                                    null,
+                                    name,
+                                    "bedrock-mantle",
+                                )
+                            } else {
+                                null
+                            }
                         env("AWS_REGION", region)
                         if (!mantle) env("AWS_PROFILE", awsProfile)
-                        patch("bedrock", JSONObject().put("region", region).put("geo_prefix", prefix).apply {
-                            if (!mantle && inferenceProfile.isNotBlank()) put("inference_profile_arn", inferenceProfile.trim())
-                        })
+                        patch(
+                            "bedrock",
+                            JSONObject().put("region", region).put("geo_prefix", prefix).apply {
+                                if (!mantle && inferenceProfile.isNotBlank()) put("inference_profile_arn", inferenceProfile.trim())
+                            },
+                        )
                         if (endpoint != null) {
                             env(route.keyEnv, apiKey)
-                            val result = client.upsertCustomEndpoint(
-                                CustomEndpointDraft(
-                                    id = endpoint, name = name, baseUrl = target,
-                                    model = model.trim().ifBlank { "openai.gpt-oss-120b-1:0" },
-                                    apiKey = apiKey.trim(), apiMode = app.hermes.android.gateway.Provider.API_MODE_CODEX_RESPONSES,
-                                ), profile,
-                            )
+                            val result =
+                                client.upsertCustomEndpoint(
+                                    CustomEndpointDraft(
+                                        id = endpoint,
+                                        name = name,
+                                        baseUrl = target,
+                                        model = model.trim().ifBlank { "openai.gpt-oss-120b-1:0" },
+                                        apiKey = apiKey.trim(),
+                                        apiMode = app.hermes.android.gateway.Provider.API_MODE_CODEX_RESPONSES,
+                                    ),
+                                    profile,
+                                )
                             if (!result.ok || result.id != endpoint) throw ApiException("未确认 Mantle 接口。", 409)
                         }
                     }
@@ -939,10 +1109,21 @@ private fun CatalogSetupDialog(
     }
 
     @Composable
-    fun field(title: String, value: String, update: (String) -> Unit) {
+    fun field(
+        title: String,
+        value: String,
+        update: (String) -> Unit,
+    ) {
         OutlinedTextField(
-            value, { clearResult(); update(it) }, Modifier.fillMaxWidth(), label = { Text(title) },
-            singleLine = true, enabled = !busy,
+            value,
+            {
+                clearResult()
+                update(it)
+            },
+            Modifier.fillMaxWidth(),
+            label = { Text(title) },
+            singleLine = true,
+            enabled = !busy,
         )
     }
 
@@ -954,18 +1135,29 @@ private fun CatalogSetupDialog(
             ModelActions {
                 entry.regions.forEach { region ->
                     ModelRouteChoice(region.label, selectedRegion == region, {
-                        if (region != selectedRegion) { clearResult(); selectedRegion = region }
+                        if (region != selectedRegion) {
+                            clearResult()
+                            selectedRegion = region
+                        }
                     }, enabled = !busy)
                 }
             }
             Text("切换方案后需重新输入密钥。", style = MaterialTheme.typography.bodySmall)
         }
-        if (entry.authMethods.any { it == ProviderAuthMethod.OAUTH_DEVICE_CODE ||
-                it == ProviderAuthMethod.OAUTH_PKCE || it == ProviderAuthMethod.OAUTH_EXTERNAL }) {
+        if (entry.authMethods.any {
+                it == ProviderAuthMethod.OAUTH_DEVICE_CODE ||
+                    it == ProviderAuthMethod.OAUTH_PKCE ||
+                    it == ProviderAuthMethod.OAUTH_EXTERNAL
+            }
+        ) {
             val oauthId = entry.regions.firstOrNull { it.apiKeyEnvVar.isBlank() }?.id ?: entry.id
             HermesButton(
-                "查看账号授权", { onStartOAuth(oauthId) },
-                enabled = !busy, style = HermesButtonStyle.Tonal, leadingIcon = AppIconName.Shield, maxLines = 2,
+                "查看账号授权",
+                { onStartOAuth(oauthId) },
+                enabled = !busy,
+                style = HermesButtonStyle.Tonal,
+                leadingIcon = AppIconName.Shield,
+                maxLines = 2,
             )
         }
         when {
@@ -983,10 +1175,16 @@ private fun CatalogSetupDialog(
                 SettingsSectionHeader("跨区路由前缀")
                 ModelActions {
                     ProviderCatalog.BEDROCK_GEO_PREFIXES.forEach { option ->
-                        HermesFilterChip(option, prefix == option, { clearResult(); prefix = option }, enabled = !busy)
+                        HermesFilterChip(option, prefix == option, {
+                            clearResult()
+                            prefix = option
+                        }, enabled = !busy)
                     }
                 }
-                ModelToggle("使用 Mantle 密钥", mantle, !busy) { clearResult(); mantle = it }
+                ModelToggle("使用 Mantle 密钥", mantle, !busy) {
+                    clearResult()
+                    mantle = it
+                }
                 if (mantle) {
                     field("默认模型 ID（可选）", model) { model = it }
                     if (model.isBlank()) Text("默认使用 openai.gpt-oss-120b-1:0。")
@@ -1003,14 +1201,21 @@ private fun CatalogSetupDialog(
                         baseUrl = it
                         if (azure) apiMode = ProviderCatalog.resolveAzureApiMode(it, model)
                     }
-                } else Text(baseUrl, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(baseUrl, style = MaterialTheme.typography.bodySmall)
+                }
                 if (azure) {
                     SettingsSectionHeader("认证方式")
                     ModelActions {
                         ProviderCatalog.AZURE_AUTH_MODES.forEach { mode ->
                             HermesFilterChip(
                                 if (mode == "api_key") "API 密钥" else "Entra ID",
-                                azureAuth == mode, { clearResult(); azureAuth = mode }, enabled = !busy,
+                                azureAuth == mode,
+                                {
+                                    clearResult()
+                                    azureAuth = mode
+                                },
+                                enabled = !busy,
                             )
                         }
                     }
@@ -1036,11 +1241,18 @@ private fun CatalogSetupDialog(
         }
         if (usesKey) {
             OutlinedTextField(
-                apiKey, { clearResult(); apiKey = it }, Modifier.fillMaxWidth().testTag("catalog-api-key"), enabled = !busy,
+                apiKey,
+                {
+                    clearResult()
+                    apiKey = it
+                },
+                Modifier.fillMaxWidth().testTag("catalog-api-key"),
+                enabled = !busy,
                 label = { Text(if (local) "API 密钥（可选）" else "API 密钥") },
                 supportingText = { Text(route.keyEnv) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = PasswordVisualTransformation(), singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
             )
             if (route.offersCheck) {
                 HermesButton("检查密钥", {
@@ -1055,29 +1267,41 @@ private fun CatalogSetupDialog(
         issue?.let { ModelFeedback(it, error = true) }
         note?.let { ModelFeedback(it) }
         ModelActions {
-            if (canConfigure) HermesButton("保存配置", {
-                issue = problem()
-                if (issue == null) confirmSave = true
-            }, enabled = !busy, maxLines = 2)
+            if (canConfigure) {
+                HermesButton("保存配置", {
+                    issue = problem()
+                    if (issue == null) confirmSave = true
+                }, enabled = !busy, maxLines = 2)
+            }
             TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭") }
         }
     }
 
-    if (confirmCheck) ModelDecision(
-        "检查密钥？", route.checkDisclosure(entry.displayName),
-        "检查密钥", { confirmCheck = false }, onConfirm = ::check,
-    )
-    if (confirmSave) ModelDecision(
-        "保存 ${entry.displayName} 配置？",
-        buildString {
-            append("${profile?.takeIf { it.isNotBlank() } ?: "当前 Bot"} · ${route.provider}\n$address")
-            if (usesKey && apiKey.isNotBlank()) append("\n将替换此 Bot 的 ${route.keyEnv}。")
-            if (local && apiKey.isBlank()) append("\n保留现有密钥。请确认新地址可以使用该密钥。")
-            if (mantle) append("\n将添加 Mantle 接口，允许 Hermes 读取模型目录。")
-            if (address?.let { checkedEndpointOrigin(it)?.isHttps } == false) append("\n此地址使用明文 HTTP。请确认网络可信。")
-            append("\n不切换默认模型。")
-        }, "确认保存", { confirmSave = false }, onConfirm = ::save,
-    )
+    if (confirmCheck) {
+        ModelDecision(
+            "检查密钥？",
+            route.checkDisclosure(entry.displayName),
+            "检查密钥",
+            { confirmCheck = false },
+            onConfirm = ::check,
+        )
+    }
+    if (confirmSave) {
+        ModelDecision(
+            "保存 ${entry.displayName} 配置？",
+            buildString {
+                append("${profile?.takeIf { it.isNotBlank() } ?: "当前 Bot"} · ${route.provider}\n$address")
+                if (usesKey && apiKey.isNotBlank()) append("\n将替换此 Bot 的 ${route.keyEnv}。")
+                if (local && apiKey.isBlank()) append("\n保留现有密钥。请确认新地址可以使用该密钥。")
+                if (mantle) append("\n将添加 Mantle 接口，允许 Hermes 读取模型目录。")
+                if (address?.let { checkedEndpointOrigin(it)?.isHttps } == false) append("\n此地址使用明文 HTTP。请确认网络可信。")
+                append("\n不切换默认模型。")
+            },
+            "确认保存",
+            { confirmSave = false },
+            onConfirm = ::save,
+        )
+    }
 }
 
 @Composable
@@ -1123,13 +1347,14 @@ private fun CustomEndpointEditorDialog(
         clearProbe()
         scope.launch {
             try {
-                val result = client.validateCustomEndpoint(
-                    baseUrl = baseUrl,
-                    model = model,
-                    apiKey = apiKey.ifBlank { null },
-                    apiMode = apiMode.ifBlank { null },
-                    name = name.ifBlank { "validate" },
-                )
+                val result =
+                    client.validateCustomEndpoint(
+                        baseUrl = baseUrl,
+                        model = model,
+                        apiKey = apiKey.ifBlank { null },
+                        apiMode = apiMode.ifBlank { null },
+                        name = name.ifBlank { "validate" },
+                    )
                 if (result.reachable && result.models.isNotEmpty()) {
                     resolvedDiscoveryBase(baseUrl, result.resolvedBaseUrl)?.let { baseUrl = it }
                     directory = result
@@ -1155,34 +1380,36 @@ private fun CustomEndpointEditorDialog(
         confirmSave = false
         busy = true
         issue = null
-        val enteredKey = when {
-            apiKey.isNotBlank() -> apiKey.trim()
-            clearSavedKey -> ""
-            else -> null
-        }
+        val enteredKey =
+            when {
+                apiKey.isNotBlank() -> apiKey.trim()
+                clearSavedKey -> ""
+                else -> null
+            }
         scope.launch {
             try {
                 // The upstream endpoint API is an upsert. Never let a new display name
                 // resolve to another saved entry, or edit a stale credential owner.
                 val endpoints = client.listCustomEndpoints(profile).endpoints
                 val id = checkedEndpointId(endpoints, initial, name)
-                val saved = client.upsertCustomEndpoint(
-                    CustomEndpointDraft(
-                        id = id,
-                        name = name,
-                        baseUrl = baseUrl,
-                        model = model,
-                        apiKey = enteredKey,
-                        apiMode = apiMode,
-                        contextLength = contextLengthText.toIntOrNull(),
-                        includeContextLength = true,
-                        makeDefault = makeDefault,
-                        models = directory?.models,
-                        modelDetails = directory?.modelDetails?.takeIf { it.isNotEmpty() },
-                        discoverModels = discoverModels,
-                    ),
-                    profile = profile,
-                )
+                val saved =
+                    client.upsertCustomEndpoint(
+                        CustomEndpointDraft(
+                            id = id,
+                            name = name,
+                            baseUrl = baseUrl,
+                            model = model,
+                            apiKey = enteredKey,
+                            apiMode = apiMode,
+                            contextLength = contextLengthText.toIntOrNull(),
+                            includeContextLength = true,
+                            makeDefault = makeDefault,
+                            models = directory?.models,
+                            modelDetails = directory?.modelDetails?.takeIf { it.isNotEmpty() },
+                            discoverModels = discoverModels,
+                        ),
+                        profile = profile,
+                    )
                 if (!saved.ok || saved.id != id) throw ApiException("未确认保存结果。请刷新端点列表后核对。", 409)
                 onSaved("已保存 $name。模型能否对话需在使用时核对。")
             } catch (cancelled: CancellationException) {
@@ -1197,29 +1424,50 @@ private fun CustomEndpointEditorDialog(
 
     ModelEditorPane(if (initial == null) "添加兼容接口" else "编辑兼容接口", { if (!busy) onDismiss() }) {
         OutlinedTextField(
-            name, { name = it; issue = null }, Modifier.fillMaxWidth(), enabled = !busy,
-            label = { Text("显示名称") }, singleLine = true,
+            name,
+            {
+                name = it
+                issue = null
+            },
+            Modifier.fillMaxWidth(),
+            enabled = !busy,
+            label = { Text("显示名称") },
+            singleLine = true,
         )
         OutlinedTextField(
-            baseUrl, {
+            baseUrl,
+            {
                 if (checkedEndpointOrigin(baseUrl) != checkedEndpointOrigin(it)) apiKey = ""
                 baseUrl = it
                 clearProbe()
-            }, Modifier.fillMaxWidth().testTag("custom-endpoint-address"), enabled = !busy,
-            label = { Text("接口地址") }, placeholder = { Text("https://api.example.com/v1") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
+            },
+            Modifier.fillMaxWidth().testTag("custom-endpoint-address"),
+            enabled = !busy,
+            label = { Text("接口地址") },
+            placeholder = { Text("https://api.example.com/v1") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            singleLine = true,
         )
         OutlinedTextField(
             apiKey,
-            { apiKey = it; if (it.isNotBlank()) clearSavedKey = false; clearProbe() },
-            Modifier.fillMaxWidth(), enabled = !busy, label = { Text("API 密钥") },
+            {
+                apiKey = it
+                if (it.isNotBlank()) clearSavedKey = false
+                clearProbe()
+            },
+            Modifier.fillMaxWidth(),
+            enabled = !busy,
+            label = { Text("API 密钥") },
             supportingText = {
                 if (initial?.hasApiKey == true && !clearSavedKey) {
                     Text("留空保留现有密钥。测试时只用这次输入的密钥。")
-                } else Text("无需密钥时可留空。")
+                } else {
+                    Text("无需密钥时可留空。")
+                }
             },
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            singleLine = true,
         )
         if (initial?.hasApiKey == true) {
             ModelToggle("保存时移除现有密钥", clearSavedKey, !busy) {
@@ -1235,38 +1483,67 @@ private fun CustomEndpointEditorDialog(
                     label = providerModeLabel(value),
                     selected = apiMode == value,
                     enabled = !busy,
-                    onClick = { if (apiMode != value) { apiMode = value; clearProbe() } },
+                    onClick = {
+                        if (apiMode != value) {
+                            apiMode = value
+                            clearProbe()
+                        }
+                    },
                 )
             }
         }
         OutlinedTextField(
-            model, { model = it; probeMessage = null; issue = null },
-            Modifier.fillMaxWidth(), enabled = !busy, label = { Text("默认模型 ID") }, singleLine = true,
+            model,
+            {
+                model = it
+                probeMessage = null
+                issue = null
+            },
+            Modifier.fillMaxWidth(),
+            enabled = !busy,
+            label = { Text("默认模型 ID") },
+            singleLine = true,
         )
         directory?.let { result ->
             val matching = result.modelDetails.singleOrNull { it.id == model.trim() }
             if (matching?.canonicalModel != null && matching.canonicalModel != model.trim()) {
-                ModelFeedback("实际模型 ${matching.canonicalModel}" +
-                    (matching.reasoningEffort?.let { " · 思考 ${reasoningEffortLabel(it)}" } ?: ""))
+                ModelFeedback(
+                    "实际模型 ${matching.canonicalModel}" +
+                        (matching.reasoningEffort?.let { " · 思考 ${reasoningEffortLabel(it)}" } ?: ""),
+                )
             }
         }
         HermesButton(
-            "测试接口", {
+            "测试接口",
+            {
                 if (!busy) {
-                    if (checkedEndpointOrigin(baseUrl) == null) issue = "请填写有效的接口地址，移除账号、密钥和查询参数。"
-                    else if (isRedactedSecretPreview(apiKey)) issue = "请输入完整的密钥，或留空。"
-                    else confirmTest = true
+                    if (checkedEndpointOrigin(baseUrl) == null) {
+                        issue = "请填写有效的接口地址，移除账号、密钥和查询参数。"
+                    } else if (isRedactedSecretPreview(apiKey)) {
+                        issue = "请输入完整的密钥，或留空。"
+                    } else {
+                        confirmTest = true
+                    }
                 }
             },
-            style = HermesButtonStyle.Tonal, enabled = !busy && baseUrl.isNotBlank(),
-            leadingIcon = AppIconName.Analytics, maxLines = 2,
+            style = HermesButtonStyle.Tonal,
+            enabled = !busy && baseUrl.isNotBlank(),
+            leadingIcon = AppIconName.Analytics,
+            maxLines = 2,
         )
         probeMessage?.let { ModelFeedback(it) }
         OutlinedTextField(
-            contextLengthText, { contextLengthText = it.filter(Char::isDigit); issue = null },
-            Modifier.fillMaxWidth(), enabled = !busy, label = { Text("上下文上限") },
+            contextLengthText,
+            {
+                contextLengthText = it.filter(Char::isDigit)
+                issue = null
+            },
+            Modifier.fillMaxWidth(),
+            enabled = !busy,
+            label = { Text("上下文上限") },
             supportingText = { Text("单位为 Token。留空自动判断。") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
         )
         ModelToggle("允许 Hermes 读取模型目录", discoverModels, !busy) { discoverModels = it }
         ModelToggle("保存后设为默认模型端点", makeDefault, !busy) { makeDefault = it }
@@ -1285,26 +1562,34 @@ private fun CustomEndpointEditorDialog(
         ModelDecision(
             title = "发送测试请求？",
             message = endpointProbeDisclosure(baseUrl, model, apiMode, apiKey.isNotBlank()),
-            confirm = "发送测试", cancel = "取消测试", onDismiss = { confirmTest = false }, onConfirm = ::sendTest,
+            confirm = "发送测试",
+            cancel = "取消测试",
+            onDismiss = { confirmTest = false },
+            onConfirm = ::sendTest,
         )
     }
     if (confirmSave) {
         ModelDecision(
             title = "保存接口？",
-            message = buildString {
-                append("${checkedEndpointOrigin(baseUrl)}\n${model.trim()} · ${providerModeLabel(apiMode)}")
-                if (clearSavedKey) append("\n将清除已保存的密钥。")
-                else if (apiKey.isNotBlank()) append("\n将密钥保存到当前 Hermes 实例。")
-                if (makeDefault) append("\n此接口将成为默认端点。")
-                if (discoverModels) append("\nHermes 可向该接口查询模型目录。")
-                if (checkedEndpointOrigin(baseUrl)?.isHttps == false) append("\n此接口使用明文 HTTP。请确认所在网络可信。")
-            },
-            confirm = "确认保存", onDismiss = { confirmSave = false },
-            destructive = clearSavedKey, onConfirm = ::save,
+            message =
+                buildString {
+                    append("${checkedEndpointOrigin(baseUrl)}\n${model.trim()} · ${providerModeLabel(apiMode)}")
+                    if (clearSavedKey) {
+                        append("\n将清除已保存的密钥。")
+                    } else if (apiKey.isNotBlank()) {
+                        append("\n将密钥保存到当前 Hermes 实例。")
+                    }
+                    if (makeDefault) append("\n此接口将成为默认端点。")
+                    if (discoverModels) append("\nHermes 可向该接口查询模型目录。")
+                    if (checkedEndpointOrigin(baseUrl)?.isHttps == false) append("\n此接口使用明文 HTTP。请确认所在网络可信。")
+                },
+            confirm = "确认保存",
+            onDismiss = { confirmSave = false },
+            destructive = clearSavedKey,
+            onConfirm = ::save,
         )
     }
 }
-
 
 @Composable
 private fun OAuthSessionDialog(
@@ -1324,14 +1609,19 @@ private fun OAuthSessionDialog(
     val url = verifiedAuthorizationUrl(raw)
     val terminal = pollResult?.isTerminal() == true
     val interrupted = pollResult?.status == "interrupted"
-    val status = when {
-        terminal || interrupted -> pollResult?.errorMessage ?: "未能完成授权。"
-        pollResult?.status == "slow_down" || pollResult?.reason == "slow_down" -> "服务商要求稍后核对。"
-        session.flow == "pkce" -> "完成浏览器授权后，粘贴授权码或完整回调地址。"
-        session.flow == "cli_login" -> "登录工具由当前实例运行。完成登录后返回此处。"
-        else -> "在服务商页面输入设备码，完成后返回此处。"
-    }
-    ModelEditorPane("登录 ${provider.name}", { if (!busy) { if (terminal) onClose() else onCancel() } }) {
+    val status =
+        when {
+            terminal || interrupted -> pollResult?.errorMessage ?: "未能完成授权。"
+            pollResult?.status == "slow_down" || pollResult?.reason == "slow_down" -> "服务商要求稍后核对。"
+            session.flow == "pkce" -> "完成浏览器授权后，粘贴授权码或完整回调地址。"
+            session.flow == "cli_login" -> "登录工具由当前实例运行。完成登录后返回此处。"
+            else -> "在服务商页面输入设备码，完成后返回此处。"
+        }
+    ModelEditorPane("登录 ${provider.name}", {
+        if (!busy) {
+            if (terminal) onClose() else onCancel()
+        }
+    }) {
         if (!terminal && session.userCode.isNotBlank()) {
             Text("设备码", style = MaterialTheme.typography.labelLarge)
             androidx.compose.foundation.text.selection.SelectionContainer {
@@ -1341,7 +1631,11 @@ private fun OAuthSessionDialog(
         ModelFeedback(status, error = terminal || interrupted)
         if (!terminal && raw.isNotBlank()) {
             if (url != null) {
-                val host = android.net.Uri.parse(url).host.orEmpty()
+                val host =
+                    android.net.Uri
+                        .parse(url)
+                        .host
+                        .orEmpty()
                 Text(host, style = MaterialTheme.typography.bodyMedium)
                 HermesButton("打开授权页", {
                     problem = if (onOpenUrl(url)) null else "未能打开授权页。请检查浏览器或网络。"
@@ -1352,14 +1646,27 @@ private fun OAuthSessionDialog(
         }
         if (!terminal && !interrupted && session.flow in setOf("pkce", "cli_login")) {
             OutlinedTextField(
-                code, { code = it; problem = null }, Modifier.fillMaxWidth(), enabled = !busy,
-                label = { Text("授权码或回调地址") }, singleLine = true,
+                code,
+                {
+                    code = it
+                    problem = null
+                },
+                Modifier.fillMaxWidth(),
+                enabled = !busy,
+                label = { Text("授权码或回调地址") },
+                singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
             HermesButton(
-                "提交授权码", { val value = code.trim(); code = ""; onSubmit(value) },
-                enabled = !busy && code.isNotBlank(), maxLines = 3,
+                "提交授权码",
+                {
+                    val value = code.trim()
+                    code = ""
+                    onSubmit(value)
+                },
+                enabled = !busy && code.isNotBlank(),
+                maxLines = 3,
             )
         }
         if (interrupted) TextButton(onClick = onCheck, enabled = !busy) { Text("重新核对状态") }
@@ -1382,22 +1689,37 @@ private fun AddCredentialPoolDialog(
     var showKey by remember { mutableStateOf(false) }
     ModelEditorPane("添加密钥", onDismiss) {
         OutlinedTextField(
-            provider, { provider = it }, Modifier.fillMaxWidth(),
-            label = { Text("服务商标识") }, placeholder = { Text("openrouter") }, singleLine = true,
+            provider,
+            { provider = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("服务商标识") },
+            placeholder = { Text("openrouter") },
+            singleLine = true,
         )
         OutlinedTextField(
-            apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("API 密钥") },
-            singleLine = true, visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            apiKey,
+            { apiKey = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("API 密钥") },
+            singleLine = true,
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         )
         ModelToggle("显示密钥", showKey) { showKey = it }
         OutlinedTextField(
-            label, { label = it }, Modifier.fillMaxWidth(), label = { Text("备注名称（可选）") }, singleLine = true,
+            label,
+            { label = it },
+            Modifier.fillMaxWidth(),
+            label = { Text("备注名称（可选）") },
+            singleLine = true,
         )
         Text("密钥将保存在当前 Hermes 实例，由这个服务商的密钥池使用。", style = MaterialTheme.typography.bodySmall)
         ModelActions {
-            HermesButton("添加", { onSave(provider.trim().lowercase(), apiKey.trim(), label.trim().ifEmpty { null }) },
-                enabled = provider.isNotBlank() && apiKey.isNotBlank())
+            HermesButton(
+                "添加",
+                { onSave(provider.trim().lowercase(), apiKey.trim(), label.trim().ifEmpty { null }) },
+                enabled = provider.isNotBlank() && apiKey.isNotBlank(),
+            )
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     }

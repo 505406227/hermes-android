@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -37,15 +39,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesEmptyStateArt
@@ -56,20 +59,38 @@ import app.hermes.android.designsystem.tabular
 internal fun gitReviewRowKey(
     scope: GitReviewScope,
     file: GitReviewFile,
-): String = "${scope.wireValue}:${file.staged}:${file.path}"
+    repoPath: String = "",
+    revision: String = "",
+): String =
+    if (repoPath.isEmpty() && revision.isEmpty()) {
+        "${scope.wireValue}:${file.staged}:${file.path}"
+    } else {
+        taskKey(normalizeGitRepoPath(repoPath), revision, scope.wireValue, file.staged.toString(), file.path)
+    }
 
 @Immutable
 internal data class GitReviewUiState(
     val serverLabel: String = "本机",
+    val profileLabel: String = "",
+    val ownerKey: String = "",
     val repoPath: String = "",
     val repoLabel: String = "",
     val worktreeLabel: String = "主工作树",
     val isLinkedWorktree: Boolean = false,
+    val headSha: String? = null,
+    val reviewBase: String? = null,
+    val diffRevision: String = "",
     val status: GitRepoStatus? = null,
-    val scope: GitReviewScope = GitReviewScope.LAST_TURN,
+    val isNonGitRepo: Boolean = false,
+    val scope: GitReviewScope = GitReviewScope.UNCOMMITTED,
+    val lastTurnState: GitLastTurnState = GitLastTurnState.UNAVAILABLE,
+    val lastTurnNotice: String? = null,
     val lastTurnClassified: List<GitTurnClassifiedFile> = emptyList(),
     val reviewFiles: List<GitReviewFile> = emptyList(),
     val diffCache: Map<String, String> = emptyMap(),
+    val diffStates: Map<String, GitDiffLoadState> = emptyMap(),
+    val diffStagedOverrides: Map<String, Boolean> = emptyMap(),
+    val expandedKeys: Set<String> = emptySet(),
     val branches: List<GitBranchInfo> = emptyList(),
     val baseBranches: List<GitBaseBranchInfo> = emptyList(),
     val worktrees: List<GitWorktreeEntry> = emptyList(),
@@ -77,13 +98,28 @@ internal data class GitReviewUiState(
     val shipInfo: GitShipInfo? = null,
     val prList: GitPrListResult? = null,
     val ghAuth: GitGhAuthStatus? = null,
+    val sectionErrors: Map<GitReviewSection, String> = emptyMap(),
     val draftCommitMessage: String = "",
+    val generatingCommitMessage: Boolean = false,
     val lowDiskPrompt: GitWorktreeAddResult.LowDisk? = null,
+    val pendingAction: GitPendingAction? = null,
+    val commitDialogTarget: GitActionTarget? = null,
+    val receipt: TaskReceipt? = null,
+    val needsReconciliation: Boolean = false,
+    val authorizationRevoked: Boolean = false,
     val loading: Boolean = false,
     val busyAction: String? = null,
     val error: String? = null,
     val notice: String? = null,
-)
+) {
+    val hasCoreReadFailure: Boolean
+        get() = GitReviewSection.STATUS in sectionErrors || GitReviewSection.FILES in sectionErrors
+
+    val canMutateFiles: Boolean
+        get() =
+            scope == GitReviewScope.UNCOMMITTED ||
+                (scope == GitReviewScope.LAST_TURN && lastTurnState == GitLastTurnState.CLIENT_BASELINE)
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -93,43 +129,59 @@ internal fun GitReviewScreen(
     onSelectScope: (GitReviewScope) -> Unit = {},
     onRefresh: () -> Unit = {},
     onLoadFileDiff: (file: String, staged: Boolean) -> Unit = { _, _ -> },
+    onToggleFileExpanded: ((GitReviewFile) -> Unit)? = null,
+    onSwitchFileDiffStage: ((GitReviewFile, Boolean) -> Unit)? = null,
+    onRetryFileDiff: (GitReviewFile) -> Unit = { onLoadFileDiff(it.path, it.staged) },
     onStageFile: (file: String?) -> Unit = {},
     onUnstageFile: (file: String?) -> Unit = {},
     onRevertFile: (file: String?) -> Unit = {},
+    onRequestRevertFile: ((GitReviewFile, GitEditOrigin?) -> Unit)? = null,
+    onRequestRevertAll: (() -> Unit)? = null,
+    onOpenCommitDialog: (() -> Unit)? = null,
+    onDismissCommitDialog: () -> Unit = {},
+    onDraftCommitMessageChange: ((String) -> Unit)? = null,
     onGenerateCommitMessage: () -> Unit = {},
     onCommit: (message: String, push: Boolean) -> Unit = { _, _ -> },
+    onSubmitCommit: ((GitActionTarget?, String, Boolean) -> Unit)? = null,
     onPush: () -> Unit = {},
     onCreatePr: () -> Unit = {},
     onOpenPrUrl: (String) -> Unit = {},
     onSwitchBranch: (String) -> Unit = {},
+    onRequestSwitchBranch: ((GitBranchInfo) -> Unit)? = null,
+    onOpenBranches: () -> Unit = {},
     onSelectWorktree: (String) -> Unit = {},
+    onOpenAddWorktree: () -> Unit = {},
     onAddWorktree: (name: String?, branch: String?, base: String?, existingBranch: String?, ignoreDiskSpace: Boolean) -> Unit =
         { _, _, _, _, _ -> },
     onRemoveWorktree: (worktreePath: String, force: Boolean) -> Unit = { _, _ -> },
+    onRequestRemoveWorktree: ((String) -> Unit)? = null,
     onSelectRepo: (String) -> Unit = {},
+    onConfirmPendingAction: (GitPendingAction) -> Unit = {},
+    onUpdatePendingRemoveForce: (Boolean) -> Unit = {},
+    onDismissPendingAction: () -> Unit = {},
     onDismissLowDisk: () -> Unit = {},
+    onDismissReceipt: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     BackHandler(enabled = !isSplitPane, onBack = onBack)
 
-    val expandedFiles = remember { mutableStateMapOf<String, Boolean>() }
-    var originFilter by rememberSaveable { mutableStateOf<GitEditOrigin?>(null) }
-    var showCommitDialog by rememberSaveable { mutableStateOf(false) }
-    var showPushConfirm by rememberSaveable { mutableStateOf(false) }
-    var showCreatePrConfirm by rememberSaveable { mutableStateOf(false) }
-    var revertTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var showRevertAllConfirm by rememberSaveable { mutableStateOf(false) }
-    var showBranchDialog by rememberSaveable { mutableStateOf(false) }
-    var showWorktreeDialog by rememberSaveable { mutableStateOf(false) }
-    var showAddWorktreeDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingWorktreeName by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingWorktreeBranch by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingWorktreeBase by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingWorktreeExisting by rememberSaveable { mutableStateOf<String?>(null) }
-    var removeWorktreeTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var showRepoDialog by rememberSaveable { mutableStateOf(false) }
+    val localExpanded =
+        remember(state.ownerKey, state.repoPath, state.scope, state.diffRevision, state.authorizationRevoked) {
+            mutableStateMapOf<String, Boolean>()
+        }
+    var originFilter by remember(state.ownerKey, state.repoPath, state.scope, state.authorizationRevoked) {
+        mutableStateOf<GitEditOrigin?>(null)
+    }
+    var showBranchDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
+    var showWorktreeDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
+    var showAddWorktreeDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
+    var showRepoDialog by remember(state.ownerKey, state.repoPath, state.authorizationRevoked) { mutableStateOf(false) }
+
+    val safeOpenPrUrl: (String) -> Unit = { url ->
+        if (!state.authorizationRevoked && isAllowedExternalBrowserUrl(url)) onOpenPrUrl(url)
+    }
 
     val rootModifier =
         if (isSplitPane) {
@@ -149,66 +201,84 @@ internal fun GitReviewScreen(
                 title = "Git 审查与工作树",
                 onBack = onBack,
                 action = {
-                    HermesIconButton(
-                        icon = AppIconName.Refresh,
-                        contentDescription = "刷新 Git 状态",
-                        onClick = onRefresh,
-                        enabled = !state.loading,
-                    )
+                    if (!state.authorizationRevoked) {
+                        HermesIconButton(
+                            icon = AppIconName.Refresh,
+                            contentDescription = "刷新 Git 状态",
+                            onClick = onRefresh,
+                            enabled = !state.loading && state.busyAction == null,
+                        )
+                    }
                 },
             )
         }
 
-        // Explicit Server / Repo / Worktree / Branch scope header
+        if (state.authorizationRevoked) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 20.dp).testTag("git-revoked-notice"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                GitInlineBanner(
+                    text = state.error ?: GIT_REVOKED_MESSAGE,
+                    containerColor = semantic.dangerContainer,
+                    contentColor = semantic.onDangerContainer,
+                    horizontalPadding = 0.dp,
+                )
+                HermesButton(text = "返回", style = HermesButtonStyle.Tonal, onClick = onBack)
+            }
+            return
+        }
+
         GitScopeHeaderCard(
             state = state,
+            controlsEnabled = state.busyAction == null,
             onOpenRepos = { showRepoDialog = true },
             onOpenWorktrees = { showWorktreeDialog = true },
-            onOpenBranches = { showBranchDialog = true },
+            onOpenBranches = {
+                onOpenBranches()
+                showBranchDialog = true
+            },
         )
 
-        // Scope selector: Last Turn ("本轮变更") / Uncommitted ("工作区") / Branch ("分支对比")
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
             HermesSegmentedControl(
                 options = GitReviewScope.entries.map { it.label },
                 selectedIndex = GitReviewScope.entries.indexOf(state.scope).coerceAtLeast(0),
                 onSelect = { idx ->
-                    val chosen = GitReviewScope.entries.getOrElse(idx) { GitReviewScope.LAST_TURN }
+                    if (state.busyAction != null) return@HermesSegmentedControl
+                    val chosen = GitReviewScope.entries.getOrElse(idx) { GitReviewScope.UNCOMMITTED }
                     if (chosen != state.scope) onSelectScope(chosen)
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        if (!state.error.isNullOrBlank()) {
-            GitInlineBanner(
-                text = state.error,
-                containerColor = semantic.dangerContainer,
-                contentColor = semantic.onDangerContainer,
-            )
-        } else if (!state.notice.isNullOrBlank()) {
-            GitInlineBanner(
-                text = state.notice,
-                containerColor = semantic.successContainer,
-                contentColor = semantic.onSuccessContainer,
-            )
-        }
+        GitStatusBannerHost(
+            state = state,
+            onRefresh = onRefresh,
+            onDismissReceipt = onDismissReceipt,
+        )
 
+        val showLastTurnOrigin =
+            state.scope == GitReviewScope.LAST_TURN && state.lastTurnState == GitLastTurnState.CLIENT_BASELINE
         val activeFiles: List<GitTurnClassifiedFile> =
             when (state.scope) {
                 GitReviewScope.LAST_TURN -> {
                     val base = state.lastTurnClassified
-                    if (originFilter == null) base else base.filter { it.origin == originFilter }
+                    if (!showLastTurnOrigin || originFilter == null) base else base.filter { it.origin == originFilter }
                 }
                 GitReviewScope.UNCOMMITTED,
                 GitReviewScope.BRANCH,
-                -> state.reviewFiles.map { GitTurnClassifiedFile(it, GitEditOrigin.AGENT_TURN, it.added, it.removed) }
+                -> state.reviewFiles.map { GitTurnClassifiedFile(it, GitEditOrigin.USER_PREEXISTING, it.added, it.removed) }
             }
+        val statusByPath =
+            remember(state.status?.files) {
+                state.status
+                    ?.files
+                    .orEmpty()
+                    .associateBy { normalizeGitFilePath(it.path) }
+            }
+        val coreError = state.sectionErrors[GitReviewSection.STATUS] ?: state.sectionErrors[GitReviewSection.FILES]
 
         RefreshableContent(
             refreshing = state.loading,
@@ -216,11 +286,48 @@ internal fun GitReviewScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("git-review-list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (state.scope == GitReviewScope.LAST_TURN) {
+                if (state.isNonGitRepo) {
+                    item(key = "non_repo") {
+                        GitGuidanceCard(
+                            title = "当前目录不是 Git 仓库",
+                            body =
+                                if (state.repoPath.isNotBlank()) {
+                                    "路径 ${state.repoPath} 未检测到 Git 仓库。可切换到其他仓库路径或刷新重试。"
+                                } else {
+                                    "未检测到默认 Git 仓库，可点击下方按钮指定远端仓库路径。"
+                                },
+                            primaryLabel = "切换仓库路径",
+                            onPrimary = { showRepoDialog = true },
+                            secondaryLabel = "刷新",
+                            onSecondary = onRefresh,
+                            tag = "git-non-repo-card",
+                        )
+                    }
+                    return@LazyColumn
+                }
+
+                if (!state.lastTurnNotice.isNullOrBlank()) {
+                    item(key = "last_turn_notice") {
+                        GitGuidanceCard(
+                            title = if (state.scope == GitReviewScope.LAST_TURN) "本轮变更说明" else "默认视图说明",
+                            body = state.lastTurnNotice,
+                            primaryLabel =
+                                if (state.scope == GitReviewScope.LAST_TURN && state.lastTurnState != GitLastTurnState.CLIENT_BASELINE) {
+                                    "查看工作区变更"
+                                } else {
+                                    null
+                                },
+                            onPrimary = { onSelectScope(GitReviewScope.UNCOMMITTED) },
+                            tag = "git-last-turn-notice",
+                        )
+                    }
+                }
+
+                if (showLastTurnOrigin) {
                     item(key = "last_turn_banner") {
                         GitLastTurnSummaryCard(
                             classified = state.lastTurnClassified,
@@ -230,69 +337,107 @@ internal fun GitReviewScreen(
                     }
                 }
 
-                // Write actions + PR summary bar
-                item(key = "write_actions") {
-                    GitWriteActionsCard(
-                        state = state,
-                        onStageAll = { onStageFile(null) },
-                        onUnstageAll = { onUnstageFile(null) },
-                        onRevertAll = { showRevertAllConfirm = true },
-                        onOpenCommit = { showCommitDialog = true },
-                        onRequestPush = { showPushConfirm = true },
-                        onRequestCreatePr = { showCreatePrConfirm = true },
-                        onOpenPrUrl = onOpenPrUrl,
-                    )
-                }
-
-                if (activeFiles.isEmpty()) {
-                    item(key = "empty") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HermesEmptyStateArt(size = 96.dp)
-                            Text(
-                                text =
-                                    when (state.scope) {
-                                        GitReviewScope.LAST_TURN -> "本轮没有符合筛选条件的文件变更"
-                                        GitReviewScope.UNCOMMITTED -> "工作区干净，没有未提交修改"
-                                        GitReviewScope.BRANCH -> "当前分支与基线分支没有差异"
-                                    },
-                                color = scheme.onSurfaceVariant,
-                                fontSize = 13.sp,
-                            )
-                        }
-                    }
-                } else {
-                    items(items = activeFiles, key = { gitReviewRowKey(state.scope, it.file) }) { row ->
-                        val rowKey = gitReviewRowKey(state.scope, row.file)
-                        val expanded = expandedFiles[rowKey] == true
-                        GitFileReviewCard(
-                            item = row,
-                            showOriginBadge = state.scope == GitReviewScope.LAST_TURN,
-                            allowWriteActions = state.scope != GitReviewScope.BRANCH,
-                            expanded = expanded,
-                            rawDiff = state.diffCache[rowKey] ?: state.diffCache[row.file.path],
-                            busy = state.busyAction != null,
-                            onToggleExpand = {
-                                val next = !expanded
-                                expandedFiles[rowKey] = next
-                                if (next) onLoadFileDiff(row.file.path, row.file.staged)
-                            },
-                            onToggleStage = {
-                                if (row.file.staged) onUnstageFile(row.file.path) else onStageFile(row.file.path)
-                            },
-                            onRequestRevert = { revertTarget = row.file.path },
+                if (state.status != null) {
+                    item(key = "write_actions") {
+                        GitWriteActionsCard(
+                            state = state,
+                            onStageAll = { onStageFile(null) },
+                            onUnstageAll = { onUnstageFile(null) },
+                            onRevertAll = { onRequestRevertAll?.invoke() ?: onRevertFile(null) },
+                            onOpenCommit = { onOpenCommitDialog?.invoke() },
+                            onRequestPush = onPush,
+                            onRequestCreatePr = onCreatePr,
+                            onOpenPrUrl = safeOpenPrUrl,
                         )
                     }
                 }
 
-                // Related PRs list if loaded
+                if (coreError != null && activeFiles.isNotEmpty()) {
+                    item(key = "partial_stale_files") {
+                        GitGuidanceCard(
+                            title = "变更列表刷新失败，写操作已锁定",
+                            body = "$coreError。以下仍为上次缓存结果，请刷新成功后再执行写操作。",
+                            primaryLabel = "重新加载",
+                            onPrimary = onRefresh,
+                            tag = "git-partial-error",
+                        )
+                    }
+                }
+
+                if (activeFiles.isEmpty()) {
+                    item(key = "empty_or_error") {
+                        GitEmptyOrErrorSlot(
+                            coreError = coreError,
+                            state = state,
+                            onRefresh = onRefresh,
+                        )
+                    }
+                } else {
+                    items(
+                        items = activeFiles,
+                        key = { gitReviewRowKey(state.scope, it.file, state.repoPath, state.diffRevision) },
+                    ) { row ->
+                        val rowKey = gitReviewRowKey(state.scope, row.file, state.repoPath, state.diffRevision)
+                        val expanded =
+                            if (onToggleFileExpanded != null) {
+                                rowKey in state.expandedKeys
+                            } else {
+                                localExpanded[rowKey] == true
+                            }
+                        val statusEntry = statusByPath[normalizeGitFilePath(row.file.path)]
+                        val isPartiallyStaged = statusEntry?.staged == true && statusEntry.unstaged
+                        val stagedView = state.diffStagedOverrides[rowKey] ?: row.file.staged
+                        val diffKey = diffCacheEntryKey(rowKey, stagedView)
+                        val diffState =
+                            state.diffStates[diffKey]
+                                ?: state.diffStates[rowKey]
+                                ?: state.diffCache[diffKey]?.let { GitDiffLoadState.Loaded(it) }
+                                ?: state.diffCache[rowKey]?.let { GitDiffLoadState.Loaded(it) }
+                        val writeEnabled =
+                            state.canMutateFiles &&
+                                !state.hasCoreReadFailure &&
+                                state.busyAction == null &&
+                                !state.needsReconciliation &&
+                                state.status != null
+                        GitFileReviewCard(
+                            item = row,
+                            showOriginBadge = showLastTurnOrigin,
+                            allowWriteActions = state.canMutateFiles,
+                            writeEnabled = writeEnabled,
+                            isPartiallyStaged = isPartiallyStaged,
+                            viewingStagedDiff = stagedView,
+                            expanded = expanded,
+                            diffState = diffState,
+                            onToggleExpand = {
+                                if (onToggleFileExpanded != null) {
+                                    onToggleFileExpanded(row.file)
+                                } else {
+                                    val next = !expanded
+                                    localExpanded[rowKey] = next
+                                    if (next) onLoadFileDiff(row.file.path, stagedView)
+                                }
+                            },
+                            onSwitchDiffStage =
+                                if (isPartiallyStaged && state.scope != GitReviewScope.BRANCH && onSwitchFileDiffStage != null) {
+                                    { nextStaged -> onSwitchFileDiffStage(row.file, nextStaged) }
+                                } else {
+                                    null
+                                },
+                            onRetryDiff = { onRetryFileDiff(row.file) },
+                            onStage = { onStageFile(row.file.path) },
+                            onUnstage = { onUnstageFile(row.file.path) },
+                            onRequestRevert = {
+                                val origin = row.origin.takeIf { showLastTurnOrigin }
+                                onRequestRevertFile?.invoke(row.file, origin) ?: onRevertFile(row.file.path)
+                            },
+                        )
+                    }
+                }
+
                 val prs = state.prList?.prs.orEmpty()
                 if (prs.isNotEmpty()) {
                     item(key = "pr_list") {
-                        GitPrListCard(prs = prs, onOpenPrUrl = onOpenPrUrl)
+                        GitPrListCard(prs = prs, onOpenPrUrl = safeOpenPrUrl)
                     }
                 }
 
@@ -301,122 +446,31 @@ internal fun GitReviewScreen(
         }
     }
 
-    if (showCommitDialog) {
+    state.commitDialogTarget?.let { target ->
         GitCommitDialog(
-            branchName = state.status?.branch ?: "HEAD",
-            initialMessage = state.draftCommitMessage,
+            targetSummary = target.targetSummary,
+            branchName = target.branchDisplay,
+            message = state.draftCommitMessage,
+            generating = state.generatingCommitMessage,
             stagedCount = state.status?.staged ?: 0,
             changedCount = state.status?.changed ?: 0,
+            onMessageChange = onDraftCommitMessageChange,
             onGenerateMessage = onGenerateCommitMessage,
-            onDismiss = { showCommitDialog = false },
+            onDismiss = onDismissCommitDialog,
             onConfirm = { msg, push ->
-                showCommitDialog = false
-                onCommit(msg, push)
+                if (onSubmitCommit != null) onSubmitCommit(target, msg, push) else onCommit(msg, push)
             },
         )
     }
 
-    if (showPushConfirm) {
-        val branch = state.status?.branch ?: "当前分支"
-        val ahead = state.status?.ahead ?: 0
-        AlertDialog(
-            onDismissRequest = { showPushConfirm = false },
-            title = { Text("确认推送到远端") },
-            text = {
-                Text(
-                    "目标服务器：${state.serverLabel}\n" +
-                        "仓库：${state.repoLabel.ifBlank { state.repoPath }}\n" +
-                        "分支：$branch（领先 $ahead 个提交）\n\n" +
-                        "推送将更新远端分支，确认继续？",
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "确认推送",
-                    onClick = {
-                        showPushConfirm = false
-                        onPush()
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    style = HermesButtonStyle.Text,
-                    onClick = { showPushConfirm = false },
-                )
-            },
-        )
-    }
-
-    if (showCreatePrConfirm) {
-        val branch = state.status?.branch ?: "当前分支"
-        AlertDialog(
-            onDismissRequest = { showCreatePrConfirm = false },
-            title = { Text("确认创建 Pull Request") },
-            text = {
-                Text(
-                    "将为分支 $branch 推送提交并调用 gh pr create --fill 创建 PR。\n" +
-                        "仓库：${state.repoLabel.ifBlank { state.repoPath }}",
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "创建 PR",
-                    onClick = {
-                        showCreatePrConfirm = false
-                        onCreatePr()
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    style = HermesButtonStyle.Text,
-                    onClick = { showCreatePrConfirm = false },
-                )
-            },
-        )
-    }
-
-    if (revertTarget != null || showRevertAllConfirm) {
-        val target = revertTarget
-        AlertDialog(
-            onDismissRequest = {
-                revertTarget = null
-                showRevertAllConfirm = false
-            },
-            title = { Text(if (target == null) "确认撤销全部修改" else "确认撤销文件修改") },
-            text = {
-                Text(
-                    if (target == null) {
-                        "将把当前工作树恢复到 HEAD，并清理未跟踪文件。该操作不可撤回，确认继续？"
-                    } else {
-                        "将撤销 $target 的未提交修改（若为未跟踪文件将被删除）。该操作不可撤回，确认继续？"
-                    },
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "确认撤销",
-                    style = HermesButtonStyle.Danger,
-                    onClick = {
-                        val fileToRevert = target
-                        revertTarget = null
-                        showRevertAllConfirm = false
-                        onRevertFile(fileToRevert)
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    style = HermesButtonStyle.Text,
-                    onClick = {
-                        revertTarget = null
-                        showRevertAllConfirm = false
-                    },
-                )
+    state.pendingAction?.let { pending ->
+        GitPendingActionDialog(
+            action = pending,
+            onUpdateRemoveForce = onUpdatePendingRemoveForce,
+            onConfirm = { onConfirmPendingAction(pending) },
+            onDismiss = {
+                onDismissPendingAction()
+                onDismissLowDisk()
             },
         )
     }
@@ -424,10 +478,16 @@ internal fun GitReviewScreen(
     if (showBranchDialog) {
         GitBranchPickerDialog(
             currentBranch = state.status?.branch,
+            activeRepoPath = state.repoPath,
             branches = state.branches,
+            sectionError = state.sectionErrors[GitReviewSection.BRANCHES],
+            onRefresh = {
+                onOpenBranches()
+                onRefresh()
+            },
             onSelect = { branch ->
                 showBranchDialog = false
-                onSwitchBranch(branch)
+                if (onRequestSwitchBranch != null) onRequestSwitchBranch(branch) else onSwitchBranch(branch.name)
             },
             onDismiss = { showBranchDialog = false },
         )
@@ -437,140 +497,142 @@ internal fun GitReviewScreen(
         GitWorktreeDialog(
             activePath = state.repoPath,
             worktrees = state.worktrees,
+            sectionError = state.sectionErrors[GitReviewSection.WORKTREES],
+            onRefresh = onRefresh,
             onSelect = { wtPath ->
                 showWorktreeDialog = false
                 onSelectWorktree(wtPath)
             },
             onRequestAdd = {
                 showWorktreeDialog = false
+                onOpenAddWorktree()
                 showAddWorktreeDialog = true
             },
             onRequestRemove = { wtPath ->
                 showWorktreeDialog = false
-                removeWorktreeTarget = wtPath
+                if (onRequestRemoveWorktree != null) onRequestRemoveWorktree(wtPath) else onRemoveWorktree(wtPath, false)
             },
             onDismiss = { showWorktreeDialog = false },
         )
     }
 
     if (showAddWorktreeDialog) {
+        val defaultBase =
+            state.baseBranches.firstOrNull { it.isDefault }?.name
+                ?: state.branches.firstOrNull { it.isDefault }?.name
+                ?: state.status?.defaultBranch
+                ?: ""
         GitAddWorktreeDialog(
-            baseBranches = state.baseBranches,
+            defaultBase = defaultBase,
             onDismiss = { showAddWorktreeDialog = false },
             onConfirm = { name, branch, base, existingBranch ->
                 showAddWorktreeDialog = false
-                pendingWorktreeName = name
-                pendingWorktreeBranch = branch
-                pendingWorktreeBase = base
-                pendingWorktreeExisting = existingBranch
                 onAddWorktree(name, branch, base, existingBranch, false)
             },
         )
     }
 
-    if (removeWorktreeTarget != null) {
-        val targetPath = removeWorktreeTarget.orEmpty()
-        var forceRemove by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { removeWorktreeTarget = null },
-            title = { Text("确认移除 Worktree") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("将移除工作树：\n$targetPath")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = forceRemove, onCheckedChange = { forceRemove = it })
-                        Text("强制移除（即使包含未提交改动）", fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "移除",
-                    style = HermesButtonStyle.Danger,
-                    onClick = {
-                        removeWorktreeTarget = null
-                        onRemoveWorktree(targetPath, forceRemove)
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    style = HermesButtonStyle.Text,
-                    onClick = { removeWorktreeTarget = null },
-                )
-            },
-        )
-    }
-
-    if (state.lowDiskPrompt != null) {
-        AlertDialog(
-            onDismissRequest = onDismissLowDisk,
-            title = { Text("磁盘空间不足") },
-            text = { Text(state.lowDiskPrompt.message) },
-            confirmButton = {
-                HermesButton(
-                    text = "忽略空间限制并创建",
-                    style = HermesButtonStyle.Danger,
-                    onClick = {
-                        onDismissLowDisk()
-                        onAddWorktree(
-                            pendingWorktreeName,
-                            pendingWorktreeBranch,
-                            pendingWorktreeBase,
-                            pendingWorktreeExisting,
-                            true,
-                        )
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    style = HermesButtonStyle.Text,
-                    onClick = onDismissLowDisk,
-                )
-            },
-        )
-    }
-
     if (showRepoDialog) {
-        AlertDialog(
-            onDismissRequest = { showRepoDialog = false },
-            title = { Text("切换 Git 仓库") },
-            text = {
-                if (state.discoveredRepos.isEmpty()) {
-                    Text("暂未发现其他仓库，请先在项目设置中配置扫描根目录。")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        state.discoveredRepos.forEach { repo ->
-                            HermesListRow(
-                                title = repo.label,
-                                subtitle = "${repo.root} · ${repo.sessions} 个会话",
-                                selected = repo.root == state.repoPath,
-                                onClick = {
-                                    showRepoDialog = false
-                                    onSelectRepo(repo.root)
-                                },
-                            )
-                        }
-                    }
-                }
+        GitRepoPickerDialog(
+            activeRepoPath = state.repoPath,
+            discoveredRepos = state.discoveredRepos,
+            onSelectRepo = { path ->
+                showRepoDialog = false
+                onSelectRepo(path)
             },
-            confirmButton = {
-                HermesButton(
-                    text = "关闭",
-                    style = HermesButtonStyle.Text,
-                    onClick = { showRepoDialog = false },
-                )
-            },
+            onDismiss = { showRepoDialog = false },
         )
+    }
+}
+
+@Composable
+private fun GitStatusBannerHost(
+    state: GitReviewUiState,
+    onRefresh: () -> Unit,
+    onDismissReceipt: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    when {
+        !state.busyAction.isNullOrBlank() ->
+            GitInlineBanner(
+                text = state.busyAction,
+                containerColor = scheme.secondaryContainer,
+                contentColor = scheme.onSecondaryContainer,
+                tag = "git-busy-banner",
+            )
+        state.receipt != null ->
+            GitReceiptBanner(
+                receipt = state.receipt,
+                needsReconciliation = state.needsReconciliation,
+                loading = state.loading,
+                onReconcileRefresh = onRefresh,
+                onDismiss = onDismissReceipt,
+            )
+        !state.error.isNullOrBlank() ->
+            GitInlineBanner(
+                text = state.error,
+                containerColor = semantic.dangerContainer,
+                contentColor = semantic.onDangerContainer,
+                tag = "git-error-banner",
+            )
+        !state.notice.isNullOrBlank() ->
+            GitInlineBanner(
+                text = state.notice,
+                containerColor = semantic.successContainer,
+                contentColor = semantic.onSuccessContainer,
+                tag = "git-notice-banner",
+            )
+    }
+}
+
+@Composable
+private fun GitEmptyOrErrorSlot(
+    coreError: String?,
+    state: GitReviewUiState,
+    onRefresh: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    when {
+        coreError != null ->
+            GitGuidanceCard(
+                title = "未能读取工作区变更",
+                body = "$coreError。状态未确认，不会视为工作区干净。",
+                primaryLabel = "重新读取",
+                onPrimary = onRefresh,
+                tag = "git-partial-error",
+            )
+        state.loading ->
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                Text("正在读取 Git 变更…", color = scheme.onSurfaceVariant, fontSize = 13.sp)
+            }
+        state.scope == GitReviewScope.LAST_TURN && state.lastTurnState == GitLastTurnState.UNAVAILABLE ->
+            Spacer(Modifier.height(4.dp))
+        else ->
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp).testTag("git-empty-state"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesEmptyStateArt(size = 88.dp)
+                Text(
+                    text =
+                        when (state.scope) {
+                            GitReviewScope.LAST_TURN -> "本轮没有符合筛选条件的文件变更"
+                            GitReviewScope.UNCOMMITTED -> "工作区干净，没有未提交修改"
+                            GitReviewScope.BRANCH -> "当前分支与基线分支没有差异"
+                        },
+                    color = scheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            }
     }
 }
 
 @Composable
 private fun GitScopeHeaderCard(
     state: GitReviewUiState,
+    controlsEnabled: Boolean,
     onOpenRepos: () -> Unit,
     onOpenWorktrees: () -> Unit,
     onOpenBranches: () -> Unit,
@@ -580,10 +642,15 @@ private fun GitScopeHeaderCard(
     val status = state.status
     val branchLabel =
         when {
-            status == null -> "未检测到 Git 仓库"
+            state.isNonGitRepo -> "非 Git 目录"
+            status == null -> if (GitReviewSection.STATUS in state.sectionErrors) "状态读取失败" else "未检测到仓库"
             status.detached -> "HEAD (游离)"
             else -> status.branch ?: "HEAD"
         }
+    val subjectPrefix = listOf(state.serverLabel, state.profileLabel).filter(String::isNotBlank).joinToString(" · ")
+    val repoTitle = state.repoLabel.ifBlank { state.repoPath.ifBlank { "未选择仓库" } }
+    val branchIssue = GitReviewSection.BRANCHES in state.sectionErrors
+    val wtIssue = GitReviewSection.WORKTREES in state.sectionErrors
 
     Column(
         modifier =
@@ -592,7 +659,8 @@ private fun GitScopeHeaderCard(
                 .padding(horizontal = 16.dp, vertical = 4.dp)
                 .clip(shape)
                 .background(scheme.surfaceContainerLow, shape)
-                .padding(12.dp),
+                .padding(12.dp)
+                .testTag("git-scope-header"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -602,15 +670,26 @@ private fun GitScopeHeaderCard(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "${state.serverLabel} · ${state.repoLabel.ifBlank { state.repoPath.ifBlank { "未选择仓库" } }}",
+                    text = if (subjectPrefix.isNotBlank()) "$subjectPrefix · $repoTitle" else repoTitle,
                     color = scheme.onSurface,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val syncTag =
+                    if (status != null && (status.ahead > 0 || status.behind > 0)) {
+                        " · ↑${status.ahead} ↓${status.behind}"
+                    } else {
+                        ""
+                    }
+                val headTag =
+                    state.headSha
+                        ?.take(7)
+                        ?.let { " · $it" }
+                        .orEmpty()
                 Text(
-                    text = "${state.worktreeLabel}${if (state.isLinkedWorktree) " (Linked)" else ""} · $branchLabel",
+                    text = "${state.worktreeLabel}${if (state.isLinkedWorktree) " (联动)" else ""} · $branchLabel$headTag$syncTag",
                     color = scheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -631,27 +710,20 @@ private fun GitScopeHeaderCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             HermesFilterChip(
-                label = "分支: $branchLabel",
+                label = if (branchIssue) "分支 (待重试)" else "分支: $branchLabel",
                 selected = false,
-                onClick = onOpenBranches,
+                onClick = { if (controlsEnabled) onOpenBranches() },
             )
             HermesFilterChip(
-                label = "Worktree (${state.worktrees.size})",
+                label = if (wtIssue) "工作树 (待重试)" else "工作树 (${state.worktrees.size})",
                 selected = state.isLinkedWorktree,
-                onClick = onOpenWorktrees,
+                onClick = { if (controlsEnabled) onOpenWorktrees() },
             )
             HermesFilterChip(
-                label = "仓库 (${state.discoveredRepos.size.coerceAtLeast(1)})",
+                label = "仓库 (${state.discoveredRepos.size.coerceAtLeast(if (state.repoPath.isNotBlank()) 1 else 0)})",
                 selected = false,
-                onClick = onOpenRepos,
+                onClick = { if (controlsEnabled) onOpenRepos() },
             )
-            if (status != null && (status.ahead > 0 || status.behind > 0)) {
-                HermesFilterChip(
-                    label = "↑${status.ahead} ↓${status.behind}",
-                    selected = true,
-                    onClick = {},
-                )
-            }
         }
     }
 }
@@ -684,12 +756,7 @@ private fun GitLastTurnSummaryCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "本轮改了什么",
-                color = scheme.onSurface,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Text(text = "本轮改了什么", color = scheme.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 text = "本轮净变 +$turnAdded -$turnRemoved",
                 color = scheme.primary,
@@ -703,27 +770,27 @@ private fun GitLastTurnSummaryCard(
         ) {
             HermesFilterChip(
                 label = "全部",
-                count = classified.size,
                 selected = selectedFilter == null,
                 onClick = { onSelectFilter(null) },
+                count = classified.size,
             )
             HermesFilterChip(
                 label = GitEditOrigin.AGENT_TURN.label,
-                count = agentCount,
                 selected = selectedFilter == GitEditOrigin.AGENT_TURN,
                 onClick = { onSelectFilter(GitEditOrigin.AGENT_TURN) },
+                count = agentCount,
             )
             HermesFilterChip(
                 label = GitEditOrigin.MIXED_USER_AND_AGENT.label,
-                count = mixedCount,
                 selected = selectedFilter == GitEditOrigin.MIXED_USER_AND_AGENT,
                 onClick = { onSelectFilter(GitEditOrigin.MIXED_USER_AND_AGENT) },
+                count = mixedCount,
             )
             HermesFilterChip(
                 label = GitEditOrigin.USER_PREEXISTING.label,
-                count = userCount,
                 selected = selectedFilter == GitEditOrigin.USER_PREEXISTING,
                 onClick = { onSelectFilter(GitEditOrigin.USER_PREEXISTING) },
+                count = userCount,
             )
         }
     }
@@ -742,7 +809,32 @@ private fun GitWriteActionsCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(16.dp)
-    val enabled = state.busyAction == null && state.repoPath.isNotBlank()
+    val status = state.status
+    val canWrite =
+        state.busyAction == null &&
+            !state.needsReconciliation &&
+            !state.hasCoreReadFailure &&
+            state.repoPath.isNotBlank() &&
+            status != null
+    val isDirty = isGitWorkspaceDirty(status)
+    val canStageAll =
+        canWrite &&
+            state.canMutateFiles &&
+            status != null &&
+            (
+                status.unstaged > 0 ||
+                    status.untracked > 0 ||
+                    state.reviewFiles.any { !it.staged } ||
+                    state.lastTurnClassified.any { !it.file.staged }
+            )
+    val canUnstageAll =
+        canWrite &&
+            state.canMutateFiles &&
+            status != null &&
+            (status.staged > 0 || state.reviewFiles.any { it.staged } || state.lastTurnClassified.any { it.file.staged })
+    val canCommit = canWrite && state.canMutateFiles && isDirty && status?.detached != true
+    val canPush = canWrite && status?.detached != true && !status?.branch.isNullOrBlank()
+    val showRevertAll = state.scope == GitReviewScope.UNCOMMITTED
 
     Column(
         modifier =
@@ -753,18 +845,38 @@ private fun GitWriteActionsCard(
                 .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            HermesButton(text = "全部暂存", style = HermesButtonStyle.Tonal, enabled = enabled, onClick = onStageAll)
-            HermesButton(text = "取消暂存", style = HermesButtonStyle.Tonal, enabled = enabled, onClick = onUnstageAll)
-            HermesButton(text = "提交", style = HermesButtonStyle.Primary, enabled = enabled, onClick = onOpenCommit)
-            HermesButton(text = "推送", style = HermesButtonStyle.Tonal, enabled = enabled, onClick = onRequestPush)
-            HermesButton(text = "撤销全部", style = HermesButtonStyle.Danger, enabled = enabled, onClick = onRevertAll)
+        if (!state.canMutateFiles) {
+            val hint =
+                if (state.scope == GitReviewScope.BRANCH) {
+                    val baseLabel = state.reviewBase?.takeIf(String::isNotBlank) ?: status?.defaultBranch ?: "基线分支"
+                    "分支对比（基线：$baseLabel）仅提供只读补丁审查；暂存、提交与撤销请在“工作区”执行。"
+                } else {
+                    "当前视图无可靠本地归因，暂存、提交与撤销已锁定为只读；请切换到“工作区”操作。"
+                }
+            Text(text = hint, color = scheme.onSurfaceVariant, fontSize = 12.sp)
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesButton("提交", style = HermesButtonStyle.Primary, enabled = canCommit, onClick = onOpenCommit)
+                HermesButton("全部暂存", style = HermesButtonStyle.Tonal, enabled = canStageAll, onClick = onStageAll)
+                HermesButton("取消暂存", style = HermesButtonStyle.Tonal, enabled = canUnstageAll, onClick = onUnstageAll)
+                HermesButton(
+                    text = if ((status?.ahead ?: 0) > 0) "推送 (↑${status?.ahead})" else "推送",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = canPush,
+                    onClick = onRequestPush,
+                )
+                if (showRevertAll) {
+                    HermesButton("撤销全部", style = HermesButtonStyle.Danger, enabled = canWrite && isDirty, onClick = onRevertAll)
+                }
+            }
         }
+
         val ship = state.shipInfo
         val pr = ship?.pr
+        val shipError = state.sectionErrors[GitReviewSection.SHIP] ?: state.sectionErrors[GitReviewSection.GH_AUTH]
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -775,8 +887,10 @@ private fun GitWriteActionsCard(
                     when {
                         pr != null -> "当前分支 PR #${pr.number} (${pr.state})"
                         ship?.ghReady == true -> "GitHub CLI 已就绪，可创建 PR"
+                        shipError != null -> "PR / gh 状态暂不可用，请刷新重试"
                         state.ghAuth?.available == false -> "服务器未安装 gh CLI"
-                        else -> "未登录 gh，PR 功能受限"
+                        state.ghAuth?.authenticated == false -> "未登录 gh，PR 功能受限"
+                        else -> "正在检查 PR 状态"
                     },
                 color = scheme.onSurfaceVariant,
                 fontSize = 12.sp,
@@ -785,18 +899,9 @@ private fun GitWriteActionsCard(
                 overflow = TextOverflow.Ellipsis,
             )
             if (pr != null) {
-                HermesButton(
-                    text = "查看 PR",
-                    style = HermesButtonStyle.Text,
-                    onClick = { onOpenPrUrl(pr.url) },
-                )
+                HermesButton("查看 PR", style = HermesButtonStyle.Text, onClick = { onOpenPrUrl(pr.url) })
             } else if (ship?.ghReady == true) {
-                HermesButton(
-                    text = "创建 PR",
-                    style = HermesButtonStyle.Text,
-                    enabled = enabled,
-                    onClick = onRequestCreatePr,
-                )
+                HermesButton("创建 PR", style = HermesButtonStyle.Text, enabled = canPush, onClick = onRequestCreatePr)
             }
         }
     }
@@ -807,11 +912,16 @@ private fun GitFileReviewCard(
     item: GitTurnClassifiedFile,
     showOriginBadge: Boolean,
     allowWriteActions: Boolean,
+    writeEnabled: Boolean,
+    isPartiallyStaged: Boolean,
+    viewingStagedDiff: Boolean,
     expanded: Boolean,
-    rawDiff: String?,
-    busy: Boolean,
+    diffState: GitDiffLoadState?,
     onToggleExpand: () -> Unit,
-    onToggleStage: () -> Unit,
+    onSwitchDiffStage: ((Boolean) -> Unit)?,
+    onRetryDiff: () -> Unit,
+    onStage: () -> Unit,
+    onUnstage: () -> Unit,
     onRequestRevert: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -825,14 +935,12 @@ private fun GitFileReviewCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(scheme.surfaceContainerLow, shape)
-                .padding(12.dp),
+                .padding(12.dp)
+                .testTag("git-file-${file.path}"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onToggleExpand),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -880,8 +988,9 @@ private fun GitFileReviewCard(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    if (file.staged) {
-                        Text("已暂存", color = semantic.success, fontSize = 11.sp)
+                    when {
+                        isPartiallyStaged -> Text("部分暂存", color = semantic.warning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        file.staged -> Text("已暂存", color = semantic.success, fontSize = 11.sp)
                     }
                     Text(
                         text = "+${file.added} -${file.removed}",
@@ -898,21 +1007,23 @@ private fun GitFileReviewCard(
         }
 
         if (allowWriteActions) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = if (file.staged) "取消暂存" else "暂存",
-                    style = HermesButtonStyle.Tonal,
-                    enabled = !busy,
-                    onClick = onToggleStage,
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isPartiallyStaged) {
+                    HermesButton("暂存", style = HermesButtonStyle.Tonal, enabled = writeEnabled, onClick = onStage)
+                    HermesButton("取消暂存", style = HermesButtonStyle.Text, enabled = writeEnabled, onClick = onUnstage)
+                } else {
+                    HermesButton(
+                        text = if (file.staged) "取消暂存" else "暂存",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = writeEnabled,
+                        onClick = if (file.staged) onUnstage else onStage,
+                    )
+                }
                 HermesButton(
                     text = "撤销",
                     style = HermesButtonStyle.Text,
                     destructive = true,
-                    enabled = !busy,
+                    enabled = writeEnabled,
                     onClick = onRequestRevert,
                 )
             }
@@ -920,10 +1031,51 @@ private fun GitFileReviewCard(
 
         if (expanded) {
             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-            val sections = remember(rawDiff, file.path) { parseGitUnifiedDiff(rawDiff.orEmpty(), fallbackPath = file.path) }
-            if (rawDiff == null) {
-                Text("正在加载 Diff…", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-            } else if (sections.isEmpty()) {
+            if (onSwitchDiffStage != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HermesFilterChip(
+                        label = "已暂存补丁",
+                        selected = viewingStagedDiff,
+                        onClick = { onSwitchDiffStage(true) },
+                    )
+                    HermesFilterChip(
+                        label = "未暂存补丁",
+                        selected = !viewingStagedDiff,
+                        onClick = { onSwitchDiffStage(false) },
+                    )
+                }
+            }
+            GitDiffBody(
+                filePath = file.path,
+                diffState = diffState,
+                onRetryDiff = onRetryDiff,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GitDiffBody(
+    filePath: String,
+    diffState: GitDiffLoadState?,
+    onRetryDiff: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    when (diffState) {
+        null, GitDiffLoadState.Loading ->
+            Text("正在加载补丁…", color = scheme.onSurfaceVariant, fontSize = 12.sp)
+        is GitDiffLoadState.Failed ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(diffState.message, color = semantic.onDangerContainer, fontSize = 12.sp)
+                HermesButton("重试加载补丁", style = HermesButtonStyle.Tonal, onClick = onRetryDiff)
+            }
+        is GitDiffLoadState.Loaded -> {
+            val sections =
+                remember(diffState.rawDiff, filePath) {
+                    parseGitUnifiedDiff(diffState.rawDiff, fallbackPath = filePath)
+                }
+            if (sections.isEmpty()) {
                 Text("暂无文本差异（可能为空文件或无变更）", color = scheme.onSurfaceVariant, fontSize = 12.sp)
             } else {
                 Column(
@@ -933,7 +1085,8 @@ private fun GitFileReviewCard(
                             .clip(RoundedCornerShape(10.dp))
                             .background(scheme.surface)
                             .horizontalScroll(rememberScrollState())
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 6.dp)
+                            .testTag("git-diff-$filePath"),
                 ) {
                     sections.forEach { section ->
                         section.lines.forEach { line ->
@@ -993,6 +1146,143 @@ private fun GitFileReviewCard(
 }
 
 @Composable
+private fun GitPendingActionDialog(
+    action: GitPendingAction,
+    onUpdateRemoveForce: (Boolean) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val targetLine = "目标：${action.target.targetSummary}"
+    when (action) {
+        is GitPendingAction.RevertFile -> {
+            val scopeWarning =
+                when {
+                    action.hasStagedChanges && action.hasUnstagedChanges ->
+                        "\n注意：该文件同时存在已暂存与未暂存修改，撤销将整文件恢复到 HEAD（一并丢弃已暂存内容）。"
+                    action.hasStagedChanges ->
+                        "\n注意：该文件包含已暂存修改，撤销将一并清空暂存区与工作区改动。"
+                    else -> ""
+                }
+            val originWarning =
+                when {
+                    action.origin == GitEditOrigin.MIXED_USER_AND_AGENT ->
+                        "\n注意：该文件同时包含用户原有修改与本轮修改，撤销将一并丢弃全部未提交改动。"
+                    action.origin == GitEditOrigin.USER_PREEXISTING ->
+                        "\n注意：该文件属于原有未提交改动，并非本轮新增。"
+                    else -> ""
+                }
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("确认撤销文件修改") },
+                text = {
+                    Text(
+                        "$targetLine\n文件：${action.file}\n\n" +
+                            "将丢弃该文件的全部未提交修改（若为未跟踪文件将被删除），且不可撤回。$scopeWarning$originWarning",
+                    )
+                },
+                confirmButton = { HermesButton("确认撤销", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        }
+        is GitPendingAction.RevertAll ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("确认撤销工作区全部修改") },
+                text = {
+                    Text(
+                        "$targetLine\n影响范围：已暂存 ${action.stagedCount} · 未暂存 ${action.unstagedCount} · 未跟踪 ${action.untrackedCount}\n\n" +
+                            "将把当前工作树整体恢复到 HEAD 并清理未跟踪文件，不可撤回，确认继续？",
+                    )
+                },
+                confirmButton = { HermesButton("确认撤销全部", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        is GitPendingAction.Push ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("确认推送到远端") },
+                text = {
+                    val aheadHint =
+                        if (action.ahead > 0) "领先远端 ${action.ahead} 个提交" else "领先 0 个提交（若为新分支将建立远端追踪）"
+                    Text("$targetLine\n状态：$aheadHint\n\n推送将更新远端分支，确认继续？")
+                },
+                confirmButton = { HermesButton("确认推送", onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        is GitPendingAction.CreatePr ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("确认创建 Pull Request") },
+                text = {
+                    Text("$targetLine\n待推送提交：${action.ahead}\n\n将推送当前分支并调用 gh pr create --fill 创建 PR，确认继续？")
+                },
+                confirmButton = { HermesButton("创建 PR", onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        is GitPendingAction.SwitchBranch ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("确认切换分支") },
+                text = {
+                    Text(
+                        "$targetLine\n切换至：${action.branch}\n\n" +
+                            "当前工作区存在 ${action.dirtyCount} 处未提交修改，切换可能因冲突失败或携带未提交改动，确认继续？",
+                    )
+                },
+                confirmButton = { HermesButton("继续切换", onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        is GitPendingAction.SwitchToWorktreeForBranch ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("切换到已有工作树") },
+                text = {
+                    Text(
+                        "分支 ${action.branch} 已在另一个工作树检出：\n${action.worktreePath}\n\n" +
+                            "将直接切换审查目标到该工作树（不修改当前工作树分支），确认切换？",
+                    )
+                },
+                confirmButton = { HermesButton("切换工作树", onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        is GitPendingAction.RemoveWorktree ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("确认移除工作树") },
+                text = {
+                    val activeHint =
+                        if (action.isActiveWorktree) "\n注意：这是当前正在查看的工作树，移除后将自动切回主工作树。" else ""
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("$targetLine\n将移除工作树：\n${action.worktreePath}$activeHint")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = action.force, onCheckedChange = onUpdateRemoveForce)
+                            Text("强制移除（即使包含未提交改动）", fontSize = 12.sp)
+                        }
+                    }
+                },
+                confirmButton = { HermesButton("移除", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+        is GitPendingAction.AddWorktreeForceDisk ->
+            AlertDialog(
+                modifier = Modifier.testTag("git-confirm-dialog"),
+                onDismissRequest = onDismiss,
+                title = { Text("磁盘空间不足") },
+                text = { Text("$targetLine\n\n${action.lowDisk.message}") },
+                confirmButton = { HermesButton("忽略空间限制并创建", style = HermesButtonStyle.Danger, onClick = onConfirm) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+            )
+    }
+}
+
+@Composable
 private fun GitPrListCard(
     prs: List<GitBranchPrSummary>,
     onOpenPrUrl: (String) -> Unit,
@@ -1021,22 +1311,28 @@ private fun GitPrListCard(
 
 @Composable
 private fun GitCommitDialog(
+    targetSummary: String,
     branchName: String,
-    initialMessage: String,
+    message: String,
+    generating: Boolean,
     stagedCount: Int,
     changedCount: Int,
+    onMessageChange: ((String) -> Unit)?,
     onGenerateMessage: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (message: String, push: Boolean) -> Unit,
 ) {
-    var message by remember(initialMessage) { mutableStateOf(initialMessage) }
-    var alsoPush by remember { mutableStateOf(false) }
+    var localMessage by remember(targetSummary, message) { mutableStateOf(message) }
+    val displayMessage = if (onMessageChange != null) message else localMessage
+    var alsoPush by remember(targetSummary) { mutableStateOf(false) }
 
     AlertDialog(
+        modifier = Modifier.testTag("git-commit-dialog"),
         onDismissRequest = onDismiss,
         title = { Text("提交到 $branchName") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(text = "目标：$targetSummary", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     text =
                         if (stagedCount > 0) {
@@ -1047,17 +1343,18 @@ private fun GitCommitDialog(
                     fontSize = 12.sp,
                 )
                 OutlinedTextField(
-                    value = message,
-                    onValueChange = { message = it },
+                    value = displayMessage,
+                    onValueChange = { next -> if (onMessageChange != null) onMessageChange(next) else localMessage = next },
                     label = { Text("Commit 信息") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                     maxLines = 5,
                 )
                 HermesButton(
-                    text = "生成提交信息",
+                    text = if (generating) "正在生成提交信息…" else "生成提交信息",
                     style = HermesButtonStyle.Tonal,
                     leadingIcon = AppIconName.Sparkle,
+                    enabled = !generating,
                     onClick = onGenerateMessage,
                 )
                 Row(
@@ -1073,51 +1370,79 @@ private fun GitCommitDialog(
         confirmButton = {
             HermesButton(
                 text = if (alsoPush) "提交并推送" else "确认提交",
-                enabled = message.isNotBlank(),
-                onClick = { onConfirm(message.trim(), alsoPush) },
+                enabled = displayMessage.isNotBlank() && !generating,
+                onClick = { onConfirm(displayMessage.trim(), alsoPush) },
             )
         },
-        dismissButton = {
-            HermesButton(text = "取消", style = HermesButtonStyle.Text, onClick = onDismiss)
-        },
+        dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
     )
 }
 
 @Composable
 private fun GitBranchPickerDialog(
     currentBranch: String?,
+    activeRepoPath: String,
     branches: List<GitBranchInfo>,
-    onSelect: (String) -> Unit,
+    sectionError: String?,
+    onRefresh: () -> Unit,
+    onSelect: (GitBranchInfo) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
+    val filtered =
+        remember(branches, query) {
+            val needle = query.trim()
+            if (needle.isEmpty()) branches else branches.filter { it.name.contains(needle, ignoreCase = true) }
+        }
+    val normActive = remember(activeRepoPath) { normalizeGitRepoPath(activeRepoPath) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("切换分支") },
         text = {
-            if (branches.isEmpty()) {
-                Text("暂无可切换的分支")
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    branches.take(20).forEach { branch ->
-                        val tags =
-                            buildList {
-                                if (branch.isDefault) add("默认")
-                                if (branch.isRemote) add("远端")
-                                if (branch.checkedOut) add("已检出")
-                            }.joinToString(" · ")
-                        HermesListRow(
-                            title = branch.name,
-                            subtitle = tags.ifBlank { null },
-                            selected = branch.name == currentBranch,
-                            onClick = { onSelect(branch.name) },
-                        )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sectionError != null) {
+                    Text(sectionError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    HermesButton("重新加载分支", style = HermesButtonStyle.Tonal, onClick = onRefresh)
+                }
+                if (branches.size > 6) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("筛选分支") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (filtered.isEmpty()) {
+                    Text(if (branches.isEmpty()) "暂无可切换的分支" else "没有匹配的分支")
+                } else {
+                    Column(
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        filtered.forEach { branch ->
+                            val otherWt =
+                                branch.worktreePath?.takeIf { it.isNotBlank() && normalizeGitRepoPath(it) != normActive }
+                            val tags =
+                                buildList {
+                                    if (branch.isDefault) add("默认")
+                                    if (branch.isRemote) add("远端")
+                                    if (branch.checkedOut && otherWt == null) add("当前")
+                                    if (otherWt != null) add("位于工作树 ${gitRepoDisplayLabel(otherWt)}")
+                                }.joinToString(" · ")
+                            HermesListRow(
+                                title = branch.name,
+                                subtitle = tags.ifBlank { null },
+                                selected = branch.name == currentBranch,
+                                onClick = { onSelect(branch) },
+                            )
+                        }
                     }
                 }
             }
         },
-        confirmButton = {
-            HermesButton(text = "关闭", style = HermesButtonStyle.Text, onClick = onDismiss)
-        },
+        confirmButton = { HermesButton("关闭", style = HermesButtonStyle.Text, onClick = onDismiss) },
     )
 }
 
@@ -1125,67 +1450,72 @@ private fun GitBranchPickerDialog(
 private fun GitWorktreeDialog(
     activePath: String,
     worktrees: List<GitWorktreeEntry>,
+    sectionError: String?,
+    onRefresh: () -> Unit,
     onSelect: (String) -> Unit,
     onRequestAdd: () -> Unit,
     onRequestRemove: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val normActive = remember(activePath) { normalizeGitRepoPath(activePath) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Git Worktrees") },
+        title = { Text("Git 工作树") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sectionError != null) {
+                    Text(sectionError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    HermesButton("重新加载工作树", style = HermesButtonStyle.Tonal, onClick = onRefresh)
+                }
                 if (worktrees.isEmpty()) {
-                    Text("暂无 Worktree 信息")
+                    Text("暂无工作树信息")
                 } else {
-                    worktrees.forEach { wt ->
-                        val flags =
-                            buildList {
-                                if (wt.isMain) add("主工作树")
-                                if (wt.detached) add("游离 HEAD")
-                                if (wt.locked) add("已锁定")
-                            }.joinToString(" · ")
-                        HermesListRow(
-                            title = wt.branch ?: "(detached)",
-                            subtitle = "${wt.path}${if (flags.isNotEmpty()) "\n$flags" else ""}",
-                            selected = wt.path == activePath,
-                            onClick = { onSelect(wt.path) },
-                            trailingContent =
-                                if (!wt.isMain) {
-                                    {
-                                        HermesIconButton(
-                                            icon = AppIconName.Trash,
-                                            contentDescription = "移除 Worktree",
-                                            compact = true,
-                                            onClick = { onRequestRemove(wt.path) },
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                        )
+                    Column(
+                        modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        worktrees.forEach { wt ->
+                            val flags =
+                                buildList {
+                                    if (wt.isMain) add("主工作树")
+                                    if (wt.detached) add("游离 HEAD")
+                                    if (wt.locked) add("已锁定")
+                                }.joinToString(" · ")
+                            HermesListRow(
+                                title = wt.branch ?: "(detached)",
+                                subtitle = "${wt.path}${if (flags.isNotEmpty()) "\n$flags" else ""}",
+                                selected = normalizeGitRepoPath(wt.path) == normActive,
+                                onClick = { onSelect(wt.path) },
+                                trailingContent =
+                                    if (!wt.isMain) {
+                                        {
+                                            HermesIconButton(
+                                                icon = AppIconName.Trash,
+                                                contentDescription = "移除工作树",
+                                                compact = true,
+                                                onClick = { onRequestRemove(wt.path) },
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                            )
+                        }
                     }
                 }
-                HermesButton(
-                    text = "新建 Worktree",
-                    leadingIcon = AppIconName.Add,
-                    onClick = onRequestAdd,
-                )
+                HermesButton("新建工作树", leadingIcon = AppIconName.Add, onClick = onRequestAdd)
             }
         },
-        confirmButton = {
-            HermesButton(text = "关闭", style = HermesButtonStyle.Text, onClick = onDismiss)
-        },
+        confirmButton = { HermesButton("关闭", style = HermesButtonStyle.Text, onClick = onDismiss) },
     )
 }
 
 @Composable
 private fun GitAddWorktreeDialog(
-    baseBranches: List<GitBaseBranchInfo>,
+    defaultBase: String,
     onDismiss: () -> Unit,
     onConfirm: (name: String?, branch: String?, base: String?, existingBranch: String?) -> Unit,
 ) {
-    val defaultBase = baseBranches.firstOrNull { it.isDefault }?.name.orEmpty()
     var name by remember { mutableStateOf("") }
     var branch by remember { mutableStateOf("") }
     var base by remember(defaultBase) { mutableStateOf(defaultBase) }
@@ -1193,33 +1523,27 @@ private fun GitAddWorktreeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新建 Worktree") },
+        title = { Text("新建工作树") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("目录名（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("目录名（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = branch,
-                    onValueChange = { branch = it },
+                    branch,
+                    { branch = it },
                     label = { Text("新分支名（可选）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = base,
-                    onValueChange = { base = it },
+                    base,
+                    { base = it },
                     label = { Text("基线分支（如 origin/main）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = existingBranch,
-                    onValueChange = { existingBranch = it },
+                    existingBranch,
+                    { existingBranch = it },
                     label = { Text("或检出已有分支（优先于新分支）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1239,10 +1563,138 @@ private fun GitAddWorktreeDialog(
                 },
             )
         },
-        dismissButton = {
-            HermesButton(text = "取消", style = HermesButtonStyle.Text, onClick = onDismiss)
-        },
+        dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
     )
+}
+
+@Composable
+private fun GitRepoPickerDialog(
+    activeRepoPath: String,
+    discoveredRepos: List<GitDiscoveredRepo>,
+    onSelectRepo: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val normActive = remember(activeRepoPath) { normalizeGitRepoPath(activeRepoPath) }
+    var customPath by remember(activeRepoPath) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("切换 Git 仓库") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (discoveredRepos.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        discoveredRepos.forEach { repo ->
+                            val subtitle = if (repo.sessions > 0) "${repo.root} · ${repo.sessions} 个会话" else repo.root
+                            HermesListRow(
+                                title = repo.label,
+                                subtitle = subtitle,
+                                selected = normalizeGitRepoPath(repo.root) == normActive,
+                                onClick = { onSelectRepo(repo.root) },
+                            )
+                        }
+                    }
+                } else {
+                    Text("可输入远端服务器上的仓库绝对路径进行切换。", fontSize = 12.sp)
+                }
+                OutlinedTextField(
+                    value = customPath,
+                    onValueChange = { customPath = it },
+                    label = { Text("仓库路径") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                HermesButton(
+                    text = "切换到该路径",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = customPath.isNotBlank(),
+                    onClick = { onSelectRepo(customPath.trim()) },
+                )
+            }
+        },
+        confirmButton = { HermesButton("关闭", style = HermesButtonStyle.Text, onClick = onDismiss) },
+    )
+}
+
+@Composable
+private fun GitReceiptBanner(
+    receipt: TaskReceipt,
+    needsReconciliation: Boolean,
+    loading: Boolean,
+    onReconcileRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val (bg, fg) =
+        when (receipt) {
+            is TaskReceipt.Completed -> semantic.successContainer to semantic.onSuccessContainer
+            is TaskReceipt.Refused -> semantic.dangerContainer to semantic.onDangerContainer
+            is TaskReceipt.Unconfirmed,
+            is TaskReceipt.Acknowledged,
+            -> semantic.warningContainer to scheme.onSurface
+        }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("git-receipt-banner"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(text = receipt.message, color = fg, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (needsReconciliation || receipt is TaskReceipt.Unconfirmed || receipt is TaskReceipt.Acknowledged) {
+                HermesButton("刷新核对", style = HermesButtonStyle.Tonal, enabled = !loading, onClick = onReconcileRefresh)
+            }
+            if (!needsReconciliation) {
+                HermesButton("知道了", style = HermesButtonStyle.Text, onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitGuidanceCard(
+    title: String,
+    body: String,
+    primaryLabel: String? = null,
+    onPrimary: () -> Unit = {},
+    secondaryLabel: String? = null,
+    onSecondary: () -> Unit = {},
+    tag: String? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .padding(14.dp)
+                .then(if (tag != null) Modifier.testTag(tag) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = title, color = scheme.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = body, color = scheme.onSurfaceVariant, fontSize = 12.5.sp)
+        if (primaryLabel != null || secondaryLabel != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (primaryLabel != null) {
+                    HermesButton(primaryLabel, style = HermesButtonStyle.Tonal, onClick = onPrimary)
+                }
+                if (secondaryLabel != null) {
+                    HermesButton(secondaryLabel, style = HermesButtonStyle.Text, onClick = onSecondary)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1250,15 +1702,18 @@ private fun GitInlineBanner(
     text: String,
     containerColor: Color,
     contentColor: Color,
+    horizontalPadding: Dp = 16.dp,
+    tag: String? = null,
 ) {
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .padding(horizontal = horizontalPadding, vertical = 4.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(containerColor)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .then(if (tag != null) Modifier.testTag(tag) else Modifier),
     ) {
         Text(text = text, color = contentColor, fontSize = 12.sp)
     }

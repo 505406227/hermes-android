@@ -14,7 +14,12 @@ internal fun providerModeLabel(mode: String): String =
     }
 
 /** No query, URL path, user-supplied name or credential is needed in a fee confirmation. */
-internal fun endpointProbeDisclosure(raw: String, model: String, mode: String, enteredKey: Boolean): String =
+internal fun endpointProbeDisclosure(
+    raw: String,
+    model: String,
+    mode: String,
+    enteredKey: Boolean,
+): String =
     buildString {
         val origin = requireNotNull(checkedEndpointOrigin(raw))
         append("$origin\n${model.trim().ifBlank { "目录中的第一个模型" }} · ${providerModeLabel(mode)}")
@@ -31,7 +36,10 @@ internal fun endpointProbeProblem(failure: Exception): String =
         else -> "没有收到完整的测试结果。服务商可能已计费。请先核对用量，再决定是否重试。"
     }
 
-internal fun providerOperationProblem(failure: Exception, fallback: String): String =
+internal fun providerOperationProblem(
+    failure: Exception,
+    fallback: String,
+): String =
     when {
         failure is ServiceReadDeferred -> failure.message ?: fallback
         failure !is ApiException -> fallback
@@ -53,7 +61,9 @@ internal fun endpointDraftProblem(
 ): String? {
     val origin = checkedEndpointOrigin(address) ?: return "请填写有效的接口地址，移除账号、密钥和查询参数。"
     if (isRedactedSecretPreview(apiKey)) return "请使用真实密钥，不能保存遮盖的预览值。"
-    if (initial?.hasApiKey == true && apiKey.isBlank() && !clearSavedKey &&
+    if (initial?.hasApiKey == true &&
+        apiKey.isBlank() &&
+        !clearSavedKey &&
         (checkedEndpointOrigin(initial.baseUrl) != origin || resolvedDiscoveryBase(initial.baseUrl, address) == null)
     ) {
         return "服务地址已变化。请重新输入密钥，或选择移除原密钥。"
@@ -97,7 +107,12 @@ internal fun EndpointValidationResult.discoveryIssue(): ServiceIssue? {
     if (!reachable) return if (ok) null else ServiceIssue.CONNECTION
     if (models.isNotEmpty()) return null
     if (message.contains("rejected", true)) return ServiceIssue.AUTHENTICATION
-    val code = Regex("""(?i)\bHTTP\s+(\d{3})\b""").find(message)?.groupValues?.get(1)?.toIntOrNull()
+    val code =
+        Regex("""(?i)\bHTTP\s+(\d{3})\b""")
+            .find(message)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull()
     return when (code ?: 0) {
         401 -> ServiceIssue.AUTHENTICATION
         403 -> ServiceIssue.PERMISSION
@@ -119,12 +134,19 @@ internal fun EndpointValidationResult.discoveryFailureText(): String =
         else -> "没有读到模型。请检查接口地址，或手动输入模型 ID。"
     }
 
-
-internal fun matchesCredentialRow(expected: CredentialPoolEntry, current: List<CredentialPoolEntry>): Boolean {
+internal fun matchesCredentialRow(
+    expected: CredentialPoolEntry,
+    current: List<CredentialPoolEntry>,
+): Boolean {
     val found = current.singleOrNull { it.index == expected.index } ?: return false
-    if (found.id != expected.id || found.label != expected.label || found.tokenPreview != expected.tokenPreview ||
-        found.authType != expected.authType || found.source != expected.source
-    ) return false
+    if (found.id != expected.id ||
+        found.label != expected.label ||
+        found.tokenPreview != expected.tokenPreview ||
+        found.authType != expected.authType ||
+        found.source != expected.source
+    ) {
+        return false
+    }
     // Old servers need not return an ID. In that case require an unambiguous preview.
     return if (expected.id.isNotBlank()) {
         current.count { it.id == expected.id } == 1
@@ -134,7 +156,6 @@ internal fun matchesCredentialRow(expected: CredentialPoolEntry, current: List<C
     }
 }
 
-
 /** The ID of a catalog variant is not necessarily a provider or an environment variable.
  * In particular OAuth-only variants must never inherit the parent API key. */
 internal data class ProviderSetupRoute(
@@ -142,9 +163,14 @@ internal data class ProviderSetupRoute(
     val keyEnv: String,
     val baseEnv: String,
 ) {
-    val offersCheck: Boolean get() = keyEnv in setOf(
-        "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY",
-    )
+    val offersCheck: Boolean get() =
+        keyEnv in
+            setOf(
+                "OPENAI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "GEMINI_API_KEY",
+                "XAI_API_KEY",
+            )
 }
 
 internal fun ProviderCatalogEntry.initialRoute(): ProviderRegionVariant? =
@@ -153,22 +179,23 @@ internal fun ProviderCatalogEntry.initialRoute(): ProviderRegionVariant? =
 internal fun ProviderCatalogEntry.setupRoute(region: ProviderRegionVariant?): ProviderSetupRoute {
     require(if (regions.isEmpty()) region == null else region != null && region in regions)
     val variant = region?.id ?: id
-    val target = when {
-        id == "zai" -> "zai"
-        variant == "kimi-coding-plan" -> "kimi-coding"
-        else -> variant
-    }
-    val baseEnv = when (variant) {
-        "minimax-cn" -> "MINIMAX_CN_BASE_URL"
-        "tencent-tokenplan" -> "TOKENPLAN_BASE_URL"
-        "kimi-coding", "kimi-coding-plan" -> "KIMI_BASE_URL"
-        "alibaba" -> "DASHSCOPE_BASE_URL"
-        "alibaba-coding-plan" -> "ALIBABA_CODING_PLAN_BASE_URL"
-        else -> if (target == id) baseUrlEnvVar else ""
-    }
+    val target =
+        when {
+            id == "zai" -> "zai"
+            variant == "kimi-coding-plan" -> "kimi-coding"
+            else -> variant
+        }
+    val baseEnv =
+        when (variant) {
+            "minimax-cn" -> "MINIMAX_CN_BASE_URL"
+            "tencent-tokenplan" -> "TOKENPLAN_BASE_URL"
+            "kimi-coding", "kimi-coding-plan" -> "KIMI_BASE_URL"
+            "alibaba" -> "DASHSCOPE_BASE_URL"
+            "alibaba-coding-plan" -> "ALIBABA_CODING_PLAN_BASE_URL"
+            else -> if (target == id) baseUrlEnvVar else ""
+        }
     return ProviderSetupRoute(target, region?.apiKeyEnvVar ?: primaryApiKeyEnvVar, baseEnv)
 }
-
 
 internal fun ProviderSetupRoute.checkDisclosure(name: String): String {
     require(offersCheck)
@@ -177,25 +204,28 @@ internal fun ProviderSetupRoute.checkDisclosure(name: String): String {
 }
 
 /** The native handoff API is a read of the latest local record. It cannot move data. */
-internal fun NousHandoffStatus.summary(): String = when (status) {
-    "idle", "none" -> "这个 Bot 没有访客账号转接记录。"
-    "pending" -> "访客账号正在转接。可稍后查看进度。"
-    "retrying" -> "实例正在重试转接。无需重新授权。"
-    "claimed" -> when {
-        reconnectRequired -> "账号已转接。请检查需要重新连接的服务。"
-        moved -> "账号与连接器已转接。请核对连接状态。"
-        else -> "账号已转接。请核对连接状态。"
+internal fun NousHandoffStatus.summary(): String =
+    when (status) {
+        "idle", "none" -> "这个 Bot 没有访客账号转接记录。"
+        "pending" -> "访客账号正在转接。可稍后查看进度。"
+        "retrying" -> "实例正在重试转接。无需重新授权。"
+        "claimed" ->
+            when {
+                reconnectRequired -> "账号已转接。请检查需要重新连接的服务。"
+                moved -> "账号与连接器已转接。请核对连接状态。"
+                else -> "账号已转接。请核对连接状态。"
+            }
+        "gone" -> "原访客账号已不可用。请核对当前账号。"
+        "failed" -> "转接未完成。请先核对账号和原有连接。"
+        else -> "暂时无法确认转接状态。请在实例中核对。"
     }
-    "gone" -> "原访客账号已不可用。请核对当前账号。"
-    "failed" -> "转接未完成。请先核对账号和原有连接。"
-    else -> "暂时无法确认转接状态。请在实例中核对。"
-}
 
 internal fun OAuthPollResult.isTerminal(): Boolean =
     !status.equals("interrupted", true) && nextOAuthPollAction(this, 5) is OAuthPollAction.TerminalFailure
 
 internal fun String.maskedProviderSuffix(): String? {
     val tail = trim().takeLast(4)
-    return tail.takeIf { it.length == 4 && it.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } }
+    return tail
+        .takeIf { it.length == 4 && it.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } }
         ?.let { "••••$it" }
 }

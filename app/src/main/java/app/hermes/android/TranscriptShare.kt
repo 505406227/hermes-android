@@ -8,23 +8,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.items
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,7 +41,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 internal typealias TranscriptImageLookup = (TranscriptEntry, Int) -> TranscriptImage?
 
@@ -54,7 +53,10 @@ internal class TranscriptShareState {
         private set
     private var checkSources: (() -> Boolean)? = null
 
-    fun review(selection: ExcerptSelection, current: () -> Boolean) {
+    fun review(
+        selection: ExcerptSelection,
+        current: () -> Boolean,
+    ) {
         if (!current()) {
             changed = true
             return
@@ -150,7 +152,11 @@ internal fun rememberTranscriptPick(
 
 /** The picker and export share one message model. No live turn, expandable tool or hidden action is composed here. */
 @Composable
-internal fun ShareMessageList(pick: TranscriptPick, first: ReadingRow?, modifier: Modifier) {
+internal fun ShareMessageList(
+    pick: TranscriptPick,
+    first: ReadingRow?,
+    modifier: Modifier,
+) {
     if (!pick.allowed()) return
     val rows = pick.entries.asReversed()
     if (rows.isEmpty()) {
@@ -159,14 +165,15 @@ internal fun ShareMessageList(pick: TranscriptPick, first: ReadingRow?, modifier
         }
         return
     }
-    val start = remember(pick.flow) {
-        val selected = rows.indexOfFirst { it.key in pick.flow.selected }
-        when {
-            selected >= 0 -> selected
-            first != null -> rows.indexOfFirst { it.row?.matches(first) == true }.coerceAtLeast(0)
-            else -> 0
+    val start =
+        remember(pick.flow) {
+            val selected = rows.indexOfFirst { it.key in pick.flow.selected }
+            when {
+                selected >= 0 -> selected
+                first != null -> rows.indexOfFirst { it.row?.matches(first) == true }.coerceAtLeast(0)
+                else -> 0
+            }
         }
-    }
     val state = rememberLazyListState(start)
     LazyColumn(
         modifier = modifier.testTag("share-feed"),
@@ -180,11 +187,21 @@ internal fun ShareMessageList(pick: TranscriptPick, first: ReadingRow?, modifier
 }
 
 @Composable
-internal fun ShareCheck(checked: Boolean, enabled: Boolean = true) {
+internal fun ShareCheck(
+    checked: Boolean,
+    enabled: Boolean = true,
+) {
     val scheme = MaterialTheme.colorScheme
     Box(
         Modifier.size(22.dp).then(
-            if (checked) Modifier.foldedAccent(CircleShape) else Modifier.border(1.5.dp, scheme.outline.copy(alpha = if (enabled) 1f else .45f), CircleShape),
+            if (checked) {
+                Modifier.background(
+                    scheme.primary,
+                    CircleShape,
+                )
+            } else {
+                Modifier.border(1.5.dp, scheme.outline.copy(alpha = if (enabled) 1f else .45f), CircleShape)
+            },
         ),
         contentAlignment = Alignment.Center,
     ) {
@@ -193,19 +210,26 @@ internal fun ShareCheck(checked: Boolean, enabled: Boolean = true) {
 }
 
 @Composable
-internal fun ShareMessage(pick: TranscriptPick, entry: TranscriptEntry) {
+internal fun ShareMessage(
+    pick: TranscriptPick,
+    entry: TranscriptEntry,
+) {
     val scheme = MaterialTheme.colorScheme
     val checked = pick.flow.selected[entry.key] == entry
     val shape = MaterialTheme.shapes.large
     val interactive = pick.flow.preview == null && pick.allowed()
-    val action = if (interactive) {
-        Modifier.testTag("share-message").toggleable(checked, role = Role.Checkbox) { pick.toggle(entry) }
-            .semantics { text = AnnotatedString(entry.text.take(512)) }
-    } else {
-        Modifier.clearAndSetSemantics {}
-    }
+    val action =
+        if (interactive) {
+            Modifier
+                .testTag("share-message")
+                .toggleable(checked, role = Role.Checkbox) { pick.toggle(entry) }
+                .semantics { text = AnnotatedString(entry.text.take(512)) }
+        } else {
+            Modifier.clearAndSetSemantics {}
+        }
     Row(
-        Modifier.fillMaxWidth()
+        Modifier
+            .fillMaxWidth()
             .clip(shape)
             .background(if (checked) scheme.primaryContainer.copy(.86f) else scheme.surfaceContainerLow.copy(.94f))
             .then(if (checked) Modifier.border(1.dp, scheme.primary.copy(.65f), shape) else Modifier)
@@ -215,8 +239,12 @@ internal fun ShareMessage(pick: TranscriptPick, entry: TranscriptEntry) {
     ) {
         ShareCheck(checked)
         Column(Modifier.weight(1f).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(entry.speaker, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                color = if (entry.mine) scheme.primary else scheme.tertiary)
+            Text(
+                entry.speaker,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (entry.mine) scheme.primary else scheme.tertiary,
+            )
             val ranges = remember(entry.text) { transcriptTextRanges(entry.text) }
             for (range in ranges) {
                 Text(entry.text.substring(range), color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium)
@@ -287,11 +315,22 @@ internal fun ShareSelectionBar(
     if (valid && reviewed && shown != null && shown == chosen && count > 0 && count == flow.selected.size) {
         Dialog(onDismissRequest = flow::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(
-                Modifier.padding(horizontal = 15.dp, vertical = 10.dp).widthIn(max = 480.dp).fillMaxWidth()
-                    .fillMaxHeight(.84f).testTag("transcript-tool")
-                    .glassSurface(MaterialTheme.shapes.extraLarge, 14.dp)
-                    .clip(MaterialTheme.shapes.extraLarge)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier
+                    .padding(horizontal = 15.dp, vertical = 10.dp)
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight(.84f)
+                    .testTag("transcript-tool")
+                    .matteTonalSurface(
+                        shape =
+                            androidx.compose.foundation.shape
+                                .RoundedCornerShape(28.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        elevation = 16.dp,
+                    ).clip(
+                        androidx.compose.foundation.shape
+                            .RoundedCornerShape(28.dp),
+                    ).padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 TranscriptPreview(shown, flow, photos) { pick.allowed() && flow.matches(shown) }
             }

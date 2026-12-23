@@ -11,9 +11,9 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
@@ -23,12 +23,12 @@ import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.PlatformTextInputInterceptor
-import androidx.compose.ui.platform.PlatformTextInputMethodRequest
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.click
@@ -68,8 +68,16 @@ class ComposerEditingDeviceTest {
             flags: Int = 0,
             repeat: Int = 0,
         ) = KeyEvent(
-            1L, 1L, KeyEvent.ACTION_DOWN, code, repeat, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-            flags, android.view.InputDevice.SOURCE_KEYBOARD,
+            1L,
+            1L,
+            KeyEvent.ACTION_DOWN,
+            code,
+            repeat,
+            meta,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            flags,
+            android.view.InputDevice.SOURCE_KEYBOARD,
         )
         assertTrue(event().isPlainReentryKey())
         // Only a pending ordinary character can put these literal follow-ups in order.
@@ -80,24 +88,37 @@ class ComposerEditingDeviceTest {
         assertTrue(event(meta = KeyEvent.META_SHIFT_ON).isPlainReentryKey(waiting = true))
         assertTrue(event(repeat = 1).isPlainReentryKey(waiting = true))
         for (key in listOf(
-            event(KeyEvent.KEYCODE_SHIFT_LEFT), event(KeyEvent.KEYCODE_CTRL_LEFT),
+            event(KeyEvent.KEYCODE_SHIFT_LEFT),
+            event(KeyEvent.KEYCODE_CTRL_LEFT),
             event(KeyEvent.KEYCODE_ENTER, KeyEvent.META_CTRL_ON),
             event(KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.META_META_ON),
             event(meta = KeyEvent.META_ALT_ON or KeyEvent.META_CTRL_ON),
-            event(flags = KeyEvent.FLAG_CANCELED), event(flags = KeyEvent.FLAG_SOFT_KEYBOARD),
-            event(flags = KeyEvent.FLAG_EDITOR_ACTION), event(flags = KeyEvent.FLAG_FALLBACK),
-        )) assertTrue(!key.isPlainReentryKey(waiting = true, multiline = true))
+            event(flags = KeyEvent.FLAG_CANCELED),
+            event(flags = KeyEvent.FLAG_SOFT_KEYBOARD),
+            event(flags = KeyEvent.FLAG_EDITOR_ACTION),
+            event(flags = KeyEvent.FLAG_FALLBACK),
+        )) {
+            assertTrue(!key.isPlainReentryKey(waiting = true, multiline = true))
+        }
         for (key in listOf(
-            event(KeyEvent.KEYCODE_ENTER), event(KeyEvent.KEYCODE_BACK), event(KeyEvent.KEYCODE_TAB),
-            event(KeyEvent.KEYCODE_CTRL_LEFT), event(KeyEvent.KEYCODE_DEL),
+            event(KeyEvent.KEYCODE_ENTER),
+            event(KeyEvent.KEYCODE_BACK),
+            event(KeyEvent.KEYCODE_TAB),
+            event(KeyEvent.KEYCODE_CTRL_LEFT),
+            event(KeyEvent.KEYCODE_DEL),
             event(KeyEvent.KEYCODE_ENTER, KeyEvent.META_CTRL_ON),
             event(KeyEvent.KEYCODE_ENTER, KeyEvent.META_META_ON),
             event(meta = KeyEvent.META_ALT_ON or KeyEvent.META_CTRL_ON),
             event(meta = KeyEvent.META_SHIFT_ON),
-            event(flags = KeyEvent.FLAG_CANCELED), event(flags = KeyEvent.FLAG_LONG_PRESS),
-            event(flags = KeyEvent.FLAG_SOFT_KEYBOARD), event(flags = KeyEvent.FLAG_EDITOR_ACTION),
-            event(flags = KeyEvent.FLAG_FALLBACK), event(repeat = 1),
-        )) assertTrue(!key.isPlainReentryKey())
+            event(flags = KeyEvent.FLAG_CANCELED),
+            event(flags = KeyEvent.FLAG_LONG_PRESS),
+            event(flags = KeyEvent.FLAG_SOFT_KEYBOARD),
+            event(flags = KeyEvent.FLAG_EDITOR_ACTION),
+            event(flags = KeyEvent.FLAG_FALLBACK),
+            event(repeat = 1),
+        )) {
+            assertTrue(!key.isPlainReentryKey())
+        }
     }
 
     @Test
@@ -106,7 +127,12 @@ class ComposerEditingDeviceTest {
     @Test
     fun shellBurstsKeepOrderInAChatWithPersistentDraftAndKeyboardShortcuts() = checkKeys(wholeChat = true)
 
-    private fun inputWitness(view: View, session: SessionState, event: KeyEvent, start: Long): String {
+    private fun inputWitness(
+        view: View,
+        session: SessionState,
+        event: KeyEvent,
+        start: Long,
+    ): String {
         val elapsed = SystemClock.uptimeMillis() - start
         val waiting = session.keyboardEdits.awaitingInput
         val visible = view.rootWindowInsets?.isVisible(WindowInsets.Type.ime())
@@ -135,23 +161,32 @@ class ComposerEditingDeviceTest {
         val positions = mutableListOf<String>()
         var started = 0L
         // Observe connection renewals and cursor moves without reading or delaying IME content.
-        val observer = PlatformTextInputInterceptor { request, next ->
-            next.startInputMethod(PlatformTextInputMethodRequest { info ->
-                val delegate = request.createInputConnection(info)
-                positions += "open(" + info.initialSelStart + "," + info.initialSelEnd + ")"
-                object : InputConnectionWrapper(delegate, false) {
-                    override fun setSelection(start: Int, end: Int): Boolean {
-                        positions += "select($start,$end)"
-                        return super.setSelection(start, end)
-                    }
+        val observer =
+            PlatformTextInputInterceptor { request, next ->
+                next.startInputMethod(
+                    PlatformTextInputMethodRequest { info ->
+                        val delegate = request.createInputConnection(info)
+                        positions += "open(" + info.initialSelStart + "," + info.initialSelEnd + ")"
+                        object : InputConnectionWrapper(delegate, false) {
+                            override fun setSelection(
+                                start: Int,
+                                end: Int,
+                            ): Boolean {
+                                positions += "select($start,$end)"
+                                return super.setSelection(start, end)
+                            }
 
-                    override fun setComposingRegion(start: Int, end: Int): Boolean {
-                        positions += "range($start,$end)"
-                        return super.setComposingRegion(start, end)
-                    }
-                }
-            })
-        }
+                            override fun setComposingRegion(
+                                start: Int,
+                                end: Int,
+                            ): Boolean {
+                                positions += "range($start,$end)"
+                                return super.setComposingRegion(start, end)
+                            }
+                        }
+                    },
+                )
+            }
         lateinit var view: View
         ui.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
@@ -172,8 +207,10 @@ class ComposerEditingDeviceTest {
                                 }.onPreviewKeyEvent {
                                     if (it.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                         after += expected.indexOf(it.nativeKeyEvent.keyCode)
-                                        if (after.size <= 2) positions += "post${after.size} " +
-                                            inputWitness(view, current, it.nativeKeyEvent, started)
+                                        if (after.size <= 2) {
+                                            positions += "post${after.size} " +
+                                                inputWitness(view, current, it.nativeKeyEvent, started)
+                                        }
                                         val editor = current.composerEditor
                                         positions += "${editor.text.length}/${editor.selection.end}/${editor.composition}"
                                     }
@@ -219,6 +256,7 @@ class ComposerEditingDeviceTest {
                 }
             }
         }
+
         fun waitForKeyboard(visible: Boolean) {
             ui.waitUntil(5_000L) {
                 ui.runOnUiThread { view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == visible }
@@ -226,20 +264,28 @@ class ComposerEditingDeviceTest {
             ui.waitForIdle()
         }
         val input = ui.onNodeWithTag("composer-text")
+
         fun shell(command: String) {
             ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
                 assertTrue("System input was not injected", it.readBytes().isEmpty())
             }
         }
-        fun type(sample: String, dismissed: Boolean) {
+
+        fun type(
+            sample: String,
+            dismissed: Boolean,
+        ) {
             ui.runOnIdle { current.input = "" }
             input.performTouchInput { click() }
             waitForKeyboard(true)
             if (dismissed) {
-                if (wholeChat) shell("input keyevent BACK")
-                else for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                    val now = SystemClock.uptimeMillis()
-                    assertTrue(automation.injectInputEvent(KeyEvent(now, now, action, KeyEvent.KEYCODE_BACK, 0), true))
+                if (wholeChat) {
+                    shell("input keyevent BACK")
+                } else {
+                    for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                        val now = SystemClock.uptimeMillis()
+                        assertTrue(automation.injectInputEvent(KeyEvent(now, now, action, KeyEvent.KEYCODE_BACK, 0), true))
+                    }
                 }
                 waitForKeyboard(false)
                 // Exercise the settled, still-focused state after Back as well as
@@ -288,11 +334,14 @@ class ComposerEditingDeviceTest {
     fun composingTextAndRestoredSelectionStayWithTheirEditor() {
         val current = SessionState("synthetic").apply { input = "AB" }
         var active: InputConnection? = null
-        val observer = PlatformTextInputInterceptor { request, next ->
-            next.startInputMethod(PlatformTextInputMethodRequest { info ->
-                request.createInputConnection(info).also { active = it }
-            })
-        }
+        val observer =
+            PlatformTextInputInterceptor { request, next ->
+                next.startInputMethod(
+                    PlatformTextInputMethodRequest { info ->
+                        request.createInputConnection(info).also { active = it }
+                    },
+                )
+            }
         ui.setContent {
             HermesTheme(darkTheme = false) {
                 Column {
@@ -347,11 +396,14 @@ class ComposerEditingDeviceTest {
         val current = SessionState("synthetic").apply { input = "AB" }
         val field = current.composerEditor
         var active: InputConnection? = null
-        val observer = PlatformTextInputInterceptor { request, next ->
-            next.startInputMethod(PlatformTextInputMethodRequest { info ->
-                request.createInputConnection(info).also { active = it }
-            })
-        }
+        val observer =
+            PlatformTextInputInterceptor { request, next ->
+                next.startInputMethod(
+                    PlatformTextInputMethodRequest { info ->
+                        request.createInputConnection(info).also { active = it }
+                    },
+                )
+            }
         ui.setContent {
             HermesTheme(darkTheme = true) {
                 InterceptPlatformTextInput(observer) {
@@ -372,12 +424,14 @@ class ComposerEditingDeviceTest {
             val callbacks = mutableListOf<() -> Unit>()
             val deadlines = mutableListOf<() -> Unit>()
             val delivered = mutableListOf<Int>()
-            val fence = KeyboardReentry<Int, Int>(
-                onNoEcho = { deadlines += it },
-                afterDispatch = { callbacks += it },
-                deliver = { delivered += it },
-                edits = current.keyboardEdits,
-            )
+            val fence =
+                KeyboardReentry<Int, Int>(
+                    onNoEcho = { deadlines += it },
+                    afterDispatch = { callbacks += it },
+                    deliver = { delivered += it },
+                    edits = current.keyboardEdits,
+                )
+
             fun queue() {
                 val original = field.text
                 val caret = field.selection
@@ -387,10 +441,12 @@ class ComposerEditingDeviceTest {
                 fence.before(7, true, false, { true }, unchanged)
                 assertTrue(fence.after(7, true) { 7 })
             }
+
             fun posted() {
                 callbacks.toList().forEach { it() }
                 callbacks.clear()
             }
+
             fun drain() {
                 posted()
                 deadlines.toList().forEach { it() }
@@ -466,7 +522,10 @@ class ComposerEditingDeviceTest {
     }
 
     @Composable
-    private fun EditableComposer(state: SessionState, sent: MutableList<String>) {
+    private fun EditableComposer(
+        state: SessionState,
+        sent: MutableList<String>,
+    ) {
         ChatComposer(
             p = LocalPalette.current,
             session = state,
@@ -502,11 +561,25 @@ class ComposerEditingDeviceTest {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val start = SystemClock.uptimeMillis()
         val shifted = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
-        fun inject(code: Int, action: Int, modifiers: Int) {
-            val event = KeyEvent(
-                start, SystemClock.uptimeMillis(), action, code, 0, modifiers,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, android.view.InputDevice.SOURCE_KEYBOARD,
-            )
+
+        fun inject(
+            code: Int,
+            action: Int,
+            modifiers: Int,
+        ) {
+            val event =
+                KeyEvent(
+                    start,
+                    SystemClock.uptimeMillis(),
+                    action,
+                    code,
+                    0,
+                    modifiers,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD,
+                    0,
+                    0,
+                    android.view.InputDevice.SOURCE_KEYBOARD,
+                )
             assertTrue(automation.injectInputEvent(event, true))
         }
         try {
@@ -538,11 +611,14 @@ class ComposerEditingDeviceTest {
         val sent = mutableListOf<String>()
         lateinit var view: View
         var active: InputConnection? = null
-        val observer = PlatformTextInputInterceptor { request, next ->
-            next.startInputMethod(PlatformTextInputMethodRequest { info ->
-                request.createInputConnection(info).also { active = it }
-            })
-        }
+        val observer =
+            PlatformTextInputInterceptor { request, next ->
+                next.startInputMethod(
+                    PlatformTextInputMethodRequest { info ->
+                        request.createInputConnection(info).also { active = it }
+                    },
+                )
+            }
         ui.setContent {
             view = LocalView.current
             HermesTheme(darkTheme = false) {
@@ -553,6 +629,7 @@ class ComposerEditingDeviceTest {
         }
         val field = ui.onNodeWithTag("composer-text")
         field.performTouchInput { click() }
+
         fun keyboard(visible: Boolean) {
             ui.waitUntil(5_000L) {
                 ui.runOnUiThread { active != null && view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == visible }
@@ -562,19 +639,35 @@ class ComposerEditingDeviceTest {
         }
         keyboard(true)
         val started = SystemClock.uptimeMillis()
-        val visibilityBeforeHide = ui.runOnIdle {
-            val visible = view.rootWindowInsets?.isVisible(WindowInsets.Type.ime())
-            view.windowInsetsController?.hide(WindowInsets.Type.ime())
-            visible
-        }
+        val visibilityBeforeHide =
+            ui.runOnIdle {
+                val visible = view.rootWindowInsets?.isVisible(WindowInsets.Type.ime())
+                view.windowInsetsController?.hide(WindowInsets.Type.ime())
+                visible
+            }
         keyboard(false)
-        fun down(code: Int, modifiers: Int = 0, repeat: Int = 0): KeyEvent {
+
+        fun down(
+            code: Int,
+            modifiers: Int = 0,
+            repeat: Int = 0,
+        ): KeyEvent {
             val now = SystemClock.uptimeMillis()
-            return KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, repeat, modifiers,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, android.view.InputDevice.SOURCE_KEYBOARD)
+            return KeyEvent(
+                now,
+                now,
+                KeyEvent.ACTION_DOWN,
+                code,
+                repeat,
+                modifiers,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                0,
+                android.view.InputDevice.SOURCE_KEYBOARD,
+            )
         }
-        fun pass(event: KeyEvent): Boolean =
-            view.dispatchKeyEventPreIme(event) || view.dispatchKeyEvent(event)
+
+        fun pass(event: KeyEvent): Boolean = view.dispatchKeyEventPreIme(event) || view.dispatchKeyEvent(event)
         ui.runOnIdle {
             val ime = requireNotNull(active)
             assertTrue(ime.finishComposingText())
@@ -653,11 +746,12 @@ class ComposerEditingDeviceTest {
 
     @Test
     fun shortRtlWindowKeepsCommandPickerAndPreservesArguments() {
-        val current = SessionState("synthetic").apply {
-            botProfile = "example"
-            sessionId = "sid"
-            input = "/que"
-        }
+        val current =
+            SessionState("synthetic").apply {
+                botProfile = "example"
+                sessionId = "sid"
+                input = "/que"
+            }
         val opened = mutableListOf<Pair<SlashCommandId, String>>()
         ui.setContent {
             CompositionLocalProvider(

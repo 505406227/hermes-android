@@ -33,14 +33,20 @@ internal fun ForkSource.anchor(): ParallelAnchor {
     val row = message.serverId?.takeIf { it > 0L }
     if (id == null || row == null) throw ParallelFailure("消息同步后即可创建方案")
     if (session.directoryViewOnly || session.directoryLegacy) throw ParallelFailure("这个会话仅能查看，无法创建并行方案。")
-    if (session.previewUnavailable || session.stale || session.showingPreview || session.hostedRoomKey != null ||
+    if (session.previewUnavailable ||
+        session.stale ||
+        session.showingPreview ||
+        session.hostedRoomKey != null ||
         session.messages.singleOrNull { it.serverId == row } != message
-    ) throw ParallelFailure("原消息已变化。请重新选择。")
-    val body = if (message.isTimelineQuestion()) {
-        message.timelineDisplayBody()
-    } else {
-        message.replyBodyForActions() ?: throw ParallelFailure("请选择已同步的提问或完整回答。")
+    ) {
+        throw ParallelFailure("原消息已变化。请重新选择。")
     }
+    val body =
+        if (message.isTimelineQuestion()) {
+            message.timelineDisplayBody()
+        } else {
+            message.replyBodyForActions() ?: throw ParallelFailure("请选择已同步的提问或完整回答。")
+        }
     return ParallelAnchor(id, row, message.role, body.trimStart().take(240), session.displayTitle)
 }
 
@@ -153,7 +159,8 @@ internal class ParallelStore private constructor(
             val plans = list()
             val groups =
                 plans.filter {
-                    it.anchor.role == anchor.role && it.anchor.excerpt == anchor.excerpt &&
+                    it.anchor.role == anchor.role &&
+                        it.anchor.excerpt == anchor.excerpt &&
                         it.anchor.rowId == anchor.rowId &&
                         (it.anchor.sessionId == anchor.sessionId || it.lanes.any { lane -> lane.fence?.sessionId == anchor.sessionId })
                 }

@@ -6,22 +6,20 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.Parcel
-import app.hermes.android.gateway.CatalogFailure
-import app.hermes.android.gateway.GatewayService
-import app.hermes.android.gateway.Provider
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
+import app.hermes.android.gateway.CatalogFailure
+import app.hermes.android.gateway.GatewayService
 import app.hermes.android.gateway.PhoneProtocol
+import app.hermes.android.gateway.Provider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -125,10 +123,11 @@ internal class PhoneBinding(
         .put("reuse", reuse)
         .put("apiMode", mode)
 
-    suspend fun convertDocument(id: String) = withContext(Dispatchers.IO) {
-        check(PhoneProtocol.instance.matches(id))
-        check(call(PhoneProtocol.DOCUMENT, id) == "ok")
-    }
+    suspend fun convertDocument(id: String) =
+        withContext(Dispatchers.IO) {
+            check(PhoneProtocol.instance.matches(id))
+            check(call(PhoneProtocol.DOCUMENT, id) == "ok")
+        }
 
     suspend fun discover(
         id: String,
@@ -140,17 +139,18 @@ internal class PhoneBinding(
         withContext(Dispatchers.IO) {
             val request = UUID.randomUUID().toString().replace("-", "")
             val data = profile(id, base, token, reuse, mode).put("request", request)
-            val payload = suspendCancellableCoroutine<String> { continuation ->
-                continuation.invokeOnCancellation {
-                    // Never perform a synchronous binder transaction on the cancelling UI thread.
-                    Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
-                        runCatching { call(PhoneProtocol.CANCEL_MODELS, request) }
+            val payload =
+                suspendCancellableCoroutine<String> { continuation ->
+                    continuation.invokeOnCancellation {
+                        // Never perform a synchronous binder transaction on the cancelling UI thread.
+                        Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
+                            runCatching { call(PhoneProtocol.CANCEL_MODELS, request) }
+                        }
+                    }
+                    if (continuation.isActive) {
+                        continuation.resumeWith(runCatching { call(PhoneProtocol.MODELS, data.toString()) })
                     }
                 }
-                if (continuation.isActive) {
-                    continuation.resumeWith(runCatching { call(PhoneProtocol.MODELS, data.toString()) })
-                }
-            }
             val response = JSONObject(payload)
             if (response.has("issue")) {
                 val issue = ServiceIssue.entries.firstOrNull { it.name == response.getString("issue") } ?: ServiceIssue.INVALID_RESPONSE
@@ -160,9 +160,16 @@ internal class PhoneBinding(
             List(result.length()) { result.getString(it) }
         }
 
-    suspend fun signIn(provider: AccountProvider, onCode: (AccountChallenge) -> Unit): String {
+    suspend fun signIn(
+        provider: AccountProvider,
+        onCode: (AccountChallenge) -> Unit,
+    ): String {
         stop()
-        val id = java.util.UUID.randomUUID().toString().replace("-", "")
+        val id =
+            java.util.UUID
+                .randomUUID()
+                .toString()
+                .replace("-", "")
         val request = JSONObject().put("id", id).put("provider", provider.slug).toString()
         var shown = false
         try {
@@ -170,10 +177,11 @@ internal class PhoneBinding(
             while (true) {
                 when (val status = response.getString("status")) {
                     "starting" -> Unit
-                    "code" -> if (!shown) {
-                        onCode(AccountChallenge.read(provider, response))
-                        shown = true
-                    }
+                    "code" ->
+                        if (!shown) {
+                            onCode(AccountChallenge.read(provider, response))
+                            shown = true
+                        }
                     "approved" -> return response.getString("id").also { check(PhoneProtocol.instance.matches(it)) }
                     "denied", "expired" -> throw GatewayIssue(status)
                     else -> throw GatewayIssue("login")
@@ -242,7 +250,11 @@ internal class PhoneBinding(
         return PhoneAccess(home, port, this, relayGeneration)
     }
 
-    internal fun sampleRelay(generation: String, subject: String, after: Long?): JSONObject {
+    internal fun sampleRelay(
+        generation: String,
+        subject: String,
+        after: Long?,
+    ): JSONObject {
         val request = JSONObject().put("generation", generation).put("subject", subject)
         if (after != null) request.put("cursor", after)
         return JSONObject(call(PhoneProtocol.RELAY_SAMPLE, request.toString()))
@@ -290,7 +302,11 @@ internal class PhoneBinding(
             if (closed || !binder.transact(code, data, reply, 0)) throw GatewayIssue("closed")
             reply.readException()
             if (closed || binder !== remote) throw GatewayIssue("closed")
-            return reply.readString()?.takeIf { it.length <= if (code == PhoneProtocol.MODELS || code == PhoneProtocol.SETTINGS) 196608 else 4096 } ?: throw GatewayIssue("protocol")
+            return reply.readString()?.takeIf {
+                it.length <=
+                    if (code == PhoneProtocol.MODELS || code == PhoneProtocol.SETTINGS) 196608 else 4096
+            }
+                ?: throw GatewayIssue("protocol")
         } catch (_: Exception) {
             throw GatewayIssue(if (code == PhoneProtocol.CONFIGURE) "config" else "closed")
         } finally {
@@ -352,9 +368,10 @@ internal class PhoneAccess(
     @Volatile private var active = true
     val identity: NativeAccountIdentity? get() = owner.takeIf { active }
     val services = ServiceAvailability(local = true)
-    val relay = relayGeneration?.let { generation ->
-        RelayMonitor(services, generation, { subject, after -> binding.sampleRelay(generation, subject, after) })
-    }
+    val relay =
+        relayGeneration?.let { generation ->
+            RelayMonitor(services, generation, { subject, after -> binding.sampleRelay(generation, subject, after) })
+        }
     val client: OkHttpClient =
         transport
             .newBuilder()

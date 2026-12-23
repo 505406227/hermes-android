@@ -304,7 +304,12 @@ internal fun groupDraft(
     labels: Map<String, String> = emptyMap(),
     peers: List<GroupPeerChoice> = emptyList(),
 ): HostedGroupRoom {
-    require(selected.isNotEmpty() && selected.size + peers.size in 2..6 && selected.none(String::isBlank) && selected.distinctBy { it.lowercase() }.size == selected.size) {
+    require(
+        selected.isNotEmpty() &&
+            selected.size + peers.size in 2..6 &&
+            selected.none(String::isBlank) &&
+            selected.distinctBy { it.lowercase() }.size == selected.size,
+    ) {
         "请选择 2 至 6 位不同的 Bot"
     }
     val used = mutableSetOf("all", "everyone")
@@ -320,8 +325,13 @@ internal fun groupDraft(
     val remote = groupPeerMembers(members, peers)
     val keep = existing?.takeIf { !it.created && it.profile == profile }
     return HostedGroupRoom(
-        profile, keep?.id ?: UUID.randomUUID().toString(), "群聊 · ${members.size + remote.size} 位 Bot",
-        members + remote, false, 0, hasPeerOrUnknownMembers = remote.isNotEmpty(),
+        profile,
+        keep?.id ?: UUID.randomUUID().toString(),
+        "群聊 · ${members.size + remote.size} 位 Bot",
+        members + remote,
+        false,
+        0,
+        hasPeerOrUnknownMembers = remote.isNotEmpty(),
     )
 }
 
@@ -372,6 +382,7 @@ internal data class HostedGroupEvent(
     val excerptOnly: Boolean = false,
     val kind: String = "",
     val discussionId: String = "",
+    internal val sourceOwner: String? = null,
 )
 
 /** Hermes uses a user actor for scheduler delivery. Only the actor ID carries the distinction. */

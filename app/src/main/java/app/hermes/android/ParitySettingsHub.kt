@@ -40,9 +40,15 @@ internal fun filterParityRouteCatalog(
             (
                 clean.isEmpty() ||
                     entry.title.lowercase().contains(clean) ||
-                    entry.route.placement().title.lowercase().contains(clean) ||
+                    entry.route
+                        .placement()
+                        .title
+                        .lowercase()
+                        .contains(clean) ||
                     entry.subtitle.lowercase().contains(clean) ||
-                    entry.group.title.lowercase().contains(clean) ||
+                    entry.group.title
+                        .lowercase()
+                        .contains(clean) ||
                     entry.keywords.any { it.lowercase().contains(clean) }
             )
     }
@@ -88,7 +94,7 @@ internal fun ParityRoute.placement(): ModulePlacement =
         ParityRoute.AccountPlan -> ModulePlacement("Nous 账号与套餐", HermesIcon.Account, ManagementGroup.Accounts)
         ParityRoute.GatewayConnections -> ModulePlacement("网关与云端实例", HermesIcon.Cloud, ManagementGroup.Accounts)
         ParityRoute.Analytics -> ModulePlacement("用量与费用", HermesIcon.Chart, ManagementGroup.Usage)
-        ParityRoute.ThemeGallery -> ModulePlacement("主题库", HermesIcon.Palette, ManagementGroup.Preferences)
+        ParityRoute.ThemeGallery -> ModulePlacement("外观与主题", HermesIcon.Palette, ManagementGroup.Preferences)
         ParityRoute.LanguageSettings -> ModulePlacement("语言与阅读方向", HermesIcon.Translate, ManagementGroup.Preferences)
         ParityRoute.AutoArchive -> ModulePlacement("自动归档", HermesIcon.Archive, ManagementGroup.Preferences)
         ParityRoute.SystemDiagnostics -> ModulePlacement("系统诊断", HermesIcon.Review, ManagementGroup.Diagnostics)
@@ -169,7 +175,9 @@ internal fun ManagementOverview(
                             ManagementGroup.Usage ->
                                 if (showUsage) DirectoryRow("当前 Bot 用量", HermesIcon.Bot, profile) { onOpenLocal("usage") }
                             ManagementGroup.Preferences -> {
-                                DirectoryRow("外观与阅读", HermesIcon.Palette) { onOpenLocal("appearance") }
+                                if (onOpenModule == null) {
+                                    DirectoryRow("外观与主题", HermesIcon.Palette) { onOpenLocal("appearance") }
+                                }
                                 DirectoryRow("消息与会话", HermesIcon.Chat) { onOpenLocal("conversations") }
                                 DirectoryRow("语音偏好", HermesIcon.Speaker) { onOpenLocal("voice") }
                                 DirectoryRow("系统提示词", HermesIcon.Prompt) { onOpenLocal("phone") }

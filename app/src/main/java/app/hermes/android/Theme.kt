@@ -15,6 +15,7 @@ import app.hermes.android.designsystem.HermesWindowAppearance
 import app.hermes.android.designsystem.WindowLightColorScheme
 import app.hermes.android.designsystem.WindowLightSemanticColors
 import app.hermes.android.designsystem.hermesTextStyles
+import app.hermes.android.designsystem.resolveHermesThemeColors
 import app.hermes.android.designsystem.resolveHermesWindowAppearance
 
 data class Palette(
@@ -70,7 +71,12 @@ fun paletteFromScheme(
             ),
         success = semantic.success,
         danger = semantic.danger,
-        shadow = if (isDark) Color.Black else lerp(Color.Black, colorScheme.primary, 0.20f),
+        shadow =
+            if (isDark) {
+                semantic.scrim.copy(alpha = 1f)
+            } else {
+                lerp(semantic.scrim.copy(alpha = 1f), colorScheme.primary, 0.20f)
+            },
     )
 
 val LightPalette = paletteFromScheme(WindowLightColorScheme, WindowLightSemanticColors, isDark = false)
@@ -86,7 +92,7 @@ fun resolveWindowAppearance(
     systemDark: Boolean,
 ): HermesWindowAppearance {
     val dark = config.themeMode.resolveDark(systemDark)
-    return resolveHermesWindowAppearance(config.resolveColorScheme(dark, context), dark)
+    return resolveHermesWindowAppearance(resolveHermesThemeColors(config, dark, context).first, dark)
 }
 
 /** One preference snapshot drives the app, standalone activities and window system bars. */

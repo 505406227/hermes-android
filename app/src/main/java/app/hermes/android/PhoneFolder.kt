@@ -26,12 +26,18 @@ internal class FolderProblem(
 ) : IOException(reason)
 
 internal fun phonePath(path: String): Boolean =
-    path.isNotEmpty() && path.length <= 2048 && path.split('/').let { parts ->
-        parts.size <= 32 && parts.all {
-            it.isNotBlank() && it.length <= 255 && it != "." && it != ".." &&
-                it.none { c -> c.isISOControl() || c == '\\' || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' }
+    path.isNotEmpty() &&
+        path.length <= 2048 &&
+        path.split('/').let { parts ->
+            parts.size <= 32 &&
+                parts.all {
+                    it.isNotBlank() &&
+                        it.length <= 255 &&
+                        it != "." &&
+                        it != ".." &&
+                        it.none { c -> c.isISOControl() || c == '\\' || c in '\u202a'..'\u202e' || c in '\u2066'..'\u2069' }
+                }
         }
-    }
 
 internal data class PhoneFolder(
     val owner: String,
@@ -47,24 +53,49 @@ internal data class PhoneFolder(
 }
 
 /** Grants are per server, account and bot. Never put a tree URI into the model context or a backup. */
-internal class PhoneFolders(context: Context) {
+internal class PhoneFolders(
+    context: Context,
+) {
     private val app = context.applicationContext
     private val multi by lazy { MultiFolderStorageManager(AndroidStorageGrantBackend(app)) }
     private val prefs = context.getSharedPreferences("phone_bot_folders", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
 
-    fun folder(owner: String, profile: String): PhoneFolder? = runCatching {
-        val saved = JSONObject(prefs.getString(key(owner, profile), null) ?: return null)
-        PhoneFolder(owner, profile, Uri.parse(saved.getString("tree")), saved.getString("label"),
-            saved.getString("id"), saved.getBoolean("edit"), saved.getString("revision"), saved.getString("site"))
-    }.getOrNull()
+    fun folder(
+        owner: String,
+        profile: String,
+    ): PhoneFolder? =
+        runCatching {
+            val saved = JSONObject(prefs.getString(key(owner, profile), null) ?: return null)
+            if (saved.optString("owner") != phoneTextDigest(owner)) return null
+            val savedProfile = saved.optString("profile")
+            if (savedProfile.isNotEmpty() && savedProfile != profile) return null
+            PhoneFolder(
+                owner,
+                profile,
+                Uri.parse(saved.getString("tree")),
+                saved.getString("label"),
+                saved.getString("id"),
+                saved.getBoolean("edit"),
+                saved.getString("revision"),
+                saved.getString("site"),
+            )
+        }.getOrNull()
 
-    fun current(value: PhoneFolder): Boolean = folder(value.owner, value.profile) == value &&
-        resolver.persistedUriPermissions.any {
-            it.uri == value.uri && it.isReadPermission && (!value.edit || it.isWritePermission)
-        }
+    fun current(value: PhoneFolder): Boolean =
+        folder(value.owner, value.profile) == value &&
+            resolver.persistedUriPermissions.any {
+                it.uri == value.uri && it.isReadPermission && (!value.edit || it.isWritePermission)
+            }
 
-    fun choose(owner: String, profile: String, tree: Uri, edit: Boolean, site: String, valid: () -> Boolean): PhoneFolder {
+    fun choose(
+        owner: String,
+        profile: String,
+        tree: Uri,
+        edit: Boolean,
+        site: String,
+        valid: () -> Boolean,
+    ): PhoneFolder {
         require(site.isNotBlank() && owner.isNotBlank() && profile.isNotBlank() && DocumentsContract.isTreeUri(tree))
         require(tree.scheme == "content" && !tree.authority.isNullOrBlank())
         val mask = Intent.FLAG_GRANT_READ_URI_PERMISSION or if (edit) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
@@ -74,14 +105,28 @@ internal class PhoneFolders(context: Context) {
             resolver.takePersistableUriPermission(tree, mask)
             try {
                 val root = tree.root()
-                val name = checkNotNull(resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null))
-                    .use {
-                        check(it.moveToFirst() && it.getString(1) == Document.MIME_TYPE_DIR)
-                        it.getString(0).orEmpty().take(100).ifBlank { "我的文件" }
-                    }
+                val name =
+                    checkNotNull(resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null))
+                        .use {
+                            check(it.moveToFirst() && it.getString(1) == Document.MIME_TYPE_DIR)
+                            it
+                                .getString(0)
+                                .orEmpty()
+                                .take(100)
+                                .ifBlank { "我的文件" }
+                        }
                 check(valid())
-                val next = PhoneFolder(owner, profile, tree, name, old?.deviceId ?: UUID.randomUUID().toString(),
-                    edit, UUID.randomUUID().toString(), phoneTextDigest(site))
+                val next =
+                    PhoneFolder(
+                        owner,
+                        profile,
+                        tree,
+                        name,
+                        old?.deviceId ?: UUID.randomUUID().toString(),
+                        edit,
+                        UUID.randomUUID().toString(),
+                        phoneTextDigest(site),
+                    )
                 save(next)
                 if (old != null) releaseUnused(old.uri)
                 next
@@ -92,25 +137,34 @@ internal class PhoneFolders(context: Context) {
         }
     }
 
-    fun remove(value: PhoneFolder) = synchronized(lock) {
-        if (folder(value.owner, value.profile) == value) {
-            check(prefs.edit().remove(key(value.owner, value.profile)).commit())
-            releaseUnused(value.uri)
+    fun remove(value: PhoneFolder) =
+        synchronized(lock) {
+            if (folder(value.owner, value.profile) == value) {
+                check(prefs.edit().remove(key(value.owner, value.profile)).commit())
+                releaseUnused(value.uri)
+            }
         }
-    }
 
-    fun revokeWrites(value: PhoneFolder): PhoneFolder = synchronized(lock) {
-        check(folder(value.owner, value.profile) == value)
-        value.copy(edit = false, revision = UUID.randomUUID().toString()).also {
-            save(it)
-            releaseUnused(value.uri)
+    fun revokeWrites(value: PhoneFolder): PhoneFolder =
+        synchronized(lock) {
+            check(folder(value.owner, value.profile) == value)
+            value.copy(edit = false, revision = UUID.randomUUID().toString()).also {
+                save(it)
+                releaseUnused(value.uri)
+            }
         }
-    }
 
     private fun save(value: PhoneFolder) {
-        val data = JSONObject().put("tree", value.uri.toString()).put("label", value.label)
-            .put("edit", value.edit).put("revision", value.revision)
-            .put("owner", phoneTextDigest(value.owner)).put("site", value.siteKey).put("id", value.deviceId)
+        val data =
+            JSONObject()
+                .put("tree", value.uri.toString())
+                .put("label", value.label)
+                .put("edit", value.edit)
+                .put("revision", value.revision)
+                .put("owner", phoneTextDigest(value.owner))
+                .put("site", value.siteKey)
+                .put("id", value.deviceId)
+                .put("profile", value.profile)
         check(prefs.edit().putString(key(value.owner, value.profile), data.toString()).commit())
     }
 
@@ -123,7 +177,10 @@ internal class PhoneFolders(context: Context) {
         }
     }
 
-    fun retainProfiles(owner: String, roster: List<String>) {
+    fun retainProfiles(
+        owner: String,
+        roster: List<String>,
+    ) {
         val hash = phoneTextDigest(owner)
         val active = roster.mapTo(hashSetOf()) { key(owner, it) }
         try {
@@ -133,7 +190,10 @@ internal class PhoneFolders(context: Context) {
         }
     }
 
-    fun revokeProfile(owner: String, profile: String) {
+    fun revokeProfile(
+        owner: String,
+        profile: String,
+    ) {
         try {
             forget { id, _ -> id == key(owner, profile) }
         } finally {
@@ -141,18 +201,31 @@ internal class PhoneFolders(context: Context) {
         }
     }
 
-    private fun forget(matches: (String, JSONObject) -> Boolean) = synchronized(lock) {
-        val removed = prefs.all.mapNotNull { (id, raw) ->
-            val value = runCatching { JSONObject(raw as String) }.getOrNull() ?: return@mapNotNull null
-            if (matches(id, value)) id to Uri.parse(value.getString("tree")) else null
-        }
-        if (removed.isNotEmpty()) {
-            val editor = prefs.edit()
-            removed.forEach { (id, _) -> editor.remove(id) }
-            check(editor.commit())
-            removed.map { it.second }.distinct().forEach(::releaseUnused)
+    fun revokeMatchingProfiles(
+        owner: String,
+        removes: (String) -> Boolean,
+    ) {
+        try {
+            forget { id, value -> phoneFolderMatchesOwnerProfile(id, value, owner, removes) }
+        } finally {
+            multi.revokeMatchingProfiles(owner, removes)
         }
     }
+
+    private fun forget(matches: (String, JSONObject) -> Boolean) =
+        synchronized(lock) {
+            val removed =
+                prefs.all.mapNotNull { (id, raw) ->
+                    val value = runCatching { JSONObject(raw as String) }.getOrNull() ?: return@mapNotNull null
+                    if (matches(id, value)) id to Uri.parse(value.getString("tree")) else null
+                }
+            if (removed.isNotEmpty()) {
+                val editor = prefs.edit()
+                removed.forEach { (id, _) -> editor.remove(id) }
+                check(editor.commit())
+                removed.map { it.second }.distinct().forEach(::releaseUnused)
+            }
+        }
 
     /** One persisted Android grant can back both single-folder and multi-folder access for different Bots. */
     internal fun releaseUnused(uri: Uri) {
@@ -179,10 +252,18 @@ internal class PhoneFolders(context: Context) {
 
     companion object {
         internal val lock = Any()
-        private class Hold(var count: Int = 0, var release: (() -> Unit)? = null)
+
+        private class Hold(
+            var count: Int = 0,
+            var release: (() -> Unit)? = null,
+        )
+
         private val leases = mutableMapOf<Uri, Hold>()
 
-        fun <T> duringSave(uri: Uri, work: () -> T): T {
+        fun <T> duringSave(
+            uri: Uri,
+            work: () -> T,
+        ): T {
             val hold = synchronized(lock) { leases.getOrPut(uri) { Hold() }.also { it.count++ } }
             try {
                 return work()
@@ -196,8 +277,22 @@ internal class PhoneFolders(context: Context) {
             }
         }
 
-        internal fun key(owner: String, profile: String) = phoneTextDigest("$owner\u0000$profile")
+        internal fun key(
+            owner: String,
+            profile: String,
+        ) = phoneTextDigest("$owner\u0000$profile")
     }
+}
+
+internal fun phoneFolderMatchesOwnerProfile(
+    recordId: String,
+    record: JSONObject,
+    owner: String,
+    removes: (String) -> Boolean,
+): Boolean {
+    if (record.optString("owner") != phoneTextDigest(owner)) return false
+    val profile = record.optString("profile").takeIf { it.isNotBlank() } ?: return false
+    return recordId == PhoneFolders.key(owner, profile) && removes(profile)
 }
 
 private fun Uri.root() = DocumentsContract.buildDocumentUriUsingTree(this, DocumentsContract.getTreeDocumentId(this))
@@ -209,10 +304,17 @@ internal class PhoneTree(
     private val records: PhoneBackupRecords? = null,
     private val valid: () -> Boolean,
 ) {
-    private class Item(val path: String, val uri: Uri, val dir: Boolean, val size: Long, val modified: Long) {
+    private class Item(
+        val path: String,
+        val uri: Uri,
+        val dir: Boolean,
+        val size: Long,
+        val modified: Long,
+    ) {
         var digest: ByteArray? = null
         var version: StageVersion? = null
     }
+
     private val items = mutableListOf<Item>()
     private val index = linkedMapOf<String, Item>()
     private var readBytes = 0L
@@ -242,7 +344,13 @@ internal class PhoneTree(
                 items.add(item)
                 index[item.path] = item
                 if (item.dir) remaining.addLast(item)
-                rows.put(JSONObject().put("path", item.path).put("dir", item.dir).put("size", item.size).put("time", item.modified))
+                rows.put(
+                    JSONObject()
+                        .put("path", item.path)
+                        .put("dir", item.dir)
+                        .put("size", item.size)
+                        .put("time", item.modified),
+                )
             }
         }
         guard()
@@ -252,8 +360,14 @@ internal class PhoneTree(
     private fun children(parent: Item): List<Item> {
         guard()
         val listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent.uri))
-        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
+        val columns =
+            arrayOf(
+                Document.COLUMN_DOCUMENT_ID,
+                Document.COLUMN_DISPLAY_NAME,
+                Document.COLUMN_MIME_TYPE,
+                Document.COLUMN_SIZE,
+                Document.COLUMN_LAST_MODIFIED,
+            )
         return checkNotNull(resolver.query(listing, columns, null, null, null)).use { cursor ->
             check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING))
             buildList {
@@ -264,8 +378,15 @@ internal class PhoneTree(
                     val path = if (parent.path.isEmpty()) basename else "${parent.path}/$basename"
                     if ('/' in basename || !phonePath(path)) throw FolderProblem("文件名无法识别", "Invalid document name")
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, checkNotNull(cursor.getString(0)))
-                    add(Item(path, uri, cursor.getString(2) == Document.MIME_TYPE_DIR,
-                        if (cursor.isNull(3)) -1L else cursor.getLong(3), cursor.getLong(4)))
+                    add(
+                        Item(
+                            path,
+                            uri,
+                            cursor.getString(2) == Document.MIME_TYPE_DIR,
+                            if (cursor.isNull(3)) -1L else cursor.getLong(3),
+                            cursor.getLong(4),
+                        ),
+                    )
                 }
             }
         }
@@ -365,9 +486,10 @@ internal class PhoneTree(
 
     // A document may be reachable through several trees (and several bots). Keep the
     // comparison, installation and verification together, on the IO dispatcher.
-    fun save(write: PhoneWrite) = synchronized(saveLock) {
-        PhoneFolders.duringSave(tree) { replace(write) }
-    }
+    fun save(write: PhoneWrite) =
+        synchronized(saveLock) {
+            PhoneFolders.duringSave(tree) { replace(write) }
+        }
 
     private fun replace(write: PhoneWrite) {
         guard()
@@ -377,6 +499,7 @@ internal class PhoneTree(
         val key = UUID.randomUUID().toString()
         val staging = parent.child("Hermes-$key.tmp")
         val original = parent.child("Hermes-original-$key-${name.takeLast(65)}")
+
         fun checkOriginal(): Item? {
             val now = fresh(write.path)
             check(now?.uri == index[write.path]?.uri && now?.dir != true)

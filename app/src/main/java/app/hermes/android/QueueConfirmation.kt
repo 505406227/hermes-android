@@ -14,12 +14,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 internal val QueueDecision.label: String
-    get() = when {
-        row == null -> "恢复服务器队列"
-        resolving -> "核对并结束本轮"
-        row.status == "started" -> "中断本轮"
-        else -> "撤回排队消息"
-    }
+    get() =
+        when {
+            row == null -> "恢复服务器队列"
+            resolving -> "核对并结束本轮"
+            row.status == "started" -> "中断本轮"
+            else -> "撤回排队消息"
+        }
 
 @Composable
 internal fun QueueConfirmation(
@@ -30,11 +31,12 @@ internal fun QueueConfirmation(
 ) {
     val row = decision.row
     val generation = row?.identity?.generation
-    val affected = when {
-        row == null -> decision.queue.rows
-        generation == null -> listOf(row)
-        else -> decision.queue.rows.filter { it.identity?.generation == generation }
-    }
+    val affected =
+        when {
+            row == null -> decision.queue.rows
+            generation == null -> listOf(row)
+            else -> decision.queue.rows.filter { it.identity?.generation == generation }
+        }
     AlertDialog(
         modifier = Modifier.testTag("queue.server.confirm"),
         onDismissRequest = onCancel,

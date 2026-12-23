@@ -7,9 +7,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,9 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -33,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -45,15 +50,19 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesEdgeSwipeDrawer
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** The logical end edge in either layout direction. Only the settling motion uses animation; the pointer
  * updates the position synchronously. The transcript stays mounted during a drag. */
@@ -113,27 +122,35 @@ internal class ChatPanelMotion(
             if (show) guidance?.mastered()
             return
         }
-        animation = scope.launch {
-            val duration = (100f + 130f * distance / widthPx).roundToInt()
-            animate(revealed, target, animationSpec = tween(duration, easing = FastOutSlowInEasing)) { position, _ ->
-                revealed = position
+        animation =
+            scope.launch {
+                val duration = (100f + 130f * distance / widthPx).roundToInt()
+                animate(revealed, target, animationSpec = tween(duration, easing = FastOutSlowInEasing)) { position, _ ->
+                    revealed = position
+                }
+                if (show && revealed >= widthPx) guidance?.mastered()
             }
-            if (show && revealed >= widthPx) guidance?.mastered()
-        }
     }
 
-    fun finish(released: Boolean, velocityPx: Float, thresholdPx: Float) {
-        val open = when {
-            !released -> committed
-            revealed <= 0f -> false
-            revealed >= widthPx -> true
-            abs(velocityPx) >= thresholdPx -> velocityPx < 0f
-            else -> revealed >= widthPx * .5f
-        }
+    fun finish(
+        released: Boolean,
+        velocityPx: Float,
+        thresholdPx: Float,
+    ) {
+        val open =
+            when {
+                !released -> committed
+                revealed <= 0f -> false
+                revealed >= widthPx -> true
+                abs(velocityPx) >= thresholdPx -> velocityPx < 0f
+                else -> revealed >= widthPx * .5f
+            }
         when {
             !released || !startedClosed || open -> guidance?.cancel()
-            peak < widthPx * .5f && revealed >= widthPx * .28f &&
-                revealed >= peak * .9f && abs(velocityPx) < thresholdPx -> guidance?.missed()
+            peak < widthPx * .5f &&
+                revealed >= widthPx * .28f &&
+                revealed >= peak * .9f &&
+                abs(velocityPx) < thresholdPx -> guidance?.missed()
             else -> guidance?.cancel()
         }
         settle(open)
@@ -141,19 +158,22 @@ internal class ChatPanelMotion(
 }
 
 @Composable
-private fun Modifier.panelDrag(motion: ChatPanelMotion, opening: Boolean): Modifier =
-    hermesEdgeSwipeDrawer(motion, opening, motion::begin, motion::dragBy, motion::finish)
+private fun Modifier.panelDrag(
+    motion: ChatPanelMotion,
+    opening: Boolean,
+): Modifier = hermesEdgeSwipeDrawer(motion, opening, motion::begin, motion::dragBy, motion::finish)
 
 @Composable
 internal fun Modifier.openChatSidePanel(motion: ChatPanelMotion?): Modifier {
     if (motion == null) return this
     return semantics {
-        customActions = listOf(
-            CustomAccessibilityAction("查看会话活动与产出") {
-                motion.settle(true)
-                true
-            },
-        )
+        customActions =
+            listOf(
+                CustomAccessibilityAction("查看会话活动与产出") {
+                    motion.settle(true)
+                    true
+                },
+            )
     }.panelDrag(motion, opening = true)
 }
 
@@ -164,6 +184,9 @@ internal fun ChatSidePanel(
     panes: Set<SplitSecondaryPane>,
     secondary: @Composable (SplitSecondaryPane, () -> Unit) -> Unit,
     scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
+    contextSummary: SessionContextSummary? = null,
+    onCompactContext: (() -> Unit)? = null,
+    compactingContext: Boolean = false,
     content: @Composable (motion: ChatPanelMotion?, covering: Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -179,14 +202,25 @@ internal fun ChatSidePanel(
         val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
         val target = if (available) rememberGuidanceTarget(GuidanceCue.Activity, owner to widthPx) else null
         val supportsTasks = SplitSecondaryPane.SUBAGENT in pageOrder
-        val motion = remember(owner, widthPx, reduced, available, scheduleNavigation, target, supportsTasks) {
-            ChatPanelMotion(scope, widthPx, reduced, scheduleNavigation::canLeavePane, target,
-                selectTasks = if (supportsTasks) { { chosen = SplitSecondaryPane.SUBAGENT } } else null,
-            ) {
-                keyboard?.hide()
-                focus.clearFocus(force = true)
+        val motion =
+            remember(owner, widthPx, reduced, available, scheduleNavigation, target, supportsTasks) {
+                ChatPanelMotion(
+                    scope,
+                    widthPx,
+                    reduced,
+                    scheduleNavigation::canLeavePane,
+                    target,
+                    selectTasks =
+                        if (supportsTasks) {
+                            { chosen = SplitSecondaryPane.SUBAGENT }
+                        } else {
+                            null
+                        },
+                ) {
+                    keyboard?.hide()
+                    focus.clearFocus(force = true)
+                }
             }
-        }
         DisposableEffect(motion) { onDispose { motion.reset() } }
         val covering = available && motion.covering
         val close: () -> Unit = { motion.settle(false) }
@@ -197,7 +231,10 @@ internal fun ChatSidePanel(
         }
         if (!covering && target != null && target.stage != GuidanceStage.Quiet) {
             Box(
-                Modifier.align(Alignment.CenterEnd).width(4.dp).height(64.dp)
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(4.dp)
+                    .height(64.dp)
                     .background(guidanceAccent(target), RoundedCornerShape(2.dp)),
             ) {
                 GuidanceHint(target)
@@ -212,7 +249,8 @@ internal fun ChatSidePanel(
             // Track the closing gesture in the fixed viewport, not on the moving sheet.
             Box(Modifier.matchParentSize().panelDrag(motion, opening = false)) {
                 Box(
-                    Modifier.matchParentSize()
+                    Modifier
+                        .matchParentSize()
                         .graphicsLayer { alpha = .32f * motion.revealed / widthPx }
                         .background(MaterialTheme.colorScheme.scrim)
                         .clickable(
@@ -223,25 +261,42 @@ internal fun ChatSidePanel(
                         ),
                 )
                 Surface(
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                        .offset { IntOffset((widthPx - motion.revealed).roundToInt(), 0) }
-                        .width(panelWidth).fillMaxHeight()
-                        .testTag("chat-side-panel")
-                        .semantics {
-                            paneTitle = "会话活动"
-                            dismiss {
-                                if (scheduleNavigation.canLeavePane()) {
-                                    close()
-                                    true
-                                } else {
-                                    false
+                    modifier =
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .offset { IntOffset((widthPx - motion.revealed).roundToInt(), 0) }
+                            .width(panelWidth)
+                            .fillMaxHeight()
+                            .testTag("chat-side-panel")
+                            .semantics {
+                                paneTitle = "会话活动"
+                                dismiss {
+                                    if (scheduleNavigation.canLeavePane()) {
+                                        close()
+                                        true
+                                    } else {
+                                        false
+                                    }
                                 }
-                            }
-                        },
-                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                            },
+                    shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
                     color = MaterialTheme.colorScheme.surface,
                 ) {
                     Column {
+                        if (contextSummary != null) {
+                            ChatSidePanelContextCard(
+                                summary = contextSummary,
+                                compacting = compactingContext,
+                                onCompact =
+                                    onCompactContext?.let { compact ->
+                                        {
+                                            close()
+                                            compact()
+                                        }
+                                    },
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
+                            )
+                        }
                         Box(Modifier.weight(1f)) {
                             CompositionLocalProvider(LocalPaneBackEnabled provides true) {
                                 key(owner, active) { secondary(active, close) }
@@ -256,6 +311,89 @@ internal fun ChatSidePanel(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Compact 4-color context breakdown + one-tap `/compact` card inside the Right Drawer. */
+@Composable
+private fun ChatSidePanelContextCard(
+    summary: SessionContextSummary,
+    compacting: Boolean,
+    onCompact: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val slices = listOf(colors.primary, colors.tertiary, semantic.warning, colors.secondary)
+
+    fun fmt(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
+    val usedLabel =
+        when {
+            !summary.usageKnown -> "—"
+            summary.estimated -> "约 ${fmt(summary.usedTokens)}"
+            else -> fmt(summary.usedTokens)
+        }
+    val maxLabel = summary.maxTokens.takeIf { it > 0 }?.let(::fmt) ?: "—"
+    val cardShape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .matteTonalSurface(
+                    shape = cardShape,
+                    containerColor = colors.surfaceContainerLow,
+                    elevation = 0.dp,
+                ).padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("side-panel-context-card"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "上下文用量",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                Text(
+                    text = "$usedLabel / $maxLabel",
+                    style = MaterialTheme.typography.titleSmall.tabular(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+            }
+            if (onCompact != null) {
+                HermesButton(
+                    text = if (compacting) "压缩中…" else "/compact",
+                    onClick = onCompact,
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !compacting,
+                    modifier = Modifier.testTag("side-panel-compact"),
+                )
+            }
+        }
+        val layout = computeContextBarLayout(summary)
+        if (layout.segments.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceContainerHighest),
+            ) {
+                layout.segments.forEach { seg ->
+                    Box(
+                        Modifier
+                            .weight(seg.weight.coerceAtLeast(0.01f))
+                            .height(6.dp)
+                            .background(slices[seg.colorIndex % slices.size]),
+                    )
                 }
             }
         }

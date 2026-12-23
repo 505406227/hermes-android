@@ -70,7 +70,10 @@ internal class WorkspaceReadAccess(
         if (services.epochFor(route) != epoch) throw ServiceReadDeferred(ServiceIssue.INTERRUPTED, null)
     }
 
-    fun admit(path: String, manual: Boolean = false) {
+    fun admit(
+        path: String,
+        manual: Boolean = false,
+    ) {
         verify()
         services.requireRead(services.rest(path, profile = profile), manual)
     }

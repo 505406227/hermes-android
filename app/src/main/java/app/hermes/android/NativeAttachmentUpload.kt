@@ -108,9 +108,12 @@ internal suspend fun NativeCheckpoint.stageAttachments(
         ) {
             throw NativeAttachmentInvalid("请为当前会话重新选择附件")
         }
-        if (!response.actionSignalsAgree() || response.opt("attached") != true ||
+        if (!response.actionSignalsAgree() ||
+            response.opt("attached") != true ||
             response.optJSONObject("ref")?.let { it.has("attached") && it.opt("attached") != true } == true
-        ) throw uploadNotConfirmed(item)
+        ) {
+            throw uploadNotConfirmed(item)
+        }
         val receipt =
             when (effectiveMethod) {
                 "image.attach_bytes" ->
@@ -128,10 +131,13 @@ internal suspend fun NativeCheckpoint.stageAttachments(
                 }
                 "pdf.attach" -> {
                     val pages = response.optJSONArray("pages")
-                    if (response.has("pages") && pages == null ||
+                    if (response.has("pages") &&
+                        pages == null ||
                         response.has("pages_attached") &&
-                            response.nativeInteger("pages_attached") != (pages?.length() ?: 0).toLong()
-                    ) throw uploadNotConfirmed(item)
+                        response.nativeInteger("pages_attached") != (pages?.length() ?: 0).toLong()
+                    ) {
+                        throw uploadNotConfirmed(item)
+                    }
                     val pagePaths =
                         buildList {
                             if (pages != null) {

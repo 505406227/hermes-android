@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -315,11 +314,12 @@ internal fun MessageReactionBar(
                             onToggleReaction(group.emoji)
                         }.semantics {
                             selected = group.reactedByUser
-                            val who = when {
-                                group.reactedByUser && group.count > 1 -> "我和 Agent"
-                                group.reactedByUser -> "我"
-                                else -> "Agent"
-                            }
+                            val who =
+                                when {
+                                    group.reactedByUser && group.count > 1 -> "我和 Agent"
+                                    group.reactedByUser -> "我"
+                                    else -> "Agent"
+                                }
                             contentDescription = "$who 回应 ${group.emoji}，共 ${group.count} 个"
                         }.padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),

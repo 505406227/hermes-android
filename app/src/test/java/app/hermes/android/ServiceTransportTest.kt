@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.CipherSuite
 import okhttp3.Dns
@@ -18,6 +19,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,20 +49,30 @@ class ServiceTransportTest {
         val metadata = UpdateTargets.metadata
         val asset = UpdateTargets.asset("https://github.com/demo/release/v1/app.apk")
         MockWebServer().use { server ->
-            val exhausted = MockResponse().setResponseCode(403)
-                .setHeader("Date", "Thu, 1 Jan 1970 00:01:00 GMT")
-                .setHeader("X-RateLimit-Remaining", "0")
-                .setHeader("X-RateLimit-Reset", "180")
+            val exhausted =
+                MockResponse()
+                    .setResponseCode(403)
+                    .setHeader("Date", "Thu, 1 Jan 1970 00:01:00 GMT")
+                    .setHeader("X-RateLimit-Remaining", "0")
+                    .setHeader("X-RateLimit-Reset", "180")
             server.enqueue(exhausted)
             server.enqueue(exhausted)
             val request = Request.Builder().url(server.url("/latest")).build()
             val client = transport().build()
-            client.observing(services, metadata).newCall(request).execute().use { assertEquals(403, it.code) }
+            client
+                .observing(services, metadata)
+                .newCall(request)
+                .execute()
+                .use { assertEquals(403, it.code) }
             assertEquals(ServiceIssue.RATE_LIMITED, services.state(metadata).issue)
             assertFalse(services.mayRead(metadata, manual = true))
             assertTrue(services.mayRead(UpdateTargets.pointer))
             assertTrue(services.mayRead(asset))
-            client.observing(services, target).newCall(request).execute().close()
+            client
+                .observing(services, target)
+                .newCall(request)
+                .execute()
+                .close()
             assertEquals(ServiceIssue.PERMISSION, services.state(target).issue)
             now += 119_999L
             assertFalse(services.mayRead(metadata, manual = true))
@@ -332,5 +344,118 @@ class ServiceTransportTest {
         assertFalse(OfficialHermesPlay.confirmed(page.newBuilder().header("Location", "https://other.invalid/").build()))
         assertFalse(OfficialHermesPlay.confirmed(page.newBuilder().code(302).build()))
         assertFalse(OfficialHermesPlay.allowed(NetworkEnvironment(), manual = false))
+    }
+
+    @Test
+    fun rpcTransportIssueDistinguishesServiceFaultsFromBusinessRejectionsAndLocalGuards() {
+        assertEquals(ServiceIssue.AUTHENTICATION, transportIssue(NativeGatewayRpcException(401, "unauthorized")))
+        assertEquals(ServiceIssue.AUTHENTICATION, transportIssue(NativeGatewayRpcException(4401, "")))
+        assertEquals(ServiceIssue.PERMISSION, transportIssue(NativeGatewayRpcException(4003, "permission_denied")))
+        assertEquals(ServiceIssue.PERMISSION, transportIssue(NativeGatewayRpcException(4003, "")))
+        assertEquals(ServiceIssue.RATE_LIMITED, transportIssue(NativeGatewayRpcException(429, "rate_limited")))
+        assertEquals(ServiceIssue.RATE_LIMITED, transportIssue(NativeGatewayRpcException(4429, "")))
+        assertEquals(ServiceIssue.UNSUPPORTED, transportIssue(NativeGatewayRpcException(-32601, "method_not_found")))
+        assertEquals(ServiceIssue.UNSUPPORTED, transportIssue(NativeGatewayRpcException(4001, "unsupported_control")))
+        assertEquals(ServiceIssue.TIMEOUT, transportIssue(NativeGatewayRpcException(504, "gateway_timeout")))
+        assertEquals(ServiceIssue.SERVER, transportIssue(NativeGatewayRpcException(5001, "runtime_draining")))
+        assertEquals(ServiceIssue.SERVER, transportIssue(NativeGatewayRpcException(-32603, "")))
+
+        for (reason in listOf(
+            "stale_generation",
+            "revision_conflict",
+            "session_busy",
+            "session_idle",
+            "not_found",
+            "invalid_params",
+            "compacted",
+            "command_unavailable",
+            "steer_unavailable",
+            "execution_not_ready",
+            "admission_conflict",
+            "admission_started",
+            "unknown_execution",
+            "",
+        )) {
+            assertNull(
+                "Business rejection $reason must not map to a service fault",
+                transportIssue(NativeGatewayRpcException(4001, reason)),
+            )
+        }
+        assertNull(transportIssue(NativeGatewayRpcException(-32602, "invalid_params")))
+        assertNull(transportIssue(NativeGatewayRpcException(4004, "not_found")))
+        assertNull(transportIssue(CancellationException("user cancelled")))
+        assertNull(transportIssue(ServiceReadDeferred(ServiceIssue.RATE_LIMITED, 10_000L)))
+        assertNull(transportIssue(RpcActionDeferred(ServiceIssue.RATE_LIMITED, 10_000L)))
+        assertNull(transportIssue(RpcActionDeferred(ServiceIssue.AUTHENTICATION)))
+
+        assertEquals(15_000L, rpcRetryAfterMillis(JSONObject().put("retry_after_ms", 15_000), ServiceIssue.RATE_LIMITED))
+        assertEquals(12_000L, rpcRetryAfterMillis(JSONObject().put("retry_after_seconds", 12), ServiceIssue.SERVER))
+        assertEquals(86_400_000L, rpcRetryAfterMillis(JSONObject().put("retry_after_ms", 999_999_999L), ServiceIssue.RATE_LIMITED))
+        assertNull(rpcRetryAfterMillis(JSONObject().put("retry_after_ms", 5_000), ServiceIssue.PERMISSION))
+        assertNull(rpcRetryAfterMillis(JSONObject().put("retry_after_ms", -5), ServiceIssue.RATE_LIMITED))
+    }
+
+    @Test
+    fun rpcTargetIsolatesSubOperationsAndResourcesWithoutCapturingUserTextOrSecrets() {
+        val tier =
+            owner.rpcTarget(
+                "config.set",
+                "alpha",
+                JSONObject().put("session_id", "s1").put("key", "service_tier").put("value", "fast"),
+            )
+        val show =
+            owner.rpcTarget(
+                "config.set",
+                "alpha",
+                JSONObject().put("session_id", "s1").put("key", "show_reasoning").put("value", true),
+            )
+        assertNotEquals(tier, show)
+
+        val compress = owner.rpcTarget("session.mutate", "alpha", JSONObject().put("session_id", "s1").put("operation", "compress"))
+        val reasoning = owner.rpcTarget("session.mutate", "alpha", JSONObject().put("session_id", "s1").put("operation", "reasoning"))
+        assertNotEquals(compress, reasoning)
+
+        val goalA =
+            owner.rpcTarget(
+                "command.dispatch",
+                "alpha",
+                JSONObject().put("session_id", "s1").put("name", "goal").put("arg", "secret-token-1"),
+            )
+        val goalB =
+            owner.rpcTarget(
+                "command.dispatch",
+                "alpha",
+                JSONObject().put("session_id", "s1").put("name", "goal").put("arg", "secret-token-2"),
+            )
+        val moa =
+            owner.rpcTarget(
+                "command.dispatch",
+                "alpha",
+                JSONObject().put("session_id", "s1").put("name", "moa").put("arg", "secret-token-1"),
+            )
+        assertEquals(goalA, goalB)
+        assertNotEquals(goalA, moa)
+        assertFalse(goalA.toString().contains("secret"))
+
+        val previewA = owner.rpcTarget("session.foreign.preview", "alpha", JSONObject().put("id", "ext-a"))
+        val previewB = owner.rpcTarget("session.foreign.preview", "alpha", JSONObject().put("id", "ext-b"))
+        val importA = owner.rpcTarget("session.foreign.import", "alpha", JSONObject().put("id", "ext-a"))
+        assertNotEquals(previewA, previewB)
+        assertNotEquals(previewA, importA)
+
+        val promptA = owner.rpcTarget("prompt.submit", "alpha", JSONObject().put("session_id", "s1").put("text", "Bearer secret-a"))
+        val promptB = owner.rpcTarget("prompt.submit", "alpha", JSONObject().put("session_id", "s1").put("text", "Bearer secret-b"))
+        assertEquals(promptA, promptB)
+        assertFalse(promptA.toString().contains("secret"))
+
+        val historyA = owner.rpcTarget("prompt.history.add", "alpha", JSONObject().put("text", "private draft A"))
+        val historyB = owner.rpcTarget("prompt.history.add", "alpha", JSONObject().put("text", "private draft B"))
+        assertEquals(historyA, historyB)
+        assertEquals(owner.rpc("prompt.history.add", "alpha"), historyA)
+        assertEquals(owner.rpc("model.options", "alpha"), owner.rpcTarget("model.options", "alpha"))
+        assertEquals(
+            owner.rpc("file.attach", "alpha", "s1", "note.txt"),
+            owner.rpcTarget("file.attach", "alpha", JSONObject().put("session_id", "s1").put("name", "note.txt")),
+        )
     }
 }

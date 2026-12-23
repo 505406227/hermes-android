@@ -13,14 +13,23 @@ internal class NativeGatewayReverseRequests {
     fun remember(
         requestId: String,
         identity: NativeGatewayReverseIdentity,
-    ): Boolean =
-        synchronized(lock) {
-            val previous = requests[requestId]
-            if (previous != null) return previous == identity
-            if (requests.size >= 256) requests.remove(requests.keys.first())
-            requests[requestId] = identity
+    ): Boolean = rememberAll(listOf(requestId), identity)
+
+    /** Never evict an open owner or partly install a conflicting replay batch. */
+    fun rememberAll(
+        requestIds: List<String>,
+        identity: NativeGatewayReverseIdentity,
+    ): Boolean {
+        if (identity.sessionId.isBlank() || requestIds.any(String::isBlank) || requestIds.distinct().size != requestIds.size) {
+            return false
+        }
+        return synchronized(lock) {
+            if (requestIds.any { id -> requests[id]?.let { it != identity } == true }) return false
+            if (requests.size + requestIds.count { it !in requests } > 256) return false
+            requestIds.forEach { requests[it] = identity }
             true
         }
+    }
 
     fun matches(
         requestId: String,

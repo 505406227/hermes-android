@@ -4,9 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -293,19 +293,21 @@ internal fun PendingRewindRecoveryBanner(
     var discarding by remember(recovery) { mutableStateOf(false) }
     var confirmingSend by remember(recovery) { mutableStateOf(false) }
     if (confirmingSend && !recovery.canCheckProgressOnly && primaryAction != null) {
-        val effect = if (recovery.rewoundConfirmed) {
-            "原问答已撤回。将发送下面的修改。"
-        } else {
-            "将撤回原问题及后续记录，再发送下面的修改。"
-        }
+        val effect =
+            if (recovery.rewoundConfirmed) {
+                "原问答已撤回。将发送下面的修改。"
+            } else {
+                "将撤回原问题及后续记录，再发送下面的修改。"
+            }
         ModelDecision(
             title = "继续发送修改？",
-            message = buildString {
-                append(effect).append("工具可能再次执行，模型和工具可能产生费用。")
-                if (recovery.attachmentIds.isNotEmpty()) append("\n原附件 · ").append(recovery.attachmentIds.size)
-                if (recovery.reply != null) append("\n包含原回复引用")
-                append("\n\n").append(recovery.draftText)
-            },
+            message =
+                buildString {
+                    append(effect).append("工具可能再次执行，模型和工具可能产生费用。")
+                    if (recovery.attachmentIds.isNotEmpty()) append("\n原附件 · ").append(recovery.attachmentIds.size)
+                    if (recovery.reply != null) append("\n包含原回复引用")
+                    append("\n\n").append(recovery.draftText)
+                },
             confirm = "确认发送",
             onDismiss = { confirmingSend = false },
         ) {
@@ -327,10 +329,12 @@ internal fun PendingRewindRecoveryBanner(
                 }
             },
             dismissButton = { HermesButton("保留", style = HermesButtonStyle.Text, onClick = { discarding = false }) },
-            confirmButton = { HermesButton("丢弃记录", style = HermesButtonStyle.Danger, onClick = {
-                discarding = false
-                onDismiss()
-            }) },
+            confirmButton = {
+                HermesButton("丢弃记录", style = HermesButtonStyle.Danger, onClick = {
+                    discarding = false
+                    onDismiss()
+                })
+            },
         )
     }
 

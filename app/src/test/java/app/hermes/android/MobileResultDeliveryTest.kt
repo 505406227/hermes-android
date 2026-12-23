@@ -44,8 +44,7 @@ class MobileResultDeliveryTest {
             .put("expires_at", claim.expiresAt)
             .put("result", if (completed) JSONObject(original) else JSONObject.NULL)
 
-    private fun response(value: JSONObject) =
-        MockResponse().setHeader("Content-Type", "application/json").setBody(value.toString())
+    private fun response(value: JSONObject) = MockResponse().setHeader("Content-Type", "application/json").setBody(value.toString())
 
     private fun MockWebServer.ambiguous(
         status: Int = 503,
@@ -56,9 +55,7 @@ class MobileResultDeliveryTest {
         enqueue(response(receipt))
     }
 
-    private fun choice(
-        choose: suspend () -> ResultDeliveryChoice,
-    ) = ForegroundResultDelivery({ 30_000L }, { true }, choose = choose)
+    private fun choice(choose: suspend () -> ResultDeliveryChoice) = ForegroundResultDelivery({ 30_000L }, { true }, choose = choose)
 
     @Test
     fun anExplicitDecisionReadsAgainThenDeliversTheIdenticalFrozenBodyOnce() =
@@ -69,12 +66,13 @@ class MobileResultDeliveryTest {
                 server.enqueue(response(row(completed = true)))
                 var prompts = 0
                 var verified = 0
-                val review = ForegroundResultDelivery({ 30_000L }, { true }, { verified++ }) {
-                    prompts++
-                    assertEquals(2, server.requestCount)
-                    data.put("count", 999) // Changing an executor's mutable value cannot change the delivery.
-                    ResultDeliveryChoice.RESUBMIT
-                }
+                val review =
+                    ForegroundResultDelivery({ 30_000L }, { true }, { verified++ }) {
+                        prompts++
+                        assertEquals(2, server.requestCount)
+                        data.put("count", 999) // Changing an executor's mutable value cannot change the delivery.
+                        ResultDeliveryChoice.RESUBMIT
+                    }
                 val record = api.mobileConnector("default").completeV2(binding, claim, payload, review)
                 assertEquals("succeeded", record.status)
                 assertEquals(1, prompts)
@@ -120,7 +118,11 @@ class MobileResultDeliveryTest {
             withDashboardTestApi { server, api ->
                 val client = api.mobileConnectorV2("default")
                 var prompts = 0
-                val review = choice { prompts++; ResultDeliveryChoice.RESUBMIT }
+                val review =
+                    choice {
+                        prompts++
+                        ResultDeliveryChoice.RESUBMIT
+                    }
                 server.ambiguous()
                 assertTrue(runCatching { client.submitResult(binding, claim, payload) }.isFailure)
                 for (changed in listOf(
@@ -157,10 +159,11 @@ class MobileResultDeliveryTest {
                 val client = api.mobileConnectorV2("default")
                 for (stage in 0..2) {
                     var active = stage != 0
-                    val review = ForegroundResultDelivery({ 30_000L }, { active }, { active = false }) {
-                        active = stage != 1
-                        ResultDeliveryChoice.RESUBMIT
-                    }
+                    val review =
+                        ForegroundResultDelivery({ 30_000L }, { active }, { active = false }) {
+                            active = stage != 1
+                            ResultDeliveryChoice.RESUBMIT
+                        }
                     server.ambiguous()
                     assertTrue(runCatching { client.submitResult(binding, claim, payload, review) }.isFailure)
                 }
@@ -194,12 +197,13 @@ class MobileResultDeliveryTest {
             val release = CompletableDeferred<Unit>()
             var left = 10L
             var asked = 0
-            val review = ForegroundResultDelivery({ left }, { true }) {
-                asked++
-                visible.complete(Unit)
-                release.await()
-                ResultDeliveryChoice.RESUBMIT
-            }
+            val review =
+                ForegroundResultDelivery({ left }, { true }) {
+                    asked++
+                    visible.complete(Unit)
+                    release.await()
+                    ResultDeliveryChoice.RESUBMIT
+                }
             val first = async { review.offer() }
             visible.await()
             assertEquals(ResultDeliveryChoice.CANCEL, review.offer())
@@ -208,10 +212,11 @@ class MobileResultDeliveryTest {
             assertEquals(ResultDeliveryChoice.CANCEL, first.await())
             assertFalse(review.valid())
             assertEquals(1, asked)
-            val timed = ForegroundResultDelivery({ 10L }, { true }) {
-                delay(11)
-                ResultDeliveryChoice.RESUBMIT
-            }
+            val timed =
+                ForegroundResultDelivery({ 10L }, { true }) {
+                    delay(11)
+                    ResultDeliveryChoice.RESUBMIT
+                }
             assertEquals(ResultDeliveryChoice.CANCEL, timed.offer())
             assertEquals(ResultDeliveryChoice.CANCEL, timed.offer())
         }

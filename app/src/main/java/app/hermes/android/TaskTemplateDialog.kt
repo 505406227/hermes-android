@@ -71,7 +71,13 @@ internal fun TaskTemplateDialog(
     var pickerOwner by remember { mutableStateOf<TaskTemplate?>(null) }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { result ->
-            if (result.isNotEmpty() && template != null && pickerOwner === template && store.current(template) && canRead(template) && read?.invoke() == true) {
+            if (result.isNotEmpty() &&
+                template != null &&
+                pickerOwner === template &&
+                store.current(template) &&
+                canRead(template) &&
+                read?.invoke() == true
+            ) {
                 files = result.distinct()
             }
             pickerOwner = null
@@ -83,6 +89,7 @@ internal fun TaskTemplateDialog(
         mutableStateOf(initial?.let(routing.recipient))
     }
     val destination = target?.takeIf { it == routing.recipient(it.owner.profile) }
+
     fun label(profile: String): String {
         val name = profiles.summaries[profile]?.label?.takeIf { it.isNotBlank() && it != profile }
         return if (name == null) profile else "$name · $profile"
@@ -182,8 +189,11 @@ internal fun TaskTemplateDialog(
                                         )
                                         if ((counts[row.name] ?: 0) > 1) {
                                             Text(
-                                                row.body, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                                row.body,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = scheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
@@ -253,8 +263,11 @@ internal fun TaskTemplateDialog(
                         }
                         if (destination == null) {
                             Text(
-                                if (template.ownerRetired) "原 Bot 已解绑。请选择接收草稿的 Bot。"
-                                else "原目标不可用。请选择可用的 Bot。",
+                                if (template.ownerRetired) {
+                                    "原 Bot 已解绑。请选择接收草稿的 Bot。"
+                                } else {
+                                    "原目标不可用。请选择可用的 Bot。"
+                                },
                             )
                         }
                         DropdownMenu(
@@ -299,8 +312,12 @@ internal fun TaskTemplateDialog(
                     enabled = !busy && destination != null,
                     onClick = place@{
                         if (busy || destination == null) return@place
-                        fun stillAllowed() = read?.invoke() == true && canRead(template) &&
-                            store.current(template) && destination == routing.recipient(destination.owner.profile)
+
+                        fun stillAllowed() =
+                            read?.invoke() == true &&
+                                canRead(template) &&
+                                store.current(template) &&
+                                destination == routing.recipient(destination.owner.profile)
                         if (!stillAllowed()) {
                             error = "模板或目标已变化。请重新选择。"
                             return@place
@@ -334,8 +351,10 @@ internal fun TaskTemplateDialog(
                             } catch (_: Exception) {
                                 error = "文档或目标草稿暂时不可用，请重新选择后重试"
                             } finally {
-                                if (!placed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                                    staged.forEach(attachments::discard)
+                                if (!placed) {
+                                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                                        staged.forEach(attachments::discard)
+                                    }
                                 }
                                 busy = false
                             }

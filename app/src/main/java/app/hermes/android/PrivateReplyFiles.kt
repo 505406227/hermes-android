@@ -62,10 +62,13 @@ internal fun privateReplyRows(
     historyId: String?,
     local: Boolean,
     confirmed: (DeliveryLookup) -> SafeLibraryArtifact? = { null },
+    officeOwner: String = "",
 ): Map<Int, ReplyDocuments> =
     buildMap {
         val pending = linkedSetOf<String>()
         val generated = linkedMapOf<String, SafeLibraryArtifact>()
+        val historyKey = historyId?.let { profileSessionKey(profile, it) }
+        var previousOwner: String? = null
         var first = -1
         var answer = -1
 
@@ -85,24 +88,24 @@ internal fun privateReplyRows(
             parts: List<Part>,
             row: ChatMsg? = null,
         ) {
+            val owner = row?.sourceOwner.orEmpty()
+            if (previousOwner != owner) finish()
+            previousOwner = owner
+            if (row != null && historyKey != null && !row.matchesArtifactSource(historyKey, owner)) {
+                finish()
+                return
+            }
             if (first < 0 && parts.any { it !is Part.Subagent }) first = index
-            if (local) pending += referencedOfficeFiles(parts)
+            if (local && owner == officeOwner) pending += referencedOfficeFiles(parts)
             if (row?.serverId != null && historyId != null) {
                 for (part in parts) {
                     if (part !is Part.Tool) continue
-                    val file =
-                        if (part.serverMessageId ==
-                            row.serverId
-                        ) {
-                            ServerDelivery.from(part)
-                        } else {
-                            null
-                        }
+                    val file = if (part.serverMessageId == row.serverId) ServerDelivery.from(part) else null
                     val artifact =
-                        file?.artifact(profile, historyId, "", row.sentAt)
+                        file?.artifact(profile, historyId, "", row.sentAt)?.copy(indexOwner = owner)
                             ?: part.deliveryLookup(profile, historyId, row)?.let(confirmed)
                             ?: continue
-                    if (artifact.profile != profile || artifact.sessionId != historyId) continue
+                    if (artifact.profile != profile || artifact.sessionId != historyId || artifact.indexOwner != owner) continue
                     val path = artifact.deliveryReference()?.pathKey ?: continue
                     if ((generated[path]?.messageId ?: 0L) <=
                         (artifact.messageId ?: 0L)
@@ -145,6 +148,7 @@ internal fun rememberPrivateReplyFiles(
         return emptyMap()
     }
     val profile = session.botProfile ?: return emptyMap()
+    val owner = actions.sourceOwner(profile) ?: return emptyMap()
     val sessions =
         setOfNotNull(
             session.historySessionId,
@@ -161,20 +165,28 @@ internal fun rememberPrivateReplyFiles(
     val sid = session.sessionId
     val epoch = session.historyEpoch
     val revision = session.accessRevision
-    val current = remember(account, actions.accessId, profile, session, sid, historyId, epoch, revision) {
-        val grants = sessions.map { actions.capture(profile, it) }
-        val check: DeliveryPermission = {
-            session.botProfile == profile && session.historyEpoch == epoch && session.accessRevision == revision &&
-                session.historySessionId == historyId && session.sessionId == sid &&
-                !session.directoryLegacy && !session.showingPreview && !session.previewUnavailable &&
-                session.hostedRoomKey == null && grants.all { it?.invoke() == true }
+    val current =
+        remember(account, actions.accessId, profile, owner, session, sid, historyId, epoch, revision) {
+            val grants = sessions.map { actions.capture(profile, it) }
+            val check: DeliveryPermission = {
+                session.botProfile == profile &&
+                    actions.sourceOwner(profile) == owner &&
+                    session.historyEpoch == epoch &&
+                    session.accessRevision == revision &&
+                    session.historySessionId == historyId &&
+                    session.sessionId == sid &&
+                    !session.directoryLegacy &&
+                    !session.showingPreview &&
+                    !session.previewUnavailable &&
+                    session.hostedRoomKey == null &&
+                    grants.all { it?.invoke() == true }
+            }
+            check
         }
-        check
-    }
     if (!current()) return emptyMap()
     val source = PrivateFileSource(account, actions, profile, sessions, current)
     val rows =
-        remember(account, profile, historyId, history, finished, actions.deliveries) {
+        remember(account, profile, owner, historyId, history, finished, actions.deliveries) {
             derivedStateOf {
                 privateReplyRows(
                     history.map { it.message },
@@ -183,6 +195,7 @@ internal fun rememberPrivateReplyFiles(
                     historyId,
                     account.api.phone != null,
                     actions.confirmed,
+                    officeOwner = owner,
                 )
             }
         }.value

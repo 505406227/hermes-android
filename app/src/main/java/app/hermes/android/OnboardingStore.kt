@@ -18,7 +18,10 @@ internal data class OnboardingSnapshot(
     val lastHintAtMillis: Long = 0L,
     val lastSeenVersionCode: Int = 0,
 ) {
-    fun permits(cue: GuidanceCue, now: Long): Boolean =
+    fun permits(
+        cue: GuidanceCue,
+        now: Long,
+    ): Boolean =
         hintsEnabled &&
             cue.id !in masteredCueIds &&
             cue.id !in dismissedCueIds &&
@@ -60,7 +63,10 @@ internal class OnboardingStore(
         update { it.copy(hintsEnabled = enabled) }
     }
 
-    fun tryShow(cue: GuidanceCue, now: Long): Boolean =
+    fun tryShow(
+        cue: GuidanceCue,
+        now: Long,
+    ): Boolean =
         update { previous ->
             if (previous.permits(cue, now)) {
                 previous.copy(seenCueIds = previous.seenCueIds + cue.id, lastHintAtMillis = now)
@@ -88,7 +94,8 @@ internal class OnboardingStore(
             val next = transform(previous)
             if (next != previous) {
                 // Preserve unrelated account progress already recorded in this file across app upgrades.
-                json.put("hintsEnabled", next.hintsEnabled)
+                json
+                    .put("hintsEnabled", next.hintsEnabled)
                     .put("seenCueIds", JSONArray(next.seenCueIds.sorted()))
                     .put("dismissedCueIds", JSONArray(next.dismissedCueIds.sorted()))
                     .put("masteredCueIds", JSONArray(next.masteredCueIds.sorted()))

@@ -16,19 +16,27 @@ class KeyboardReentryTest {
         val deadlines = mutableListOf<() -> Unit>()
         val posted = mutableListOf<() -> Unit>()
         val delivered = mutableListOf<Int>()
-        val fence: KeyboardReentry<Int, Int> = KeyboardReentry(
-            onNoEcho = { deadlines += it },
-            afterDispatch = { posted += it },
-            deliver = ::redispatch,
-            edits = edits,
-            samePress = samePress,
-        )
+        val fence: KeyboardReentry<Int, Int> =
+            KeyboardReentry(
+                onNoEcho = { deadlines += it },
+                afterDispatch = { posted += it },
+                deliver = ::redispatch,
+                edits = edits,
+                samePress = samePress,
+            )
 
-        fun before(id: Int, visible: Boolean = false, down: Boolean = true) {
+        fun before(
+            id: Int,
+            visible: Boolean = false,
+            down: Boolean = true,
+        ) {
             fence.before(id, down, visible, { active }, { unchanged })
         }
 
-        fun after(id: Int, down: Boolean = true) {
+        fun after(
+            id: Int,
+            down: Boolean = true,
+        ) {
             if (!fence.after(id, down) { id }) delivered += id
         }
 
@@ -259,12 +267,20 @@ class KeyboardReentryTest {
         assertFalse(edits.matches())
         state.input = "原稿"
         edits.begin()
-        state.composerEditor.edit { selection = androidx.compose.ui.text.TextRange(0) }
+        state.composerEditor.edit {
+            selection =
+                androidx.compose.ui.text
+                    .TextRange(0)
+        }
         assertFalse(edits.matches())
         edits.begin()
         state.input = "另一份"
         state.input = "原稿"
-        state.composerEditor.edit { selection = androidx.compose.ui.text.TextRange(0) }
+        state.composerEditor.edit {
+            selection =
+                androidx.compose.ui.text
+                    .TextRange(0)
+        }
         assertFalse(edits.matches())
         val store = ComposerDraftStore(SectionGhFakeSharedPreferences())
         state.bindDraft(store, "draft")

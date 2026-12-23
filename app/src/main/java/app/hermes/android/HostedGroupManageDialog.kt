@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -88,7 +87,8 @@ internal fun resolveHostedGroupManageUiState(
     withPeers: Boolean = false,
 ): HostedGroupManageUiState {
     val showManageMembers = capabilities.canUpdateMembers && hasManageMembersHandler
-    val uncertainSeats = memberEditState != null && !memberEditState.currentMembers.canKeepOriginalSeats(memberEditState.hasPeerOrUnknownMembers)
+    val uncertainSeats =
+        memberEditState != null && !memberEditState.currentMembers.canKeepOriginalSeats(memberEditState.hasPeerOrUnknownMembers)
     val roomIdle = !working && (memberEditState?.idle != false)
     val revisionReady = memberEditState == null || (memberEditState.roomRevision != null && memberEditState.roomRevision >= 0L)
     val enableManageMembers = showManageMembers && !uncertainSeats && roomIdle && revisionReady

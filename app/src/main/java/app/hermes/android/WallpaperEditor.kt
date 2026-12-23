@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -18,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,36 +45,100 @@ internal fun WallpaperEditor(
     original: HermesThemePackSpec,
     onDismiss: () -> Unit,
     onApply: (HermesThemePackSpec) -> Boolean,
+    pickPhoto: (suspend () -> PendingWallpaper?)? = null,
 ) {
     // Keep an uncommitted picture through rotation, never put image bytes in saved state.
     var draft by retain(original) { mutableStateOf(original) }
     var pending by retain(original) { mutableStateOf<PendingWallpaper?>(null) }
+    var rememberedPhotoId by retain(original) { mutableStateOf(original.wallpaperSha256) }
     var saving by remember { mutableStateOf(false) }
     val applyLatest by rememberUpdatedState(onApply)
+    val pickPhotoLatest by rememberUpdatedState(pickPhoto)
     var reading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var diskPhotoReadable by remember(original) { mutableStateOf(true) }
+    var checkingPhoto by remember(original) { mutableStateOf(false) }
+    var invalidPhotoIds by remember(original) { mutableStateOf(emptySet<String>()) }
     val scope = rememberCoroutineScope()
     val app = LocalContext.current.applicationContext
+    val activePhotoId = draft.wallpaperSha256
+    val activePhotoBackedByPending = activePhotoId != null && pending?.id == activePhotoId
+    LaunchedEffect(app, activePhotoId, activePhotoBackedByPending) {
+        if (activePhotoId == null || activePhotoBackedByPending) {
+            diskPhotoReadable = true
+            checkingPhoto = false
+        } else {
+            checkingPhoto = true
+            val ok = withContext(Dispatchers.IO) { app.wallpaperImages().isReadable(activePhotoId, pending) }
+            diskPhotoReadable = ok
+            if (!ok) invalidPhotoIds = invalidPhotoIds + activePhotoId
+            checkingPhoto = false
+        }
+    }
+    val currentPhotoMissing =
+        draft.wallpaperKind == HermesWallpaperKind.Photo &&
+            !activePhotoBackedByPending &&
+            !checkingPhoto &&
+            !diskPhotoReadable
+
+    fun loadSelectedPhoto(load: suspend () -> PendingWallpaper?) {
+        if (reading || saving) return
+        reading = true
+        message = ""
+        scope.launch {
+            try {
+                val selected = withContext(Dispatchers.IO) { load() }
+                if (selected != null) {
+                    pending = selected
+                    rememberedPhotoId = selected.id
+                    invalidPhotoIds = invalidPhotoIds - selected.id
+                    diskPhotoReadable = true
+                    draft = draft.copy(wallpaperKind = HermesWallpaperKind.Photo, wallpaperSha256 = selected.id)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SecurityException) {
+                message = "图片访问权限已撤回，保留了原来的选择"
+            } catch (_: Exception) {
+                message = "图片无法读取，保留了原来的选择"
+            } finally {
+                reading = false
+            }
+        }
+    }
+
+    val hasActivityResultRegistry = LocalActivityResultRegistryOwner.current != null
     val picker =
-        rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-            if (uri != null && !reading && !saving) {
-                reading = true
-                message = ""
-                scope.launch {
-                    try {
-                        val selected = withContext(Dispatchers.IO) { app.wallpaperImages().fromPicker(app, uri) }
-                        pending = selected
-                        draft = draft.copy(wallpaperKind = HermesWallpaperKind.Photo, wallpaperSha256 = selected.id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        message = "图片无法读取，保留了原来的选择"
-                    } finally {
-                        reading = false
-                    }
+        if (hasActivityResultRegistry) {
+            rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+                if (uri != null) {
+                    loadSelectedPhoto { app.wallpaperImages().fromPicker(app, uri) }
+                }
+            }
+        } else {
+            null
+        }
+
+    fun launchPhotoPicker() {
+        if (reading || saving) return
+        message = ""
+        val customPick = pickPhotoLatest
+        if (customPick != null) {
+            loadSelectedPhoto(customPick)
+        } else {
+            val activePicker = picker
+            if (activePicker == null) {
+                message = "无法打开系统图片选择器"
+            } else {
+                try {
+                    activePicker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                } catch (_: Exception) {
+                    message = "无法打开系统图片选择器"
                 }
             }
         }
+    }
+
     Dialog(onDismissRequest = { if (!saving) onDismiss() }) {
         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -90,18 +156,50 @@ internal fun WallpaperEditor(
                                 onClick = {
                                     message = ""
                                     if (wall == HermesWallpaperKind.Photo) {
-                                        try {
-                                            picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
-                                        } catch (_: Exception) {
-                                            message = "无法打开系统图片选择器"
+                                        if (draft.wallpaperKind == HermesWallpaperKind.Photo) {
+                                            launchPhotoPicker()
+                                        } else {
+                                            val candidateId = rememberedPhotoId
+                                            val canRestore =
+                                                candidateId != null &&
+                                                    candidateId !in invalidPhotoIds &&
+                                                    (pending?.id == candidateId || app.wallpaperImages().contains(candidateId))
+                                            val restored =
+                                                if (canRestore) {
+                                                    switchWallpaperKind(draft, HermesWallpaperKind.Photo, candidateId)
+                                                } else {
+                                                    null
+                                                }
+                                            if (restored != null) {
+                                                draft = restored
+                                            } else {
+                                                launchPhotoPicker()
+                                            }
                                         }
                                     } else {
-                                        pending = null
-                                        draft = draft.copy(wallpaperKind = wall, wallpaperSha256 = null)
+                                        if (draft.wallpaperSha256 != null) {
+                                            rememberedPhotoId = draft.wallpaperSha256
+                                        }
+                                        draft = requireNotNull(switchWallpaperKind(draft, wall, rememberedPhotoId))
                                     }
                                 },
                             )
                         }
+                        if (draft.wallpaperKind == HermesWallpaperKind.Photo) {
+                            TextButton(
+                                enabled = !reading && !saving,
+                                onClick = ::launchPhotoPicker,
+                            ) {
+                                Text(if (currentPhotoMissing) "重新选择图片" else "更换图片")
+                            }
+                        }
+                    }
+                    if (currentPhotoMissing && message.isEmpty()) {
+                        Text(
+                            "当前壁纸原图无法读取，可重新选择图片或改用纯色/晨雾",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                     AppearanceChatPreview(draft, pending)
                     if (draft.wallpaperKind != HermesWallpaperKind.Plain) {
@@ -165,21 +263,50 @@ internal fun WallpaperEditor(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (draft != original) {
+                        TextButton(
+                            enabled = !reading && !saving,
+                            onClick = {
+                                message = ""
+                                draft = original
+                                if (original.wallpaperSha256 != null) {
+                                    rememberedPhotoId = original.wallpaperSha256
+                                }
+                            },
+                        ) { Text("还原") }
+                    }
                     TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
                     Button(
-                        enabled = !reading && !saving,
+                        enabled = !reading && !saving && !currentPhotoMissing,
                         onClick = {
-                            if (reading || saving) return@Button
+                            if (reading || saving || currentPhotoMissing) return@Button
                             val selection = draft
                             val photo = pending
                             saving = true
+                            message = ""
                             scope.launch {
                                 try {
-                                    if (photo != null) {
-                                        check(selection.wallpaperSha256 == photo.id)
-                                        withContext(Dispatchers.IO) { app.wallpaperImages().save(photo) }
+                                    val photoReady =
+                                        if (selection.wallpaperKind != HermesWallpaperKind.Photo) {
+                                            true
+                                        } else {
+                                            val sha = requireNotNull(selection.wallpaperSha256)
+                                            withContext(Dispatchers.IO) {
+                                                if (photo != null && photo.id == sha) {
+                                                    app.wallpaperImages().save(photo)
+                                                    true
+                                                } else {
+                                                    app.wallpaperImages().isReadable(sha)
+                                                }
+                                            }
+                                        }
+                                    if (!photoReady) {
+                                        selection.wallpaperSha256?.let { invalidPhotoIds = invalidPhotoIds + it }
+                                        diskPhotoReadable = false
+                                        message = "当前壁纸原图无法读取，请重新选择图片或改用纯色/晨雾"
+                                    } else if (draft != selection || !applyLatest(selection)) {
+                                        message = "外观已变化或保存失败，请取消后重试"
                                     }
-                                    if (draft != selection || !applyLatest(selection)) message = "外观已变化或保存失败，请取消后重试"
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {

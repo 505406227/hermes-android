@@ -31,11 +31,20 @@ internal fun ReplacementPanel(
     var closing by remember(owner, record?.submissionId) { mutableStateOf(false) }
     val route = actions.access.routeEpoch
     var open by remember(owner, record, route) { mutableStateOf<TaskLocation?>(null) }
+
     fun canOpen(location: TaskLocation): Boolean =
-        !working && owner.allowed() && session.live == null && session.nativePending == null &&
-            session.runJob?.isActive != true && actions.state.current === session && record != null &&
-            record.newId != null && !record.next.terminal && tracker.read(owner) == record &&
-            route == actions.access.routeEpoch && actions.access.maySubmit(location) &&
+        !working &&
+            owner.allowed() &&
+            session.live == null &&
+            session.nativePending == null &&
+            session.runJob?.isActive != true &&
+            actions.state.current === session &&
+            record != null &&
+            record.newId != null &&
+            !record.next.terminal &&
+            tracker.read(owner) == record &&
+            route == actions.access.routeEpoch &&
+            actions.access.maySubmit(location) &&
             actions.access.canReachTarget(location, "session.resume")
 
     fun close() {
@@ -128,8 +137,11 @@ internal fun ReplacementPanel(
             title = { Text("接管当前会话？") },
             text = {
                 Text(
-                    if (valid) "打开原会话可能恢复等待中的任务并清除通知。不会重发替代消息。"
-                    else "会话或权限已变化。请返回核对。",
+                    if (valid) {
+                        "打开原会话可能恢复等待中的任务并清除通知。不会重发替代消息。"
+                    } else {
+                        "会话或权限已变化。请返回核对。"
+                    },
                 )
             },
             confirmButton = {

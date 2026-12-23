@@ -60,6 +60,9 @@ sealed interface Part {
         internal val deviceTurn: String? = null,
         /** Fingerprints of the unique preceding visible native write_file call. */
         internal val writeProof: HistoryWriteProof? = null,
+        /** Authoritative LibraryArtifactIndex owner captured before the read/confirm and verified on landing. */
+        internal val sourceOwner: String? = null,
+        internal val sourceHistory: String? = null,
     ) : Part
 
     data class Subagent(
@@ -167,6 +170,8 @@ data class ChatMsg(
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
     internal val partialUserInput: Boolean = false,
+    internal val sourceOwner: String? = null,
+    internal val sourceHistory: String? = null,
 ) {
     /** 只取正文；旁白/思考/工具/错误/注记都不回传 */
     val plainText: String
@@ -319,11 +324,84 @@ data class SessionMessage(
     internal val messageUid: String? = null,
     internal val replyTo: MessageReply? = null,
     internal val hiddenHandoffSession: String? = null,
+    internal val sourceOwner: String? = null,
+    internal val sourceHistory: String? = null,
 ) {
     /** 已有会话中的内部通知标记。 */
     val isInternalNotification: Boolean
         get() = displayKind == "internal_notification"
 }
+
+/** A profile can acquire a new owner. A live session can also change its physical transcript.
+ * Only legacy rows of the original owner may lack both in-memory coordinates. */
+private fun matchesSource(
+    tag: String?,
+    key: String?,
+    history: String,
+    owner: String,
+) = tag.orEmpty() == owner && (key == history || key == null && owner.isEmpty())
+
+internal fun Part.Tool.matchesArtifactSource(
+    history: String,
+    owner: String,
+): Boolean = matchesSource(sourceOwner, sourceHistory, history, owner)
+
+internal fun ChatMsg.matchesArtifactSource(
+    history: String,
+    owner: String,
+): Boolean =
+    matchesSource(sourceOwner, sourceHistory, history, owner) &&
+        parts.all { it !is Part.Tool || it.matchesArtifactSource(history, owner) }
+
+internal fun SessionMessage.matchesArtifactSource(
+    history: String,
+    owner: String,
+): Boolean =
+    matchesSource(sourceOwner, sourceHistory, history, owner) &&
+        orderedParts.all { it !is Part.Tool || it.matchesArtifactSource(history, owner) }
+
+private fun List<Part>.withToolSource(
+    owner: String?,
+    history: String?,
+): List<Part> =
+    if (none { it is Part.Tool }) {
+        this
+    } else {
+        map {
+            if (it is Part.Tool && it.sourceOwner == null && it.sourceHistory == null) {
+                it.copy(sourceOwner = owner, sourceHistory = history)
+            } else {
+                it
+            }
+        }
+    }
+
+/** Called on accepted input and output of a captured live turn, never on a restored transcript. */
+internal fun ChatMsg.withArtifactSource(
+    owner: String,
+    history: String,
+): ChatMsg =
+    if (sourceOwner != null || sourceHistory != null) {
+        this
+    } else {
+        copy(sourceOwner = owner, sourceHistory = history, parts = parts.withToolSource(owner, history))
+    }
+
+/** Bind only freshly read rows. A prior owner or transcript survives cache reuse unchanged. */
+internal fun SessionMessage.withSourceOwner(
+    owner: String?,
+    history: String? = null,
+): SessionMessage =
+    if (owner == null || sourceOwner != null || sourceHistory != null) {
+        this
+    } else {
+        copy(sourceOwner = owner, sourceHistory = history, orderedParts = orderedParts.withToolSource(owner, history))
+    }
+
+internal fun List<SessionMessage>.verifiedTranscript(
+    owner: String?,
+    history: String,
+): List<SessionMessage> = if (owner == null) this else map { it.withSourceOwner(owner, history) }
 
 /** Dashboard 直接返回的会话元数据。 */
 data class SessionInfo(

@@ -188,28 +188,29 @@ internal fun stageComposerContent(
     val resolver = context.contentResolver
     val digest = MessageDigest.getInstance("SHA-256")
     val input = resolver.openInputStream(uri) ?: throw IOException("无法打开附件，请重新选择")
-    val staged = input.buffered().use { stream ->
-        val header = stream.photoHeader()
-        if (pdfOnly) {
-            if (!header.startsWithPdfSignature()) throw IOException("文件不是可识别的 PDF")
-            target.attachmentOutput(digest).use { copyAttachmentBytes(stream, it) }
-            return@use StagedAttachment("application/pdf")
+    val staged =
+        input.buffered().use { stream ->
+            val header = stream.photoHeader()
+            if (pdfOnly) {
+                if (!header.startsWithPdfSignature()) throw IOException("文件不是可识别的 PDF")
+                target.attachmentOutput(digest).use { copyAttachmentBytes(stream, it) }
+                return@use StagedAttachment("application/pdf")
+            }
+            val actual = imageMime(header)
+            if (actual == null && !photoOnly && declaredMime !in convertiblePhotoMimes) {
+                if (declaredMime in composerImageMimes) throw UnreadablePhoto()
+                target.attachmentOutput(digest).use { copyAttachmentBytes(stream, it) }
+                return@use StagedAttachment(declaredMime)
+            }
+            val animatedWebp =
+                actual == "image/webp" &&
+                    header.size > 20 &&
+                    (header[20].toInt() and 2) != 0 &&
+                    String(header, 12, 4, Charsets.US_ASCII) == "VP8X"
+            val limit = if (actual == "image/gif" || animatedWebp) MAX_COMPOSER_ATTACHMENT_BYTES else MAX_PHOTO_INPUT_BYTES
+            target.attachmentOutput(digest).use { copyAttachmentBytes(stream, it, limit) }
+            preparePhoto(target, actual, digest)
         }
-        val actual = imageMime(header)
-        if (actual == null && !photoOnly && declaredMime !in convertiblePhotoMimes) {
-            if (declaredMime in composerImageMimes) throw UnreadablePhoto()
-            target.attachmentOutput(digest).use { copyAttachmentBytes(stream, it) }
-            return@use StagedAttachment(declaredMime)
-        }
-        val animatedWebp =
-            actual == "image/webp" &&
-                header.size > 20 &&
-                (header[20].toInt() and 2) != 0 &&
-                String(header, 12, 4, Charsets.US_ASCII) == "VP8X"
-        val limit = if (actual == "image/gif" || animatedWebp) MAX_COMPOSER_ATTACHMENT_BYTES else MAX_PHOTO_INPUT_BYTES
-        target.attachmentOutput(digest).use { copyAttachmentBytes(stream, it, limit) }
-        preparePhoto(target, actual, digest)
-    }
     return staged.copy(contentDigest = digest.digest().toByteString().hex())
 }
 

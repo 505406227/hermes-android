@@ -11,8 +11,10 @@ internal fun conversationBatchAccess(
     deleted: (String, Set<String>) -> Unit,
     unauthorized: (Int) -> Unit,
 ): SessionBatchAccess {
-    fun keys(target: BatchTarget, segments: Set<String>): Set<String> =
-        target.keys + segments.map { profileSessionKey(target.profile, it) }
+    fun keys(
+        target: BatchTarget,
+        segments: Set<String>,
+    ): Set<String> = target.keys + segments.map { profileSessionKey(target.profile, it) }
 
     fun idPath(target: BatchTarget) = "/api/sessions/${target.id}"
 
@@ -20,7 +22,8 @@ internal fun conversationBatchAccess(
         target: BatchTarget,
         segments: Set<String>,
     ): Boolean =
-        target.accepts() && tasks.retains(target.owner, target.id) &&
+        target.accepts() &&
+            tasks.retains(target.owner, target.id) &&
             keys(target, segments).all { tasks.retains(target.owner, it.rawSessionId()) }
 
     fun blocked(
@@ -46,20 +49,31 @@ internal fun conversationBatchAccess(
             if (session.botProfile != target.profile ||
                 session.knownSessionKeys().none(ids::contains) &&
                 session.historySessionId?.let { profileSessionKey(target.profile, it) in ids } != true
-            ) continue
+            ) {
+                continue
+            }
             if (session.live?.hasOpenApproval == true) return "请先处理待批准操作。"
-            if (session.live?.finished == false || session.runJob?.isActive == true || session.nativePending != null ||
-                session.observedNative != null || session.desktopUnconfirmed
-            ) return "请先核对运行中的任务。"
+            if (session.live?.finished == false ||
+                session.runJob?.isActive == true ||
+                session.nativePending != null ||
+                session.observedNative != null ||
+                session.desktopUnconfirmed
+            ) {
+                return "请先核对运行中的任务。"
+            }
             if (session.hasComposerDraft || session.pendingText.isNotBlank()) {
                 return "请先处理尚未发送的草稿。"
             }
         }
-        if (action == SessionBatchAction.DELETE && protectPinned && organization.entries.any { item ->
+        if (action == SessionBatchAction.DELETE &&
+            protectPinned &&
+            organization.entries.any { item ->
                 item.shelf == SessionShelf.Pinned &&
                     (item.id in ids || item.entry?.allKnownKeys()?.any(ids::contains) == true)
             }
-        ) return "已保留本机置顶对话。"
+        ) {
+            return "已保留本机置顶对话。"
+        }
         return null
     }
 
@@ -71,7 +85,14 @@ internal fun conversationBatchAccess(
         route = { api.services.epochFor(api.services.rest(idPath(it), profile = it.profile)) },
         permitted = { target, action, write ->
             val path = idPath(target)
-            val method = if (!write) "GET" else if (action == SessionBatchAction.DELETE) "DELETE" else "PATCH"
+            val method =
+                if (!write) {
+                    "GET"
+                } else if (action == SessionBatchAction.DELETE) {
+                    "DELETE"
+                } else {
+                    "PATCH"
+                }
             api.services.mayRead(api.services.rest(path, method, target.profile), manual = true) &&
                 (write || api.services.mayRead(api.services.rest("$path/mutation-snapshot", profile = target.profile), manual = true))
         },

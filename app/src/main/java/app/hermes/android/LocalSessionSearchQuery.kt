@@ -11,109 +11,197 @@ internal data class LocalSessionSearchHit(
     val snippet: String?,
     val messageId: Long?,
     internal val source: SessionSearchSourceRow? = null,
+    internal val role: String? = null,
 )
 
-private data class BodyMatch(
+internal fun LocalSessionSearchHit.isMessageHit(): Boolean = messageId != null || source != null || snippet != null
+
+internal fun LocalSessionSearchHit.stableKey(): String {
+    val profile = entry.sessionId.sessionProfile().orEmpty()
+    return when {
+        source != null -> "msg:$profile:${source.owner}:${source.storedId}:${source.key}"
+        messageId != null -> "msg:$profile:${entry.storedSessionId}:server:$messageId"
+        snippet != null -> "msg:$profile:${entry.storedSessionId}:snippet:${sessionSearchDigest(snippet)}"
+        else -> "session:$profile:${entry.lineageRootId}:${entry.storedSessionId}"
+    }
+}
+
+private class BodyMatch(
     val entry: DirectorySession,
-    val key: String,
+    val source: SessionSearchSourceRow,
     val serverId: Long?,
-    val term: String,
-    val position: Int,
+    val sentAt: Long,
+    val role: String?,
+    val termPositions: MutableMap<String, Int> = linkedMapOf(),
 )
 
-private class SearchCandidate(
-    val newest: DirectorySession,
-    val titleTerms: Set<String>,
-    var body: BodyMatch? = null,
-)
+private fun lineageSearchKey(entry: DirectorySession): String = "${entry.sessionId.sessionProfile().orEmpty()}\u0000${entry.lineageRootId}"
 
 internal fun SessionSearchDb.findSessionHits(
     owner: String,
     terms: List<String>,
     checkActive: () -> Unit,
 ): List<LocalSessionSearchHit> {
+    if (terms.isEmpty()) return emptyList()
+    val orderedTerms = terms.sortedWith(compareByDescending<String> { it.length }.thenBy { it })
+    val allTerms = orderedTerms.toSet()
     val entries = searchEntries()
+    if (entries.isEmpty()) return emptyList()
     val physical = entries.associateBy { it.storedSessionId }
+    val titleTermsByStoredId =
+        entries.associate { entry ->
+            val title = foldSessionSearchText(entry.title)
+            entry.storedSessionId to orderedTerms.filterTo(mutableSetOf(), title::contains)
+        }
     // Legacy indexes can predate the history projection. A short excerpt can start halfway
     // through a path. Inspect only candidate user rows with the full marker, once per search.
     val checkedBodies = mutableMapOf<SessionSearchSourceRow, String>()
-    val candidates =
-        entries
-            .distinctBy { it.lineageRootId }
-            .associate { entry ->
-                val title = foldSessionSearchText(entry.title)
-                entry.lineageRootId to SearchCandidate(entry, terms.filterTo(mutableSetOf(), title::contains))
-            }.toMutableMap()
-    for (term in terms.sortedWith(compareByDescending<String> { it.length }.thenBy { it })) {
+    val bodyHitsBySource = linkedMapOf<SessionSearchSourceRow, BodyMatch>()
+    for (term in orderedTerms) {
         checkActive()
-        if (candidates.isEmpty()) break
-        val missing = candidates.filterValues { term !in it.titleTerms }.keys.toMutableSet()
-        if (missing.isEmpty()) continue
         rawQuery(
             """SELECT stored_id,body_key,server_id,instr(folded,?),
-                CASE WHEN role='user' AND server_id IS NOT NULL THEN instr(body,?) ELSE 0 END
+                CASE WHEN role='user' AND server_id IS NOT NULL THEN instr(body,?) ELSE 0 END,
+                role,sent_at
                 FROM bodies WHERE instr(folded,?)>0
                 ORDER BY (server_id IS NULL),sent_at DESC,server_id DESC,stored_id,body_key""",
             arrayOf(term, STEER_IMAGE_PREFIX, term),
         ).use { rows ->
-            while (missing.isNotEmpty() && rows.moveToNext()) {
+            while (rows.moveToNext()) {
                 checkActive()
                 val entry = physical[rows.getString(0)] ?: continue
-                if (entry.lineageRootId !in missing) continue
+                val bodyKey = rows.getString(1)
+                val source = SessionSearchSourceRow(owner, entry.storedSessionId, bodyKey)
                 if (rows.getInt(4) > 0) {
-                    val source = SessionSearchSourceRow(owner, entry.storedSessionId, rows.getString(1))
                     val visible = checkedBodies.getOrPut(source) { readSearchMessage(source)?.plainText.orEmpty() }
                     if (term !in foldSessionSearchText(visible)) continue
                 }
-                missing.remove(entry.lineageRootId)
-                val candidate = candidates.getValue(entry.lineageRootId)
-                if (candidate.body == null) {
-                    candidate.body =
-                        BodyMatch(entry, rows.getString(1), if (rows.isNull(2)) null else rows.getLong(2), term, rows.getInt(3))
+                val match =
+                    bodyHitsBySource.getOrPut(source) {
+                        BodyMatch(
+                            entry = entry,
+                            source = source,
+                            serverId = if (rows.isNull(2)) null else rows.getLong(2),
+                            sentAt = if (rows.columnCount > 6 && !rows.isNull(6)) rows.getLong(6) else 0L,
+                            role = if (rows.columnCount > 5 && !rows.isNull(5)) rows.getString(5).ifBlank { null } else null,
+                        )
+                    }
+                match.termPositions.putIfAbsent(term, rows.getInt(3))
+            }
+        }
+    }
+    val bodyHitsByStoredId = bodyHitsBySource.values.groupBy { it.entry.storedSessionId }
+    val lineages = entries.groupBy(::lineageSearchKey)
+
+    data class MatchedLineage(
+        val key: String,
+        val entries: List<DirectorySession>,
+        val bestTitleMatches: Int,
+        val hasFullTitleMatch: Boolean,
+        val newestActiveAt: Long,
+        val entryCovered: Map<String, Set<String>>,
+    )
+    val matchedLineages =
+        lineages.entries
+            .mapNotNull { (lKey, groupEntries) ->
+                checkActive()
+                val entryCovered = mutableMapOf<String, Set<String>>()
+                val lineageCovered = mutableSetOf<String>()
+                var bestTitleMatches = 0
+                var hasFullTitleMatch = false
+                for (entry in groupEntries) {
+                    val tMatches = titleTermsByStoredId[entry.storedSessionId].orEmpty()
+                    if (tMatches.size > bestTitleMatches) bestTitleMatches = tMatches.size
+                    if (tMatches.containsAll(allTerms)) hasFullTitleMatch = true
+                    val covered = tMatches.toMutableSet()
+                    bodyHitsByStoredId[entry.storedSessionId].orEmpty().forEach { covered.addAll(it.termPositions.keys) }
+                    entryCovered[entry.storedSessionId] = covered
+                    lineageCovered.addAll(covered)
+                }
+                if (!lineageCovered.containsAll(allTerms)) return@mapNotNull null
+                MatchedLineage(
+                    key = lKey,
+                    entries = groupEntries,
+                    bestTitleMatches = bestTitleMatches,
+                    hasFullTitleMatch = hasFullTitleMatch,
+                    newestActiveAt = groupEntries.maxOfOrNull { it.lastActiveAt } ?: 0L,
+                    entryCovered = entryCovered,
+                )
+            }.sortedWith(
+                compareByDescending<MatchedLineage> { it.hasFullTitleMatch }
+                    .thenByDescending { it.bestTitleMatches }
+                    .thenByDescending { it.newestActiveAt }
+                    .thenBy { it.key },
+            )
+    return buildList {
+        for (lineage in matchedLineages) {
+            checkActive()
+            val seenTitles = mutableSetOf<String>()
+            for (entry in lineage.entries) {
+                val tMatches = titleTermsByStoredId[entry.storedSessionId].orEmpty()
+                if (tMatches.containsAll(allTerms) && seenTitles.add(foldSessionSearchText(entry.title))) {
+                    add(LocalSessionSearchHit(entry, null, null))
                 }
             }
-        }
-        missing.forEach(candidates::remove)
-    }
-    return candidates.values
-        .sortedWith(
-            compareByDescending<SearchCandidate> {
-                it.titleTerms.size
-            }.thenByDescending { it.newest.lastActiveAt },
-        ).map {
-            checkActive()
-            val body = it.body
-            if (body == null) {
-                LocalSessionSearchHit(it.newest, null, null)
-            } else {
-                val entry = body.entry.copy(title = it.newest.title)
-                val source = SessionSearchSourceRow(owner, entry.storedSessionId, body.key)
-                val snippet = checkedBodies[source]?.let { text -> sessionSearchSnippet(text, body.term) } ?: excerpt(source, body)
-                LocalSessionSearchHit(entry, snippet, body.serverId, source)
+            val fullEntries = lineage.entries.filter { lineage.entryCovered[it.storedSessionId]?.containsAll(allTerms) == true }
+            val activeEntries = if (fullEntries.isNotEmpty()) fullEntries else lineage.entries
+            val messageHits =
+                activeEntries
+                    .flatMap { entry ->
+                        val bodyHits = bodyHitsByStoredId[entry.storedSessionId].orEmpty()
+                        if (bodyHits.isEmpty()) return@flatMap emptyList()
+                        val tMatches = titleTermsByStoredId[entry.storedSessionId].orEmpty()
+                        val remaining = orderedTerms.filterNot { it in tMatches }
+                        val required = if (remaining.isEmpty()) orderedTerms else remaining
+                        val exactRows = bodyHits.filter { hit -> required.all { it in hit.termPositions } }
+                        val chosen = if (exactRows.isNotEmpty()) exactRows else bodyHits
+                        chosen.map { Triple(entry, it, remaining) }
+                    }.sortedWith(
+                        compareByDescending<Triple<DirectorySession, BodyMatch, List<String>>> { (_, hit, _) -> hit.termPositions.size }
+                            .thenBy { (_, hit, _) -> hit.serverId == null }
+                            .thenByDescending { (_, hit, _) -> hit.sentAt }
+                            .thenByDescending { (_, hit, _) -> hit.serverId ?: Long.MIN_VALUE }
+                            .thenBy { (_, hit, _) -> hit.source.storedId }
+                            .thenBy { (_, hit, _) -> hit.source.key },
+                    )
+            for ((entry, match, remaining) in messageHits) {
+                checkActive()
+                val term =
+                    remaining.firstOrNull { it in match.termPositions }
+                        ?: orderedTerms.firstOrNull { it in match.termPositions }
+                        ?: match.termPositions.keys.first()
+                val pos = match.termPositions[term] ?: 1
+                val snippet =
+                    checkedBodies[match.source]?.let { text -> sessionSearchSnippet(text, term) }
+                        ?: excerpt(match.source, pos, term)
+                add(LocalSessionSearchHit(entry, snippet, match.serverId, match.source, match.role))
             }
         }
+    }
 }
 
 private fun SessionSearchDb.excerpt(
     source: SessionSearchSourceRow,
-    match: BodyMatch,
+    position: Int,
+    term: String,
 ): String? {
-    val start = (match.position - 64).coerceAtLeast(1)
+    val window = maxOf(192, term.length + 128).coerceAtMost(16_384)
+    val start = (position - 64).coerceAtLeast(1)
     rawQuery(
-        "SELECT substr(body,?,192),length(body) FROM bodies WHERE stored_id=? AND body_key=?",
+        "SELECT substr(body,?,$window),length(body) FROM bodies WHERE stored_id=? AND body_key=?",
         arrayOf(start.toString(), source.storedId, source.key),
     ).use {
         if (!it.moveToFirst()) return null
         val sample = it.getString(0)
-        if (match.term in
+        if (term in
             foldSessionSearchText(sample)
         ) {
-            return sessionSearchSnippet(sample, match.term, start > 1, start + 191 < it.getInt(1))
+            return sessionSearchSnippet(sample, term, start > 1, start + window - 1 < it.getInt(1))
         }
     }
     // Compatibility folding can shift the original text farther than the initial sample.
     return readSearchMessage(source.storedId, source.key, resolvePreviewAttachments = false)?.plainText?.let {
-        sessionSearchSnippet(it, match.term)
+        sessionSearchSnippet(it, term)
     }
 }
 

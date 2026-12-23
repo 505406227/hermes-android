@@ -12,8 +12,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.InterruptedIOException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
 /** A typed outcome crosses the private binder. Never include a response body, key or exception text. */
@@ -28,18 +28,20 @@ internal class CatalogRead {
     private var stop: (() -> Unit)? = null
 
     fun cancel() {
-        val pending = synchronized(this) {
-            cancelled = true
-            stop.also { stop = null }
-        }
+        val pending =
+            synchronized(this) {
+                cancelled = true
+                stop.also { stop = null }
+            }
         pending?.invoke()
     }
 
     fun attach(action: () -> Unit) {
-        val abort = synchronized(this) {
-            if (!cancelled) stop = action
-            cancelled
-        }
+        val abort =
+            synchronized(this) {
+                if (!cancelled) stop = action
+                cancelled
+            }
         if (abort) {
             action()
             throw InterruptedIOException()
@@ -117,9 +119,16 @@ internal object ProviderModels {
                     }
                     // MiniMax documents X-Api-Key for GET /models and Bearer for POST /messages.
                     // Keep the original host even when a regional preset changes.
-                    key.isNotEmpty() && forInference && entry.url.host in setOf(
-                        "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "api.kimi.com",
-                    ) -> header("Authorization", "Bearer $key")
+                    key.isNotEmpty() &&
+                        forInference &&
+                        entry.url.host in
+                        setOf(
+                            "api.minimax.io",
+                            "api.minimax.cn",
+                            "api.minimaxi.com",
+                            "api.kimi.com",
+                        )
+                    -> header("Authorization", "Bearer $key")
                     key.isNotEmpty() -> header("x-api-key", key)
                 }
             }
@@ -137,7 +146,11 @@ internal object ProviderModels {
         val messages = entry.nativeClaude() || entry.apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES
         val url = entry.endpoint(messages).addPathSegment("models")
         if (entry.nativeClaude()) url.addQueryParameter("limit", "1000")
-        return Request.Builder().url(url.build()).authorize(entry, messages, forInference = false).build()
+        return Request
+            .Builder()
+            .url(url.build())
+            .authorize(entry, messages, forInference = false)
+            .build()
     }
 
     fun inferencePath(entry: Provider): String =
@@ -147,11 +160,15 @@ internal object ProviderModels {
             else -> "chat/completions"
         }
 
-    fun inference(entry: Provider, body: ByteArray): Request {
+    fun inference(
+        entry: Provider,
+        body: ByteArray,
+    ): Request {
         require(entry.account == null)
         val messages = entry.apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES
         val url = entry.endpoint(messages).addPathSegments(inferencePath(entry)).build()
-        return Request.Builder()
+        return Request
+            .Builder()
             .url(url)
             .authorize(entry, messages, forInference = true)
             .post(body.toRequestBody(jsonMediaType))
@@ -167,7 +184,12 @@ internal object ProviderModels {
                 cleanPath.isEmpty() -> "/"
                 else -> cleanPath
             }
-        return url.newBuilder().encodedPath(stripped).query(null).fragment(null).build()
+        return url
+            .newBuilder()
+            .encodedPath(stripped)
+            .query(null)
+            .fragment(null)
+            .build()
     }
 
     /** Native local Ollama model discovery: `GET {root}/api/tags`. */
@@ -176,7 +198,12 @@ internal object ProviderModels {
         apiKey: String = "",
     ): Request {
         val root = stripV1Suffix(baseUrl)
-        val target = root.newBuilder().addPathSegment("api").addPathSegment("tags").build()
+        val target =
+            root
+                .newBuilder()
+                .addPathSegment("api")
+                .addPathSegment("tags")
+                .build()
         return Request
             .Builder()
             .url(target)
@@ -192,7 +219,12 @@ internal object ProviderModels {
         apiKey: String = "",
     ): Request {
         val root = stripV1Suffix(baseUrl)
-        val target = root.newBuilder().addPathSegment("api").addPathSegment("show").build()
+        val target =
+            root
+                .newBuilder()
+                .addPathSegment("api")
+                .addPathSegment("show")
+                .build()
         val payload = JSONObject().put("name", model.trim()).toString().toRequestBody(jsonMediaType)
         return Request
             .Builder()
@@ -218,7 +250,13 @@ internal object ProviderModels {
         apiKey: String = "",
     ): Request {
         val root = stripV1Suffix(baseUrl)
-        val target = root.newBuilder().addPathSegment("api").addPathSegment("v1").addPathSegment("models").build()
+        val target =
+            root
+                .newBuilder()
+                .addPathSegment("api")
+                .addPathSegment("v1")
+                .addPathSegment("models")
+                .build()
         return Request
             .Builder()
             .url(target)
@@ -301,13 +339,23 @@ internal object ProviderModels {
         apiMode: String = Provider.API_MODE_CHAT_COMPLETIONS,
     ): List<HttpUrl> {
         val cleanPath = baseUrl.encodedPath.trimEnd('/')
-        val normalizedBase = baseUrl.newBuilder().encodedPath(cleanPath.ifEmpty { "/" }).query(null).fragment(null).build()
+        val normalizedBase =
+            baseUrl
+                .newBuilder()
+                .encodedPath(cleanPath.ifEmpty { "/" })
+                .query(null)
+                .fragment(null)
+                .build()
         if (apiMode == Provider.API_MODE_ANTHROPIC_MESSAGES) {
             val primary =
                 if (cleanPath.endsWith("/v1", ignoreCase = true)) {
                     normalizedBase.newBuilder().addPathSegment("models").build()
                 } else {
-                    normalizedBase.newBuilder().addPathSegment("v1").addPathSegment("models").build()
+                    normalizedBase
+                        .newBuilder()
+                        .addPathSegment("v1")
+                        .addPathSegment("models")
+                        .build()
                 }
             return listOf(primary)
         }
@@ -336,12 +384,21 @@ internal object ProviderModels {
 
     fun list(entry: Provider): List<String> = execute(entry, http)
 
-    internal fun list(entry: Provider, transport: OkHttpClient): List<String> =
-        execute(entry, discoveryTransport(transport.newBuilder()))
+    internal fun list(
+        entry: Provider,
+        transport: OkHttpClient,
+    ): List<String> = execute(entry, discoveryTransport(transport.newBuilder()))
 
-    fun list(entry: Provider, read: CatalogRead): List<String> = execute(entry, http, read)
+    fun list(
+        entry: Provider,
+        read: CatalogRead,
+    ): List<String> = execute(entry, http, read)
 
-    private fun execute(entry: Provider, client: OkHttpClient, read: CatalogRead? = null): List<String> {
+    private fun execute(
+        entry: Provider,
+        client: OkHttpClient,
+        read: CatalogRead? = null,
+    ): List<String> {
         var opened = false
         try {
             val call = client.newCall(request(entry))
@@ -349,7 +406,14 @@ internal object ProviderModels {
             return call.execute().use {
                 opened = true
                 if (!it.isSuccessful) {
-                    val delay = if (it.code == 429 || it.code == 503) retryAfterMillis(it.header("Retry-After"), it.header("Date")) else null
+                    val delay =
+                        if (it.code == 429 ||
+                            it.code == 503
+                        ) {
+                            retryAfterMillis(it.header("Retry-After"), it.header("Date"))
+                        } else {
+                            null
+                        }
                     throw CatalogFailure(httpIssue(it.code), delay)
                 }
                 if (it.body.source().request(8L * 1024 * 1024 + 1)) throw CatalogFailure(ServiceIssue.INVALID_RESPONSE)

@@ -52,7 +52,10 @@ internal class BlockedGesture {
         if (++interveningTouches > 1) reset()
     }
 
-    fun record(target: Any, elapsedMillis: Long): Boolean {
+    fun record(
+        target: Any,
+        elapsedMillis: Long,
+    ): Boolean {
         val repeat =
             previous === target &&
                 interveningTouches == 1 &&
@@ -159,7 +162,10 @@ internal val LocalGuidance = staticCompositionLocalOf<GuidanceHost?> { null }
 
 /** [identity] stays in the composition. It must change when the actual operation target changes. */
 @Composable
-internal fun rememberGuidanceTarget(cue: GuidanceCue, identity: Any): GuidanceTarget? {
+internal fun rememberGuidanceTarget(
+    cue: GuidanceCue,
+    identity: Any,
+): GuidanceTarget? {
     val host = LocalGuidance.current ?: return null
     val target = remember(host, cue, identity) { GuidanceTarget(host, cue) }
     DisposableEffect(target) { onDispose { target.cancel() } }
@@ -236,7 +242,8 @@ internal fun ParityRootState.allowsGuidance(): Boolean =
     activeRoute == null &&
         activeChatOverlay == null &&
         !directoryOpen &&
-        !showFourTierStop && review == null &&
+        !showFourTierStop &&
+        review == null &&
         !commandPaletteController.visible &&
         errorRecoveryController.activeReport == null &&
         serverRequestRouter.pendingRequests.value.isEmpty()

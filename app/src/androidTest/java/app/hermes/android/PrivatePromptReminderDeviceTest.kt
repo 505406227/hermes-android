@@ -59,7 +59,11 @@ class PrivatePromptReminderDeviceTest {
         try {
             store.publish(receipt)
             store.readOnEntry(snapshot.results)
-            assertTrue(store.state.value.entries.single().unread)
+            assertTrue(
+                store.state.value.entries
+                    .single()
+                    .unread,
+            )
 
             store.activate(account)
             val pending = requireNotNull(reads.prepareMark(snapshot))
@@ -67,10 +71,18 @@ class PrivatePromptReminderDeviceTest {
             store.clear()
             store.publish(receipt)
             assertFalse(pending.finish(snapshot))
-            assertTrue(store.state.value.entries.single().unread)
+            assertTrue(
+                store.state.value.entries
+                    .single()
+                    .unread,
+            )
 
             store.readOnEntry(snapshot.results)
-            assertFalse(store.state.value.entries.single().unread)
+            assertFalse(
+                store.state.value.entries
+                    .single()
+                    .unread,
+            )
         } finally {
             store.clear()
             store.deactivate()

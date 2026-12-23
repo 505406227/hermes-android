@@ -315,7 +315,10 @@ internal data class WebCommentDraft(
     val pageContext: WebPageContext,
     val note: String = "",
     val editingPinId: String? = null,
-    val draftId: String = java.util.UUID.randomUUID().toString(),
+    val draftId: String =
+        java.util.UUID
+            .randomUUID()
+            .toString(),
 )
 
 /**
@@ -351,8 +354,7 @@ internal object WebCommentRedactor {
     private val dataSecretOpenTagRegex =
         Regex("""(?is)<([a-z][a-z0-9:-]*)\b([^>]*\bdata-secret(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?[^>]*)>""")
 
-    fun looksSecret(nameOrValue: String): Boolean =
-        nameOrValue.isNotBlank() && secretNameRegex.containsMatchIn(nameOrValue)
+    fun looksSecret(nameOrValue: String): Boolean = nameOrValue.isNotBlank() && secretNameRegex.containsMatchIn(nameOrValue)
 
     fun isSecretControl(
         tag: String,
@@ -894,10 +896,18 @@ internal object WebCommentPackager {
             listOf(
                 "Comment ${pin.number}",
                 "Target: $targetLine",
-                identity?.selector?.takeIf { it.isNotBlank() }?.let { "Selector: $it" }.orEmpty(),
+                identity
+                    ?.selector
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "Selector: $it" }
+                    .orEmpty(),
                 domPathLine,
                 rectLine,
-                identity?.html?.takeIf { it.isNotBlank() }?.let { "HTML: $it" }.orEmpty(),
+                identity
+                    ?.html
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "HTML: $it" }
+                    .orEmpty(),
                 stylesLine,
                 cleanNote.takeIf { it.isNotBlank() }?.let { "Note: $it" }.orEmpty(),
                 imageLine,
@@ -1091,8 +1101,7 @@ internal object WebCommentPackager {
     private fun flattenNested(groups: List<WebCommentGroup>): List<WebCommentGroup> {
         fun firstNumber(g: WebCommentGroup): Int = g.items.firstOrNull()?.number ?: 0
 
-        fun selectorsOf(g: WebCommentGroup): List<String> =
-            g.items.mapNotNull { it.identity?.selector?.takeIf { s -> s.isNotBlank() } }
+        fun selectorsOf(g: WebCommentGroup): List<String> = g.items.mapNotNull { it.identity?.selector?.takeIf { s -> s.isNotBlank() } }
 
         fun owns(
             parent: WebCommentGroup,
@@ -1167,8 +1176,7 @@ internal class WebCommentSessionStore(
 
     fun pinCount(scope: WebCommentScopeKey): Int = stateFor(scope).pinCount
 
-    fun beginCommentMode(scope: WebCommentScopeKey): WebCommentSessionState =
-        update(scope) { it.copy(mode = true) }
+    fun beginCommentMode(scope: WebCommentScopeKey): WebCommentSessionState = update(scope) { it.copy(mode = true) }
 
     fun endCommentMode(scope: WebCommentScopeKey): WebCommentSessionState =
         update(scope) { it.copy(mode = false, draft = null, overlayReady = false) }
@@ -1211,7 +1219,10 @@ internal class WebCommentSessionStore(
                         identity = identity,
                         crop = null,
                         pageContext = pageContext,
-                        draftId = java.util.UUID.randomUUID().toString(),
+                        draftId =
+                            java.util.UUID
+                                .randomUUID()
+                                .toString(),
                     )
                 } else {
                     WebCommentDraft(
@@ -1225,8 +1236,7 @@ internal class WebCommentSessionStore(
             state.copy(mode = true, draft = nextDraft)
         }
 
-    fun cancelDraft(scope: WebCommentScopeKey): WebCommentSessionState =
-        update(scope) { it.copy(draft = null) }
+    fun cancelDraft(scope: WebCommentScopeKey): WebCommentSessionState = update(scope) { it.copy(draft = null) }
 
     fun updateDraftNote(
         scope: WebCommentScopeKey,
@@ -1250,7 +1260,14 @@ internal class WebCommentSessionStore(
                     current.copy(
                         rect = rect,
                         pageRect = pageRect,
-                        crop = if (crop != null) crop else if (current.rect == rect) current.crop else null,
+                        crop =
+                            if (crop != null) {
+                                crop
+                            } else if (current.rect == rect) {
+                                current.crop
+                            } else {
+                                null
+                            },
                     ),
             )
         }

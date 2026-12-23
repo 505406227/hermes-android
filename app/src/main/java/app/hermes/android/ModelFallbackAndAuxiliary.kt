@@ -13,7 +13,10 @@ import androidx.compose.ui.platform.testTag
 import app.hermes.android.gateway.Provider
 
 @Composable
-internal fun FallbackChain(state: AdvancedModelWorkspace, current: FallbackConfigSnapshot) {
+internal fun FallbackChain(
+    state: AdvancedModelWorkspace,
+    current: FallbackConfigSnapshot,
+) {
     val routes = current.fallbackProviders
     val editable = state.writable && current.canReplaceRoutes
     ModelSettingNote("主模型失败时，Hermes 按顺序尝试备用模型。对话内容可能交给其他服务商并产生费用。")
@@ -25,8 +28,11 @@ internal fun FallbackChain(state: AdvancedModelWorkspace, current: FallbackConfi
         ModelFeedback("列表含密钥或掩码，只能调整等待时间。请先在实例中改用环境变量引用。", true)
     }
     HermesButton(
-        "添加备用模型", { state.editFallback(current, routes.size) }, enabled = editable,
-        leadingIcon = AppIconName.Attach, maxLines = 2,
+        "添加备用模型",
+        { state.editFallback(current, routes.size) },
+        enabled = editable,
+        leadingIcon = AppIconName.Attach,
+        maxLines = 2,
     )
     if (routes.isEmpty()) ModelSettingNote("没有备用模型。")
     routes.forEachIndexed { index, item ->
@@ -34,6 +40,7 @@ internal fun FallbackChain(state: AdvancedModelWorkspace, current: FallbackConfi
             Text(item.model, style = MaterialTheme.typography.titleMedium)
             if (item.apiMode.isNotBlank()) ModelSettingNote(providerModeLabel(item.apiMode))
             if (item.baseUrl.isNotBlank()) ModelSettingNote(checkedEndpointOrigin(item.baseUrl)?.host ?: "自定义地址")
+
             fun move(delta: Int) {
                 val next = routes.toMutableList().apply { add(index + delta, removeAt(index)) }
                 state.submit { state.replaceFallback(current, current.copy(fallbackProviders = next)) }
@@ -48,7 +55,8 @@ internal fun FallbackChain(state: AdvancedModelWorkspace, current: FallbackConfi
                             val next = routes.toMutableList().apply { removeAt(index) }
                             state.replaceFallback(current, current.copy(fallbackProviders = next))
                         }
-                    }, enabled = editable,
+                    },
+                    enabled = editable,
                 ) { Text("移除") }
             }
         }
@@ -63,8 +71,10 @@ private fun AdvancedModelWorkspace.editFallbackWait(previous: FallbackConfigSnap
             ModelSettingNote("主模型限流时，如果恢复所需时间短于这个值，先等待主模型。填 0 可关闭。")
             ModelSettingField("秒", text, writable, number = true) { text = it }
             ModelSettingChoices(
-                "常用值", listOf("0", "30", "60", "120", "300"),
-                value?.takeIf { it == it.toInt().toDouble() }?.toInt()?.toString(), writable,
+                "常用值",
+                listOf("0", "30", "60", "120", "300"),
+                value?.takeIf { it == it.toInt().toDouble() }?.toInt()?.toString(),
+                writable,
                 { if (it == "0") "关闭" else "$it 秒" },
             ) { text = it }
             if (value == null) ModelFeedback("请输入不小于 0 的秒数。", true)
@@ -75,7 +85,10 @@ private fun AdvancedModelWorkspace.editFallbackWait(previous: FallbackConfigSnap
     }
 }
 
-private fun AdvancedModelWorkspace.editFallback(previous: FallbackConfigSnapshot, index: Int) {
+private fun AdvancedModelWorkspace.editFallback(
+    previous: FallbackConfigSnapshot,
+    index: Int,
+) {
     val item = previous.fallbackProviders.getOrNull(index)
     open {
         var provider by remember { mutableStateOf(item?.provider.orEmpty()) }
@@ -102,10 +115,16 @@ private fun AdvancedModelWorkspace.editFallback(previous: FallbackConfigSnapshot
             val changedRoute = item != null && (row.provider != item.provider || row.baseUrl != item.baseUrl)
             val inheritedKey = changedRoute && row.keyEnv.isNotEmpty() && row.keyEnv == item?.keyEnv
             if (inheritedKey) ModelFeedback("地址已更改。请移除旧变量名或使用新变量。", true)
-            ModelSettingActions(this@editFallback,
+            ModelSettingActions(
+                this@editFallback,
                 valid = row.provider.isNotEmpty() && row.model.isNotEmpty() && validOrigin && validEnv && !inheritedKey && row != item,
             ) {
-                submit { replaceFallback(previous, previous.copy(fallbackProviders = previous.fallbackProviders.replacingModelAt(index, row))) }
+                submit {
+                    replaceFallback(
+                        previous,
+                        previous.copy(fallbackProviders = previous.fallbackProviders.replacingModelAt(index, row)),
+                    )
+                }
             }
         }
     }
@@ -114,7 +133,10 @@ private fun AdvancedModelWorkspace.editFallback(previous: FallbackConfigSnapshot
 private fun AuxiliaryTaskSlot.title() = if (isPluginSlot) displayTitle else displayTitle.substringBefore(" (")
 
 @Composable
-internal fun AuxiliaryTasks(state: AdvancedModelWorkspace, snapshot: AuxiliaryModelsSnapshot) {
+internal fun AuxiliaryTasks(
+    state: AdvancedModelWorkspace,
+    snapshot: AuxiliaryModelsSnapshot,
+) {
     val slots = snapshot.tasks
     val main = listOf(snapshot.mainProvider, snapshot.mainModel).filter(String::isNotEmpty).joinToString(" / ")
     if (main.isNotBlank()) ModelSettingNote("主模型 · $main")
@@ -129,18 +151,23 @@ internal fun AuxiliaryTasks(state: AdvancedModelWorkspace, snapshot: AuxiliaryMo
             state.confirm(
                 "重置全部辅助任务",
                 "将此 Bot 的内置任务和插件恢复为自动选择，移除它们的接口地址、专用密钥和思考等级。全局调用策略不变。",
-                "全部重置", true,
+                "全部重置",
+                true,
             ) {
                 state.guard(state.client.getAuxiliaryModels(state.profile).tasks == slots)
                 val receipt = state.client.resetAllAuxiliaryModels(state.profile)
-                state.auxiliary = state.readBack {
-                    check(receipt is ModelSetOutcome.Applied)
-                    val refreshed = state.client.getAuxiliaryModels(state.profile)
-                    val reported = refreshed.tasks.filter { it.reported }
-                    check(reported.isNotEmpty() && reported.map { it.task }.toSet() == slots.filter { it.reported }.map { it.task }.toSet())
-                    check(reported.all { it.provider == "auto" && it.model.isEmpty() && it.baseUrl.isEmpty() })
-                    refreshed
-                }
+                state.auxiliary =
+                    state.readBack {
+                        check(receipt is ModelSetOutcome.Applied)
+                        val refreshed = state.client.getAuxiliaryModels(state.profile)
+                        val reported = refreshed.tasks.filter { it.reported }
+                        check(
+                            reported.isNotEmpty() &&
+                                reported.map { it.task }.toSet() == slots.filter { it.reported }.map { it.task }.toSet(),
+                        )
+                        check(reported.all { it.provider == "auto" && it.model.isEmpty() && it.baseUrl.isEmpty() })
+                        refreshed
+                    }
                 "已重置辅助任务。"
             }
         }, enabled = state.writable && slots.any { it.reported }) { Text("全部重置") }
@@ -161,7 +188,9 @@ internal fun AuxiliaryTasks(state: AdvancedModelWorkspace, snapshot: AuxiliaryMo
                 slot.effective?.takeIf { it.model.isNotBlank() }?.let { ModelSettingNote("实际使用 ${it.provider} / ${it.model}") }
                 slot.reasoningEffort?.let { ModelSettingNote("思考 ${reasoningEffortLabel(it)}") }
                 TextButton(
-                    { state.editTask(slot) }, enabled = state.writable, modifier = Modifier.testTag("aux-${slot.task}"),
+                    { state.editTask(slot) },
+                    enabled = state.writable,
+                    modifier = Modifier.testTag("aux-${slot.task}"),
                 ) { Text("设置模型") }
             }
         }
@@ -185,10 +214,13 @@ private fun AdvancedModelWorkspace.editAuxiliaryOptions(previous: AuxiliaryGloba
             ModelSettingField("只支持流式响应的地址", addresses, writable, multi = true) { addresses = it }
             ModelSettingNote("每行一个地址。不要填写账号或密钥。")
             if (!valid) ModelFeedback("请检查接口地址。", true)
-            val next = previous.copy(
-                transientRetries = count ?: 0, freeOnly = freeOnly,
-                openrouterModel = router.trim(), streamOnlyBaseUrls = urls,
-            )
+            val next =
+                previous.copy(
+                    transientRetries = count ?: 0,
+                    freeOnly = freeOnly,
+                    openrouterModel = router.trim(),
+                    streamOnlyBaseUrls = urls,
+                )
             ModelSettingActions(this@editAuxiliaryOptions, valid = count != null && valid && next != previous) {
                 submit {
                     guard(client.getAuxiliaryGlobalConfig(profile) == previous)
@@ -201,7 +233,12 @@ private fun AdvancedModelWorkspace.editAuxiliaryOptions(previous: AuxiliaryGloba
     }
 }
 
-private data class TaskAssignment(val provider: String, val model: String, val baseUrl: String, val effort: String?)
+private data class TaskAssignment(
+    val provider: String,
+    val model: String,
+    val baseUrl: String,
+    val effort: String?,
+)
 
 private fun AdvancedModelWorkspace.editTask(slot: AuxiliaryTaskSlot) {
     open {
@@ -212,29 +249,47 @@ private fun AdvancedModelWorkspace.editTask(slot: AuxiliaryTaskSlot) {
         var warning by remember { mutableStateOf<Pair<TaskAssignment, String>?>(null) }
         val previous = TaskAssignment(slot.provider, slot.model, slot.baseUrl, slot.reasoningEffort)
         val next = TaskAssignment(provider.trim(), model.trim(), address.trim(), effort)
-        fun save(draft: TaskAssignment, confirm: Boolean) {
+
+        fun save(
+            draft: TaskAssignment,
+            confirm: Boolean,
+        ) {
             submit {
                 guard(client.getAuxiliaryModels(profile).tasks.singleOrNull { it.task == slot.task } == slot)
-                val result = client.setAuxiliaryModel(
-                    slot.task, draft.provider, draft.model, draft.baseUrl, reasoningEffort = draft.effort,
-                    includeReasoningEffort = true, confirmExpensiveModel = confirm, profile = profile,
-                )
+                val result =
+                    client.setAuxiliaryModel(
+                        slot.task,
+                        draft.provider,
+                        draft.model,
+                        draft.baseUrl,
+                        reasoningEffort = draft.effort,
+                        includeReasoningEffort = true,
+                        confirmExpensiveModel = confirm,
+                        profile = profile,
+                    )
                 if (result is ModelSetOutcome.ConfirmationRequired) {
                     if (confirm) throw ApiException("实例未确认保存。请重新读取。", 409)
                     warning = draft to result.message
                     return@submit null
                 }
-                auxiliary = readBack {
-                    val refreshed = client.getAuxiliaryModels(profile)
-                    val target = refreshed.tasks.single { it.reported && it.task == slot.task }
-                    check(TaskAssignment(target.provider, target.model, target.baseUrl, target.reasoningEffort) == draft)
-                    refreshed
-                }
+                auxiliary =
+                    readBack {
+                        val refreshed = client.getAuxiliaryModels(profile)
+                        val target = refreshed.tasks.single { it.reported && it.task == slot.task }
+                        check(TaskAssignment(target.provider, target.model, target.baseUrl, target.reasoningEffort) == draft)
+                        refreshed
+                    }
                 "已更新${slot.title()}。"
             }
         }
         val confirm = warning
-        ModelEditorPane(slot.title(), { if (confirm == null) close() else if (!writing) warning = null }) {
+        ModelEditorPane(slot.title(), {
+            if (confirm == null) {
+                close()
+            } else if (!writing) {
+                warning = null
+            }
+        }) {
             if (confirm != null) {
                 Text("${confirm.first.provider} / ${confirm.first.model}", style = MaterialTheme.typography.titleMedium)
                 ModelFeedback("请核对数据使用规则和费用。辅助任务可能多次调用此模型。")
@@ -254,8 +309,10 @@ private fun AdvancedModelWorkspace.editTask(slot: AuxiliaryTaskSlot) {
                 ModelSettingField("模型 ID", model, writable) { model = it }
                 ModelSettingField("接口地址，可留空", address, writable) { address = it }
                 val origin = checkedEndpointOrigin(address)
-                val retained = slot.baseUrl.isNotBlank() && address.isBlank() &&
-                    (provider.trim().equals(slot.provider, true) || provider.trim().equals("custom", true))
+                val retained =
+                    slot.baseUrl.isNotBlank() &&
+                        address.isBlank() &&
+                        (provider.trim().equals(slot.provider, true) || provider.trim().equals("custom", true))
                 if (retained) ModelFeedback("服务商未变时，留空仍会沿用原地址。请核对原地址或改用其他服务商。", true)
                 val valid = address.isBlank() || origin != null || slot.baseUrl == address
                 if (!valid) ModelFeedback("请检查接口地址，移除账号、密钥和查询参数。", true)

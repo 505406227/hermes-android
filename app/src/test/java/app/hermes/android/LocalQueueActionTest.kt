@@ -11,16 +11,22 @@ class LocalQueueActionTest {
     private val account = TaskOwner("https://one.test", "user", 4, 3, "agent", 6, 1L to 5L)
     private val entries = listOf(QueuedPrompt("a", "甲"), QueuedPrompt("b", "乙"), QueuedPrompt("c", "丙"))
 
-    private fun original(messages: List<QueuedPrompt> = entries) = SessionState("local").apply {
-        botProfile = "agent"
-        sessionId = "s"
-        saveComposer(ComposerQueue(messages, paused = true), draft = "下一条草稿")
-    }
+    private fun original(messages: List<QueuedPrompt> = entries) =
+        SessionState("local").apply {
+            botProfile = "agent"
+            sessionId = "s"
+            saveComposer(ComposerQueue(messages, paused = true), draft = "下一条草稿")
+        }
 
-    private fun second(s: SessionState) = LocalQueueAction(
-        TaskLocation.capture(account, s, 9), s.queue,
-        LocalQueueOperation.SendOne, s.queue.entries[1], 5, null,
-    )
+    private fun second(s: SessionState) =
+        LocalQueueAction(
+            TaskLocation.capture(account, s, 9),
+            s.queue,
+            LocalQueueOperation.SendOne,
+            s.queue.entries[1],
+            5,
+            null,
+        )
 
     @Test fun sendingTheSecondMessagePreservesFirstThirdAndEditorEvenAfterSuccessOrFailure() {
         val s = original()

@@ -75,11 +75,15 @@ internal fun ReadingPresetEditor(
                 val enabled = part !in value.readingDisabled
                 val open = expanded == part
                 Column(
-                    Modifier.fillMaxWidth().hermesSegmentedCard(index, ReadingPart.entries.size)
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesSegmentedCard(index, ReadingPart.entries.size)
                         .padding(horizontal = 14.dp, vertical = 5.dp),
                 ) {
                     ProfileSettingSwitch(
-                        part.label, enabled, { save(value.toggleReadingPart(part, it)) },
+                        part.label,
+                        enabled,
+                        { save(value.toggleReadingPart(part, it)) },
                         accessory = {
                             HermesIconButton(
                                 if (open) AppIconName.Check else AppIconName.Edit,

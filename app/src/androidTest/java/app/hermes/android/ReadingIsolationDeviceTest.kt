@@ -1,17 +1,27 @@
 package app.hermes.android
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,11 +39,18 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.HermesWallpaperAreasState
+import app.hermes.android.designsystem.HermesWallpaperKind
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 import java.util.UUID
 
 class ReadingIsolationDeviceTest {
@@ -422,6 +439,249 @@ class ReadingIsolationDeviceTest {
             clock.autoAdvance = true
             state.dispose()
             context.deleteSharedPreferences(owner)
+        }
+    }
+
+    private fun prepareSyntheticWallpaper(
+        images: WallpaperImages,
+        width: Int,
+        height: Int,
+        color: Int,
+    ): PendingWallpaper {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            bitmap.eraseColor(color)
+            images.prepare(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun wallpaperEditorPreservesPreviousPhotoAcrossModeSwitchesRevocationAndCancelThenCommitsOnConfirm() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix = "wall-iso-${UUID.randomUUID()}"
+        val root = File(target.cacheDir, prefix).apply { check(mkdirs()) }
+        val nonThemeName = "$prefix-account"
+        val isolated =
+            object : ContextWrapper(target) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getNoBackupFilesDir(): File = root
+
+                override fun getSharedPreferences(
+                    name: String,
+                    mode: Int,
+                ): SharedPreferences = target.getSharedPreferences("$prefix-$name", mode)
+            }
+        try {
+            val nonThemePrefs = target.getSharedPreferences(nonThemeName, Context.MODE_PRIVATE)
+            assertTrue(nonThemePrefs.edit().putString("private_note", "keep-private").commit())
+
+            val images = isolated.wallpaperImages()
+            val photoA = prepareSyntheticWallpaper(images, 96, 60, Color.rgb(30, 88, 156))
+            val photoB = prepareSyntheticWallpaper(images, 84, 84, Color.rgb(34, 125, 82))
+            assertEquals(photoA.id, images.save(photoA))
+            assertNull(images.verified(photoB.id))
+
+            // Saved disk photo A remains decodable even while uncommitted photo B is held in memory.
+            val decodedWhilePending = requireNotNull(images.bitmap(photoA.id, photoB))
+            try {
+                assertEquals(96, decodedWhilePending.width)
+                assertEquals(60, decodedWhilePending.height)
+            } finally {
+                decodedWhilePending.recycle()
+            }
+
+            val preferences = HermesThemePreferences.create(isolated)
+            val initialSpec =
+                HermesThemePackSpec(
+                    wallpaperKind = HermesWallpaperKind.Photo,
+                    wallpaperSha256 = photoA.id,
+                    wallpaperBlur = 2,
+                    wallpaperZoomPercent = 140,
+                    wallpaperFocusLeftPercent = 30,
+                    wallpaperFocusTopPercent = 70,
+                )
+            assertTrue(preferences.useAppearance(initialSpec))
+
+            var editorOpen by mutableStateOf(true)
+            var editorOriginal by mutableStateOf(preferences.config)
+            var pickerAction: () -> PendingWallpaper? = { photoB }
+            ui.setContent {
+                CompositionLocalProvider(LocalContext provides isolated) {
+                    HermesAppTheme(preferences) {
+                        if (editorOpen) {
+                            WallpaperEditor(
+                                original = editorOriginal,
+                                onDismiss = { editorOpen = false },
+                                onApply = { next ->
+                                    val saved = preferences.useAppearance(next)
+                                    if (saved) editorOpen = false
+                                    saved
+                                },
+                                pickPhoto = { pickerAction() },
+                            )
+                        }
+                    }
+                }
+            }
+
+            ui.onNodeWithText("更换图片").performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("还原").assertIsDisplayed() }.isSuccess
+            }
+            // Picking B previews in memory without touching active A.jpg or prematurely writing B.jpg.
+            assertNotNull(images.verified(photoA.id))
+            assertNull(images.verified(photoB.id))
+            assertEquals(photoA.id, preferences.config.wallpaperSha256)
+
+            // Switching Photo -> Mist -> Plain -> Photo restores B without opening the picker.
+            var unexpectedPickerLaunches = 0
+            pickerAction = {
+                unexpectedPickerLaunches++
+                error("Picker must not launch when restoring remembered photo")
+            }
+            ui.onNodeWithText("晨雾").performClick()
+            ui.onNodeWithText("更换图片").assertDoesNotExist()
+            ui.onNodeWithText("纯色").performClick()
+            ui.onNodeWithText("显示位置").assertDoesNotExist()
+            ui.onNodeWithText("本机图片").performClick()
+            ui.onNodeWithText("更换图片").assertIsDisplayed()
+            ui.onNodeWithText("模糊").assertExists()
+            assertEquals(0, unexpectedPickerLaunches)
+
+            // Permission revocation and corrupt stream errors surface clear recovery hints and keep B.
+            pickerAction = { throw SecurityException("URI grant revoked") }
+            ui.onNodeWithText("更换图片").performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("图片访问权限已撤回，保留了原来的选择").assertIsDisplayed() }.isSuccess
+            }
+            pickerAction = { throw IllegalArgumentException("Corrupt image") }
+            ui.onNodeWithText("更换图片").performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("图片无法读取，保留了原来的选择").assertIsDisplayed() }.isSuccess
+            }
+            ui.onNodeWithText("更换图片").assertIsDisplayed()
+
+            // Cancel leaves active appearance and disk files completely untouched.
+            ui.onNodeWithText("取消").performClick()
+            ui.runOnIdle {
+                assertTrue(!editorOpen)
+                assertEquals(initialSpec, preferences.config)
+                assertNotNull(images.verified(photoA.id))
+                assertNull(images.verified(photoB.id))
+            }
+
+            // Re-open, pick B, switch Mist -> Photo, and confirm: writes B.jpg and preserves tuning + non-theme data.
+            ui.runOnIdle {
+                pickerAction = { photoB }
+                editorOriginal = preferences.config
+                editorOpen = true
+            }
+            ui.onNodeWithText("更换图片").performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("还原").assertIsDisplayed() }.isSuccess
+            }
+            ui.onNodeWithText("晨雾").performClick()
+            ui.onNodeWithText("本机图片").performClick()
+            ui.onNodeWithText("应用").performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) { !editorOpen }
+            ui.runOnIdle {
+                assertEquals(HermesWallpaperKind.Photo, preferences.config.wallpaperKind)
+                assertEquals(photoB.id, preferences.config.wallpaperSha256)
+                assertEquals(2, preferences.config.wallpaperBlur)
+                assertEquals(140, preferences.config.wallpaperZoomPercent)
+                assertNotNull(images.verified(photoB.id))
+                assertNotNull(images.verified(photoA.id))
+                assertEquals("keep-private", nonThemePrefs.getString("private_note", null))
+            }
+        } finally {
+            target.deleteSharedPreferences("$prefix-${HermesThemePreferences.PREFS_NAME}")
+            target.deleteSharedPreferences(nonThemeName)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingWallpaperPhotoSurfacesRecoveryInEditorAndRendersIsolatedAreasSafely() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefix = "wall-missing-${UUID.randomUUID()}"
+        val root = File(target.cacheDir, prefix).apply { check(mkdirs()) }
+        val isolated =
+            object : ContextWrapper(target) {
+                override fun getApplicationContext(): Context = this
+
+                override fun getNoBackupFilesDir(): File = root
+
+                override fun getSharedPreferences(
+                    name: String,
+                    mode: Int,
+                ): SharedPreferences = target.getSharedPreferences("$prefix-$name", mode)
+            }
+        try {
+            val images = isolated.wallpaperImages()
+            val missingId = "e".repeat(64)
+            val recoveredPhoto = prepareSyntheticWallpaper(images, 72, 72, Color.rgb(120, 74, 32))
+            val brokenSpec =
+                HermesThemePackSpec(
+                    wallpaperKind = HermesWallpaperKind.Photo,
+                    wallpaperSha256 = missingId,
+                    wallpaperAreas = HermesWallpaperAreasState(chat = true, messages = true, workbench = false, settings = false),
+                    wallpaperBlur = 3,
+                )
+            var applied by mutableStateOf<HermesThemePackSpec?>(null)
+            var editorOpen by mutableStateOf(true)
+            ui.setContent {
+                CompositionLocalProvider(LocalContext provides isolated) {
+                    HermesTheme(spec = brokenSpec) {
+                        Box(
+                            Modifier
+                                .width(200.dp)
+                                .height(160.dp)
+                                .readingWallpaper(HermesWallpaperArea.Chat, style = brokenSpec)
+                                .readingWallpaper(HermesWallpaperArea.Workbench, style = brokenSpec),
+                        )
+                        if (editorOpen) {
+                            WallpaperEditor(
+                                original = brokenSpec,
+                                onDismiss = { editorOpen = false },
+                                onApply = { next ->
+                                    applied = next
+                                    editorOpen = false
+                                    true
+                                },
+                                pickPhoto = { recoveredPhoto },
+                            )
+                        }
+                    }
+                }
+            }
+
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching {
+                    ui.onNodeWithText("当前壁纸原图无法读取，可重新选择图片或改用纯色/晨雾").assertIsDisplayed()
+                }.isSuccess
+            }
+            ui.onNodeWithText("重新选择图片").assertIsDisplayed()
+            ui.onNodeWithText("应用").assertIsNotEnabled()
+
+            // Switching to built-in Mist enables immediate recovery; tapping Photo launches picker instead of restoring broken digest.
+            ui.onNodeWithText("晨雾").performClick()
+            ui.onNodeWithText("应用").assertIsEnabled()
+            ui.onNodeWithText("本机图片").performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) {
+                runCatching { ui.onNodeWithText("更换图片").assertIsDisplayed() }.isSuccess
+            }
+            ui.onNodeWithText("应用").assertIsEnabled().performClick()
+            ui.waitUntil(timeoutMillis = 5_000L) { !editorOpen }
+            ui.runOnIdle {
+                assertEquals(recoveredPhoto.id, applied?.wallpaperSha256)
+                assertNotNull(images.verified(recoveredPhoto.id))
+            }
+        } finally {
+            target.deleteSharedPreferences("$prefix-${HermesThemePreferences.PREFS_NAME}")
+            root.deleteRecursively()
         }
     }
 }

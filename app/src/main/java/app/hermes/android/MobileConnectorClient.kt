@@ -224,7 +224,9 @@ internal class MobileConnectorClient(
         // The protocol already handles device-token rejection by renewing the registration once.
         if ((state.issue == ServiceIssue.PERMISSION || state.issue == ServiceIssue.AUTHENTICATION) &&
             (services.instancePath == ServicePath.LOOPBACK || !services.network.disconnected)
-        ) return
+        ) {
+            return
+        }
         if (!services.mayRead(target)) throw MobileConnectorBusyException(connectionProblem(state.issue))
     }
 
@@ -251,6 +253,10 @@ internal class MobileConnectorClient(
         executor: suspend (MobileClaimedRequest, Boolean) -> ConnectorBackgroundExecResult,
     ): ConnectorBackgroundTransport =
         object : ConnectorBackgroundTransport {
+            override fun resetRegistrationCache() {
+                clearSyncedFingerprint(binding.id)
+            }
+
             override suspend fun syncRegistration(registration: ConnectorWireRegistration) {
                 register(binding, registration, deviceName)
             }

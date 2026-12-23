@@ -9,7 +9,8 @@ internal class NativeReceiptScopeMismatch : ApiException("回执属于其他 Bot
 internal fun JSONObject.actionSignalsAgree(): Boolean =
     (!has("ref") || optJSONObject("ref")?.has("ref") == false) &&
         listOfNotNull(this, optJSONObject("ref")).all { row ->
-            !row.hasReceiptError() && !row.has("scope_stop_failed") &&
+            !row.hasReceiptError() &&
+                !row.has("scope_stop_failed") &&
                 listOf("success", "accepted", "delivered").all { !row.has(it) || row.opt(it) == true }
         }
 
@@ -20,7 +21,8 @@ internal fun JSONObject.matchesActionOwner(
 ): Boolean {
     if (has("ref") && optJSONObject("ref") == null) return false
     return listOfNotNull(this, optJSONObject("ref")).all {
-        !it.hasReceiptError() && (!it.has("success") || it.opt("success") == true) &&
+        !it.hasReceiptError() &&
+            (!it.has("success") || it.opt("success") == true) &&
             (!it.has("session_id") || it.opt("session_id") == sessionId) &&
             (!it.has("profile") || it.opt("profile") == profile)
     }
@@ -38,7 +40,11 @@ internal fun JSONObject.matchesReplayEpoch(expected: String?): Boolean {
     return true
 }
 
-internal fun JSONObject.matchesCommandSource(profile: String, sessionId: String, epoch: String? = null): Boolean {
+internal fun JSONObject.matchesCommandSource(
+    profile: String,
+    sessionId: String,
+    epoch: String? = null,
+): Boolean {
     if (!matchesActionOwner(profile, sessionId) || !matchesReplayEpoch(epoch)) return false
     var witness: String? = null
     for (row in listOfNotNull(this, optJSONObject("ref"))) {
@@ -57,9 +63,18 @@ private fun JSONObject.unambiguousAction(): Boolean {
     if (!actionSignalsAgree()) return false
     val ref = optJSONObject("ref")
     if (listOfNotNull(this, ref).any { it.has("error") || it.has("status") || it.has("outcome") }) return false
-    return ref == null || listOf(
-        "task_id", "type", "attachments_used", "output", "text", "message", "goal_resume", "display", "notice",
-    ).all { key -> !ref.has(key) || has(key) && ref.opt(key) == opt(key) }
+    return ref == null ||
+        listOf(
+            "task_id",
+            "type",
+            "attachments_used",
+            "output",
+            "text",
+            "message",
+            "goal_resume",
+            "display",
+            "notice",
+        ).all { key -> !ref.has(key) || has(key) && ref.opt(key) == opt(key) }
 }
 
 internal fun JSONObject.isCommandOutput(): Boolean =
@@ -127,16 +142,26 @@ internal fun JSONObject.handoffReceipt(
     sessionId: String,
     platform: String,
 ): SessionMutationOutcome<SessionHandoffStatus> {
-    if (!actionSignalsAgree() || !matchesActionOwner(profile, sessionId) ||
-        opt("queued") != true || opt("session_key") != sessionId || opt("platform") != platform.lowercase() ||
+    if (!actionSignalsAgree() ||
+        !matchesActionOwner(profile, sessionId) ||
+        opt("queued") != true ||
+        opt("session_key") != sessionId ||
+        opt("platform") != platform.lowercase() ||
         listOfNotNull(this, optJSONObject("ref")).any { row ->
-            row.has("queued") && row.opt("queued") != true ||
-                row.has("session_key") && row.opt("session_key") != sessionId ||
-                row.has("platform") && row.opt("platform") != platform.lowercase() ||
-                row.has("state") && row.opt("state") != "pending" ||
-                row.has("status") || row.has("outcome")
+            row.has("queued") &&
+                row.opt("queued") != true ||
+                row.has("session_key") &&
+                row.opt("session_key") != sessionId ||
+                row.has("platform") &&
+                row.opt("platform") != platform.lowercase() ||
+                row.has("state") &&
+                row.opt("state") != "pending" ||
+                row.has("status") ||
+                row.has("outcome")
         }
-    ) return SessionMutationOutcome.UnknownOutcome("请先到接收平台核对转交结果。")
+    ) {
+        return SessionMutationOutcome.UnknownOutcome("请先到接收平台核对转交结果。")
+    }
     val home = (opt("home_name") as? String)?.let(::sanitizeFreeTextHostPaths)?.takeIf { it.isNotBlank() }
     return SessionMutationOutcome.Applied(SessionHandoffStatus(platform, "pending", home))
 }

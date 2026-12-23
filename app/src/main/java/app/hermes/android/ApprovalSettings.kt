@@ -6,15 +6,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,8 +107,11 @@ internal fun BotDefaultApproval(
         )
         ApprovalSetting<BotApprovalMode>(
             loadOrSave = { requested ->
-                if (requested == null) store.readApprovalIfStale(profile)
-                else store.approvalMode(profile, requested, expectedGrant = grant)
+                if (requested == null) {
+                    store.readApprovalIfStale(profile)
+                } else {
+                    store.approvalMode(profile, requested, expectedGrant = grant)
+                }
             },
             cache = { store.cachedApproval(profile) },
             accessible = store.directoryVerified,
@@ -135,12 +134,17 @@ private fun BotApprovalChoices(
     SettingsSegmentedGroup(Modifier.selectableGroup()) {
         modes.forEachIndexed { index, mode ->
             Row(
-                Modifier.fillMaxWidth().hermesSegmentedCard(index, modes.size)
+                Modifier
+                    .fillMaxWidth()
+                    .hermesSegmentedCard(index, modes.size)
                     .heightIn(min = 52.dp)
                     .selectable(mode == current, enabled = enabled, role = Role.RadioButton) {
                         when (mode) {
                             current -> pending = null
-                            BotApprovalMode.Manual -> { pending = null; choose(mode) }
+                            BotApprovalMode.Manual -> {
+                                pending = null
+                                choose(mode)
+                            }
                             else -> pending = mode
                         }
                     }.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -162,12 +166,18 @@ private fun BotApprovalChoices(
             title = { Text("为 @$profile 启用${next.label}？") },
             text = {
                 Text(
-                    if (next == BotApprovalMode.Off) "此 Bot 的私聊和群聊将跳过常规审批。部分操作可能直接执行。设备权限和服务器限制仍有效。"
-                    else "此 Bot 的私聊和群聊将使用智能审批。部分操作可能自动获批。设备权限和服务器限制仍有效。",
+                    if (next == BotApprovalMode.Off) {
+                        "此 Bot 的私聊和群聊将跳过常规审批。部分操作可能直接执行。设备权限和服务器限制仍有效。"
+                    } else {
+                        "此 Bot 的私聊和群聊将使用智能审批。部分操作可能自动获批。设备权限和服务器限制仍有效。"
+                    },
                 )
             },
             confirmButton = {
-                TextButton(onClick = { pending = null; choose(next) }, enabled = enabled) { Text("启用${next.label}") }
+                TextButton(onClick = {
+                    pending = null
+                    choose(next)
+                }, enabled = enabled) { Text("启用${next.label}") }
             },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
         )
@@ -242,68 +252,68 @@ internal fun MemberApprovalSheet(
             directoryVerified = store.directoryVerified,
         )
     GroupMemberPage("审批设置", onDismiss) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .hermesSegmentedCard(index = 0, count = 1)
-                        .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .hermesSegmentedCard(index = 0, count = 1)
+                    .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            BotAvatar(
+                botKey = if (member.isLocal) member.profile else member.id,
+                bitmap = if (member.isLocal) store.avatars[member.profile] else null,
+                size = 52.dp,
+                isRemote = !member.isLocal,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                BotAvatar(
-                    botKey = if (member.isLocal) member.profile else member.id,
-                    bitmap = if (member.isLocal) store.avatars[member.profile] else null,
-                    size = 52.dp,
-                    isRemote = !member.isLocal,
+                Text(
+                    text = member.label,
+                    color = scheme.onSurface,
+                    style = MaterialTheme.typography.titleMediumEmphasized,
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = member.label,
-                        color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMediumEmphasized,
-                    )
-                    Text(
-                        text = "@${member.handle} · ${room.name}",
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-            if (canManageLocal && grant != null && retains()) {
-                key(store, room.key, member.id, member.profile, grant) {
-                    SettingsSectionHeader("Bot 默认审批")
-                    Text(
-                        text = "影响此 Bot 的私聊和群聊",
-                        modifier = Modifier.padding(start = 8.dp),
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    ApprovalSetting<BotApprovalMode>(
-                        loadOrSave = { accessMemberApprovalMode(store, room, member, it, grant, retains) },
-                        cache = { store.cachedApproval(member.profile) },
-                        accessible = retains(),
-                    ) { current, enabled, choose ->
-                        BotApprovalChoices(member.profile, current, enabled, choose)
-                    }
-                    if (!store.directoryVerified) {
-                        SettingsNoticeCard("请先刷新 Bot 列表，核对访问权限。")
-                    }
-                }
-            } else {
-                SettingsNoticeCard(
-                    text =
-                        if (!member.isLocal) {
-                            "请在此成员所属的服务器上修改审批设置。"
-                        } else {
-                            "你没有权限修改此 Bot 的审批设置。"
-                        },
-                    tone = if (!member.isLocal) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
-                    iconRes = R.drawable.ic_info,
+                Text(
+                    text = "@${member.handle} · ${room.name}",
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
+        }
+        if (canManageLocal && grant != null && retains()) {
+            key(store, room.key, member.id, member.profile, grant) {
+                SettingsSectionHeader("Bot 默认审批")
+                Text(
+                    text = "影响此 Bot 的私聊和群聊",
+                    modifier = Modifier.padding(start = 8.dp),
+                    color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                ApprovalSetting<BotApprovalMode>(
+                    loadOrSave = { accessMemberApprovalMode(store, room, member, it, grant, retains) },
+                    cache = { store.cachedApproval(member.profile) },
+                    accessible = retains(),
+                ) { current, enabled, choose ->
+                    BotApprovalChoices(member.profile, current, enabled, choose)
+                }
+                if (!store.directoryVerified) {
+                    SettingsNoticeCard("请先刷新 Bot 列表，核对访问权限。")
+                }
+            }
+        } else {
+            SettingsNoticeCard(
+                text =
+                    if (!member.isLocal) {
+                        "请在此成员所属的服务器上修改审批设置。"
+                    } else {
+                        "你没有权限修改此 Bot 的审批设置。"
+                    },
+                tone = if (!member.isLocal) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
+                iconRes = R.drawable.ic_info,
+            )
+        }
     }
 }

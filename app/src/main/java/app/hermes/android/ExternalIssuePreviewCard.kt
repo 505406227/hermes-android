@@ -308,8 +308,13 @@ internal fun ExternalIssuePreviewPill(
                 if (del != null) Text(del, color = colors.danger, style = MaterialTheme.typography.labelMedium.tabular())
             }
         }
-        Text(title, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            title,
+            color = scheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 
     if (sheetOpen) {

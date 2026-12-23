@@ -540,11 +540,12 @@ internal class RetryAfterScheduler(
         allowBackgroundExecution: Boolean = true,
         nowMs: Long = nowProvider(),
     ): ArmRetryOutcome {
-        val retryAfter = report.retryAfter
-            ?: return ArmRetryOutcome.Rejected(
-                RetryInvalidationReason.POLICY_DISALLOWED,
-                "缺少可信的恢复时间，不能开启自动重试",
-            )
+        val retryAfter =
+            report.retryAfter
+                ?: return ArmRetryOutcome.Rejected(
+                    RetryInvalidationReason.POLICY_DISALLOWED,
+                    "缺少可信的恢复时间，不能开启自动重试",
+                )
         if (!report.retryPolicy.canArmAutoRetry || !retryAfter.autoRetryEligible) {
             return ArmRetryOutcome.Rejected(
                 RetryInvalidationReason.POLICY_DISALLOWED,
@@ -644,13 +645,17 @@ internal class RetryAfterScheduler(
         return ArmRetryOutcome.Armed(task, backgroundScheduled = scheduled)
     }
 
-    fun executing(task: ArmedRetryTask): Boolean = synchronized(lock) {
-        tasksById[task.taskId]?.let {
-            it.status == ArmedRetryStatus.EXECUTING && it.idempotencyKey == task.idempotencyKey && it.scope == task.scope
-        } == true
-    }
+    fun executing(task: ArmedRetryTask): Boolean =
+        synchronized(lock) {
+            tasksById[task.taskId]?.let {
+                it.status == ArmedRetryStatus.EXECUTING && it.idempotencyKey == task.idempotencyKey && it.scope == task.scope
+            } == true
+        }
 
-    fun invalidate(task: ArmedRetryTask, reason: RetryInvalidationReason): Boolean {
+    fun invalidate(
+        task: ArmedRetryTask,
+        reason: RetryInvalidationReason,
+    ): Boolean {
         synchronized(lock) {
             val current = tasksById[task.taskId] ?: return false
             if (!current.isActive || current.idempotencyKey != task.idempotencyKey || current.scope != task.scope) return false
@@ -1211,17 +1216,18 @@ internal class RetryAfterScheduler(
     }
 
     private fun persistAndPublishLocked(): Boolean {
-        val saved = try {
-            store.save(
-                RetryAfterPersistedState(
-                    tasks = tasksById.values.toList(),
-                    terminalIdempotencyKeys = terminalKeys.toMap(),
-                ),
-            )
-            true
-        } catch (_: Exception) {
-            false
-        }
+        val saved =
+            try {
+                store.save(
+                    RetryAfterPersistedState(
+                        tasks = tasksById.values.toList(),
+                        terminalIdempotencyKeys = terminalKeys.toMap(),
+                    ),
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
         publishLocked()
         return saved
     }
@@ -1270,13 +1276,19 @@ internal class RetryAfterScheduler(
 internal object RetryAfterBackgroundRuntime {
     private val delegates = java.util.concurrent.ConcurrentHashMap<String, suspend () -> Boolean>()
 
-    fun register(task: ArmedRetryTask, wake: suspend () -> Boolean): () -> Unit {
+    fun register(
+        task: ArmedRetryTask,
+        wake: suspend () -> Boolean,
+    ): () -> Unit {
         val key = taskKey(task.taskId, task.idempotencyKey)
         delegates[key] = wake
         return { delegates.remove(key, wake) }
     }
 
-    suspend fun wake(taskId: String, idempotencyKey: String): Boolean {
+    suspend fun wake(
+        taskId: String,
+        idempotencyKey: String,
+    ): Boolean {
         if (taskId.isBlank() || idempotencyKey.isBlank()) return false
         return delegates[taskKey(taskId, idempotencyKey)]?.invoke() == true
     }

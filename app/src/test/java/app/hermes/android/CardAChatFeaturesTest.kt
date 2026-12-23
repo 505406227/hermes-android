@@ -175,14 +175,51 @@ class CardAChatFeaturesTest {
             listOf(
                 // Original parent rotated once by compaction (same lineageRootId "root-1"): must collapse to root-1b!
                 SessionBranchMeta("root-1a", profile = "alpha", title = "主线", lineageRootId = "root-1", lastActiveSec = 100),
-                SessionBranchMeta("root-1b", profile = "alpha", title = "主线", parentSessionId = "root-1a", lineageRootId = "root-1", lastActiveSec = 200),
+                SessionBranchMeta(
+                    "root-1b",
+                    profile = "alpha",
+                    title = "主线",
+                    parentSessionId = "root-1a",
+                    lineageRootId = "root-1",
+                    lastActiveSec = 200,
+                ),
                 // Two genuine forks from root-1a at row 20
-                SessionBranchMeta("fork-1", profile = "alpha", title = "方案 A", branchedFrom = "root-1a", forkAfterRowId = 20L, startedAtSec = 150, lastActiveSec = 250),
-                SessionBranchMeta("fork-2", profile = "alpha", title = "方案 B", branchedFrom = "root-1b", forkAfterRowId = 20L, startedAtSec = 180, lastActiveSec = 300),
+                SessionBranchMeta(
+                    "fork-1",
+                    profile = "alpha",
+                    title = "方案 A",
+                    branchedFrom = "root-1a",
+                    forkAfterRowId = 20L,
+                    startedAtSec = 150,
+                    lastActiveSec = 250,
+                ),
+                SessionBranchMeta(
+                    "fork-2",
+                    profile = "alpha",
+                    title = "方案 B",
+                    branchedFrom = "root-1b",
+                    forkAfterRowId = 20L,
+                    startedAtSec = 180,
+                    lastActiveSec = 300,
+                ),
                 // /new reset child has resetFrom -> must NOT appear as a sibling branch!
-                SessionBranchMeta("reset-child", profile = "alpha", title = "全新对话", parentSessionId = "root-1b", resetFrom = "root-1b", startedAtSec = 190),
+                SessionBranchMeta(
+                    "reset-child",
+                    profile = "alpha",
+                    title = "全新对话",
+                    parentSessionId = "root-1b",
+                    resetFrom = "root-1b",
+                    startedAtSec = 190,
+                ),
                 // Subagent child -> must NOT appear as a sibling branch!
-                SessionBranchMeta("sub-1", profile = "alpha", title = "子任务", parentSessionId = "root-1b", source = "subagent", startedAtSec = 195),
+                SessionBranchMeta(
+                    "sub-1",
+                    profile = "alpha",
+                    title = "子任务",
+                    parentSessionId = "root-1b",
+                    source = "subagent",
+                    startedAtSec = 195,
+                ),
             )
 
         val group = requireNotNull(resolveSiblingBranches("fork-1", sessions, forkAnchorRowId = 20L))
@@ -225,32 +262,34 @@ class CardAChatFeaturesTest {
             return requireNotNull(BatchTarget.from(directory, owner(profile)))
         }
 
-        val access = SessionBatchAccess(
-            api.sessionControl("test-owner", GatewayCapabilityCache(), SessionWriteCoordinator()),
-            ::owner,
-            retains = { target, segments ->
-                active && target.owner == owner(target.profile) &&
-                    (segments + target.id).none(denied::contains)
-            },
-            blocked = { target, segments, _, keepPinned ->
-                val ids = segments + target.id
-                when {
-                    ids.any(draftOrActive::contains) -> "请先处理草稿或运行中的任务。"
-                    keepPinned && ids.any(pinned::contains) -> "请先取消置顶。"
-                    else -> blocked
-                }
-            },
-            route = { route },
-            permitted = { _, _, _ -> allowed },
-            changed = { changed.add(it) },
-            deleted = { profile, ids -> removed.add(profile to ids) },
-            unauthorized = { active = false },
-            capture = { target, segments ->
-                val before = (segments + target.id).associateWith { revisions[it] }
-                val valid: () -> Boolean = { before.all { (id, revision) -> revisions[id] == revision } }
-                valid
-            },
-        )
+        val access =
+            SessionBatchAccess(
+                api.sessionControl("test-owner", GatewayCapabilityCache(), SessionWriteCoordinator()),
+                ::owner,
+                retains = { target, segments ->
+                    active &&
+                        target.owner == owner(target.profile) &&
+                        (segments + target.id).none(denied::contains)
+                },
+                blocked = { target, segments, _, keepPinned ->
+                    val ids = segments + target.id
+                    when {
+                        ids.any(draftOrActive::contains) -> "请先处理草稿或运行中的任务。"
+                        keepPinned && ids.any(pinned::contains) -> "请先取消置顶。"
+                        else -> blocked
+                    }
+                },
+                route = { route },
+                permitted = { _, _, _ -> allowed },
+                changed = { changed.add(it) },
+                deleted = { profile, ids -> removed.add(profile to ids) },
+                unauthorized = { active = false },
+                capture = { target, segments ->
+                    val before = (segments + target.id).associateWith { revisions[it] }
+                    val valid: () -> Boolean = { before.all { (id, revision) -> revisions[id] == revision } }
+                    valid
+                },
+            )
 
         fun enqueue(json: JSONObject) {
             server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(json.toString()))
@@ -266,13 +305,21 @@ class CardAChatFeaturesTest {
             lineage: List<String>? = null,
         ) {
             enqueue(
-                JSONObject().put("session_id", row.id).put("exists", true)
-                    .put("runtime_generation", 5).put("runtime_revision", revision),
+                JSONObject()
+                    .put("session_id", row.id)
+                    .put("exists", true)
+                    .put("runtime_generation", 5)
+                    .put("runtime_revision", revision),
             )
             enqueue(
-                JSONObject().put("id", row.id).put("source", "cli").put("profile", profile)
-                    .put("runtime_generation", 5).put("runtime_revision", revision)
-                    .put("pinned", if (pinned) 1 else 0).put("archived", archived)
+                JSONObject()
+                    .put("id", row.id)
+                    .put("source", "cli")
+                    .put("profile", profile)
+                    .put("runtime_generation", 5)
+                    .put("runtime_revision", revision)
+                    .put("pinned", if (pinned) 1 else 0)
+                    .put("archived", archived)
                     .apply {
                         unread?.let { put("unread", it) }
                         lineage?.let { put("_lineage_ids", JSONArray(it)) }
@@ -280,10 +327,17 @@ class CardAChatFeaturesTest {
             )
         }
 
-        fun deletion(row: BatchTarget, vararg others: String) =
-            JSONObject().put("ok", true).put("operation", "delete").put("session_id", row.id)
-                .put("profile", row.profile).put("revision", 8).put("execution_generation", 5)
-                .put("deleted_ids", JSONArray(listOf(row.id) + others.toList()))
+        fun deletion(
+            row: BatchTarget,
+            vararg others: String,
+        ) = JSONObject()
+            .put("ok", true)
+            .put("operation", "delete")
+            .put("session_id", row.id)
+            .put("profile", row.profile)
+            .put("revision", 8)
+            .put("execution_generation", 5)
+            .put("deleted_ids", JSONArray(listOf(row.id) + others.toList()))
 
         fun receipt(
             row: BatchTarget,
@@ -291,9 +345,14 @@ class CardAChatFeaturesTest {
             flag: Boolean,
             revision: Int = 8,
             generation: Int = 5,
-        ) = JSONObject().put("ok", true).put("session_id", row.id).put("profile", row.profile)
-            .put("revision", revision).put("execution_generation", generation)
-            .put("operation", "sidebar").put(field, flag)
+        ) = JSONObject()
+            .put("ok", true)
+            .put("session_id", row.id)
+            .put("profile", row.profile)
+            .put("revision", revision)
+            .put("execution_generation", generation)
+            .put("operation", "sidebar")
+            .put(field, flag)
 
         fun assertReads(row: BatchTarget) {
             val path = "/api/sessions/${row.id}"
@@ -301,7 +360,12 @@ class CardAChatFeaturesTest {
             assertEquals("$path?profile=${row.profile}", server.takeRequest().path)
         }
 
-        fun assertMutation(row: BatchTarget, field: String, flag: Boolean, expected: Long = 7) {
+        fun assertMutation(
+            row: BatchTarget,
+            field: String,
+            flag: Boolean,
+            expected: Long = 7,
+        ) {
             val req = server.takeRequest()
             assertEquals("PATCH", req.method)
             assertEquals("/api/sessions/${row.id}", req.path)
@@ -341,7 +405,13 @@ class CardAChatFeaturesTest {
                     batch.undoLast()
                     assertMutation(first, "archived", false, 8)
                     assertTrue(batch.selection.isEmpty())
-                    assertEquals(false, batch.rows.getValue(first.key).snapshot?.archived)
+                    assertEquals(
+                        false,
+                        batch.rows
+                            .getValue(first.key)
+                            .snapshot
+                            ?.archived,
+                    )
 
                     batch.selectAll(false)
                     detail(first, revision = 9, lineage = listOf("compressed-part", first.id))
@@ -352,8 +422,12 @@ class CardAChatFeaturesTest {
                     assertEquals(listOf(first.key), batch.prepared)
                     assertEquals(BatchPhase.Skipped, batch.rows.getValue(other.key).phase)
                     enqueue(
-                        JSONObject().put("ok", true).put("session_id", first.id).put("operation", "delete")
-                            .put("revision", 10).put("execution_generation", 5)
+                        JSONObject()
+                            .put("ok", true)
+                            .put("session_id", first.id)
+                            .put("operation", "delete")
+                            .put("revision", 10)
+                            .put("execution_generation", 5)
                             .put("deleted_ids", JSONArray().put(first.id).put("compressed-part")),
                     )
                     batch.confirm()
@@ -371,148 +445,178 @@ class CardAChatFeaturesTest {
         }
 
     @Test
-    fun deleteKeepsUnrelatedSameBotRowsEvenWhenAnotherReceiptClaimsTheyDisappeared() = runBlocking {
-        for (exists in listOf(true, false)) {
-            withDashboardTestApi { server, api ->
-                with(BatchFixture(server, api)) {
-                    val first = target()
-                    val other = target(id = "s2")
-                    val batch = SessionBatchController(access, listOf(first, other))
-                    batch.selectAll(false)
-                    detail(first)
-                    detail(other)
-                    batch.review(SessionBatchAction.DELETE)
-                    assertReads(first)
-                    assertReads(other)
-                    enqueue(deletion(first, other.id))
-                    enqueue(JSONObject().put("session_id", other.id).put("exists", exists)
-                        .put("runtime_generation", 5).put("runtime_revision", 7))
-                    batch.confirm()
-                    assertEquals(6, server.requestCount)
-                    assertEquals("DELETE", server.takeRequest().method)
-                    val check = server.takeRequest()
-                    assertEquals("GET", check.method)
-                    assertEquals("/api/sessions/s2/mutation-snapshot?profile=alpha", check.path)
-                    assertEquals(listOf("alpha" to setOf(first.id)), removed)
-                    assertEquals(setOf(other.key), batch.selection)
-                    assertEquals(BatchPhase.Rejected, batch.rows.getValue(other.key).phase)
-                    val status = batch.rows.getValue(first.key).status
-                    assertTrue(status.contains(if (exists) "仍在服务器" else "已不在服务器"))
-                    assertTrue(status.contains("已保留本机记录"))
-                }
-            }
-        }
-    }
-
-    @Test
-    fun deleteReceiptCannotAuthorizeAnUnknownProtectedOrRevokedIdEvenWithKeepPinnedOff() = runBlocking {
-        for (protection in listOf("unknown", "draft", "active", "remote-pin", "local-pin", "denied", "regranted", "other-bot")) {
-            withDashboardTestApi { server, api ->
-                with(BatchFixture(server, api)) {
-                    val first = target()
-                    val other = target(if (protection == "other-bot") "beta" else "alpha", "s2")
-                        .copy(pinned = protection == "remote-pin")
-                    val rows = if (protection == "unknown") listOf(first) else listOf(first, other)
-                    val batch = SessionBatchController(access, rows, setOf(first.key))
-                    batch.protectPinned(false)
-                    detail(first)
-                    batch.review(SessionBatchAction.DELETE)
-                    assertReads(first)
-                    when (protection) {
-                        "draft", "active" -> draftOrActive.add(other.id)
-                        "local-pin" -> pinned.add(other.id)
-                        "denied" -> denied.add(other.id)
-                        "regranted" -> revisions[other.id] = 1
+    fun deleteKeepsUnrelatedSameBotRowsEvenWhenAnotherReceiptClaimsTheyDisappeared() =
+        runBlocking {
+            for (exists in listOf(true, false)) {
+                withDashboardTestApi { server, api ->
+                    with(BatchFixture(server, api)) {
+                        val first = target()
+                        val other = target(id = "s2")
+                        val batch = SessionBatchController(access, listOf(first, other))
+                        batch.selectAll(false)
+                        detail(first)
+                        detail(other)
+                        batch.review(SessionBatchAction.DELETE)
+                        assertReads(first)
+                        assertReads(other)
+                        enqueue(deletion(first, other.id))
+                        enqueue(
+                            JSONObject()
+                                .put("session_id", other.id)
+                                .put("exists", exists)
+                                .put("runtime_generation", 5)
+                                .put("runtime_revision", 7),
+                        )
+                        batch.confirm()
+                        assertEquals(6, server.requestCount)
+                        assertEquals("DELETE", server.takeRequest().method)
+                        val check = server.takeRequest()
+                        assertEquals("GET", check.method)
+                        assertEquals("/api/sessions/s2/mutation-snapshot?profile=alpha", check.path)
+                        assertEquals(listOf("alpha" to setOf(first.id)), removed)
+                        assertEquals(setOf(other.key), batch.selection)
+                        assertEquals(BatchPhase.Rejected, batch.rows.getValue(other.key).phase)
+                        val status = batch.rows.getValue(first.key).status
+                        assertTrue(status.contains(if (exists) "仍在服务器" else "已不在服务器"))
+                        assertTrue(status.contains("已保留本机记录"))
                     }
-                    enqueue(deletion(first, other.id))
-                    server.enqueue(MockResponse().setResponseCode(403)) // Fail fast if a forbidden read goes out.
-                    batch.confirm()
-                    assertEquals(protection, 3, server.requestCount)
-                    assertEquals("DELETE", server.takeRequest().method)
-                    assertEquals(protection, listOf("alpha" to setOf(first.id)), removed)
-                    assertTrue(batch.rows.getValue(first.key).status.contains("未核实"))
                 }
             }
         }
-    }
 
     @Test
-    fun deleteGuardsAllConfirmedSegmentsAgainWhenTheReceiptArrives() = runBlocking {
-        for (protection in listOf("pinned", "draft", "revoked", "regranted")) {
+    fun deleteReceiptCannotAuthorizeAnUnknownProtectedOrRevokedIdEvenWithKeepPinnedOff() =
+        runBlocking {
+            for (protection in listOf("unknown", "draft", "active", "remote-pin", "local-pin", "denied", "regranted", "other-bot")) {
+                withDashboardTestApi { server, api ->
+                    with(BatchFixture(server, api)) {
+                        val first = target()
+                        val other =
+                            target(if (protection == "other-bot") "beta" else "alpha", "s2")
+                                .copy(pinned = protection == "remote-pin")
+                        val rows = if (protection == "unknown") listOf(first) else listOf(first, other)
+                        val batch = SessionBatchController(access, rows, setOf(first.key))
+                        batch.protectPinned(false)
+                        detail(first)
+                        batch.review(SessionBatchAction.DELETE)
+                        assertReads(first)
+                        when (protection) {
+                            "draft", "active" -> draftOrActive.add(other.id)
+                            "local-pin" -> pinned.add(other.id)
+                            "denied" -> denied.add(other.id)
+                            "regranted" -> revisions[other.id] = 1
+                        }
+                        enqueue(deletion(first, other.id))
+                        server.enqueue(MockResponse().setResponseCode(403)) // Fail fast if a forbidden read goes out.
+                        batch.confirm()
+                        assertEquals(protection, 3, server.requestCount)
+                        assertEquals("DELETE", server.takeRequest().method)
+                        assertEquals(protection, listOf("alpha" to setOf(first.id)), removed)
+                        assertTrue(
+                            batch.rows
+                                .getValue(first.key)
+                                .status
+                                .contains("未核实"),
+                        )
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun deleteGuardsAllConfirmedSegmentsAgainWhenTheReceiptArrives() =
+        runBlocking {
+            for (protection in listOf("pinned", "draft", "revoked", "regranted")) {
+                withDashboardTestApi { server, api ->
+                    with(BatchFixture(server, api)) {
+                        val first = target()
+                        val batch = SessionBatchController(access, listOf(first), setOf(first.key))
+                        detail(first, lineage = listOf("root-part", first.id))
+                        batch.review(SessionBatchAction.DELETE)
+                        assertReads(first)
+                        server.enqueue(
+                            MockResponse()
+                                .setBody(deletion(first, "root-part").toString())
+                                .setBodyDelay(150, java.util.concurrent.TimeUnit.MILLISECONDS),
+                        )
+                        val pending = launch { batch.confirm() }
+                        kotlinx.coroutines.withTimeout(3000) { while (server.requestCount < 3) delay(5) }
+                        when (protection) {
+                            "pinned" -> pinned.add("root-part")
+                            "draft" -> draftOrActive.add("root-part")
+                            "revoked" -> denied.add("root-part")
+                            "regranted" -> revisions["root-part"] = 1
+                        }
+                        pending.join()
+                        assertEquals("DELETE", server.takeRequest().method)
+                        assertTrue(protection, removed.isEmpty())
+                        assertEquals(setOf(first.key), batch.selection)
+                        assertEquals(BatchPhase.Unconfirmed, batch.rows.getValue(first.key).phase)
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun deleteUsesOnlyTheIntersectionOfDirectoryLineageReviewAndReceipt() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val row =
+                        requireNotNull(
+                            JSONObject()
+                                .put("id", "tip")
+                                .put("profile", "alpha")
+                                .put("source", "cli")
+                                .put("message_count", 5)
+                                .put("started_at", 1)
+                                .put("_lineage_root_id", "root-part")
+                                .put("_lineage_ids", JSONArray(listOf("root-part", "middle-part", "tip")))
+                                .directorySession("alpha"),
+                        )
+                    val first = requireNotNull(BatchTarget.from(row, owner("alpha")))
+                    val batch = SessionBatchController(access, listOf(first), setOf(first.key))
+                    detail(first)
+                    batch.review(SessionBatchAction.DELETE)
+                    assertReads(first)
+                    // A delegate was never independently linked. An omitted root is not a deletion claim.
+                    enqueue(deletion(first, "middle-part", "delegate"))
+                    batch.confirm()
+                    assertEquals("DELETE", server.takeRequest().method)
+                    assertEquals(listOf("alpha" to setOf("tip", "middle-part")), removed)
+                    assertEquals(3, server.requestCount)
+                }
+            }
+        }
+
+    @Test
+    fun deleteRejectsLineageWithoutItsRepresentativeAndCannotWidenAnUnreviewedRequest() =
+        runBlocking {
             withDashboardTestApi { server, api ->
                 with(BatchFixture(server, api)) {
                     val first = target()
                     val batch = SessionBatchController(access, listOf(first), setOf(first.key))
-                    detail(first, lineage = listOf("root-part", first.id))
+                    detail(first, lineage = listOf("unrelated"))
                     batch.review(SessionBatchAction.DELETE)
                     assertReads(first)
-                    server.enqueue(MockResponse().setBody(deletion(first, "root-part").toString())
-                        .setBodyDelay(150, java.util.concurrent.TimeUnit.MILLISECONDS))
-                    val pending = launch { batch.confirm() }
-                    kotlinx.coroutines.withTimeout(3000) { while (server.requestCount < 3) delay(5) }
-                    when (protection) {
-                        "pinned" -> pinned.add("root-part")
-                        "draft" -> draftOrActive.add("root-part")
-                        "revoked" -> denied.add("root-part")
-                        "regranted" -> revisions["root-part"] = 1
-                    }
-                    pending.join()
-                    assertEquals("DELETE", server.takeRequest().method)
-                    assertTrue(protection, removed.isEmpty())
-                    assertEquals(setOf(first.key), batch.selection)
-                    assertEquals(BatchPhase.Unconfirmed, batch.rows.getValue(first.key).phase)
+                    assertTrue(batch.prepared.isEmpty())
+                    assertEquals(BatchPhase.Rejected, batch.rows.getValue(first.key).phase)
+                    enqueue(deletion(first, "unrelated"))
+                    val result =
+                        access.controller.deleteSession(
+                            first.profile,
+                            first.id,
+                            expectedRevision = 7,
+                            expectedGeneration = 5,
+                            keepPinned = true,
+                        )
+                    check(result is SessionMutationOutcome.Applied)
+                    assertEquals(setOf(first.id), result.value.deletedIds)
+                    assertEquals(setOf("unrelated"), result.value.unreviewedIds)
+                    assertEquals(3, server.requestCount)
                 }
             }
         }
-    }
-
-    @Test
-    fun deleteUsesOnlyTheIntersectionOfDirectoryLineageReviewAndReceipt() = runBlocking {
-        withDashboardTestApi { server, api ->
-            with(BatchFixture(server, api)) {
-                val row = requireNotNull(
-                    JSONObject().put("id", "tip").put("profile", "alpha").put("source", "cli")
-                        .put("message_count", 5).put("started_at", 1).put("_lineage_root_id", "root-part")
-                        .put("_lineage_ids", JSONArray(listOf("root-part", "middle-part", "tip")))
-                        .directorySession("alpha"),
-                )
-                val first = requireNotNull(BatchTarget.from(row, owner("alpha")))
-                val batch = SessionBatchController(access, listOf(first), setOf(first.key))
-                detail(first)
-                batch.review(SessionBatchAction.DELETE)
-                assertReads(first)
-                // A delegate was never independently linked. An omitted root is not a deletion claim.
-                enqueue(deletion(first, "middle-part", "delegate"))
-                batch.confirm()
-                assertEquals("DELETE", server.takeRequest().method)
-                assertEquals(listOf("alpha" to setOf("tip", "middle-part")), removed)
-                assertEquals(3, server.requestCount)
-            }
-        }
-    }
-
-    @Test
-    fun deleteRejectsLineageWithoutItsRepresentativeAndCannotWidenAnUnreviewedRequest() = runBlocking {
-        withDashboardTestApi { server, api ->
-            with(BatchFixture(server, api)) {
-                val first = target()
-                val batch = SessionBatchController(access, listOf(first), setOf(first.key))
-                detail(first, lineage = listOf("unrelated"))
-                batch.review(SessionBatchAction.DELETE)
-                assertReads(first)
-                assertTrue(batch.prepared.isEmpty())
-                assertEquals(BatchPhase.Rejected, batch.rows.getValue(first.key).phase)
-                enqueue(deletion(first, "unrelated"))
-                val result = access.controller.deleteSession(
-                    first.profile, first.id, expectedRevision = 7, expectedGeneration = 5, keepPinned = true,
-                )
-                check(result is SessionMutationOutcome.Applied)
-                assertEquals(setOf(first.id), result.value.deletedIds)
-                assertEquals(setOf("unrelated"), result.value.unreviewedIds)
-                assertEquals(3, server.requestCount)
-            }
-        }
-    }
 
     @Test
     fun batchSameBareIdDifferentBotsIndependentReadMarksRefuseUnknownAndConflictingResponses() =
@@ -542,7 +646,13 @@ class CardAChatFeaturesTest {
                     enqueue(receipt(other, "unread", false))
                     batch.confirm()
                     assertMutation(other, "unread", false)
-                    assertEquals(false, batch.rows.getValue(other.key).snapshot?.unread)
+                    assertEquals(
+                        false,
+                        batch.rows
+                            .getValue(other.key)
+                            .snapshot
+                            ?.unread,
+                    )
                     assertEquals(listOf("beta"), changed)
                     batch.selectAll(false)
                     detail(first, unread = null)
@@ -555,14 +665,31 @@ class CardAChatFeaturesTest {
                     batch.confirm()
                     assertMutation(other, "unread", true, 8)
                     assertEquals(BatchPhase.Unconfirmed, batch.rows.getValue(other.key).phase)
-                    assertEquals(false, batch.rows.getValue(other.key).snapshot?.unread)
-                    assertNull(batch.rows.getValue(first.key).snapshot?.unread)
+                    assertEquals(
+                        false,
+                        batch.rows
+                            .getValue(other.key)
+                            .snapshot
+                            ?.unread,
+                    )
+                    assertNull(
+                        batch.rows
+                            .getValue(first.key)
+                            .snapshot
+                            ?.unread,
+                    )
                     assertEquals(setOf(first.key, other.key), batch.selection)
                     // A failed write must never mask a genuinely new unread from a fresh page.
                     detail(first, unread = true)
                     detail(other, profile = "alpha")
                     batch.review(SessionBatchAction.MARK_UNREAD)
-                    assertEquals(true, batch.rows.getValue(first.key).snapshot?.unread)
+                    assertEquals(
+                        true,
+                        batch.rows
+                            .getValue(first.key)
+                            .snapshot
+                            ?.unread,
+                    )
                     assertEquals(BatchPhase.Rejected, batch.rows.getValue(other.key).phase)
                     assertTrue(batch.prepared.isEmpty())
                     assertEquals(16, server.requestCount)
@@ -601,7 +728,8 @@ class CardAChatFeaturesTest {
                     assertReads(one)
                     assertReads(two)
                     server.enqueue(
-                        MockResponse().setBody(receipt(one, "pinned", true).toString())
+                        MockResponse()
+                            .setBody(receipt(one, "pinned", true).toString())
                             .setBodyDelay(120, java.util.concurrent.TimeUnit.MILLISECONDS),
                     )
                     val pending = launch { batch.confirm() }
@@ -680,22 +808,44 @@ class CardAChatFeaturesTest {
             assertFalse(controller.state.confirmed)
 
             // Release and local dispatch use independent consent. No ACK may unpark unselected messages.
-            val heldQueue = ServerQueue(
-                "s1", "ep1", null, true, listOf(ServerQueueRow(
-                    "adm-1", "in-1", "排队消息", "queued", false, true, false,
-                    identity = QueueIdentity(phoneTextDigest("alpha"), 1, 4, null, false),
-                )), 4, 1, true,
-            )
+            val heldQueue =
+                ServerQueue(
+                    "s1",
+                    "ep1",
+                    null,
+                    true,
+                    listOf(
+                        ServerQueueRow(
+                            "adm-1",
+                            "in-1",
+                            "排队消息",
+                            "queued",
+                            false,
+                            true,
+                            false,
+                            identity = QueueIdentity(phoneTextDigest("alpha"), 1, 4, null, false),
+                        ),
+                    ),
+                    4,
+                    1,
+                    true,
+                )
             val resume = QueueDecision(heldQueue)
-            val handle = JSONObject().put("ref", JSONObject().put("session_id", "s1").put("profile_id", "alpha"))
-                .put("instance_id", "gateway").put("authority_epoch", 4).put("revision", 12)
-                .put("execution_generation", 1).put("execution_state", "idle")
+            val handle =
+                JSONObject()
+                    .put("ref", JSONObject().put("session_id", "s1").put("profile_id", "alpha"))
+                    .put("instance_id", "gateway")
+                    .put("authority_epoch", 4)
+                    .put("revision", 12)
+                    .put("execution_generation", 1)
+                    .put("execution_state", "idle")
             val localItems = listOf(QueuedPrompt("l1", "第一条"), QueuedPrompt("l2", "第二条"))
-            val chat = SessionState("local").apply {
-                botProfile = "alpha"
-                sessionId = "s1"
-                saveComposer(ComposerQueue(localItems, paused = true))
-            }
+            val chat =
+                SessionState("local").apply {
+                    botProfile = "alpha"
+                    sessionId = "s1"
+                    saveComposer(ComposerQueue(localItems, paused = true))
+                }
             assertTrue(resume.receipt(handle, heldQueue) is TaskReceipt.Unconfirmed)
             assertTrue(chat.queue.paused)
             assertTrue(heldQueue.held)
@@ -704,9 +854,15 @@ class CardAChatFeaturesTest {
             assertFalse(released.held)
             assertTrue(chat.queue.paused)
             val owner = TaskOwner("https://one.test", "id", 1, 2, "alpha", 7, 4L to 1L)
-            val pick = LocalQueueAction(
-                TaskLocation.capture(owner, chat, 1), chat.queue, LocalQueueOperation.SendOne, localItems[1], 2, null,
-            )
+            val pick =
+                LocalQueueAction(
+                    TaskLocation.capture(owner, chat, 1),
+                    chat.queue,
+                    LocalQueueOperation.SendOne,
+                    localItems[1],
+                    2,
+                    null,
+                )
             val sentIds = mutableListOf<String>()
             pick.single(chat)?.let { sentIds += it.id }
             assertEquals(listOf("l2"), sentIds)
@@ -751,9 +907,15 @@ class CardAChatFeaturesTest {
             // Execute specific subagent stop -> ONLY calls subagent.interrupt, does NOT touch main turn or queue!
             val subTarget = targets.first { it.tier == StopGranularityTier.SPECIFIC_SUBAGENT }
             executedRpc.clear()
-            suspend fun dispatch(choice: GranularStopTarget, slow: Boolean = false): TaskReceipt =
+
+            suspend fun dispatch(
+                choice: GranularStopTarget,
+                slow: Boolean = false,
+            ): TaskReceipt =
                 performTargetStop(
-                    choice, current = { true }, running = true,
+                    choice,
+                    current = { true },
+                    running = true,
                     pauseGoal = {
                         val step = choice.steps.single { it.method == "session.control" }
                         executedRpc += step.method to step.params
@@ -894,8 +1056,12 @@ class CardAChatFeaturesTest {
                                 .put("run_unknown_resolution", true)
                                 .put("runs_idempotency", JSONObject().put("enabled", true)),
                         ).put("endpoints", JSONObject().put("sessions", JSONObject().put("method", "GET").put("path", "/api/sessions")))
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(capPayload.toString()))
-                server.enqueue(MockResponse().setResponseCode(404).addHeader("Content-Type", "application/json").setBody("""{"detail":"not found"}"""))
+                server.enqueue(
+                    MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(capPayload.toString()),
+                )
+                server.enqueue(
+                    MockResponse().setResponseCode(404).addHeader("Content-Type", "application/json").setBody("""{"detail":"not found"}"""),
+                )
                 server.start()
 
                 val capClient =

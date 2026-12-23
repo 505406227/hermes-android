@@ -21,7 +21,8 @@ internal data class ReplacementRequest(
         if (!params().validReplacementSubmit() ||
             attached.contract != NativeChatContract.SessionAuthority ||
             target.sessionId != attached.sessionId ||
-            !snapshot.matchesActionOwner(target.profile, target.sessionId) || !snapshot.actionSignalsAgree() ||
+            !snapshot.matchesActionOwner(target.profile, target.sessionId) ||
+            !snapshot.actionSignalsAgree() ||
             target.epoch != snapshot.nativeText("replay_epoch") ||
             target.epoch.isBlank() ||
             attached.queueHeld ||
@@ -75,10 +76,13 @@ internal data class ReplacementRecord(
 
     fun replay(snapshot: JSONObject): ReplacementRecord {
         if (newId != null || snapshot.opt("replay_epoch") != target.epoch) return this
-        val query = DetachedPrompt(
-            target.profile, target.sessionId, submissionId,
-            NativeCheckpoint(target.epoch, firstSequence, maybeAccepted = true),
-        )
+        val query =
+            DetachedPrompt(
+                target.profile,
+                target.sessionId,
+                submissionId,
+                NativeCheckpoint(target.epoch, firstSequence, maybeAccepted = true),
+            )
         val found = query.findAdmission(snapshot) ?: return this
         if (found == target.admission.id) return this
         // A pending event can identify an admission. Confirm its current state independently.
@@ -93,6 +97,7 @@ internal data class ReplacementRecord(
         fun guard() {
             if (!current()) throw NativeTurnUnconfirmed()
         }
+
         suspend fun fetch(id: String): JSONObject? {
             guard()
             return try {
@@ -109,10 +114,13 @@ internal data class ReplacementRecord(
         }
         if (result.newId == null) {
             guard()
-            val query = DetachedPrompt(
-                target.profile, target.sessionId, submissionId,
-                NativeCheckpoint(target.epoch, firstSequence, maybeAccepted = true),
-            )
+            val query =
+                DetachedPrompt(
+                    target.profile,
+                    target.sessionId,
+                    submissionId,
+                    NativeCheckpoint(target.epoch, firstSequence, maybeAccepted = true),
+                )
             val page = events(query.replayParams())
             guard()
             result = result.replay(page)
@@ -131,8 +139,10 @@ internal data class ReplacementRecord(
         val witness = NativeAttachment(target.sessionId, target.sessionId, JSONObject())
         if (!witness.acceptsPromptEnvelope(value, target.profile, if (original) "" else submissionId) ||
             listOfNotNull(value, value.optJSONObject("ref")).any {
-                it.has("replay_epoch") && it.opt("replay_epoch") != target.epoch ||
-                    it.has("interrupt_admission_id") && it.opt("interrupt_admission_id") != target.admission.id
+                it.has("replay_epoch") &&
+                    it.opt("replay_epoch") != target.epoch ||
+                    it.has("interrupt_admission_id") &&
+                    it.opt("interrupt_admission_id") != target.admission.id
             }
         ) {
             return this

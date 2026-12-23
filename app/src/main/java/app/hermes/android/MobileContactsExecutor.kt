@@ -61,6 +61,12 @@ internal interface ContactsProviderBackend {
     ): List<ContactRecord>
 }
 
+internal data class ValidatedContactsSearch(
+    val query: String,
+    val limit: Int,
+    val fields: Set<String>,
+)
+
 /**
  * Android `ContactsContract` scoped search executor conforming to `hermes-mobile-app-connector`
  * v2.0.4 `contacts.search`. Never dumps the address book and strictly strips unshared fields.
@@ -68,31 +74,43 @@ internal interface ContactsProviderBackend {
 internal class MobileContactsExecutor(
     private val backend: ContactsProviderBackend,
 ) {
-    fun executeWireSearch(
+    fun preflightWireSearch(
         arguments: JSONObject,
         allowedFields: Set<String>,
-    ): JSONObject {
+    ): ValidatedContactsSearch {
         check(backend.hasReadPermission()) { "READ_CONTACTS permission not granted" }
         val normalizedAllowed = allowedFields.intersect(MOBILE_CONNECTOR_CONTACT_FIELDS)
         require(normalizedAllowed.isNotEmpty()) { "No contact detail categories are shared with this agent" }
 
         val queryRaw = arguments.opt("query")
-        require(queryRaw is String && queryRaw.isNotBlank() && queryRaw.length <= CONTACTS_MAX_QUERY_LENGTH) {
+        require(
+            queryRaw is String &&
+                queryRaw.isNotBlank() &&
+                queryRaw.length <= CONTACTS_MAX_QUERY_LENGTH &&
+                queryRaw.none(Char::isISOControl),
+        ) {
             "A contacts search needs a non-empty name, email address, or phone number"
         }
         val query = queryRaw.trim()
-
         val limit = parseLimit(arguments)
         val requestedFields = parseRequestedFields(arguments, normalizedAllowed)
+        return ValidatedContactsSearch(query = query, limit = limit, fields = requestedFields)
+    }
+
+    fun executeWireSearch(
+        arguments: JSONObject,
+        allowedFields: Set<String>,
+    ): JSONObject {
+        val validated = preflightWireSearch(arguments, allowedFields)
 
         val matches =
             backend
-                .searchContacts(query = query, limit = limit, fields = requestedFields)
-                .take(limit)
+                .searchContacts(query = validated.query, limit = validated.limit, fields = validated.fields)
+                .take(validated.limit)
         return JSONObject()
-            .put("contacts", JSONArray(matches.map { it.toScopedWireJson(requestedFields) }))
+            .put("contacts", JSONArray(matches.map { it.toScopedWireJson(validated.fields) }))
             .put("count", matches.size)
-            .put("query", query)
+            .put("query", validated.query)
     }
 
     private fun parseLimit(arguments: JSONObject): Int {
@@ -111,13 +129,18 @@ internal class MobileContactsExecutor(
         allowedFields: Set<String>,
     ): Set<String> {
         if (!arguments.has("fields") || arguments.isNull("fields")) return allowedFields
-        val array = arguments.getJSONArray("fields")
+        val array =
+            arguments.opt("fields") as? JSONArray
+                ?: throw IllegalArgumentException("fields must be a list of shared contact detail categories")
         if (array.length() == 0) return allowedFields
         return buildSet {
             for (i in 0 until array.length()) {
-                val field = array.optString(i).trim().lowercase()
+                val rawItem =
+                    array.opt(i) as? String
+                        ?: throw IllegalArgumentException("fields must contain valid contact detail names")
+                val field = rawItem.trim().lowercase()
                 require(field in MOBILE_CONNECTOR_CONTACT_FIELDS && field in allowedFields) {
-                    "Contact detail '$field' is not shared with this agent"
+                    "One or more requested contact details are not shared with this agent"
                 }
                 add(field)
             }
@@ -147,6 +170,17 @@ internal class AndroidContactsProviderBackend(
         app.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
     override fun searchContacts(
+        query: String,
+        limit: Int,
+        fields: Set<String>,
+    ): List<ContactRecord> =
+        try {
+            searchContactsUnchecked(query, limit, fields)
+        } catch (error: SecurityException) {
+            throw IllegalStateException("READ_CONTACTS permission not granted", error)
+        }
+
+    private fun searchContactsUnchecked(
         query: String,
         limit: Int,
         fields: Set<String>,

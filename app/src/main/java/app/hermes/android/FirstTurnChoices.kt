@@ -45,9 +45,10 @@ internal fun rememberFirstTurnChoices(
     val grant = profiles.avatarGrant(profile)?.takeIf { authority && profiles.canReceiveChat(profile, it) }
     val slot = session.composerSlot
     val start = session.projectStart
-    val catalog = sprint.modelCatalogFor(profile)?.takeIf {
-        grant != null && issue != ControlIssue.Denied
-    }
+    val catalog =
+        sprint.modelCatalogFor(profile)?.takeIf {
+            grant != null && issue != ControlIssue.Denied
+        }
     val catalogIssue = sprint.modelCatalogIssues[profile] ?: if (catalog == null) ControlIssue.Checking else null
     val parameters =
         firstTurnParameters(profile, caps, catalog, chosen)
@@ -70,11 +71,19 @@ internal fun rememberFirstTurnChoices(
             !session.holdingQueue
 
     fun refresh() {
-        if (eligible(checkChoice = false) && grant != null && caps.model && issue == null &&
-            profiles.canStartChat(profile) && profiles.canReceiveChat(profile, grant)
+        if (eligible(checkChoice = false) &&
+            grant != null &&
+            caps.model &&
+            issue == null &&
+            profiles.canStartChat(profile) &&
+            profiles.canReceiveChat(profile, grant)
         ) {
             sprint.loadModelCatalog(
-                profile, auth, force = true, readFirstTurnDefault = caps.reasoning, onUnauthorized = onUnauthorized,
+                profile,
+                auth,
+                force = true,
+                readFirstTurnDefault = caps.reasoning,
+                onUnauthorized = onUnauthorized,
             )
         }
     }
@@ -124,9 +133,12 @@ internal fun rememberFirstTurnChoices(
         menu = menu,
         catalog = catalog,
         localLibrary = if (menu == SessionMenu.Models && catalog != null) sprint.modelLibrary(profile, auth) else null,
-        catalogWatch = if (menu == SessionMenu.Models && issue == null && grant != null) {
-            sprint.modelCatalogWatch(profile, auth, features, onUnauthorized)
-        } else null,
+        catalogWatch =
+            if (menu == SessionMenu.Models && issue == null && grant != null) {
+                sprint.modelCatalogWatch(profile, auth, features, onUnauthorized)
+            } else {
+                null
+            },
         summary = null,
         busy = !eligible(),
         firstTurn = true,

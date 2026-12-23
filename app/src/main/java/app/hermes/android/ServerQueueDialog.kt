@@ -136,7 +136,12 @@ internal fun ServerQueueDialog(
                             }
                             return@attached true
                         }
-                        if (!review.current || fresh != review.snapshot || !fresh.accepts(change) || change.edit != null && change.edit != draft) {
+                        if (!review.current ||
+                            fresh != review.snapshot ||
+                            !fresh.accepts(change) ||
+                            change.edit != null &&
+                            change.edit != draft
+                        ) {
                             notice = "原消息或正在执行的任务有变化，未提交操作"
                             return@attached true
                         }
@@ -164,7 +169,9 @@ internal fun ServerQueueDialog(
                         val reply =
                             connection.call(change.method, change.params()) {
                                 owner.verify()
-                                if (submitted || !review.current || connection.subscription !=
+                                if (submitted ||
+                                    !review.current ||
+                                    connection.subscription !=
                                     NativeGatewaySubscription(owner.id, change.epoch)
                                 ) {
                                     throw ApiException("会话已变化", 403)
@@ -172,7 +179,8 @@ internal fun ServerQueueDialog(
                                 submitted = true
                             }
                         replied = true
-                        if (!review.current || !change.acknowledged(reply) ||
+                        if (!review.current ||
+                            !change.acknowledged(reply) ||
                             !attached.acceptsPromptEnvelope(reply, owner.profile, change.edit?.submissionId.orEmpty())
                         ) {
                             notice = "结果未确认，请刷新队列并核对原消息"
@@ -190,7 +198,9 @@ internal fun ServerQueueDialog(
                     if (review.current && refreshed != null && review.snapshot?.sameAuthority(refreshed) == true) {
                         review.observe(refreshed)
                         snapshot = refreshed
-                    } else notice = "队列尚未更新。请刷新核对。"
+                    } else {
+                        notice = "队列尚未更新。请刷新核对。"
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -227,9 +237,10 @@ internal fun ServerQueueDialog(
 
     val queue = snapshot
     val edit = draft
-    val editing = queue?.rows?.singleOrNull {
-        edit != null && it.id == edit.admissionId && it.canEdit && it.fingerprint != null && it.fingerprint == edit.source
-    }
+    val editing =
+        queue?.rows?.singleOrNull {
+            edit != null && it.id == edit.admissionId && it.canEdit && it.fingerprint != null && it.fingerprint == edit.source
+        }
     val action = confirmed
     val canWrite = !busy && !review.busy && review.writable && review.snapshot == queue
     WorkspaceDialog(onClose = { if (!busy && !review.busy) dismiss() }) {
@@ -251,10 +262,11 @@ internal fun ServerQueueDialog(
                         !queue.verified -> Text("缺少任务标识。请在原会话核对。")
                         queue.hasLostUnknownRows -> Text("有任务尚未确认。请先查看结果。")
                         !canWrite && !busy && !review.busy -> Text("请刷新队列，再操作。")
-                        queue.canRelease() -> TextButton(
-                            enabled = canWrite,
-                            onClick = { choice = QueueDecision(queue) },
-                        ) { Text("恢复服务器队列") }
+                        queue.canRelease() ->
+                            TextButton(
+                                enabled = canWrite,
+                                onClick = { choice = QueueDecision(queue) },
+                            ) { Text("恢复服务器队列") }
                     }
                 }
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }

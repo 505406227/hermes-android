@@ -19,12 +19,13 @@ class DraftReplacementTest {
     @Test fun leavingTheEditorKeepsOnlyChangedTextAndNeverReplacesTheComposerOrSubmitsIt() {
         val context = OfflineComposerFixture()
         val drafts = ComposerDraftStore(context.getSharedPreferences("drafts", 0))
-        val session = SessionState("chat").apply {
-            botProfile = "bot"
-            sessionId = "chat"
-            bindDraft(drafts, "chat")
-            saveComposer(ComposerQueue(draftReferences = source), "unrelated", listOf(file))
-        }
+        val session =
+            SessionState("chat").apply {
+                botProfile = "bot"
+                sessionId = "chat"
+                bindDraft(drafts, "chat")
+                saveComposer(ComposerQueue(draftReferences = source), "unrelated", listOf(file))
+            }
         val original = ChatMsg("user", listOf(Part.Text("before")), serverId = 9)
         val edit = InlineRewrite("before", message = original, rewind = true)
         session.rewrite = edit

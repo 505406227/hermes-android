@@ -9,12 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -34,11 +31,39 @@ import androidx.compose.ui.unit.dp
 
 internal val LocalRecentPane = staticCompositionLocalOf { false }
 
-internal fun supportsPersistentRecents(viewportWidth: Int, minimal: Boolean, covered: Boolean): Boolean =
-    !minimal && !covered && resolveWindowWidthTier(viewportWidth.toFloat()) == WindowWidthTier.EXPANDED
+internal val LocalWorkspaceChrome = staticCompositionLocalOf { WorkspaceChrome.Hidden }
 
-internal fun canSplitDirectory(widthDp: Float, fontScale: Float): Boolean =
-    widthDp >= 500f && (fontScale <= 1.6f || widthDp >= 740f)
+internal fun supportsPersistentRecents(
+    viewportWidth: Int,
+    minimal: Boolean,
+    covered: Boolean,
+): Boolean = !minimal && !covered && resolveWindowWidthTier(viewportWidth.toFloat()) == WindowWidthTier.EXPANDED
+
+internal fun canSplitDirectory(
+    widthDp: Float,
+    fontScale: Float,
+): Boolean = widthDp >= 500f && (fontScale <= 1.6f || widthDp >= 740f)
+
+internal data class DirectoryViewportPolicy(
+    val splitColumns: Boolean,
+    val inlineHeader: Boolean,
+    val compactChrome: Boolean,
+)
+
+/** Resolve narrow/wide, short-height and scaled-font workspace layout from the live window bounds. */
+internal fun resolveDirectoryViewportPolicy(
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float,
+): DirectoryViewportPolicy {
+    val split = canSplitDirectory(widthDp, fontScale)
+    val short = heightDp < 360f
+    return DirectoryViewportPolicy(
+        splitColumns = split,
+        inlineHeader = short || fontScale > 1.5f,
+        compactChrome = short || fontScale > 1.4f || widthDp < 340f,
+    )
+}
 
 @Composable
 internal fun ConversationPanes(
@@ -68,8 +93,8 @@ internal fun ConversationPanes(
     }
 }
 
-/** Choose by the current window, including multi-window. Detail views own their IME. */
-internal enum class WorkspaceChrome { Hidden, Bar, Rail }
+/** Choose by the current window, including multi-window. Compact (<600dp) is Chat-First (D-02) with zero bottom bar. */
+internal enum class WorkspaceChrome { Hidden, Rail }
 
 internal fun workspaceChrome(
     widthDp: Float,
@@ -82,9 +107,7 @@ internal fun workspaceChrome(
     when {
         covered || !root && !conversation -> WorkspaceChrome.Hidden
         resolveWindowWidthTier(widthDp) != WindowWidthTier.COMPACT -> WorkspaceChrome.Rail
-        !root || imeVisible -> WorkspaceChrome.Hidden
-        heightDp < 320f -> WorkspaceChrome.Rail
-        else -> WorkspaceChrome.Bar
+        else -> WorkspaceChrome.Hidden
     }
 
 /**
@@ -140,19 +163,15 @@ internal fun WorkspaceShell(
                     covered,
                 )
             Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                if (chrome == WorkspaceChrome.Rail) WorkspaceNavigationRail(navigation.tab, onSelect, reads, onSearch)
-                Column(Modifier.weight(1f)) {
-                    val bottom =
-                        if (chrome == WorkspaceChrome.Bar) {
-                            Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                        } else {
-                            Modifier
-                        }
-                    Box(Modifier.weight(1f).fillMaxSize().then(bottom), content = content)
-                    if (chrome == WorkspaceChrome.Bar) {
-                        Box(Modifier.navigationBarsPadding()) {
-                            HomeNavigationBar(navigation.tab, onSelect, reads, motion)
-                        }
+                if (chrome == WorkspaceChrome.Rail) {
+                    Box(Modifier.fillMaxHeight().focusGroup()) {
+                        WorkspaceNavigationRail(navigation.tab, onSelect, reads, onSearch)
+                    }
+                    VerticalDivider(color = scheme.outlineVariant.copy(alpha = 0.55f))
+                }
+                Column(Modifier.weight(1f).focusGroup()) {
+                    CompositionLocalProvider(LocalWorkspaceChrome provides chrome) {
+                        Box(Modifier.weight(1f).fillMaxSize(), content = content)
                     }
                 }
             }

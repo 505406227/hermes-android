@@ -576,7 +576,11 @@ internal class AgentProgressProjector(
     private fun pruneExpiredLocked(nowEpochSec: Long) {
         val iterator = latestRelayByKey.entries.iterator()
         while (iterator.hasNext()) {
-            if (iterator.next().value.snapshot.isExpiredAt(nowEpochSec)) {
+            if (iterator
+                    .next()
+                    .value.snapshot
+                    .isExpiredAt(nowEpochSec)
+            ) {
                 iterator.remove()
             }
         }

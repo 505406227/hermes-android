@@ -34,39 +34,51 @@ internal class InboundDelivery(
     val profile = action.explicitProfile() ?: workspace.current.botProfile
     private val grant = profile?.let(gateway::phoneProfileAccess)
 
-    fun retains(current: DashboardAccount?, state: ChatState): Boolean =
-        current === account && workspace === state && state.logged && state.authGeneration == login &&
-            gateway.authenticationGeneration == authentication && grant?.current != false
+    fun retains(
+        current: DashboardAccount?,
+        state: ChatState,
+    ): Boolean =
+        current === account &&
+            workspace === state &&
+            state.logged &&
+            state.authGeneration == login &&
+            gateway.authenticationGeneration == authentication &&
+            grant?.current != false
 }
 
-internal fun ParityInboundAction.explicitProfile(): String? = when (this) {
-    is ParityInboundAction.DeepLink -> when (val request = link) {
-        is HermesDeepLink.Launch -> request.profile
-        is HermesDeepLink.PluginInstall -> request.profile
-        is HermesDeepLink.SkillInstall -> request.profile
-        is HermesDeepLink.BlueprintInstantiate -> request.profile
+internal fun ParityInboundAction.explicitProfile(): String? =
+    when (this) {
+        is ParityInboundAction.DeepLink ->
+            when (val request = link) {
+                is HermesDeepLink.Launch -> request.profile
+                is HermesDeepLink.PluginInstall -> request.profile
+                is HermesDeepLink.SkillInstall -> request.profile
+                is HermesDeepLink.BlueprintInstantiate -> request.profile
+                else -> null
+            }
+        is ParityInboundAction.LauncherShortcut -> parsed.botProfile.takeIf { parsed.kind == LauncherShortcutKind.OPEN_BOT }
+        is ParityInboundAction.ExternalHandoff -> handoff.profile
         else -> null
     }
-    is ParityInboundAction.LauncherShortcut -> parsed.botProfile.takeIf { parsed.kind == LauncherShortcutKind.OPEN_BOT }
-    is ParityInboundAction.ExternalHandoff -> handoff.profile
-    else -> null
-}
 
-internal fun ParityInboundAction.launchMode(): HermesLaunchTargetMode? = when (this) {
-    is ParityInboundAction.DeepLink -> (link as? HermesDeepLink.Launch)?.mode
-    is ParityInboundAction.ExternalHandoff -> HermesLaunchTargetMode.NEW_CHAT
-    is ParityInboundAction.LauncherShortcut -> when (parsed.kind) {
-        LauncherShortcutKind.VOICE_INPUT -> HermesLaunchTargetMode.VOICE
-        LauncherShortcutKind.NEW_CHAT, LauncherShortcutKind.OPEN_BOT -> HermesLaunchTargetMode.NEW_CHAT
+internal fun ParityInboundAction.launchMode(): HermesLaunchTargetMode? =
+    when (this) {
+        is ParityInboundAction.DeepLink -> (link as? HermesDeepLink.Launch)?.mode
+        is ParityInboundAction.ExternalHandoff -> HermesLaunchTargetMode.NEW_CHAT
+        is ParityInboundAction.LauncherShortcut ->
+            when (parsed.kind) {
+                LauncherShortcutKind.VOICE_INPUT -> HermesLaunchTargetMode.VOICE
+                LauncherShortcutKind.NEW_CHAT, LauncherShortcutKind.OPEN_BOT -> HermesLaunchTargetMode.NEW_CHAT
+            }
+        is ParityInboundAction.QuickTile ->
+            when (mode) {
+                QuickTileActionMode.LIVE_VOICE -> HermesLaunchTargetMode.VOICE
+                QuickTileActionMode.COMMAND_CENTER -> HermesLaunchTargetMode.COMMAND_CENTER
+                QuickTileActionMode.NEW_CHAT -> HermesLaunchTargetMode.NEW_CHAT
+                QuickTileActionMode.LAST_CHAT -> HermesLaunchTargetMode.CHAT
+            }
+        ParityInboundAction.HealthConnectPermissionsRationale -> null
     }
-    is ParityInboundAction.QuickTile -> when (mode) {
-        QuickTileActionMode.LIVE_VOICE -> HermesLaunchTargetMode.VOICE
-        QuickTileActionMode.COMMAND_CENTER -> HermesLaunchTargetMode.COMMAND_CENTER
-        QuickTileActionMode.NEW_CHAT -> HermesLaunchTargetMode.NEW_CHAT
-        QuickTileActionMode.LAST_CHAT -> HermesLaunchTargetMode.CHAT
-    }
-    ParityInboundAction.HealthConnectPermissionsRationale -> null
-}
 
 internal data class InboundSession(
     val directory: DirectorySession?,
@@ -75,13 +87,19 @@ internal data class InboundSession(
 )
 
 /** A link can name only an already known, unambiguous private session of its owner. */
-internal fun DirectorySession.allowsWorkspaceTarget(profile: String?, denied: (String) -> Boolean): Boolean =
-    sessionId.sessionProfile() == profile && allKnownKeys().all { key ->
-        val raw = key.rawSessionId()
-        val bound = key.sessionProfile()
-        (bound == null || bound == profile && key == profileSessionKey(profile, raw)) &&
-            raw.isNotBlank() && raw.sessionProfile() == null && !denied(raw)
-    }
+internal fun DirectorySession.allowsWorkspaceTarget(
+    profile: String?,
+    denied: (String) -> Boolean,
+): Boolean =
+    sessionId.sessionProfile() == profile &&
+        allKnownKeys().all { key ->
+            val raw = key.rawSessionId()
+            val bound = key.sessionProfile()
+            (bound == null || bound == profile && key == profileSessionKey(profile, raw)) &&
+                raw.isNotBlank() &&
+                raw.sessionProfile() == null &&
+                !denied(raw)
+        }
 
 internal fun resolveInboundSession(
     owner: TaskOwner,
@@ -96,19 +114,35 @@ internal fun resolveInboundSession(
     val matches = state.directory.sessions().filter { it.sessionId == key || it.storedSessionId == key }
     if (matches.size > 1) return null
     val row = matches.singleOrNull()
-    if (row != null && (!row.allowsWorkspaceTarget(profile) { !access.retains(owner, it) } ||
-        draft && (row.archived || row.isExternalChannel || row.isUnknownSource))
-    ) return null
-    val locals = state.sessions.values.filter {
-        it.botProfile == profile && (it.sessionId == rawId || it.storedSessionId == rawId)
+    if (row != null &&
+        (
+            !row.allowsWorkspaceTarget(profile) { !access.retains(owner, it) } ||
+                draft &&
+                (row.archived || row.isExternalChannel || row.isUnknownSource)
+        )
+    ) {
+        return null
     }
+    val locals =
+        state.sessions.values.filter {
+            it.botProfile == profile && (it.sessionId == rawId || it.storedSessionId == rawId)
+        }
     if (locals.size > 1) return null
     val local = row?.findLocal(state.sessions.values) ?: locals.singleOrNull()
     if (local == null) return row?.let { InboundSession(it, null, null) }
-    if (local.hostedRoomKey != null || local.placeholderSid || local.stale || local.botProfile != profile ||
-        draft && row != null && row.storedSessionId.rawSessionId() != local.historySessionId ||
-        locals.any { it !== local } || draft && (local.directoryViewOnly || isExternalChannelSource(local.sourceChannel))
-    ) return null
+    if (local.hostedRoomKey != null ||
+        local.placeholderSid ||
+        local.stale ||
+        local.botProfile != profile ||
+        draft &&
+        row != null &&
+        row.storedSessionId.rawSessionId() != local.historySessionId ||
+        locals.any { it !== local } ||
+        draft &&
+        (local.directoryViewOnly || isExternalChannelSource(local.sourceChannel))
+    ) {
+        return null
+    }
     val location = access.locate(local)?.takeIf { it.owner == owner } ?: return null
     return InboundSession(row, location, local.historyEpoch)
 }
@@ -129,8 +163,11 @@ internal fun InboundDelivery.review(
     val owner = access.owner(profile) ?: return null
     val session = sessionId?.let { resolveInboundSession(owner, it, state, access, prompt != null) ?: return null }
     val draft = if (prompt != null && session == null) recipient(profile) ?: return null else null
-    val currentChat = session == null && draft == null && mode == HermesLaunchTargetMode.CHAT &&
-        action.explicitProfile() == null
+    val currentChat =
+        session == null &&
+            draft == null &&
+            mode == HermesLaunchTargetMode.CHAT &&
+            action.explicitProfile() == null
     val origin = if (currentChat) access.locate(state.current)?.takeIf { it.owner == owner } ?: return null else null
     return InboundReview(owner, session, draft, origin)
 }
@@ -138,15 +175,16 @@ internal fun InboundDelivery.review(
 private fun InboundDelivery.summary(): Pair<String, String> {
     if (requiresParityConfirmation(action)) parityConfirmationSummary(action)?.let { return it }
     if (link is HermesDeepLink.ConnectionsDone) return "查看连接状态？" to "请在连接器页面核对结果。"
-    val destination = when (mode) {
-        HermesLaunchTargetMode.FILES -> "工作区文件"
-        HermesLaunchTargetMode.VOICE -> "语音对话"
-        HermesLaunchTargetMode.COMMAND_CENTER -> "任务进度"
-        else -> null
-    }
+    val destination =
+        when (mode) {
+            HermesLaunchTargetMode.FILES -> "工作区文件"
+            HermesLaunchTargetMode.VOICE -> "语音对话"
+            HermesLaunchTargetMode.COMMAND_CENTER -> "任务进度"
+            else -> null
+        }
     if (prompt != null) {
         val target = if (sessionId == null) "新对话" else "所选对话"
-        return "加入草稿？" to "内容将追加到${target}，不会发送。" + (destination?.let { "随后打开$it。" } ?: "")
+        return "加入草稿？" to "内容将追加到$target，不会发送。" + (destination?.let { "随后打开$it。" } ?: "")
     }
     return "打开${destination ?: if (mode == HermesLaunchTargetMode.NEW_CHAT) "新对话" else "对话"}？" to ""
 }
@@ -216,18 +254,28 @@ private fun InboundReviewBody(
         return
     }
     val review = remember { delivery.review(state, profile, access, recipient) }
-    val sessionPermission = remember {
-        review?.let { selected ->
-            val keys = buildSet<String> {
-                delivery.sessionId?.let { add(it) }
-                selected.session?.directory?.allKnownKeys()?.let { addAll(it) }
-                selected.session?.local?.historySessionId?.let { add(it) }
+    val sessionPermission =
+        remember {
+            review?.let { selected ->
+                val keys =
+                    buildSet<String> {
+                        delivery.sessionId?.let { add(it) }
+                        selected.session
+                            ?.directory
+                            ?.allKnownKeys()
+                            ?.let { addAll(it) }
+                        selected.session
+                            ?.local
+                            ?.historySessionId
+                            ?.let { add(it) }
+                    }
+                access.captureDirectoryPermission(selected.owner, keys)
             }
-            access.captureDirectoryPermission(selected.owner, keys)
         }
-    }
-    val valid = review != null && sessionPermission?.invoke() == true &&
-        delivery.review(state, profile, access, recipient) == review
+    val valid =
+        review != null &&
+            sessionPermission?.invoke() == true &&
+            delivery.review(state, profile, access, recipient) == review
     if (review == null || !valid) {
         LaunchedEffect(Unit) { drop("找不到原目标或权限已变化。请检查后重新打开。") }
         return
@@ -240,14 +288,22 @@ private fun InboundReviewBody(
         drop(CHANGED_ROUTE_OWNER)
     }
     if (revoked) return
+
     fun open() {
         if (!claim()) return
-        if (grant?.current != true || sessionPermission?.invoke() != true || !delivery.retains(account(), state) ||
-            delivery.review(state, profile, access, recipient) != review || !onOpen(review)
-        ) notify("未能打开原目标。请检查权限和当前草稿后重试。")
+        if (grant?.current != true ||
+            sessionPermission?.invoke() != true ||
+            !delivery.retains(account(), state) ||
+            delivery.review(state, profile, access, recipient) != review ||
+            !onOpen(review)
+        ) {
+            notify("未能打开原目标。请检查权限和当前草稿后重试。")
+        }
     }
-    val needsReview = delivery.action is ParityInboundAction.DeepLink ||
-        delivery.action is ParityInboundAction.ExternalHandoff || delivery.mode == HermesLaunchTargetMode.VOICE
+    val needsReview =
+        delivery.action is ParityInboundAction.DeepLink ||
+            delivery.action is ParityInboundAction.ExternalHandoff ||
+            delivery.mode == HermesLaunchTargetMode.VOICE
     if (!needsReview) {
         LaunchedEffect(Unit) { open() }
         return

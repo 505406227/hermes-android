@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,14 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
@@ -304,7 +302,7 @@ internal fun EmptySessionsCleanupDialog(
                                 "没有可清理的空会话"
                             } else {
                                 "此 Bot 当前有 ${step.count} 条可清理的空会话。确认后将永久删除执行时符合条件的全部会话。" +
-                                "运行中、置顶、已归档和纯语音会话会保留。"
+                                    "运行中、置顶、已归档和纯语音会话会保留。"
                             },
                             style = MaterialTheme.typography.bodyMedium.tabular(),
                         )
@@ -363,7 +361,8 @@ internal fun ForeignSessionImportInlinePanel(
         Text(target, style = MaterialTheme.typography.titleMedium)
         Text(
             "浏览运行 Hermes 的设备上的对话记录。点按一条对话可先预览。",
-            color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(null, "claude", "codex").forEach { filter ->
@@ -394,10 +393,12 @@ internal fun ForeignSessionImportInlinePanel(
             page.items.forEach { row ->
                 key(row.id) {
                     val item = remember(row) { sanitizeForeignSessionItemForUi(row) }
-                    val meta = listOf(
-                        foreignSourceLabel(item.source), "${item.turnCount} 条消息",
-                        formatMaintenanceEpochSec(item.mtimeEpochSec),
-                    ).filter(String::isNotBlank).joinToString(" · ")
+                    val meta =
+                        listOf(
+                            foreignSourceLabel(item.source),
+                            "${item.turnCount} 条消息",
+                            formatMaintenanceEpochSec(item.mtimeEpochSec),
+                        ).filter(String::isNotBlank).joinToString(" · ")
                     HermesListRow(
                         title = item.title,
                         subtitle = if (item.excerpt.isBlank()) meta else "$meta\n${item.excerpt}",
@@ -438,7 +439,8 @@ internal fun ForeignSessionImportInlinePanel(
                 Text(choice.title, style = MaterialTheme.typography.titleLarge)
                 Text(
                     "${foreignSourceLabel(choice.source)} · ${choice.turnCount} 条消息",
-                    style = MaterialTheme.typography.labelMedium.tabular(), color = scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium.tabular(),
+                    color = scheme.onSurfaceVariant,
                 )
             }
             item {
@@ -456,19 +458,24 @@ internal fun ForeignSessionImportInlinePanel(
                     TextButton(onClick = reader::dismissPreview, enabled = busy != ForeignSessionAction.Import) { Text("取消") }
                     when {
                         busy == ForeignSessionAction.Import -> ResponseWaitingDots(LocalPalette.current, "正在核对并导入")
-                        preview != null -> HermesButton(
-                            text = if (preview.existingSessionId != null) "打开已有对话" else "导入并打开",
-                            style = HermesButtonStyle.Primary,
-                            enabled = busy == null,
-                            onClick = { scope.launch { reader.importOrOpen(onOpen) } },
-                        )
+                        preview != null ->
+                            HermesButton(
+                                text = if (preview.existingSessionId != null) "打开已有对话" else "导入并打开",
+                                style = HermesButtonStyle.Primary,
+                                enabled = busy == null,
+                                onClick = { scope.launch { reader.importOrOpen(onOpen) } },
+                            )
                         busy == null -> TextButton(onClick = { scope.launch { reader.inspect(selected) } }) { Text("重新预览") }
                     }
                 }
             }
             items(preview?.messages.orEmpty()) { (role, text) ->
                 Column(
-                    Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(scheme.surfaceContainerLow).padding(12.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(scheme.surfaceContainerLow)
+                        .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(if (role == "user") "用户" else "助手", color = scheme.primary, style = MaterialTheme.typography.labelMedium)

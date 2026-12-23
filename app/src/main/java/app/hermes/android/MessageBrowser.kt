@@ -71,14 +71,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
+import java.util.UUID
 
 private val webShape = RoundedCornerShape(20.dp)
 private val svgViewport = Regex("""(?i)\bviewBox\s*=\s*['"]\s*[-+.\deE]+[\s,]+[-+.\deE]+[\s,]+([-+.\deE]+)[\s,]+([-+.\deE]+)""")
@@ -211,8 +211,7 @@ internal class WebPreviewHostController(
         tabManager.hidePanel()
     }
 
-    fun showPanel(provenance: WebPreviewProvenance? = null): WebPreviewTabState? =
-        tabManager.showPanel(provenance)
+    fun showPanel(provenance: WebPreviewProvenance? = null): WebPreviewTabState? = tabManager.showPanel(provenance)
 
     /** True close: permanently closes the live [BrowserTab], unmounts local files, and clears comments. */
     fun closeTab(tabId: String) {
@@ -401,7 +400,9 @@ private fun DocumentCard(
     val playing = expanded || inline != InlinePlayback.Still
     val runnable =
         remember(format, code) {
-            format == WebFormat.HTML || format == WebFormat.GIF || format == WebFormat.WEBP ||
+            format == WebFormat.HTML ||
+                format == WebFormat.GIF ||
+                format == WebFormat.WEBP ||
                 (format == WebFormat.SVG && Regex("(?i)<(?:animate|set)\\b|<animate(?:Motion|Transform)|@keyframes").containsMatchIn(code))
         }
     val save = currentDeliverySaver()
@@ -420,9 +421,10 @@ private fun DocumentCard(
                     sourceLabel = title,
                 )
         }
-    val commentScope = remember(provenance, id, recipient) {
-        recipient?.scopeFor(provenance, "doc:$id") ?: provenance.scopeForTab("doc:$id")
-    }
+    val commentScope =
+        remember(provenance, id, recipient) {
+            recipient?.scopeFor(provenance, "doc:$id") ?: provenance.scopeForTab("doc:$id")
+        }
     val submit = rememberCommentSubmit(commentStore, commentScope, recipient, host?.composerPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showCommentReview by remember { mutableStateOf(false) }
@@ -508,6 +510,7 @@ private fun DocumentCard(
             commentState = commentState,
         )
     }
+
     fun closePlayer() {
         actionsScope.launch {
             if (commentState.mode) {
@@ -553,7 +556,10 @@ private fun DocumentCard(
             HermesIconButton(
                 if (showSource) AppIconName.Browser else AppIconName.Source,
                 if (showSource) "显示预览" else "查看源码",
-                { closePlayer(); showSource = !showSource },
+                {
+                    closePlayer()
+                    showSource = !showSource
+                },
                 compact = true,
             )
         }
@@ -867,9 +873,10 @@ private fun BrowserFrame(
                 )
         }
     val recipient = LocalWebDraft.current
-    val commentScope = remember(resolvedProvenance, tabId, recipient) {
-        recipient?.scopeFor(resolvedProvenance, tabId) ?: resolvedProvenance.scopeForTab(tabId)
-    }
+    val commentScope =
+        remember(resolvedProvenance, tabId, recipient) {
+            recipient?.scopeFor(resolvedProvenance, tabId) ?: resolvedProvenance.scopeForTab(tabId)
+        }
     val submit = rememberCommentSubmit(commentStore, commentScope, recipient, composerPorts ?: host?.composerPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showReview by remember { mutableStateOf(false) }
@@ -951,9 +958,10 @@ private fun BrowserSurfaceWithChrome(
 ) {
     val commentStore = host.commentStore
     val recipient = LocalWebDraft.current
-    val commentScope = remember(provenance, tabId, recipient) {
-        recipient?.scopeFor(provenance, tabId) ?: provenance.scopeForTab(tabId)
-    }
+    val commentScope =
+        remember(provenance, tabId, recipient) {
+            recipient?.scopeFor(provenance, tabId) ?: provenance.scopeForTab(tabId)
+        }
     val submit = rememberCommentSubmit(commentStore, commentScope, recipient, host.composerPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showReview by remember { mutableStateOf(false) }
@@ -1179,7 +1187,9 @@ private fun BindCommentModeBridge(
                     val activeDraft = updatedState.draft ?: return@setCommentEventListener
                     val pinNumber =
                         activeDraft.editingPinId?.let { editId ->
-                            updatedState.stack.pins.firstOrNull { it.id == editId }?.number
+                            updatedState.stack.pins
+                                .firstOrNull { it.id == editId }
+                                ?.number
                         } ?: updatedState.stack.nextNumber
                     val expectedDraftId = activeDraft.draftId
                     tab.showCommentDraft(event.rect, pinNumber)
@@ -1258,7 +1268,9 @@ private fun BoxScope.CommentModeOverlayHost(
                 commentStore.adjustDraftRect(scope, adjusted, pageRect)
                 val draftNum =
                     commentState.draft?.editingPinId?.let { editId ->
-                        commentState.stack.pins.firstOrNull { it.id == editId }?.number
+                        commentState.stack.pins
+                            .firstOrNull { it.id == editId }
+                            ?.number
                     } ?: commentState.stack.nextNumber
                 tab.showCommentDraft(adjusted, draftNum)
             },
@@ -1288,7 +1300,9 @@ private fun BoxScope.CommentModeOverlayHost(
         commentState.draft?.let { draft ->
             val pinNumber =
                 draft.editingPinId?.let { editId ->
-                    commentState.stack.pins.firstOrNull { it.id == editId }?.number
+                    commentState.stack.pins
+                        .firstOrNull { it.id == editId }
+                        ?.number
                 } ?: commentState.stack.nextNumber
             WebCommentDraftBar(
                 draft = draft,

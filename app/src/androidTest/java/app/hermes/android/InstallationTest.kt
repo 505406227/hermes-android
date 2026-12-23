@@ -27,20 +27,25 @@ class InstallationTest {
         val opened = mutableListOf<String>()
         val targets = mutableListOf<String?>()
         val services = ServiceAvailability(routes = MutableStateFlow(NetworkEnvironment()))
-        val links = ProjectLinks(services, ProjectLinkHandlers(playStore = true, browsers = listOf("test.browser"))) { intent ->
-            assertEquals(Intent.ACTION_VIEW, intent.action)
-            assertTrue(intent.extras == null)
-            opened += requireNotNull(intent.dataString)
-            targets += intent.`package`
-        }
+        val links =
+            ProjectLinks(services, ProjectLinkHandlers(playStore = true, browsers = listOf("test.browser"))) { intent ->
+                assertEquals(Intent.ACTION_VIEW, intent.action)
+                assertTrue(intent.extras == null)
+                opened += requireNotNull(intent.dataString)
+                targets += intent.`package`
+            }
         ui.setContent {
             HermesTheme { AboutHermes(onBack = {}, signedIn = false, links = links) }
         }
         val repository = "https://github.com/505406227/hermes-android"
         ui.runOnIdle { assertTrue(opened.isEmpty()) }
         for (label in listOf(
-            "查看 Hermes Agent 源码", "Nous Research 官网", "在 Google Play 查看官方应用",
-            "Hermes Android 仓库", "查看 Hermes Android 最新版本", "反馈问题",
+            "查看 Hermes Agent 源码",
+            "Nous Research 官网",
+            "在 Google Play 查看官方应用",
+            "Hermes Android 仓库",
+            "查看 Hermes Android 最新版本",
+            "反馈问题",
         )) {
             ui.onNodeWithText(label).performScrollTo().performClick()
         }
@@ -61,8 +66,13 @@ class InstallationTest {
             )
             assertEquals(
                 listOf(
-                    "test.browser", "test.browser", "com.android.vending", "test.browser",
-                    "test.browser", "test.browser", "test.browser",
+                    "test.browser",
+                    "test.browser",
+                    "com.android.vending",
+                    "test.browser",
+                    "test.browser",
+                    "test.browser",
+                    "test.browser",
                 ),
                 targets,
             )

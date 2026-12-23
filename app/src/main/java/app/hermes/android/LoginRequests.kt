@@ -34,8 +34,10 @@ internal val DashboardServer.networkPath: ServicePath
     get() {
         val host = origin.host
         val octets = host.split('.')
-        val ipv4Loopback = octets.size == 4 && octets.first() == "127" &&
-            octets.all { it.toIntOrNull()?.let { value -> value in 0..255 } == true }
+        val ipv4Loopback =
+            octets.size == 4 &&
+                octets.first() == "127" &&
+                octets.all { it.toIntOrNull()?.let { value -> value in 0..255 } == true }
         return if (host == "::1" || host == "localhost" || ipv4Loopback) ServicePath.LOOPBACK else ServicePath.GATEWAY
     }
 
@@ -98,10 +100,11 @@ internal class LoginRequests(
             } catch (failure: Exception) {
                 val typed = failure as? NativeSignInException
                 val code = typed?.httpCode ?: 0
-                val issue = when (code) {
-                    404, 405, 501 -> ServiceIssue.UNSUPPORTED
-                    else -> typed?.issue ?: transportIssue(failure) ?: ServiceIssue.INVALID_RESPONSE
-                }
+                val issue =
+                    when (code) {
+                        404, 405, 501 -> ServiceIssue.UNSUPPORTED
+                        else -> typed?.issue ?: transportIssue(failure) ?: ServiceIssue.INVALID_RESPONSE
+                    }
                 observation.failure(issue, typed?.retryAfterMs)
                 val state = services.state(target)
                 val retry = state.retryAtMs?.takeIf { !services.shouldCheck(target, manual = true) }
@@ -124,9 +127,10 @@ internal class LoginRequests(
             denied(target)?.let { return it.message }
         }
         val observation = services.begin(target)
-        val failure = submit { error ->
-            error.issue?.let { observation.failure(it, error.retryAfterMs) }
-        }
+        val failure =
+            submit { error ->
+                error.issue?.let { observation.failure(it, error.retryAfterMs) }
+            }
         if (failure == null) observation.success()
         return failure
     }

@@ -17,21 +17,38 @@ internal data class PhoneContextSnapshot(
     val system: String? = null,
     val display: String? = null,
 ) {
-    fun text(field: PhonePromptField, preferences: PhonePrompts = PhonePrompts()): String? =
+    fun text(
+        field: PhonePromptField,
+        preferences: PhonePrompts = PhonePrompts(),
+    ): String? =
         when (field) {
             PhonePromptField.MOBILE_READING -> preferences.readingTags
             PhonePromptField.LANGUAGE -> language?.let { phoneTag("language", "locale" to it) }
-            PhonePromptField.TIME -> phoneTag("time", "local" to now.toLocalDateTime().withNano(0).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))
+            PhonePromptField.TIME ->
+                phoneTag(
+                    "time",
+                    "local" to now.toLocalDateTime().withNano(0).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                )
             PhonePromptField.TIME_ZONE -> phoneTag("timezone", "id" to now.zone.id, "offset" to now.offset.id)
             PhonePromptField.DEVICE_STATE -> facts.tag()
             PhonePromptField.LOCATION -> location?.tag
         }
 }
 
-internal fun xmlValue(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    .replace("\"", "&quot;").replace("'", "&apos;").replace("\r", "&#13;").replace("\n", "&#10;")
+internal fun xmlValue(value: String) =
+    value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+        .replace("\r", "&#13;")
+        .replace("\n", "&#10;")
 
-internal fun phoneTag(name: String, vararg attributes: Pair<String, Any?>): String =
+internal fun phoneTag(
+    name: String,
+    vararg attributes: Pair<String, Any?>,
+): String =
     attributes.filter { it.second != null }.joinToString("", "<$name", "/>") { (key, value) ->
         " $key=\"${xmlValue(value.toString())}\""
     }

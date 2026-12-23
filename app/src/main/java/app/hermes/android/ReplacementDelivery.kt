@@ -56,16 +56,22 @@ internal class ReplacementReview(
     private val slot: String,
 ) {
     fun ownsDraft(actions: NativeComposerActions): Boolean =
-        actions.owner.allowed() && actions.state.current === actions.session &&
-            actions.access.resolve(location) === actions.session && actions.session.composerSlot == slot &&
+        actions.owner.allowed() &&
+            actions.state.current === actions.session &&
+            actions.access.resolve(location) === actions.session &&
+            actions.session.composerSlot == slot &&
             actions.session.composerEditor.text === editor
 
     fun current(actions: NativeComposerActions): Boolean {
         val session = actions.session
-        return actions.supported.targetedReplacement && ownsDraft(actions) &&
-            actions.access.routeEpoch == route && actions.access.actionable(location) === session &&
-            actions.access.maySubmit(location) && actions.access.canReachTarget(location, "session.resume") &&
-            actions.access.canReachTarget(location, "runtime.describe") && actions.access.canReachTarget(location) &&
+        return actions.supported.targetedReplacement &&
+            ownsDraft(actions) &&
+            actions.access.routeEpoch == route &&
+            actions.access.actionable(location) === session &&
+            actions.access.maySubmit(location) &&
+            actions.access.canReachTarget(location, "session.resume") &&
+            actions.access.canReachTarget(location, "runtime.describe") &&
+            actions.access.canReachTarget(location) &&
             actions.owner.allowed() &&
             actions.state.current === session &&
             session.input == request.input &&
@@ -117,9 +123,10 @@ internal fun NativeComposerActions.replaceCurrent(review: ReplacementReview) {
         try {
             if (!review.current(this@replaceCurrent) || tracker.hasRecord(owner)) return@launch
             val request = review.request
-            val record = owner.attached(beforeOpen = { review.current(this@replaceCurrent) && !tracker.hasRecord(owner) }) {
-                _, attached -> request.confirmedAgainst(attached)
-            }
+            val record =
+                owner.attached(beforeOpen = { review.current(this@replaceCurrent) && !tracker.hasRecord(owner) }) { _, attached ->
+                    request.confirmedAgainst(attached)
+                }
             if (record == null ||
                 !review.current(this@replaceCurrent) ||
                 tracker.hasRecord(owner)
@@ -207,16 +214,22 @@ internal fun NativeComposerActions.checkReplacement(manual: Boolean = true) {
     if (tracker.writing || tracker.reading || !owner.allowed()) return
     val location = access.locate(session) ?: return
     val route = access.routeEpoch
-    fun current() = owner.allowed() && state.current === session && access.resolve(location) === session &&
-        access.routeEpoch == route && tracker.read(owner) == record
+
+    fun current() =
+        owner.allowed() &&
+            state.current === session &&
+            access.resolve(location) === session &&
+            access.routeEpoch == route &&
+            tracker.read(owner) == record
     tracker.reading = true
     state.appScope.launch {
         try {
-            val fresh = record.inspect(
-                current = ::current,
-                events = { params -> controller.readStoredEvents(owner.profile, owner.id, params, manual, ::current) },
-                receipt = { id -> controller.readStoredReceipt(owner.profile, owner.id, id, ::current, manual) },
-            )
+            val fresh =
+                record.inspect(
+                    current = ::current,
+                    events = { params -> controller.readStoredEvents(owner.profile, owner.id, params, manual, ::current) },
+                    receipt = { id -> controller.readStoredReceipt(owner.profile, owner.id, id, ::current, manual) },
+                )
             if (current()) {
                 tracker.hint =
                     when {

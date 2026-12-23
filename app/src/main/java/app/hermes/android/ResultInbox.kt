@@ -278,7 +278,10 @@ internal class ResultInboxStore private constructor(
     }
 
     @Synchronized
-    fun setNotificationsEnabled(owner: ResultReminderOwner, enabled: Boolean): Boolean {
+    fun setNotificationsEnabled(
+        owner: ResultReminderOwner,
+        enabled: Boolean,
+    ): Boolean {
         if (detached || activeOwner != owner) return false
         if (enabled && !notificationAvailable(context, ResultReminders.CHANNEL)) return false
         if (data.value.notificationsEnabled == enabled) return true
@@ -549,13 +552,22 @@ internal class ResultInboxStore private constructor(
     fun read(key: String) = readAll(setOf(key))
 
     @Synchronized
-    internal fun currentResult(expected: TaskResult, epoch: Long): Boolean =
-        !detached && generation == epoch && canPresent(expected.source) &&
+    internal fun currentResult(
+        expected: TaskResult,
+        epoch: Long,
+    ): Boolean =
+        !detached &&
+            generation == epoch &&
+            canPresent(expected.source) &&
             data.value.entries.singleOrNull { it.key == expected.key } == expected
 
     /** Only the same stored result may be acknowledged or marked unread again. */
     @Synchronized
-    internal fun markTaskRead(expected: TaskResult, read: Boolean, epoch: Long): Boolean {
+    internal fun markTaskRead(
+        expected: TaskResult,
+        read: Boolean,
+        epoch: Long,
+    ): Boolean {
         if (expected.source.kind != ResultKind.Native || !currentResult(expected, epoch)) return false
         if (expected.unread == read) {
             if (read) this.read(expected.key) else replace(expected.copy(unread = true))
@@ -658,7 +670,9 @@ internal class ResultInboxStore private constructor(
         val byKey = data.value.entries.associateBy { it.key }
         if (byKey.size != data.value.entries.size ||
             results.any { !it.unread || byKey[it.key] != it || !canPresent(it.source) }
-        ) return false
+        ) {
+            return false
+        }
         readAll(results.mapTo(mutableSetOf()) { it.key })
         markNotes()
         return true

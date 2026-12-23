@@ -30,9 +30,14 @@ internal fun ComposerAttachment.sameImport(
     readable: (ComposerAttachment) -> Boolean = { true },
 ): Boolean =
     id == other.id ||
-        sourceUri != null && sourceUri == other.sourceUri &&
-        name == other.name && mime == other.mime && size == other.size &&
-        contentDigest != null && contentDigest == other.contentDigest && readable(this)
+        sourceUri != null &&
+        sourceUri == other.sourceUri &&
+        name == other.name &&
+        mime == other.mime &&
+        size == other.size &&
+        contentDigest != null &&
+        contentDigest == other.contentDigest &&
+        readable(this)
 
 /** Keep every existing version in order, including selections made before digests were stored. */
 internal fun List<ComposerAttachment>.addingImports(

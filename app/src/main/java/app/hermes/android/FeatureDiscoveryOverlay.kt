@@ -82,7 +82,10 @@ internal fun guidanceAccent(target: GuidanceTarget?): Color {
 
 /** The popup is the size of its contents. It never takes focus or consumes taps outside its own bounds. */
 @Composable
-internal fun GuidanceHint(target: GuidanceTarget?, message: AppStringKey? = null) {
+internal fun GuidanceHint(
+    target: GuidanceTarget?,
+    message: AppStringKey? = null,
+) {
     if (target == null || target.stage != GuidanceStage.Hint) return
     val geometry = HermesDesign.dimens
     val clearance = with(LocalDensity.current) { geometry.spacing.coachClearance.toPx() }
@@ -99,7 +102,9 @@ internal fun GuidanceHint(target: GuidanceTarget?, message: AppStringKey? = null
     }
 }
 
-private class HintPosition(private val gap: Float) : PopupPositionProvider {
+private class HintPosition(
+    private val gap: Float,
+) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,

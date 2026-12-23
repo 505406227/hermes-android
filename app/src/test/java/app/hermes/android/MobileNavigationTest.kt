@@ -120,7 +120,11 @@ class MobileNavigationTest {
     fun recreationRestoresOnlyTheCurrentOwnersDestination() {
         val saver = MobileNavigation.saver("a", 3)
         val navigation = MobileNavigation(HomePage.Chat, "a", 3)
-        for (screen in listOf(HermesWorkspace.Settings("bot"), HermesWorkspace.Schedule(sourceProfile = "bot"), HermesWorkspace.Library())) {
+        for (screen in listOf(
+            HermesWorkspace.Settings("bot"),
+            HermesWorkspace.Schedule(sourceProfile = "bot"),
+            HermesWorkspace.Library(),
+        )) {
             navigation.workspace = screen
             val data = save(saver, navigation)
             assertEquals(screen, saver.restore(data)?.workspace)
@@ -140,7 +144,15 @@ class MobileNavigationTest {
         for (tab in listOf(HomeTab.Activity, HomeTab.Resources)) {
             navigation.selectTab(tab, "bot")
             assertTrue(navigation.atRoot)
-            navigation.showDetail(if (tab == HomeTab.Activity) HermesWorkspace.Schedule(sourceProfile = "bot") else HermesWorkspace.Library("bot"))
+            navigation.showDetail(
+                if (tab ==
+                    HomeTab.Activity
+                ) {
+                    HermesWorkspace.Schedule(sourceProfile = "bot")
+                } else {
+                    HermesWorkspace.Library("bot")
+                },
+            )
             assertFalse(navigation.atRoot)
             val restored = requireNotNull(saver.restore(save(saver, navigation)))
             restored.closeWorkspace()
@@ -220,7 +232,11 @@ class MobileNavigationTest {
     fun unreadDragIsSingleUseAndRequiresAllOriginalResultNoticeAndMarkerKeys() {
         var writes = 0
         val initial = UnreadSnapshot(setOf("a", "b"), setOf("pending"), setOf("manual"))
-        for (remaining in listOf(initial.copy(results = setOf("b")), initial.copy(notices = emptySet()), initial.copy(marks = emptySet()))) {
+        for (remaining in listOf(
+            initial.copy(results = setOf("b")),
+            initial.copy(notices = emptySet()),
+            initial.copy(marks = emptySet()),
+        )) {
             val attempt =
                 PendingRead(initial) {
                     writes++
@@ -267,14 +283,22 @@ class MobileNavigationTest {
     }
 
     @Test
-    fun narrowDetailYieldsItsBottomBarShortWindowsAndWideScreensKeepTheirNavigationReachable() {
-        fun chrome(width: Float, height: Float, ime: Boolean = false, detail: Boolean = false, covered: Boolean = false) =
-            workspaceChrome(width, height, ime, !detail, detail, covered)
-        assertEquals(WorkspaceChrome.Bar, chrome(320f, 680f))
+    fun compactUsesChatFirstZeroBottomBarAndWideScreensShowMatteNavigationRail() {
+        fun chrome(
+            width: Float,
+            height: Float,
+            ime: Boolean = false,
+            detail: Boolean = false,
+            covered: Boolean = false,
+        ) = workspaceChrome(width, height, ime, !detail, detail, covered)
+        // Option A / D-02: Compact (< 600dp) is strictly Chat-First with NO bottom tab bar.
+        assertEquals(WorkspaceChrome.Hidden, chrome(320f, 680f))
         assertEquals(WorkspaceChrome.Hidden, chrome(320f, 680f, detail = true))
         assertEquals(WorkspaceChrome.Hidden, chrome(390f, 460f, ime = true))
-        assertEquals(WorkspaceChrome.Rail, chrome(501f, 280f))
+        assertEquals(WorkspaceChrome.Hidden, chrome(501f, 280f))
+        // Medium/Expanded (>= 600dp) renders the pure matte navigation rail unless covered.
         assertEquals(WorkspaceChrome.Rail, chrome(600f, 480f, detail = true))
+        assertEquals(WorkspaceChrome.Rail, chrome(840f, 580f))
         assertEquals(WorkspaceChrome.Hidden, chrome(840f, 580f, covered = true))
         assertFalse(supportsPersistentRecents(839, minimal = false, covered = false))
         assertTrue(supportsPersistentRecents(840, minimal = false, covered = false))
@@ -289,6 +313,7 @@ class MobileNavigationTest {
     @Test
     fun activityRequiresAnAuthorizedCompleteReadBeforeAnEmptyStateIsTruthful() {
         val complete = SessionDirectory(stored = emptyList())
+
         fun problem(
             denied: Boolean = false,
             verified: Boolean = true,
@@ -305,6 +330,93 @@ class MobileNavigationTest {
         assertTrue(problem(directory = SessionDirectory())!!.contains("正在读取"))
         assertTrue(problem(directory = complete.copy(error = "failure"))!!.contains("仍可查看"))
         assertTrue(problem(directory = complete.copy(failedProfiles = setOf("b")))!!.contains("部分"))
+    }
+
+    @Test
+    fun directoryViewportPolicyHandlesNarrowDoubleTypeShortWindowsAndWideColumns() {
+        val narrowPhone = resolveDirectoryViewportPolicy(320f, 680f, 1f)
+        assertFalse(narrowPhone.splitColumns)
+        assertFalse(narrowPhone.inlineHeader)
+        assertTrue(narrowPhone.compactChrome)
+
+        val narrowDouble = resolveDirectoryViewportPolicy(320f, 680f, 2f)
+        assertFalse(narrowDouble.splitColumns)
+        assertTrue(narrowDouble.inlineHeader)
+        assertTrue(narrowDouble.compactChrome)
+
+        val ultraShort = resolveDirectoryViewportPolicy(320f, 280f, 1f)
+        assertFalse(ultraShort.splitColumns)
+        assertTrue(ultraShort.inlineHeader)
+        assertTrue(ultraShort.compactChrome)
+
+        val mediumStandard = resolveDirectoryViewportPolicy(522f, 700f, 1f)
+        assertTrue(mediumStandard.splitColumns)
+        assertFalse(mediumStandard.inlineHeader)
+        assertFalse(mediumStandard.compactChrome)
+
+        val mediumDouble = resolveDirectoryViewportPolicy(508f, 480f, 2f)
+        assertFalse(mediumDouble.splitColumns)
+        assertTrue(mediumDouble.inlineHeader)
+        assertTrue(mediumDouble.compactChrome)
+
+        val expandedDouble = resolveDirectoryViewportPolicy(748f, 600f, 2f)
+        assertTrue(expandedDouble.splitColumns)
+        assertTrue(expandedDouble.inlineHeader)
+        assertTrue(expandedDouble.compactChrome)
+
+        assertEquals("计划与协作", workspaceActionPanelTitle(HomeTab.Activity))
+        assertEquals("文件与工具", workspaceActionPanelTitle(HomeTab.Resources))
+    }
+
+    @Test
+    fun activityEmptyStateWaitsForFullReadinessAndNeverOverridesRecentResults() {
+        val emptyFeed = ActivityFeedSections(emptyList(), emptyList(), emptyList(), emptyList())
+        assertTrue(shouldShowActivityEmptyState(readProblem = null, checkingProfiles = false, feed = emptyFeed))
+        assertFalse(shouldShowActivityEmptyState(readProblem = "正在读取动态…", checkingProfiles = false, feed = emptyFeed))
+        assertFalse(shouldShowActivityEmptyState(readProblem = null, checkingProfiles = true, feed = emptyFeed))
+
+        val completed =
+            TaskResult(
+                source = ResultSource(ResultKind.Native, "rose", "s1", "t1", "周报"),
+                occurred = 100L,
+                label = "任务已完成",
+                body = "已完成整理",
+                unread = false,
+            )
+        val feedWithCompleted = buildActivityFeed(emptyList(), emptyList(), listOf(completed))
+        assertFalse(shouldShowActivityEmptyState(readProblem = null, checkingProfiles = false, feed = feedWithCompleted))
+
+        assertNull(resourcesReadProblem(denied = false, verified = true, configured = true, profileError = false, issue = null))
+        assertTrue(
+            resourcesReadProblem(denied = true, verified = true, configured = true, profileError = false, issue = null)!!.contains("无权"),
+        )
+        assertTrue(
+            resourcesReadProblem(denied = false, verified = false, configured = true, profileError = false, issue = null)!!.contains("核对"),
+        )
+        assertTrue(
+            resourcesReadProblem(
+                denied = false,
+                verified = true,
+                configured = false,
+                profileError = false,
+                issue = null,
+            )!!.contains("没有可用"),
+        )
+        assertTrue(
+            resourcesReadProblem(denied = false, verified = true, configured = true, profileError = true, issue = null)!!.contains("暂时无法"),
+        )
+    }
+
+    @Test
+    fun groupInboxWithPendingSendAndFallbackGenericRetainsBothWhenActionsAreNotLoadedYet() {
+        val room = HostedGroupRoom("rose", "room-pending", "协作群", emptyList(), created = true, updatedAt = 10L, needsAction = true)
+        val pendingSend = InboxItem(room.name, "消息待确认", "", InboxTarget.Group(room, pendingSend = true))
+        val fallback = groupInboxItems(room, emptyList(), pendingDelivery = null).single()
+        val feed = buildActivityFeed(listOf(pendingSend, fallback), emptyList(), emptyList())
+        assertEquals(2, feed.actionNeeded.size)
+        assertEquals(pendingSend, feed.actionNeeded.findExactTarget(pendingSend.target))
+        assertEquals(fallback, feed.actionNeeded.findExactTarget(fallback.target))
+        assertFalse(shouldShowActivityEmptyState(readProblem = null, checkingProfiles = false, feed = feed))
     }
 
     @Test
@@ -364,13 +476,17 @@ class MobileNavigationTest {
             assertTrue(contrastRatio(bestOnColor(argb), argb) >= 4.5)
             assertTrue(contrastRatio(ensureContrast(argb, argb), argb) >= 4.5)
             val corrected = ensureMinimumContrast(surface, surface)
-            assertTrue(app.hermes.android.designsystem.contrastRatio(corrected, surface) >= 4.5)
+            assertTrue(
+                app.hermes.android.designsystem
+                    .contrastRatio(corrected, surface) >= 4.5,
+            )
         }
     }
 
     @Test
     fun hardwareNavigationNeverGuessesAnUnknownRecipientOrAdvancesPastAnEdge() {
         val source = SessionState("a")
+
         fun row(target: SessionState) =
             MessageFeedRow(
                 item = SessionSidebarItem(target.key, "同名", null, false, 0, {}),

@@ -22,16 +22,18 @@ import okio.ByteString.Companion.toByteString
 import java.io.File
 
 internal object AndroidUpdates {
+    @Suppress("ktlint:standard:property-naming")
     const val Hourly = 710282
+
+    @Suppress("ktlint:standard:property-naming")
     const val Fetch = 710283
-    private const val Publisher = "7c84b412aabafe29b9adc2e5f26ffbd8365b68ae062ae66a98a8cde019c57d80"
+    private const val PUBLISHER = "7c84b412aabafe29b9adc2e5f26ffbd8365b68ae062ae66a98a8cde019c57d80"
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     @Volatile private var instance: AppUpdates? = null
 
-    internal fun resolveReleaseAbi(
-        supportedAbis: Array<String> = Build.SUPPORTED_ABIS,
-    ): ReleaseAbi? = ReleaseAbi.fromSupportedAbis(supportedAbis)
+    internal fun resolveReleaseAbi(supportedAbis: Array<String> = Build.SUPPORTED_ABIS): ReleaseAbi? =
+        ReleaseAbi.fromSupportedAbis(supportedAbis)
 
     internal fun isUpdateEligible(
         buildType: String,
@@ -62,13 +64,17 @@ internal object AndroidUpdates {
         }
     }
 
-    private const val Preference = "auto_updates_opt_in"
+    private const val PREFERENCE = "auto_updates_opt_in"
+
     @Volatile private var log: UpdateJournal? = null
 
-    fun journal(context: Context): UpdateJournal = log ?: synchronized(this) {
-        log ?: UpdateJournal(File(context.applicationContext.noBackupFilesDir, "update.events"),
-            BuildConfig.VERSION_CODE.toLong()).also { log = it }
-    }
+    fun journal(context: Context): UpdateJournal =
+        log ?: synchronized(this) {
+            log ?: UpdateJournal(
+                File(context.applicationContext.noBackupFilesDir, "update.events"),
+                BuildConfig.VERSION_CODE.toLong(),
+            ).also { log = it }
+        }
 
     private fun create(
         app: Context,
@@ -77,12 +83,17 @@ internal object AndroidUpdates {
         val settings = app.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
         val services = ServiceAvailability()
         val transport by lazy { GitHubUpdates(abi = abi, services = services) }
-        val store = AppUpdateStore(File(app.cacheDir, "client-update"), { item, offset, operation -> transport.download(item, offset, operation) }) { file, target ->
-            accepts(app, file, target)
-        }
+        val store =
+            AppUpdateStore(
+                File(app.cacheDir, "client-update"),
+                { item, offset, operation -> transport.download(item, offset, operation) },
+            ) { file, target ->
+                accepts(app, file, target)
+            }
         val publisher by lazy { signedByPublisher(app) }
         return AppUpdates(
-            scope, BuildConfig.VERSION_CODE.toLong(),
+            scope,
+            BuildConfig.VERSION_CODE.toLong(),
             ReleaseLookup { installed, cached, operation ->
                 if (!publisher) throw UpdateFailure(UpdateIssue.InstalledSigner)
                 transport.latest(installed, cached, operation)
@@ -93,15 +104,18 @@ internal object AndroidUpdates {
                 network?.activeNetwork != null && !network.isActiveNetworkMetered
             },
             schedule = { next -> if (publisher) schedule(app, next != null) },
-            initialAutomatic = settings.getBoolean(Preference, false),
-            persistAutomatic = { settings.edit().putBoolean(Preference, it).apply() },
+            initialAutomatic = settings.getBoolean(PREFERENCE, false),
+            persistAutomatic = { settings.edit().putBoolean(PREFERENCE, it).apply() },
             cancelDownloadJob = { cancelLegacyJob(app) },
             journal = journal(app),
             services = services,
         )
     }
 
-    fun canRun(job: Int, automatic: Boolean) = job == Hourly || (job == Fetch && automatic)
+    fun canRun(
+        job: Int,
+        automatic: Boolean,
+    ) = job == Hourly || (job == Fetch && automatic)
 
     /** Cancels WorkManager update fetch and any legacy JobScheduler update jobs on upgrade. */
     fun cancelLegacyJob(app: Context) {
@@ -126,7 +140,10 @@ internal object AndroidUpdates {
     }
 
     /** Delegates periodic update checks and unmetered APK fetches to WorkManager 2.12.0 (`KEEP` preserves clock). */
-    private fun schedule(app: Context, download: Boolean) {
+    private fun schedule(
+        app: Context,
+        download: Boolean,
+    ) {
         runCatching { RelayWorkManagerSync.scheduleUpdates(app, automaticDownload = download) }
     }
 
@@ -134,25 +151,36 @@ internal object AndroidUpdates {
         get() = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
 
     private fun signer(info: PackageInfo): String? =
-        info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()?.toByteString()?.sha256()?.hex()
+        info.signingInfo
+            ?.apkContentsSigners
+            ?.singleOrNull()
+            ?.toByteArray()
+            ?.toByteString()
+            ?.sha256()
+            ?.hex()
 
-    fun signedByPublisher(app: Context): Boolean =
-        signer(app.packageManager.getPackageInfo(app.packageName, signingFlags)) == Publisher
+    fun signedByPublisher(app: Context): Boolean = signer(app.packageManager.getPackageInfo(app.packageName, signingFlags)) == PUBLISHER
 
-    fun accepts(app: Context, file: File, target: ClientRelease): Boolean {
+    fun accepts(
+        app: Context,
+        file: File,
+        target: ClientRelease,
+    ): Boolean {
         val manager = app.packageManager
-        val current = try {
-            manager.getPackageInfo(app.packageName, signingFlags)
-        } catch (_: PackageManager.NameNotFoundException) {
-            throw UpdateFailure(UpdateIssue.InstalledInfo)
-        }
-        val next = try {
-            manager.getPackageArchiveInfo(file.absolutePath, signingFlags)
-        } catch (failure: SecurityException) {
-            throw failure
-        } catch (_: RuntimeException) {
-            throw UpdateFailure(UpdateIssue.Archive)
-        } ?: throw UpdateFailure(UpdateIssue.Archive)
+        val current =
+            try {
+                manager.getPackageInfo(app.packageName, signingFlags)
+            } catch (_: PackageManager.NameNotFoundException) {
+                throw UpdateFailure(UpdateIssue.InstalledInfo)
+            }
+        val next =
+            try {
+                manager.getPackageArchiveInfo(file.absolutePath, signingFlags)
+            } catch (failure: SecurityException) {
+                throw failure
+            } catch (_: RuntimeException) {
+                throw UpdateFailure(UpdateIssue.Archive)
+            } ?: throw UpdateFailure(UpdateIssue.Archive)
         val details = next.applicationInfo ?: throw UpdateFailure(UpdateIssue.AppInfo)
         val nextCode = next.longVersionCode
         val currentCode = current.longVersionCode
@@ -162,14 +190,18 @@ internal object AndroidUpdates {
         if (nextCode <= currentCode) throw UpdateFailure(UpdateIssue.Older, actual = currentCode)
         if (details.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) throw UpdateFailure(UpdateIssue.Debug)
         if (details.minSdkVersion > Build.VERSION.SDK_INT) throw UpdateFailure(UpdateIssue.Sdk, actual = details.minSdkVersion.toLong())
-        if (signer(current) != Publisher) throw UpdateFailure(UpdateIssue.InstalledSigner)
+        if (signer(current) != PUBLISHER) throw UpdateFailure(UpdateIssue.InstalledSigner)
         val signature = signer(next) ?: throw UpdateFailure(UpdateIssue.NoSigner)
-        return signature == Publisher
+        return signature == PUBLISHER
     }
 
-    fun installation(app: Context, file: File): Intent {
+    fun installation(
+        app: Context,
+        file: File,
+    ): Intent {
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.updates", file)
-        return Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+        return Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }
@@ -187,24 +219,26 @@ class AppUpdateService : JobService() {
         val id = params.jobId
         if (!AndroidUpdates.canRun(id, updates.automatic.value)) return false
         workers.remove(id)?.cancel()
-        workers[id] = scope.launch {
-            val retry = try {
-                DeviceNetwork.duringWork(applicationContext) {
-                    if (id == AndroidUpdates.Hourly) {
-                        updates.check(automatic = true).await()
-                        false
-                    } else {
-                        !updates.backgroundDownload()
+        workers[id] =
+            scope.launch {
+                val retry =
+                    try {
+                        DeviceNetwork.duringWork(applicationContext) {
+                            if (id == AndroidUpdates.Hourly) {
+                                updates.check(automatic = true).await()
+                                false
+                            } else {
+                                !updates.backgroundDownload()
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        updates.automatic.value && id == AndroidUpdates.Fetch
                     }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                updates.automatic.value && id == AndroidUpdates.Fetch
+                workers.remove(id)
+                jobFinished(params, retry)
             }
-            workers.remove(id)
-            jobFinished(params, retry)
-        }
         return true
     }
 

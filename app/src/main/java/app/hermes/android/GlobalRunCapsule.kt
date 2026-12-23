@@ -294,20 +294,23 @@ internal fun GlobalRunCapsule(
         }
     }
 
-    pendingStop?.takeIf { target -> state.quickItems.any { it.id == target.id && it.source == target.source && it.canStop } }?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingStop = null },
-            title = { Text("停止这项任务？") },
-            text = { Text("${target.source.breadcrumb}\n${target.title}") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingStop = null
-                        onStopItem?.invoke(target)
-                    },
-                ) { Text("确认停止") }
-            },
-            dismissButton = { TextButton(onClick = { pendingStop = null }) { Text("取消") } },
-        )
-    }
+    pendingStop
+        ?.takeIf { target ->
+            state.quickItems.any { it.id == target.id && it.source == target.source && it.canStop }
+        }?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingStop = null },
+                title = { Text("停止这项任务？") },
+                text = { Text("${target.source.breadcrumb}\n${target.title}") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingStop = null
+                            onStopItem?.invoke(target)
+                        },
+                    ) { Text("确认停止") }
+                },
+                dismissButton = { TextButton(onClick = { pendingStop = null }) { Text("取消") } },
+            )
+        }
 }

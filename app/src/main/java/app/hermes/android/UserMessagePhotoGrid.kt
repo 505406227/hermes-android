@@ -209,12 +209,13 @@ internal fun UserMessagePhotoGrid(
             images = images,
             initialIndex = openIndex.coerceIn(0, images.lastIndex),
             onKeep = onKeep,
-            onShare = onShare?.let { share ->
-                {
-                    viewerIndex = null
-                    share()
-                }
-            },
+            onShare =
+                onShare?.let { share ->
+                    {
+                        viewerIndex = null
+                        share()
+                    }
+                },
             onDismiss = { viewerIndex = null },
         )
     }

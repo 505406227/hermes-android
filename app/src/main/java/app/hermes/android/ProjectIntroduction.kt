@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,18 +74,25 @@ internal class ProjectIntroduction(
 @Composable
 internal fun rememberProjectIntroduction(dashboard: DashboardSessions): ProjectIntroduction? {
     val context = LocalContext.current.applicationContext
-    val introduction = remember(context) {
-        val prefs = context.getSharedPreferences("project_introduction", Context.MODE_PRIVATE)
-        val upgraded = !prefs.contains("continued") && runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-            info.lastUpdateTime > info.firstInstallTime
-        }.getOrDefault(false)
-        ProjectIntroduction(prefs, upgraded)
-    }
+    val introduction =
+        remember(context) {
+            val prefs = context.getSharedPreferences("project_introduction", Context.MODE_PRIVATE)
+            val upgraded =
+                !prefs.contains("continued") &&
+                    runCatching {
+                        val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+                        info.lastUpdateTime > info.firstInstallTime
+                    }.getOrDefault(false)
+            ProjectIntroduction(prefs, upgraded)
+        }
     if (!introduction.pending) return null
     val configured =
-        dashboard.account != null || dashboard.resumeHome != null || dashboard.legacyOffer != null ||
-            dashboard.selected != null || dashboard.servers.isNotEmpty() || dashboard.switching != null
+        dashboard.account != null ||
+            dashboard.resumeHome != null ||
+            dashboard.legacyOffer != null ||
+            dashboard.selected != null ||
+            dashboard.servers.isNotEmpty() ||
+            dashboard.switching != null
     if (configured) {
         SideEffect { introduction.finish() }
         return null
@@ -97,16 +106,19 @@ internal fun ProjectMark() {
     val colors = HermesDesign.colors
     val dimensions = HermesDesign.dimens
     Canvas(
-        Modifier.size(dimensions.sizes.topBarHeight, dimensions.sizes.iconCanvas)
+        Modifier
+            .size(dimensions.sizes.topBarHeight, dimensions.sizes.iconCanvas)
             .hermesEnter(enabled = true),
     ) {
         val start = Offset(size.width * 0.06f, size.height * 0.5f)
         val endX = size.width * 0.94f
         val radius = dimensions.spacing.xxs.toPx()
-        fun branch(y: Float) = Path().apply {
-            moveTo(start.x, start.y)
-            cubicTo(size.width * 0.55f, start.y, size.width * 0.45f, y, endX, y)
-        }
+
+        fun branch(y: Float) =
+            Path().apply {
+                moveTo(start.x, start.y)
+                cubicTo(size.width * 0.55f, start.y, size.width * 0.45f, y, endX, y)
+            }
         val stroke = Stroke(width = radius, cap = StrokeCap.Round)
         val upper = size.height * 0.2f
         val lower = size.height * 0.8f
@@ -119,7 +131,10 @@ internal fun ProjectMark() {
 }
 
 @Composable
-internal fun ProjectHeading(title: String, modifier: Modifier = Modifier) {
+internal fun ProjectHeading(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
     Text(
         title,
         modifier.fillMaxWidth().semantics { heading() },
@@ -160,7 +175,10 @@ internal fun ProjectIdentity(welcome: Boolean = false) {
 }
 
 @Composable
-private fun WelcomeConnections(compactHeight: Boolean, onContinue: (local: Boolean) -> Unit) {
+private fun WelcomeConnections(
+    compactHeight: Boolean,
+    onContinue: (local: Boolean) -> Unit,
+) {
     val space = HermesDesign.dimens.spacing
     val sizes = HermesDesign.dimens.sizes
     val type = HermesDesign.typography
@@ -171,14 +189,15 @@ private fun WelcomeConnections(compactHeight: Boolean, onContinue: (local: Boole
     val text = rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Measure the actual typeface and scale, including Android's non-linear large-text sizes.
-        val lineWidth = with(LocalDensity.current) {
-            maxOf(
-                text.measure(localTitle, type.titleMedium, softWrap = false).size.width,
-                text.measure(localDetail, type.bodyMedium, softWrap = false).size.width,
-                text.measure(remoteTitle, type.titleMedium, softWrap = false).size.width,
-                text.measure(remoteDetail, type.bodyMedium, softWrap = false).size.width,
-            ).toDp()
-        }
+        val lineWidth =
+            with(LocalDensity.current) {
+                maxOf(
+                    text.measure(localTitle, type.titleMedium, softWrap = false).size.width,
+                    text.measure(localDetail, type.bodyMedium, softWrap = false).size.width,
+                    text.measure(remoteTitle, type.titleMedium, softWrap = false).size.width,
+                    text.measure(remoteDetail, type.bodyMedium, softWrap = false).size.width,
+                ).toDp()
+            }
         val fullWidth = lineWidth + space.lg * 2 + sizes.iconButtonVisual + space.md
         val across = maxWidth >= maxOf(sizes.sheetLandscapeMaxWidth, fullWidth * 2 + space.md)
         val compactWidth = maxWidth < fullWidth
@@ -229,10 +248,14 @@ private fun WelcomeConnection(
     val sizes = dimensions.sizes
     val space = dimensions.spacing
     val colors = HermesDesign.colors
-    val shape = HermesDesign.shapes.large
+    val shape = RoundedCornerShape(dimensions.radii.card)
     Row(
-        modifier.glassSurface(shape, dimensions.elevation.card)
-            .clip(shape)
+        modifier
+            .matteTonalSurface(
+                shape = shape,
+                containerColor = colors.surfaceContainerLow,
+                elevation = dimensions.elevation.none,
+            ).clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = sizes.minTouchTarget)
             .padding(
@@ -246,10 +269,12 @@ private fun WelcomeConnection(
             HermesIconGlyph(icon, contentDescription = null, size = sizes.iconStandard, tint = colors.primary)
         } else {
             Box(
-                Modifier.size(sizes.iconButtonVisual).foldedAccent(HermesDesign.shapes.medium),
+                Modifier
+                    .size(sizes.iconButtonVisual)
+                    .background(colors.primaryContainer, RoundedCornerShape(dimensions.radii.md)),
                 contentAlignment = Alignment.Center,
             ) {
-                HermesIconGlyph(icon, contentDescription = null, size = sizes.iconCanvas, tint = colors.onPrimary)
+                HermesIconGlyph(icon, contentDescription = null, size = sizes.iconStandard, tint = colors.onPrimaryContainer)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(space.xs)) {
@@ -296,25 +321,28 @@ internal fun ProjectWelcome(
         val short = maxHeight < 480.dp
         val compactHeight = short && largeText
         val inset = if (largeText || maxWidth < 360.dp) space.lg else space.xxl
-        val sectionGap = when {
-            compactHeight -> space.md
-            short || largeText -> space.lg
-            else -> space.xxl
-        }
+        val sectionGap =
+            when {
+                compactHeight -> space.md
+                short || largeText -> space.lg
+                else -> space.xxl
+            }
         Column(
-            Modifier.widthIn(max = 720.dp).fillMaxWidth()
+            Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
                 .verticalScroll(scroll)
                 .padding(
                     start = inset,
                     end = inset,
-                    top = when {
-                        compactHeight -> space.sm
-                        short || largeText -> space.md
-                        else -> space.xxxl
-                    },
+                    top =
+                        when {
+                            compactHeight -> space.sm
+                            short || largeText -> space.md
+                            else -> space.xxxl
+                        },
                     bottom = space.xxl,
-                )
-                .testTag("project-welcome"),
+                ).testTag("project-welcome"),
             verticalArrangement = Arrangement.spacedBy(sectionGap),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(if (compactHeight) space.xs else space.sm)) {
@@ -335,12 +363,21 @@ internal fun ProjectWelcome(
                 )
             }
             Column(
-                modifier = Modifier.padding(top = if (short || largeText) space.xs else space.md),
+                modifier = Modifier.padding(top = if (short || largeText) space.xs else space.sm),
                 verticalArrangement = Arrangement.spacedBy(space.sm),
             ) {
                 ProjectMark()
-                ProjectHeading("感谢 Nous Research 和贡献者")
-                Text("Hermes Agent 已有官方移动应用。", style = styles.bodyLarge)
+                Text(
+                    "感谢 Nous Research 和贡献者",
+                    modifier = Modifier.fillMaxWidth().semantics { heading() },
+                    style = styles.titleMedium,
+                    color = colors.onSurface,
+                )
+                Text(
+                    "Hermes Agent 已有官方移动应用。",
+                    style = styles.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
                 OfficialMobileLink(links)
             }
             TextButton(

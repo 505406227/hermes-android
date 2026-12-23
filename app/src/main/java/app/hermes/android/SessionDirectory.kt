@@ -75,16 +75,25 @@ internal fun SessionDirectory.previewCandidates(
     val ids = visible.mapTo(mutableSetOf()) { it.storedSessionId }
     val rows = sessions().filter(permitted)
     val first = if (ids.isEmpty()) rows.take(6) else rows.filter { it.storedSessionId in ids }
-    val active = rows.filter { row ->
-        !row.isExternalChannel && !row.isUnknownSource && row.activityIn(activities)?.let { it != NativeSessionActivity.Idle } == true
-    }
+    val active =
+        rows.filter { row ->
+            !row.isExternalChannel && !row.isUnknownSource && row.activityIn(activities)?.let { it != NativeSessionActivity.Idle } == true
+        }
     return (first + active).distinctBy { it.storedSessionId }
 }
 
 internal fun SessionState.canReviewInterruptedSession(): Boolean =
-    sessionId != null && (directoryNeedsAttach || observedNative != null) && !directoryOpening &&
-        !directoryViewOnly && !placeholderSid && !previewUnavailable && !stale && live == null &&
-        nativePending == null && historyError == null && !historyRetrying
+    sessionId != null &&
+        (directoryNeedsAttach || observedNative != null) &&
+        !directoryOpening &&
+        !directoryViewOnly &&
+        !placeholderSid &&
+        !previewUnavailable &&
+        !stale &&
+        live == null &&
+        nativePending == null &&
+        historyError == null &&
+        !historyRetrying
 
 internal const val RUNNING_LABEL = "运行中"
 
@@ -345,7 +354,10 @@ internal fun JSONObject.directorySession(
     )
 }
 
-private fun JSONObject.directoryDeletionLineage(profile: String, representative: String): Set<String> {
+private fun JSONObject.directoryDeletionLineage(
+    profile: String,
+    representative: String,
+): Set<String> {
     val entries = optJSONArray("_lineage_ids") ?: return emptySet()
     if (opt("profile") != profile || opt("id") != representative) return emptySet()
     val ids = mutableSetOf<String>()

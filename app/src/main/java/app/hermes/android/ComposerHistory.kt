@@ -63,11 +63,15 @@ internal class ComposerHistoryBook(
         previous?.invalidate()
         val scope = InputHistoryScope(accountKey, api.origin.toString(), profile)
         val identity = api.nativeGateway.authenticationGeneration
-        val history = composerHistoryForProfile(
-            scope, store, grant, api.services,
-            allowed = { identity == api.nativeGateway.authenticationGeneration && allowed() },
-            online = online,
-        ) { method, params, before -> api.nativeGateway.callParityTool(profile, method, params, before) }
+        val history =
+            composerHistoryForProfile(
+                scope,
+                store,
+                grant,
+                api.services,
+                allowed = { identity == api.nativeGateway.authenticationGeneration && allowed() },
+                online = online,
+            ) { method, params, before -> api.nativeGateway.callParityTool(profile, method, params, before) }
         owners[profile] = history
         return history
     }
@@ -95,7 +99,8 @@ internal class HistoryTransport(
         if (owner.decision(targets).issue in setOf(ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION)) return false
         return targets.all { endpoint ->
             val current = owner.state(endpoint)
-            current.retryAtMs == null && current.issue != ServiceIssue.CAPTIVE_PORTAL &&
+            current.retryAtMs == null &&
+                current.issue != ServiceIssue.CAPTIVE_PORTAL &&
                 current.issue != ServiceIssue.UNSUPPORTED &&
                 (if (read) owner.mayRead(endpoint) else !current.blocksTaskAction())
         }
@@ -124,22 +129,28 @@ internal fun composerHistoryForProfile(
     val profile = scope.profile
     val route = HistoryTransport(services, profile)
     lateinit var history: ComposerHistory
-    val service = CrossDeviceInputHistoryClient { method, params ->
-        val read = method == LIST_HISTORY
-        val revision = history.revision
-        val epoch = route.epoch
-        fun current() = history.permitsRequest() && online() && revision == history.revision &&
-            (read || method == ADD_HISTORY && history.options.share) &&
-            epoch == route.epoch && route.canAttempt(read)
-        val before = { check(current()) }
-        before()
-        check(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
-        call(method, params, before).also {
-            // A valid result can arrive on a retained socket after its route or grant changed.
-            // Ignore it before decoding, merging, suggesting or persisting anything.
-            if (!current()) throw UnconfirmedHistoryReceipt(contextChanged = true)
+    val service =
+        CrossDeviceInputHistoryClient { method, params ->
+            val read = method == LIST_HISTORY
+            val revision = history.revision
+            val epoch = route.epoch
+
+            fun current() =
+                history.permitsRequest() &&
+                    online() &&
+                    revision == history.revision &&
+                    (read || method == ADD_HISTORY && history.options.share) &&
+                    epoch == route.epoch &&
+                    route.canAttempt(read)
+            val before = { check(current()) }
+            before()
+            check(nativeProfileName.matches(profile) && profile !in setOf("all", "current"))
+            call(method, params, before).also {
+                // A valid result can arrive on a retained socket after its route or grant changed.
+                // Ignore it before decoding, merging, suggesting or persisting anything.
+                if (!current()) throw UnconfirmedHistoryReceipt(contextChanged = true)
+            }
         }
-    }
     history = ComposerHistory(scope, store, service, grant, allowed, online, route)
     return history
 }
@@ -164,19 +175,25 @@ internal class ComposerHistory(
         if (!locked && store.optionsUnverified(scope)) "记录设置未核实。已暂停记录和同步，请重新设置。" else null,
     )
         private set
-    val controller = CrossDeviceInputHistoryController(
-        scope, store, service, ::active,
-        loadInitially = false,
-        cacheFetched = { options.local && store.options(scope) == options },
-    )
+    val controller =
+        CrossDeviceInputHistoryController(
+            scope,
+            store,
+            service,
+            ::active,
+            loadInitially = false,
+            cacheFetched = { options.local && store.options(scope) == options },
+        )
     val profile get() = scope.profile
 
     fun ownsProfile() = valid && allowed()
 
     fun active() = ownsProfile() && !locked
 
-    fun permitsRequest() = active() && !store.locked(scope) &&
-        (!options.share || store.options(scope) == options)
+    fun permitsRequest() =
+        active() &&
+            !store.locked(scope) &&
+            (!options.share || store.options(scope) == options)
 
     fun invalidate() {
         valid = false
@@ -231,7 +248,9 @@ internal class ComposerHistory(
         val body = text.trim()
         return if (body.codePointCount(0, body.length) > PROMPT_HISTORY_MAX_CHARS) {
             "超过 2,000 字，未另存到输入历史。"
-        } else null
+        } else {
+            null
+        }
     }
 
     /** Capture consent before submit. Never create a new writer during reconnect or restoration. */
@@ -272,21 +291,35 @@ internal class HistoryPreview(
     private var suffix by mutableStateOf<String?>(null)
 
     fun current() =
-        history.active() && history.revision == revision && history.options.suggest && session.botProfile == history.profile &&
-            !session.stale && !session.directoryViewOnly && !session.previewUnavailable && session.hostedRoomKey == null &&
-            session.composerSlot == key && session.accessRevision == access && session.composerEditor.text === text &&
-            session.composerEditor.composition == null && cursor == TextRange(text.length) &&
-            session.composerEditor.selection == cursor && !session.queue.hasSources && session.draftAttachments.isEmpty() &&
-            !session.workflow.writing && !session.replacement.writing && session.sideImageDispatch == null
+        history.active() &&
+            history.revision == revision &&
+            history.options.suggest &&
+            session.botProfile == history.profile &&
+            !session.stale &&
+            !session.directoryViewOnly &&
+            !session.previewUnavailable &&
+            session.hostedRoomKey == null &&
+            session.composerSlot == key &&
+            session.accessRevision == access &&
+            session.composerEditor.text === text &&
+            session.composerEditor.composition == null &&
+            cursor == TextRange(text.length) &&
+            session.composerEditor.selection == cursor &&
+            !session.queue.hasSources &&
+            session.draftAttachments.isEmpty() &&
+            !session.workflow.writing &&
+            !session.replacement.writing &&
+            session.sideImageDispatch == null
 
     fun step(older: Boolean): Boolean {
         if (!current() || ring.entries.isEmpty()) return false
-        val preview = if (older) {
-            ring.browseBackward(key, text.toString()) ?: return browsing != null
-        } else {
-            val step = ring.browseForward(key) ?: return false
-            step.text.takeUnless { step.returnedToPresent }
-        }
+        val preview =
+            if (older) {
+                ring.browseBackward(key, text.toString()) ?: return browsing != null
+            } else {
+                val step = ring.browseForward(key) ?: return false
+                step.text.takeUnless { step.returnedToPresent }
+            }
         browsing = preview
         hidden = preview == null
         return true
@@ -310,13 +343,14 @@ internal class HistoryPreview(
     fun accept(): Boolean {
         val choice = preview ?: return false
         if (!current()) return false
-        val next = if (browsing != null) {
-            if (choice !in ring.entries) return false
-            if (text.isEmpty()) choice else text.toString() + "\n\n" + choice
-        } else {
-            if (ring.suggestGhostCompletion(text.toString()) != choice) return false
-            text.toString() + choice
-        }
+        val next =
+            if (browsing != null) {
+                if (choice !in ring.entries) return false
+                if (text.isEmpty()) choice else text.toString() + "\n\n" + choice
+            } else {
+                if (ring.suggestGhostCompletion(text.toString()) != choice) return false
+                text.toString() + choice
+            }
         return session.saveComposer(session.queue, next).also { if (it) hide() }
     }
 }
@@ -331,8 +365,18 @@ internal fun rememberHistoryPreview(
     val controller = history.controller
     val editor = session.composerEditor
     LaunchedEffect(history) { controller.readLocal() }
-    val preview = remember(history, history.revision, session, session.composerSlot, session.accessRevision, editor.text, editor.selection,
-        editor.composition, controller.entries) { HistoryPreview(history, session, editor.text) }
+    val preview =
+        remember(
+            history,
+            history.revision,
+            session,
+            session.composerSlot,
+            session.accessRevision,
+            editor.text,
+            editor.selection,
+            editor.composition,
+            controller.entries,
+        ) { HistoryPreview(history, session, editor.text) }
     DisposableEffect(preview) { onDispose { preview.hide() } }
     LaunchedEffect(preview) {
         delay(350)
@@ -342,15 +386,25 @@ internal fun rememberHistoryPreview(
 }
 
 internal fun Modifier.historyKeys(preview: HistoryPreview?): Modifier =
-    if (preview == null) this else onPreviewKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed || event.isAltPressed ||
-            event.isShiftPressed || event.isMetaPressed || event.nativeKeyEvent.isCanceled
-        ) return@onPreviewKeyEvent false
-        when (event.key) {
-            Key.DirectionUp -> preview.step(true)
-            Key.DirectionDown -> preview.step(false)
-            Key.DirectionRight -> preview.accept()
-            else -> false
+    if (preview == null) {
+        this
+    } else {
+        onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown ||
+                !event.isCtrlPressed ||
+                event.isAltPressed ||
+                event.isShiftPressed ||
+                event.isMetaPressed ||
+                event.nativeKeyEvent.isCanceled
+            ) {
+                return@onPreviewKeyEvent false
+            }
+            when (event.key) {
+                Key.DirectionUp -> preview.step(true)
+                Key.DirectionDown -> preview.step(false)
+                Key.DirectionRight -> preview.accept()
+                else -> false
+            }
         }
     }
 

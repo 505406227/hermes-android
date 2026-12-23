@@ -4,22 +4,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -27,23 +27,22 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,19 +53,21 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.UUID
 
 /** Real Compose controls and app storage, isolated identifiers. Never opens a gateway connection. */
 class TaskControlDeviceTest {
     @get:Rule val ui = createComposeRule()
 
     @Test fun stoppedModelWaitDoesNotBlameTheGatewayOrHideActionsAtDoubleTextSize() {
-        val report = ErrorRecoveryClassifier.classify(
-            ErrorSignal(
-                rawMessage = "Operation interrupted: waiting for the provider to recover (cycle 4/5).",
-                isLocalRuntime = true,
-                partialState = ErrorPartialExecutionState(ErrorDeliveryState.MAYBE_ACCEPTED, draftPreserved = false),
-            ),
-        )
+        val report =
+            ErrorRecoveryClassifier.classify(
+                ErrorSignal(
+                    rawMessage = "Operation interrupted: waiting for the provider to recover (cycle 4/5).",
+                    isLocalRuntime = true,
+                    partialState = ErrorPartialExecutionState(ErrorDeliveryState.MAYBE_ACCEPTED, draftPreserved = false),
+                ),
+            )
         val tapped = mutableListOf<ErrorRecoveryActionKind>()
         ui.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
@@ -81,15 +82,21 @@ class TaskControlDeviceTest {
         ui.onNodeWithText("Gateway 服务异常").assertDoesNotExist()
         ui.onNodeWithText("提供商异常").assertDoesNotExist()
         ui.onNodeWithText("操作失败").assertDoesNotExist()
-        ui.onAllNodes(
-            SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
-            useUnmergedTree = true,
-        ).assertCountEquals(0)
+        ui
+            .onAllNodes(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
+                useUnmergedTree = true,
+            ).assertCountEquals(0)
         assertEquals(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS, report.actions.first().kind)
         for (action in report.actions) {
             val layouts = mutableListOf<TextLayoutResult>()
-            ui.onNodeWithTag("error-action:${action.kind.name}").performScrollTo().assertIsDisplayed().performClick()
-            ui.onNodeWithText(action.label, useUnmergedTree = true)
+            ui
+                .onNodeWithTag("error-action:${action.kind.name}")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            ui
+                .onNodeWithText(action.label, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
             assertFalse(
@@ -163,10 +170,16 @@ class TaskControlDeviceTest {
     }
 
     @Test fun capsuleConfirmationCannotFollowAReusedIdIntoAnotherSession() {
-        val b = CommandCenterItem(
-            "reused", "key", CommandCenterSource("first", "同名", "bot", "同名", "B"),
-            CommandCenterCategory.ACTIVE_RUN, CommandCenterStage.RUNNING, "原任务", canStop = true,
-        )
+        val b =
+            CommandCenterItem(
+                "reused",
+                "key",
+                CommandCenterSource("first", "同名", "bot", "同名", "B"),
+                CommandCenterCategory.ACTIVE_RUN,
+                CommandCenterStage.RUNNING,
+                "原任务",
+                canStop = true,
+            )
         var item by mutableStateOf(b)
         var stopped: CommandCenterItem? = null
         var opened: CommandCenterItem? = null
@@ -174,7 +187,9 @@ class TaskControlDeviceTest {
             HermesTheme {
                 GlobalRunCapsule(
                     GlobalRunCapsuleState(true, activeCount = 1, primaryLabel = "1 项运行中", quickItems = listOf(item)),
-                    onJumpToItem = { opened = it }, onOpenCommandCenter = {}, onStopItem = { stopped = it },
+                    onJumpToItem = { opened = it },
+                    onOpenCommandCenter = {},
+                    onStopItem = { stopped = it },
                 )
             }
         }
@@ -270,12 +285,17 @@ class TaskControlDeviceTest {
     @Test fun childConfirmationAndDraftCannotFollowTheSameIdToAnotherExecution() {
         var stamp = 1234.5
         var writes = 0
-        val client = SubagentControlClient { _, method, _ ->
-            if (method != "subagent.list") writes++
-            val item = JSONObject().put("subagent_id", "child").put("status", "running")
-                .put("goal", "整理报告").put("started_at", stamp)
-            JSONObject().put("subagents", JSONArray().put(item))
-        }
+        val client =
+            SubagentControlClient { _, method, _ ->
+                if (method != "subagent.list") writes++
+                val item =
+                    JSONObject()
+                        .put("subagent_id", "child")
+                        .put("status", "running")
+                        .put("goal", "整理报告")
+                        .put("started_at", stamp)
+                JSONObject().put("subagents", JSONArray().put(item))
+            }
         val controller = SubagentPaneControlController(client, "bot", "parent")
         val original = runBlocking { controller.refreshChildren().single() }
         ui.setContent {
@@ -303,19 +323,37 @@ class TaskControlDeviceTest {
     }
 
     @Test fun actualThreadKeepsPublicDetailsRefreshAndRevocationInOneReader() {
-        val part = SubagentInfo(
-            "one", "child", "检查资料", 0, 2, "model", "running", "",
-            filesRead = listOf("source.txt"), filesWritten = listOf("out.txt"),
-        ).toPart().copy(reasoning = "上游公开片段")
+        val part =
+            SubagentInfo(
+                "one",
+                "child",
+                "检查资料",
+                0,
+                2,
+                "model",
+                "running",
+                "",
+                filesRead = listOf("source.txt"),
+                filesWritten = listOf("out.txt"),
+            ).toPart().copy(reasoning = "上游公开片段")
         val record = AgentActivity("id:one", "检查资料", SubState.RUNNING, task = part)
         var denied by mutableStateOf(false)
         var refreshes = 0
         ui.setContent {
             HermesTheme {
                 SubagentThreadReader(
-                    p = LocalPalette.current, title = record.title, summary = "正在处理", status = record.status,
-                    loading = false, messages = emptyList(), running = true, hasMore = false,
-                    onRefresh = { refreshes++ }, onDismiss = {}, denied = denied, activity = record,
+                    p = LocalPalette.current,
+                    title = record.title,
+                    summary = "正在处理",
+                    status = record.status,
+                    loading = false,
+                    messages = emptyList(),
+                    running = true,
+                    hasMore = false,
+                    onRefresh = { refreshes++ },
+                    onDismiss = {},
+                    denied = denied,
+                    activity = record,
                     intervention = { Text("原任务操作") },
                 )
             }
@@ -340,10 +378,13 @@ class TaskControlDeviceTest {
     }
 
     @Test fun processChoiceNeverExpandsToItsParent() {
-        val choices = buildGranularStopTargets(
-            "B", turnRunning = true, executionGeneration = 8L,
-            activeProcesses = listOf(ActiveStopProcess("one", "子进程")),
-        )
+        val choices =
+            buildGranularStopTargets(
+                "B",
+                turnRunning = true,
+                executionGeneration = 8L,
+                activeProcesses = listOf(ActiveStopProcess("one", "子进程")),
+            )
         val process = choices.single { it.targetEntityId == "one" }
         val calls = mutableListOf<GranularStopTarget>()
         ui.setContent {
@@ -354,16 +395,40 @@ class TaskControlDeviceTest {
         ui.onNodeWithText(process.title).performClick()
         ui.runOnIdle {
             assertSame(process, calls.single())
-            assertEquals("process.kill", calls.single().steps.single().method)
-            assertEquals("one", calls.single().steps.single().params.getString("process_id"))
-            assertEquals("B", calls.single().steps.single().params.getString("session_id"))
+            assertEquals(
+                "process.kill",
+                calls
+                    .single()
+                    .steps
+                    .single()
+                    .method,
+            )
+            assertEquals(
+                "one",
+                calls
+                    .single()
+                    .steps
+                    .single()
+                    .params
+                    .getString("process_id"),
+            )
+            assertEquals(
+                "B",
+                calls
+                    .single()
+                    .steps
+                    .single()
+                    .params
+                    .getString("session_id"),
+            )
         }
     }
 
     @Test fun longWaitKeepsReviewAndStopIndependentAndBoundToTheVisibleTurn() {
-        val live = LiveTurn().apply {
-            native = NativeTurnStream(NativeCheckpoint()).apply { bind("accepted", 3) }
-        }
+        val live =
+            LiveTurn().apply {
+                native = NativeTurnStream(NativeCheckpoint()).apply { bind("accepted", 3) }
+            }
         var review: LiveTurn? = null
         var stop: LiveTurn? = null
         ui.setContent {
@@ -389,11 +454,12 @@ class TaskControlDeviceTest {
     @Test fun sendOnlyTheChosenQueueEntryAndExpireConfirmationOnRouteOrMessageChange() {
         val owner = TaskOwner("https://one.example", "account", 1, 2, "bot", 3, 4L to 5L)
         val entries = listOf(QueuedPrompt("one", "甲"), QueuedPrompt("two", "乙"))
-        val session = SessionState("local").apply {
-            botProfile = owner.profile
-            sessionId = "s"
-            saveComposer(ComposerQueue(entries, paused = true), "原稿")
-        }
+        val session =
+            SessionState("local").apply {
+                botProfile = owner.profile
+                sessionId = "s"
+                saveComposer(ComposerQueue(entries, paused = true), "原稿")
+            }
         val target = TaskLocation.capture(owner, session, 7)
         var route by mutableStateOf(1L)
         val sent = mutableListOf<String>()
@@ -401,8 +467,15 @@ class TaskControlDeviceTest {
             HermesTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     QueueExecutionPanel(
-                        session, target, route, canSubmit = true, server = null, serverReady = true,
-                        busy = false, notice = null, onAction = { action ->
+                        session,
+                        target,
+                        route,
+                        canSubmit = true,
+                        server = null,
+                        serverReady = true,
+                        busy = false,
+                        notice = null,
+                        onAction = { action ->
                             val item = requireNotNull(action.single(session))
                             sent.add(item.id)
                             session.saveComposer(action.remainingAfterSingle())
@@ -411,6 +484,7 @@ class TaskControlDeviceTest {
                 }
             }
         }
+
         fun selectSecond() = ui.onNodeWithTag("queue.local.single.1").performScrollTo().performClick()
         selectSecond()
         ui.runOnIdle { route++ }
@@ -430,8 +504,17 @@ class TaskControlDeviceTest {
     }
 
     @Test fun resolvingAnUnknownClaimShowsAllItsMessagesAndCancelSendsNothing() {
-        fun row(id: String, n: Long) = ServerQueueRow(
-            id, id, "本轮消息$n", "unknown", false, false, false,
+        fun row(
+            id: String,
+            n: Long,
+        ) = ServerQueueRow(
+            id,
+            id,
+            "本轮消息$n",
+            "unknown",
+            false,
+            false,
+            false,
             identity = QueueIdentity("profile", n, 3, 9, false),
         )
         val first = row("one", 1)
@@ -442,9 +525,14 @@ class TaskControlDeviceTest {
         var sent: QueueDecision? = null
         ui.setContent {
             HermesTheme {
-                if (open) QueueConfirmation(
-                    decision = action, owner = "目标乙", onSubmit = { sent = it }, onCancel = { open = false },
-                )
+                if (open) {
+                    QueueConfirmation(
+                        decision = action,
+                        owner = "目标乙",
+                        onSubmit = { sent = it },
+                        onCancel = { open = false },
+                    )
+                }
             }
         }
         ui.onNodeWithText("本轮消息1").performScrollTo().assertIsDisplayed()
@@ -468,10 +556,17 @@ class TaskControlDeviceTest {
         val submitted = mutableListOf<String>()
         ui.setContent {
             HermesTheme {
-                if (open) TaskInterjectionEditor(
-                    "Bot · 原会话", issue, dismiss = { open = false },
-                    onSend = { submitted.add(it); false },
-                )
+                if (open) {
+                    TaskInterjectionEditor(
+                        "Bot · 原会话",
+                        issue,
+                        dismiss = { open = false },
+                        onSend = {
+                            submitted.add(it)
+                            false
+                        },
+                    )
+                }
             }
         }
         ui.onNodeWithText("本轮有运行中的目标时，插话会暂停目标。").assertExists()
@@ -497,7 +592,15 @@ class TaskControlDeviceTest {
         ui.setContent {
             HermesTheme {
                 TargetPromptCard(
-                    LocalPalette.current, live, prompt, null, null, false, null, 300.dp, 48.dp,
+                    LocalPalette.current,
+                    live,
+                    prompt,
+                    null,
+                    null,
+                    false,
+                    null,
+                    300.dp,
+                    48.dp,
                     onApproval = { _, _, _ -> error("unavailable approval") },
                     onClarify = { _, _, _ -> error("unavailable clarification") },
                 )
@@ -509,19 +612,27 @@ class TaskControlDeviceTest {
     }
 
     @Test fun clarificationRequiresReviewAndKeepsSkipLocalUntilSubmit() {
-        val prompt = Part.Clarify(
-            "srq-example", listOf(
-                ClarifyQuestion("first", "选一个颜色", listOf("蓝", "红"), false),
-                ClarifyQuestion("second", "选择材料", listOf("纸", "木"), true),
-            ), batch = true, lockedAnswers = mapOf("first" to listOf("蓝")),
-        )
+        val prompt =
+            Part.Clarify(
+                "srq-example",
+                listOf(
+                    ClarifyQuestion("first", "选一个颜色", listOf("蓝", "红"), false),
+                    ClarifyQuestion("second", "选择材料", listOf("纸", "木"), true),
+                ),
+                batch = true,
+                lockedAnswers = mapOf("first" to listOf("蓝")),
+            )
         var drafts by mutableStateOf(mapOf("first" to ClarifyDraft(choices = listOf("红"))))
         val sent = mutableListOf<Map<String, List<String>?>>()
         ui.setContent {
             HermesTheme {
                 Column(Modifier.width(298.dp).verticalScroll(rememberScrollState())) {
                     ClarificationCard(
-                        LocalPalette.current, prompt, drafts, enabled = true, feedback = CLARIFY_REVIEW_FEEDBACK,
+                        LocalPalette.current,
+                        prompt,
+                        drafts,
+                        enabled = true,
+                        feedback = CLARIFY_REVIEW_FEEDBACK,
                         bodyLimit = 260.dp,
                         onDraft = { id, draft -> drafts = drafts + (id to draft) },
                         onSubmit = { skip ->
@@ -532,6 +643,7 @@ class TaskControlDeviceTest {
                 }
             }
         }
+
         fun choose(title: String) {
             ui.onNodeWithText(title).performScrollTo().performClick()
             ui.waitForIdle()
@@ -562,19 +674,31 @@ class TaskControlDeviceTest {
     }
 
     @Test fun lostConnectionKeepsQuestionsReadableAndBlocksAllAnswers() {
-        val prompt = Part.Clarify(
-            "one", listOf(ClarifyQuestion("one", "选择时间", listOf("现在", "明天"), false)), false,
-        )
-        val live = LiveTurn().apply {
-            native = NativeTurnStream(NativeCheckpoint())
-            parts = listOf(prompt)
-            clarifyDrafts["one"] = mapOf("one" to ClarifyDraft(choices = listOf("明天")))
-        }
+        val prompt =
+            Part.Clarify(
+                "one",
+                listOf(ClarifyQuestion("one", "选择时间", listOf("现在", "明天"), false)),
+                false,
+            )
+        val live =
+            LiveTurn().apply {
+                native = NativeTurnStream(NativeCheckpoint())
+                parts = listOf(prompt)
+                clarifyDrafts["one"] = mapOf("one" to ClarifyDraft(choices = listOf("明天")))
+            }
         ui.setContent {
             HermesTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     TargetPromptCard(
-                        LocalPalette.current, live, prompt, null, null, false, null, 420.dp, 0.dp,
+                        LocalPalette.current,
+                        live,
+                        prompt,
+                        null,
+                        null,
+                        false,
+                        null,
+                        420.dp,
+                        0.dp,
                         onApproval = { _, _, _ -> error("unexpected approval") },
                         onClarify = { _, _, _ -> error("disconnected clarification") },
                     )
@@ -600,10 +724,16 @@ class TaskControlDeviceTest {
             assertFalse(store.currentResult(result.copy(body = "改动"), epoch))
             assertFalse(store.readVisibleBatch(epoch, listOf(result.copy(body = "改动")), { true }) { error("wrong result") })
             assertFalse(store.readVisibleBatch(epoch, listOf(result), { false }) { error("no longer visible") })
-            assertTrue(store.state.value.entries.single().unread)
+            assertTrue(
+                store.state.value.entries
+                    .single()
+                    .unread,
+            )
             assertFalse(store.markTaskRead(result.copy(body = "改动"), true, epoch))
             assertTrue(store.markTaskRead(result, true, epoch))
-            val seen = store.state.value.entries.single()
+            val seen =
+                store.state.value.entries
+                    .single()
             assertFalse(seen.unread)
             assertFalse(store.markTaskRead(result, false, epoch))
             assertTrue(store.markTaskRead(seen, false, epoch))
@@ -611,7 +741,11 @@ class TaskControlDeviceTest {
             assertFalse(store.currentResult(result, epoch))
             assertFalse(store.readVisibleBatch(epoch, listOf(result), { true }) { error("stale account") })
             assertFalse(store.markTaskRead(result, true, epoch))
-            assertTrue(store.state.value.entries.single().unread)
+            assertTrue(
+                store.state.value.entries
+                    .single()
+                    .unread,
+            )
         } finally {
             store.forget { true }
             store.deactivate()

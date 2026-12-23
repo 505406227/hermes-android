@@ -19,22 +19,36 @@ internal data class WorkspaceFileReference(
 ) {
     // A report opened from an export receipt is a pinned snapshot. Editing its
     // source remains available, as does opening the output via the ordinary file list.
-    val reportVersion: String? get() = stat?.let {
-        phoneTextDigest(taskKey("export", path, it.path, it.sizeBytes.toString(), it.stamp, it.mtimeMs?.toString())).take(24)
-    }
-    val savedVersion: String? get() = if (area == FileArea.Workspace) reportVersion else entry.version?.let {
-        phoneTextDigest(taskKey("managed", lockedRoot, path, size.toString(), it)).take(24)
-    }
+    val reportVersion: String? get() =
+        stat?.let {
+            phoneTextDigest(taskKey("export", path, it.path, it.sizeBytes.toString(), it.stamp, it.mtimeMs?.toString())).take(24)
+        }
+    val savedVersion: String? get() =
+        if (area == FileArea.Workspace) {
+            reportVersion
+        } else {
+            entry.version?.let {
+                phoneTextDigest(taskKey("managed", lockedRoot, path, size.toString(), it)).take(24)
+            }
+        }
     val path get() = entry.path
     val profile get() = entry.provenance.profile
     val sessionId get() = entry.provenance.sessionId
     val area get() = entry.area
     val resolvedPath get() = stat?.path ?: path
     val size get() = stat?.sizeBytes ?: entry.sizeBytes
-    val canEdit get() = !isPublished && entry.direct && (path == resolvedPath ||
-        sessionId != null && path.startsWith("/workspace/") && resolvedPath.endsWith(path.removePrefix("/workspace")))
-    val mime get() = entry.mimeType.takeIf { it.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")) }
-        ?: generatedMime(entry.name) ?: "application/octet-stream"
+    val canEdit get() =
+        !isPublished &&
+            entry.direct &&
+            (
+                path == resolvedPath ||
+                    sessionId != null &&
+                    path.startsWith("/workspace/") &&
+                    resolvedPath.endsWith(path.removePrefix("/workspace"))
+            )
+    val mime get() =
+        entry.mimeType.takeIf { it.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")) }
+            ?: generatedMime(entry.name) ?: "application/octet-stream"
 }
 
 internal data class FileSection(
@@ -54,24 +68,44 @@ internal data class WorkspaceDocument(
 ) {
     val editable get() = file.canEdit && source?.editable == true
     val dirty get() = source != null && draft != source.text
-    val canExport get() = file.area == FileArea.Workspace && source?.markdown == true &&
-        editable && !dirty && draft.isNotBlank()
-    fun offered(format: ReportFormat): Boolean = canExport &&
-        preflight?.formats?.singleOrNull { it.format == format.extension }?.available == true
+    val canExport get() =
+        file.area == FileArea.Workspace &&
+            source?.markdown == true &&
+            editable &&
+            !dirty &&
+            draft.isNotBlank()
+
+    fun offered(format: ReportFormat): Boolean =
+        canExport &&
+            preflight?.formats?.singleOrNull { it.format == format.extension }?.available == true
 
     fun edit(value: String): WorkspaceDocument =
-        if (!editable || draft == value) this else copy(
-            draft = value, preflight = null, output = null, exportedFile = null,
-            section = FileSection(0, workspacePageEnd(value, 0)),
-        )
+        if (!editable || draft == value) {
+            this
+        } else {
+            copy(
+                draft = value,
+                preflight = null,
+                output = null,
+                exportedFile = null,
+                section = FileSection(0, workspacePageEnd(value, 0)),
+            )
+        }
 
     fun replaceSection(value: String): WorkspaceDocument {
         if (!editable) return this
         val result = draft.replaceRange(section.start, section.end, value)
-        return if (result == draft) this else copy(
-            draft = result, preflight = null, output = null, exportedFile = null,
-            section = section.copy(end = section.start + value.length),
-        )
+        return if (result == draft) {
+            this
+        } else {
+            copy(
+                draft = result,
+                preflight = null,
+                output = null,
+                exportedFile = null,
+                section = section.copy(end = section.start + value.length),
+            )
+        }
     }
 
     fun move(forward: Boolean): WorkspaceDocument {
@@ -97,20 +131,37 @@ internal class LibraryEditProof(
     val client: ServerDeliveryClient,
     val current: DeliveryPermission,
 ) {
-    fun original(record: TrackedArtifact, message: SessionMessage): ServerDelivery {
-        if (!current() || record.profile != item.profile || record.sessionId != item.sessionId ||
-            record.area != FileArea.Workspace || record.latest.sourceKind != ArtifactSourceKind.TOOL_OUTPUT ||
+    fun original(
+        record: TrackedArtifact,
+        message: SessionMessage,
+    ): ServerDelivery {
+        if (!current() ||
+            record.profile != item.profile ||
+            record.sessionId != item.sessionId ||
+            record.area != FileArea.Workspace ||
+            record.latest.sourceKind != ArtifactSourceKind.TOOL_OUTPUT ||
             record.latest.messageId != item.messageId
-        ) changed()
+        ) {
+            changed()
+        }
         return ServerDelivery.from(message)?.takeIf { it.matches(item) && it.path == record.path } ?: changed()
     }
 
-    fun checkVersion(record: ServerDelivery, file: WorkspaceFileReference) {
+    fun checkVersion(
+        record: ServerDelivery,
+        file: WorkspaceFileReference,
+    ) {
         val modified = file.stat?.mtimeMs
         val completed = record.completedAt
-        if (file.size != record.size || file.resolvedPath != record.path ||
-            item.writeDigest == null && completed != null && modified != null && modified >= completed + 1_000L
-        ) changed()
+        if (file.size != record.size ||
+            file.resolvedPath != record.path ||
+            item.writeDigest == null &&
+            completed != null &&
+            modified != null &&
+            modified >= completed + 1_000L
+        ) {
+            changed()
+        }
     }
 }
 
@@ -133,16 +184,21 @@ internal class WorkspaceFileOperations(
         area: FileArea,
         path: String?,
         verify: () -> Unit,
-    ): WorkspaceDirectoryListing = when (area) {
-        FileArea.Managed -> client.listFiles(profile, path, verify)
-        FileArea.Workspace -> client.listFs(profile, path ?: client.getDefaultCwd(profile, verify), beforeSend = verify)
-    }
+    ): WorkspaceDirectoryListing =
+        when (area) {
+            FileArea.Managed -> client.listFiles(profile, path, verify)
+            FileArea.Workspace -> client.listFs(profile, path ?: client.getDefaultCwd(profile, verify), beforeSend = verify)
+        }
 
     private fun checkEntry(entry: WorkspaceFileEntry) {
-        if (!entry.direct || entry.provenance.profile != profile ||
+        if (!entry.direct ||
+            entry.provenance.profile != profile ||
             entry.provenance.serverOrigin.trimEnd('/') != owner.server.trimEnd('/') ||
-            entry.path != entry.provenance.path || workspaceFileBasename(entry.path) != entry.name
-        ) changed()
+            entry.path != entry.provenance.path ||
+            workspaceFileBasename(entry.path) != entry.name
+        ) {
+            changed()
+        }
     }
 
     suspend fun verifyManaged(
@@ -159,32 +215,48 @@ internal class WorkspaceFileOperations(
 
     /** A cached discovery is not authority to access a file. The original authenticated
      * row must still identify the same tool result or visible assistant link. */
-    private suspend fun confirmSource(item: TrackedArtifact, verify: () -> Unit): ServerDelivery? {
+    private suspend fun confirmSource(
+        item: TrackedArtifact,
+        verify: () -> Unit,
+    ): ServerDelivery? {
         verify()
         if (!item.scope.ownedBy(owner) || !item.scope.valid) changed()
         if (item.latest.sourceKind == ArtifactSourceKind.REPORT_EXPORT) return null
         val row = item.latest.messageId?.takeIf { it > 0L } ?: changed()
         val response = expand(profile, item.sessionId, row, verify)
         verify()
-        val original = when (response) {
-            is ExpandedMessageResult.Loaded -> response.message
-            is ExpandedMessageResult.Denied, ExpandedMessageResult.Hidden -> throw ApiException(FILE_SOURCE_CHANGED, 403)
-            ExpandedMessageResult.NotFound -> throw ApiException("找不到原消息。请回到原对话核对。", 404)
-            ExpandedMessageResult.Unsupported -> throw ApiException("服务无法核对原消息。请从原目录选择文件。", 405)
-            is ExpandedMessageResult.Failure -> throw ApiException("未能核对原消息。请检查连接后重试。")
+        val original =
+            when (response) {
+                is ExpandedMessageResult.Loaded -> response.message
+                is ExpandedMessageResult.Denied, ExpandedMessageResult.Hidden -> throw ApiException(FILE_SOURCE_CHANGED, 403)
+                ExpandedMessageResult.NotFound -> throw ApiException("找不到原消息。请回到原对话核对。", 404)
+                ExpandedMessageResult.Unsupported -> throw ApiException("服务无法核对原消息。请从原目录选择文件。", 405)
+                is ExpandedMessageResult.Failure -> throw ApiException("未能核对原消息。请检查连接后重试。")
+            }
+        if (original.serverId != row ||
+            original.isInternalNotification ||
+            original.truncated ||
+            original.toolDevice != null ||
+            original.toolFailed == true ||
+            original.delegationNotice != null
+        ) {
+            changed()
         }
-        if (original.serverId != row || original.isInternalNotification || original.truncated ||
-            original.toolDevice != null || original.toolFailed == true || original.delegationNotice != null
-        ) changed()
         val message = mapHistory(listOf(original)).singleOrNull()?.takeIf { it.role == "assistant" } ?: changed()
         // This row had already passed the full-history device check at discovery.
         // A one-row lookup is always "leading" and cannot reproduce the preceding call.
         val tools = message.parts.filterIsInstance<Part.Tool>().map { it.copy(awaitsDevice = false) }
         val found = discoverArtifactsFromMessage(message.plainText, tools, row, item.scope)
-        if (found.none { it.slug == item.slug && it.path == item.path && it.area == item.area &&
-                it.sourceKind == item.latest.sourceKind && it.contentHash == (item.latest.originHash ?: item.latest.contentHash)
+        if (found.none {
+                it.slug == item.slug &&
+                    it.path == item.path &&
+                    it.area == item.area &&
+                    it.sourceKind == item.latest.sourceKind &&
+                    it.contentHash == (item.latest.originHash ?: item.latest.contentHash)
             }
-        ) changed()
+        ) {
+            changed()
+        }
         return library?.original(item, original)
     }
 
@@ -201,25 +273,29 @@ internal class WorkspaceFileOperations(
         }
         val original = confirmSource(artifact, verify)
         val path = artifact.path ?: changed()
-        val current = when (artifact.area) {
-            FileArea.Managed -> {
-                val list = client.listFiles(profile, workspaceParentPath(path) ?: changed(), verify)
-                val entry = list.entries.singleOrNull { it.path == path && it.direct && !it.isDirectory } ?: changed()
-                WorkspaceFileReference(entry, list.lockedRoot, artifact = artifact)
+        val current =
+            when (artifact.area) {
+                FileArea.Managed -> {
+                    val list = client.listFiles(profile, workspaceParentPath(path) ?: changed(), verify)
+                    val entry = list.entries.singleOrNull { it.path == path && it.direct && !it.isDirectory } ?: changed()
+                    WorkspaceFileReference(entry, list.lockedRoot, artifact = artifact)
+                }
+                FileArea.Workspace -> {
+                    val entry =
+                        WorkspaceFileEntry(
+                            workspaceFileBasename(path),
+                            path,
+                            false,
+                            provenance = WorkspaceFileProvenance(owner.server, label, profile, artifact.sessionId, path),
+                            mimeType = artifact.mimeType,
+                            sizeKnown = false,
+                        )
+                    val file = reference(entry, null, verify)
+                    val report = artifact.latest.sourceKind == ArtifactSourceKind.REPORT_EXPORT
+                    if (report && artifact.latest.contentHash != file.reportVersion) changed()
+                    file.copy(artifact = artifact, isPublished = report)
+                }
             }
-            FileArea.Workspace -> {
-                val entry = WorkspaceFileEntry(
-                    workspaceFileBasename(path), path, false,
-                    provenance = WorkspaceFileProvenance(owner.server, label, profile, artifact.sessionId, path),
-                    mimeType = artifact.mimeType,
-                    sizeKnown = false,
-                )
-                val file = reference(entry, null, verify)
-                val report = artifact.latest.sourceKind == ArtifactSourceKind.REPORT_EXPORT
-                if (report && artifact.latest.contentHash != file.reportVersion) changed()
-                file.copy(artifact = artifact, isPublished = report)
-            }
-        }
         if (artifact.latest.edited && (current.savedVersion == null || current.savedVersion != artifact.latest.savedVersion)) {
             changed()
         }
@@ -233,12 +309,15 @@ internal class WorkspaceFileOperations(
         verify: () -> Unit,
     ): WorkspaceFileReference {
         val path = result.outputPath
-        val entry = WorkspaceFileEntry(
-            result.outputName, path, false,
-            provenance = WorkspaceFileProvenance(owner.server, label, profile, original.file.sessionId, path),
-            mimeType = generatedMime(result.outputName).orEmpty(),
-            sizeKnown = false,
-        )
+        val entry =
+            WorkspaceFileEntry(
+                result.outputName,
+                path,
+                false,
+                provenance = WorkspaceFileProvenance(owner.server, label, profile, original.file.sessionId, path),
+                mimeType = generatedMime(result.outputName).orEmpty(),
+                sizeKnown = false,
+            )
         return reference(entry, null, verify).copy(isPublished = true)
     }
 
@@ -263,13 +342,20 @@ internal class WorkspaceFileOperations(
         }
     }
 
-    private fun isScopedResolution(path: String, result: String, sessionId: String?): Boolean {
+    private fun isScopedResolution(
+        path: String,
+        result: String,
+        sessionId: String?,
+    ): Boolean {
         if (sessionId == null) return false
         if (path.startsWith("/workspace/")) return result.endsWith(path.removePrefix("/workspace"))
         return !path.startsWith('/') && ':' !in path && '\\' !in path && result.endsWith("/$path")
     }
 
-    suspend fun verifyFile(file: WorkspaceFileReference, verify: () -> Unit) {
+    suspend fun verifyFile(
+        file: WorkspaceFileReference,
+        verify: () -> Unit,
+    ) {
         verify()
         checkEntry(file.entry)
         file.artifact?.let { confirmSource(it, verify) }
@@ -280,12 +366,16 @@ internal class WorkspaceFileOperations(
         verify()
     }
 
-    private suspend fun read(file: WorkspaceFileReference, verify: () -> Unit): WorkspaceFileTextContent {
-        val content = if (file.area == FileArea.Workspace) {
-            client.readText(profile, file.path, file.sessionId, verify)
-        } else {
-            client.readManagedText(file.entry, verify)
-        }
+    private suspend fun read(
+        file: WorkspaceFileReference,
+        verify: () -> Unit,
+    ): WorkspaceFileTextContent {
+        val content =
+            if (file.area == FileArea.Workspace) {
+                client.readText(profile, file.path, file.sessionId, verify)
+            } else {
+                client.readManagedText(file.entry, verify)
+            }
         if (!file.validates(content)) changed()
         verifyFile(file, verify)
         return content
@@ -319,32 +409,40 @@ internal class WorkspaceFileOperations(
         return WorkspaceDocument(file, content)
     }
 
-    private suspend fun ensureOriginal(document: WorkspaceDocument, verify: () -> Unit) {
+    private suspend fun ensureOriginal(
+        document: WorkspaceDocument,
+        verify: () -> Unit,
+    ) {
         verifyFile(document.file, verify)
         if (read(document.file, verify) != document.source) changed()
         verify()
     }
 
-    suspend fun save(document: WorkspaceDocument, verify: () -> Unit): WorkspaceDocument {
+    suspend fun save(
+        document: WorkspaceDocument,
+        verify: () -> Unit,
+    ): WorkspaceDocument {
         if (!document.editable || !document.dirty) throw ApiException(UNSAFE_FILE_VERSION)
         val file = document.file
         val draft = document.draft
         checkWorkspaceDraft(draft)
         ensureOriginal(document, verify)
-        val stored = when (file.area) {
-            FileArea.Managed -> {
-                val parent = workspaceParentPath(file.path, file.lockedRoot) ?: changed()
-                val bytes = draft.encodeToByteArray()
-                val result = client.uploadStream(profile, parent, file.entry.name, bytes.size.toLong(), file.mime, true, verify) {
-                    bytes.inputStream()
+        val stored =
+            when (file.area) {
+                FileArea.Managed -> {
+                    val parent = workspaceParentPath(file.path, file.lockedRoot) ?: changed()
+                    val bytes = draft.encodeToByteArray()
+                    val result =
+                        client.uploadStream(profile, parent, file.entry.name, bytes.size.toLong(), file.mime, true, verify) {
+                            bytes.inputStream()
+                        }
+                    file.copy(entry = result)
                 }
-                file.copy(entry = result)
+                FileArea.Workspace -> {
+                    client.writeText(profile, file.path, draft, file.sessionId, file.resolvedPath, verify)
+                    file.copy(entry = file.entry.copy(version = null), stat = null)
+                }
             }
-            FileArea.Workspace -> {
-                client.writeText(profile, file.path, draft, file.sessionId, file.resolvedPath, verify)
-                file.copy(entry = file.entry.copy(version = null), stat = null)
-            }
-        }
         // v1.0.8 has no compare-and-swap write. Reopen the exact saved path, including
         // the session resolver, and never mark an editor clean on an ambiguous response.
         return try {
@@ -360,20 +458,37 @@ internal class WorkspaceFileOperations(
         }
     }
 
-    suspend fun preflight(document: WorkspaceDocument, verify: () -> Unit): WorkspaceReportExportPreflight {
+    suspend fun preflight(
+        document: WorkspaceDocument,
+        verify: () -> Unit,
+    ): WorkspaceReportExportPreflight {
         if (!document.canExport) throw ApiException(UNSAFE_FILE_VERSION)
         verifyFile(document.file, verify)
         return client.reportPreflight(profile, document.file.path, document.file.sessionId, verify)
     }
 
-    private fun reportKey(document: WorkspaceDocument, format: ReportFormat): String = "workspace." +
-        phoneTextDigest(taskKey(
-            owner.account, owner.server, profile, document.file.sessionId, document.file.path,
-            document.file.resolvedPath, format.extension, phoneTextDigest(document.draft),
-        ))
+    private fun reportKey(
+        document: WorkspaceDocument,
+        format: ReportFormat,
+    ): String =
+        "workspace." +
+            phoneTextDigest(
+                taskKey(
+                    owner.account,
+                    owner.server,
+                    profile,
+                    document.file.sessionId,
+                    document.file.path,
+                    document.file.resolvedPath,
+                    format.extension,
+                    phoneTextDigest(document.draft),
+                ),
+            )
 
-    fun reportPending(document: WorkspaceDocument, format: ReportFormat) =
-        ledger.matches(reportKey(document, format), "pending")
+    fun reportPending(
+        document: WorkspaceDocument,
+        format: ReportFormat,
+    ) = ledger.matches(reportKey(document, format), "pending")
 
     suspend fun export(
         document: WorkspaceDocument,
@@ -391,14 +506,15 @@ internal class WorkspaceFileOperations(
             if (choice?.available != true) throw ApiException(choice?.reason ?: "此格式不可用。请重新检查。")
             ensureOriginal(document, verify)
             ledger.persist(key, "pending")
-            val result = try {
-                verify()
-                client.exportReport(profile, requireNotNull(document.source), format, document.file.sessionId, verify)
-            } catch (error: ApiException) {
-                if (error.maybeAccepted) throw ApiException(UNCONFIRMED_EXPORT, maybeAccepted = true)
-                if (!previousPending) withContext(NonCancellable) { ledger.persist(key, null) }
-                throw error
-            }
+            val result =
+                try {
+                    verify()
+                    client.exportReport(profile, requireNotNull(document.source), format, document.file.sessionId, verify)
+                } catch (error: ApiException) {
+                    if (error.maybeAccepted) throw ApiException(UNCONFIRMED_EXPORT, maybeAccepted = true)
+                    if (!previousPending) withContext(NonCancellable) { ledger.persist(key, null) }
+                    throw error
+                }
             verify()
             ledger.persist(key, null)
             return result
@@ -421,7 +537,9 @@ internal class WorkspaceFileOperations(
         if (listing.entries.singleOrNull { it.path == entry.path }?.let {
                 it.direct && it.isDirectory == entry.isDirectory && it.name == entry.name
             } != true
-        ) changed()
+        ) {
+            changed()
+        }
         if (listing.entries.any { it.path == target }) throw ApiException("同名项目已存在。请换一个名称。")
         if (!entry.isDirectory) {
             val file = reference(entry, null, verify)
@@ -442,13 +560,19 @@ internal class WorkspaceFileOperations(
             if (entry.area != FileArea.Managed || workspaceParentPath(entry.path, root) == null) changed()
         }
         return client.deleteBatch(
-            profile, selected.keys.toList(), root,
+            profile,
+            selected.keys.toList(),
+            root,
             verifyTarget = { path -> verifyManaged(selected.getValue(path), root, verify) },
             beforeSend = verify,
         )
     }
 
-    suspend fun create(parent: WorkspaceDirectoryListing, name: String, verify: () -> Unit) {
+    suspend fun create(
+        parent: WorkspaceDirectoryListing,
+        name: String,
+        verify: () -> Unit,
+    ) {
         verifyParent(parent, name, verify)
         client.makeDirectory(profile, parent.path, name, verify)
     }
@@ -465,13 +589,20 @@ internal class WorkspaceFileOperations(
         return client.uploadStream(profile, parent.path, name, size, mime, false, verify, open)
     }
 
-    private suspend fun verifyParent(parent: WorkspaceDirectoryListing, name: String, verify: () -> Unit) {
+    private suspend fun verifyParent(
+        parent: WorkspaceDirectoryListing,
+        name: String,
+        verify: () -> Unit,
+    ) {
         val locked = client.listFiles(profile, parent.path, verify)
         if (locked.lockedRoot != parent.lockedRoot) changed()
         if (locked.entries.any { it.name == name }) throw ApiException("同名项目已存在。请换一个名称。")
     }
 
-    suspend fun picture(file: WorkspaceFileReference, verify: () -> Unit): PhotoPixels {
+    suspend fun picture(
+        file: WorkspaceFileReference,
+        verify: () -> Unit,
+    ): PhotoPixels {
         if (!file.entry.isImage || file.size !in 1..MAX_WORKSPACE_TEXT_EDIT_BYTES.toLong()) changed()
         verifyFile(file, verify)
         val data = ByteArray(file.size.toInt())
@@ -511,22 +642,29 @@ internal class WorkspaceFileOperations(
             return PendingDelivery(original, byteArrayOf(), permitted) { verifyFile(file, lease::verify) }
         }
         withContext(Dispatchers.IO) { cache.checkManagedSpace(size) }
-        val transfer = ManagedSave(
-            cache, size, file.entry.name, file.mime, lease,
-            recheck = { verifyFile(file, lease::verify) },
-            fetch = { consume ->
-                client.streamDownload(profile, file.path, file.area, file.sessionId, size, lease::verify, consume)
-            },
-            pin = { actual ->
-                lease.verify()
-                if (digest != null && digest != actual) changed()
-            },
-            rawWorkspaceCopy = true,
-        )
+        val transfer =
+            ManagedSave(
+                cache,
+                size,
+                file.entry.name,
+                file.mime,
+                lease,
+                recheck = { verifyFile(file, lease::verify) },
+                fetch = { consume ->
+                    client.streamDownload(profile, file.path, file.area, file.sessionId, size, lease::verify, consume)
+                },
+                pin = { actual ->
+                    lease.verify()
+                    if (digest != null && digest != actual) changed()
+                },
+                rawWorkspaceCopy = true,
+            )
         return PendingDelivery(original, transfer, permitted, progress)
     }
 
     private companion object {
-        val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val inFlight =
+            java.util.concurrent.ConcurrentHashMap
+                .newKeySet<String>()
     }
 }

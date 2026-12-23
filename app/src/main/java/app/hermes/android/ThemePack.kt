@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.compose.runtime.Immutable
 import app.hermes.android.designsystem.HermesBubbleShapeStyle
 import app.hermes.android.designsystem.HermesDarkBase
 import app.hermes.android.designsystem.HermesDensity
@@ -13,6 +14,7 @@ import app.hermes.android.designsystem.HermesWallpaperKind
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -23,10 +25,60 @@ internal const val MAX_THEME_BYTES = MAX_WALL_IMAGE + MAX_MANIFEST + 16 * 1024
 private const val MANIFEST = "theme.json"
 private const val PHOTO = "wallpaper.jpg"
 
+internal enum class ThemeApplyScope(
+    val tokenKey: String,
+) {
+    ColorOnly("color-only"),
+    FullPack("full-pack"),
+    ;
+
+    companion object {
+        fun fromTokenKey(raw: String?): ThemeApplyScope? = entries.firstOrNull { it.tokenKey == raw }
+    }
+}
+
+internal enum class ThemeOriginKind(
+    val tokenKey: String,
+) {
+    LocalPack("local-pack"),
+    LocalVsix("local-vsix"),
+    PastedJson("pasted-json"),
+    Marketplace("marketplace"),
+    SyncedSkin("synced-skin"),
+    ;
+
+    companion object {
+        fun fromTokenKey(raw: String?): ThemeOriginKind? = entries.firstOrNull { it.tokenKey == raw }
+    }
+}
+
+@Immutable
+internal data class ThemeOrigin(
+    val kind: ThemeOriginKind,
+    val detail: String? = null,
+) {
+    fun label(): String =
+        when (kind) {
+            ThemeOriginKind.LocalPack -> "本地主题包"
+            ThemeOriginKind.LocalVsix -> "本地 VSIX"
+            ThemeOriginKind.PastedJson -> "粘贴 JSON"
+            ThemeOriginKind.Marketplace ->
+                detail?.takeIf { it.isNotBlank() }?.let { "商店 · $it" } ?: "VS Code 商店"
+            ThemeOriginKind.SyncedSkin ->
+                detail?.takeIf { it.isNotBlank() }?.let { "同步皮肤 · $it" } ?: "同步皮肤"
+        }
+}
+
 internal class ThemeArchive(
     val pack: HermesThemePackSpec,
     val wallpaper: ByteArray?,
     val imageMissing: Boolean,
+)
+
+internal class ParsedThemeImport(
+    val archives: List<ThemeArchive>,
+    val scope: ThemeApplyScope,
+    val origin: ThemeOrigin,
 )
 
 /** One schema for settings, the gallery and archives. Sharing a photo always requires opt-in. */
@@ -85,10 +137,33 @@ private fun canonicalThemeValue(value: Any): String =
         else -> value.toString()
     }
 
-internal fun HermesThemePackSpec.forInstallation(): HermesThemePackSpec {
-    val content = canonicalThemeValue(toManifestJson(includePhoto = true))
-    return copy(installedKey = phoneTextDigest(content))
+/** Stable deduplication key for color-only skins; ignores reading/font/motion/wallpaper/darkBase and untrusted source. */
+internal fun HermesThemePackSpec.colorPaletteKey(): String {
+    val canonical =
+        JSONObject().apply {
+            put("scope", ThemeApplyScope.ColorOnly.tokenKey)
+            put("themePack", themePack.tokenKey)
+            put("themeMode", themeMode.tokenKey)
+            name?.let { put("name", it) }
+            put("accent", accent.encode())
+            put("tintBackground", tintBackground)
+            skinEtag?.let { put("skinEtag", it) }
+            customLight?.let { put("lightColors", it.toJson()) }
+            customDark?.let { put("darkColors", it.toJson()) }
+        }
+    return phoneTextDigest(canonicalThemeValue(canonical))
 }
+
+internal fun HermesThemePackSpec.forInstallation(scope: ThemeApplyScope = ThemeApplyScope.FullPack): HermesThemePackSpec =
+    when (scope) {
+        ThemeApplyScope.FullPack -> {
+            val content = canonicalThemeValue(toManifestJson(includePhoto = true))
+            copy(installedKey = phoneTextDigest(content))
+        }
+        ThemeApplyScope.ColorOnly -> asColorOnlyPack().copy(installedKey = colorPaletteKey())
+    }
+
+private val localMetadataKeys = setOf("installedKey", "applyScope", "originKind", "originDetail")
 
 private val manifestKeys =
     setOf(
@@ -133,19 +208,48 @@ private fun JSONObject.text(
     key: String,
     default: String? = null,
 ): String {
-    val raw = if (has(key)) get(key) as String else requireNotNull(default)
-    return raw.trim().also { require(it.isNotEmpty() && it.length <= 128) }
+    val raw =
+        if (has(key)) {
+            get(key) as? String ?: throw IllegalArgumentException("主题字段 $key 类型无效")
+        } else {
+            requireNotNull(default)
+        }
+    return raw.trim().also { require(it.isNotEmpty() && it.length <= 128) { "主题字段 $key 内容无效" } }
+}
+
+private fun JSONObject.exactText(
+    key: String,
+    default: String? = null,
+): String {
+    val raw =
+        if (has(key)) {
+            get(key) as? String ?: throw IllegalArgumentException("主题字段 $key 类型无效")
+        } else {
+            requireNotNull(default)
+        }
+    require(raw.isNotEmpty() && raw.length <= 128) { "主题字段 $key 内容无效" }
+    return raw
 }
 
 private fun JSONObject.flag(
     key: String,
     default: Boolean = false,
-): Boolean = if (has(key)) get(key) as Boolean else default
+): Boolean =
+    if (has(key)) {
+        get(key) as? Boolean ?: throw IllegalArgumentException("主题字段 $key 类型无效")
+    } else {
+        default
+    }
 
 private fun JSONObject.number(
     key: String,
     default: Int,
-): Int = if (has(key)) get(key) as Int else default
+): Int =
+    if (has(key)) {
+        get(key) as? Int ?: throw IllegalArgumentException("主题字段 $key 类型无效")
+    } else {
+        default
+    }
 
 private fun JSONObject.colors(
     key: String,
@@ -153,9 +257,14 @@ private fun JSONObject.colors(
     dark: Boolean,
 ): ThemeColorTokens? {
     if (!has(key)) return null
-    val colors = getJSONObject(key)
-    require(colors.length() > 0)
-    require(colors.keys().asSequence().all { it in ThemeColorTokens.CANONICAL_KEYS && isValidHexRgb(colors.get(it) as String) })
+    val colors = get(key) as? JSONObject ?: throw IllegalArgumentException("主题配色格式无效")
+    require(colors.length() > 0) { "主题配色不能为空" }
+    require(
+        colors.keys().asSequence().all { token ->
+            val hex = colors.get(token) as? String ?: return@all false
+            token in ThemeColorTokens.CANONICAL_KEYS && hex.length == 7 && isValidHexRgb(hex)
+        },
+    ) { "主题配色包含无效字段或色值" }
     return ThemeColorTokens.fromJson(colors, pack.skin(dark))
 }
 
@@ -172,23 +281,64 @@ internal fun decodeThemeManifest(
     require(HermesThemePackSpec.validateFormat(obj.opt("format") as? String, obj.opt("specVersion") as? Int)) {
         HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
     }
-    require(obj.keys().asSequence().all { it in manifestKeys || local && it == "installedKey" }) { "主题包包含未受支持的字段" }
-    val palette = HermesThemePack.entries.first { it.tokenKey == obj.text("themePack", "window") }
-    val accent = obj.text("accent", "default")
-    val areas = if (obj.has("wallpaperAreas")) obj.getJSONObject("wallpaperAreas") else JSONObject()
-    require(areas.keys().asSequence().all { it in areaKeys })
-    val sha = if (obj.has("wallpaperSha256")) obj.text("wallpaperSha256") else null
+    require(obj.keys().asSequence().all { it in manifestKeys || (local && it in localMetadataKeys) }) { "主题包包含未受支持的字段" }
+    val paletteKey = obj.exactText("themePack", "window")
+    val palette =
+        HermesThemePack.entries.firstOrNull { it.tokenKey == paletteKey }
+            ?: throw IllegalArgumentException("主题色板不受支持")
+    val themeModeKey = obj.exactText("themeMode", "system")
+    val themeMode =
+        HermesThemeMode.entries.firstOrNull { it.tokenKey == themeModeKey }
+            ?: throw IllegalArgumentException("明暗模式不受支持")
+    val darkBaseKey = obj.exactText("darkBase", "std")
+    val darkBase =
+        HermesDarkBase.entries.firstOrNull { it.tokenKey == darkBaseKey }
+            ?: throw IllegalArgumentException("深色底色不受支持")
+    val fontFamilyKey = obj.exactText("fontFamilyMode", "SystemSans")
+    val fontFamilyMode =
+        HermesFontFamilyMode.entries.firstOrNull { it.name == fontFamilyKey }
+            ?: throw IllegalArgumentException("字体配置不受支持")
+    val readingSizeKey = obj.exactText("readingSize", "Standard")
+    val readingSize =
+        HermesReadingSize.entries.firstOrNull { it.name == readingSizeKey }
+            ?: throw IllegalArgumentException("字号配置不受支持")
+    val densityKey = obj.exactText("density", "std")
+    val density =
+        HermesDensity.entries.firstOrNull { it.tokenKey == densityKey }
+            ?: throw IllegalArgumentException("内容密度不受支持")
+    val bubbleShapeKey = obj.exactText("bubbleShapeStyle", "rounded")
+    val bubbleShapeStyle =
+        HermesBubbleShapeStyle.entries.firstOrNull { it.tokenKey == bubbleShapeKey }
+            ?: throw IllegalArgumentException("气泡形状不受支持")
+    val accent =
+        if (obj.has("accent")) {
+            val rawAccent = obj.get("accent") as? String ?: throw IllegalArgumentException("主题强调色格式无效")
+            requireNotNull(AccentSelection.parseOrNull(rawAccent)) { "主题强调色格式无效" }
+        } else {
+            AccentSelection.ThemeDefault
+        }
+    val areas =
+        if (obj.has("wallpaperAreas")) {
+            obj.get("wallpaperAreas") as? JSONObject ?: throw IllegalArgumentException("壁纸区域格式无效")
+        } else {
+            JSONObject()
+        }
+    require(areas.keys().asSequence().all { it in areaKeys }) { "壁纸区域包含未受支持的字段" }
+    val sha = if (obj.has("wallpaperSha256")) obj.exactText("wallpaperSha256") else null
     if (!local) require(sha == wallpaper?.let(::imageDigest)) { "壁纸校验失败" }
-    val wall = HermesWallpaperKind.entries.first { it.tokenKey == obj.text("wallpaperKind", "plain") }
-    require(!obj.flag("photoOmitted") || wall == HermesWallpaperKind.Plain)
+    val wallKey = obj.exactText("wallpaperKind", "plain")
+    val wall =
+        HermesWallpaperKind.entries.firstOrNull { it.tokenKey == wallKey }
+            ?: throw IllegalArgumentException("壁纸类型不受支持")
+    require(!obj.flag("photoOmitted") || wall == HermesWallpaperKind.Plain) { "壁纸配置冲突" }
     return HermesThemePackSpec(
         themePack = palette,
-        themeMode = HermesThemeMode.entries.first { it.tokenKey == obj.text("themeMode", "system") },
-        darkBase = HermesDarkBase.entries.first { it.tokenKey == obj.text("darkBase", "std") },
-        fontFamilyMode = HermesFontFamilyMode.valueOf(obj.text("fontFamilyMode", "SystemSans")),
-        readingSize = HermesReadingSize.valueOf(obj.text("readingSize", "Standard")),
-        density = HermesDensity.entries.first { it.tokenKey == obj.text("density", "std") },
-        bubbleShapeStyle = HermesBubbleShapeStyle.entries.first { it.tokenKey == obj.text("bubbleShapeStyle", "rounded") },
+        themeMode = themeMode,
+        darkBase = darkBase,
+        fontFamilyMode = fontFamilyMode,
+        readingSize = readingSize,
+        density = density,
+        bubbleShapeStyle = bubbleShapeStyle,
         botBubbleEnabled = obj.flag("botBubbleEnabled"),
         wallpaperKind = wall,
         wallpaperAreas =
@@ -207,13 +357,13 @@ internal fun decodeThemeManifest(
         wallpaperSha256 = sha,
         reduceMotion = obj.flag("reduceMotion"),
         name = if (obj.has("name")) obj.text("name") else null,
-        accent = AccentSelection.decode(accent).also { require(it.encode().equals(accent, ignoreCase = true)) },
+        accent = accent,
         tintBackground = obj.flag("tintBackground", true),
         customLight = obj.colors("lightColors", palette, dark = false),
         customDark = obj.colors("darkColors", palette, dark = true),
-        source = obj.text("source", "builtin"),
+        source = obj.text("source", if (local) "builtin" else "hermes-pack"),
         skinEtag = if (obj.has("skinEtag")) obj.text("skinEtag") else null,
-        installedKey = if (local && obj.has("installedKey")) obj.text("installedKey") else null,
+        installedKey = if (local && obj.has("installedKey")) obj.exactText("installedKey") else null,
     )
 }
 
@@ -279,4 +429,83 @@ internal fun readThemePack(bytes: ByteArray): ThemeArchive {
     }
     val obj = requireNotNull(manifest) { "缺少主题配置" }
     return ThemeArchive(decodeThemeManifest(obj, wallpaper = photo), photo, obj.flag("photoOmitted"))
+}
+
+/** Determine scope and provenance strictly from the actual local parser branch, never from manifest `source`. */
+internal fun parseLocalThemeImport(
+    fileName: String,
+    bytes: ByteArray,
+): ParsedThemeImport {
+    require(bytes.isNotEmpty() && bytes.size.toLong() <= VSIX_MAX_ARCHIVE_BYTES) {
+        "主题文件为空或超过 40 MiB 上限"
+    }
+    val lower = fileName.trim().lowercase(Locale.ROOT)
+    val zip = bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+    if (zip || lower.endsWith(".zip") || lower.endsWith(".hermestheme") || lower.endsWith(".vsix")) {
+        val firstEntry = ZipInputStream(bytes.inputStream()).use { it.nextEntry?.name.orEmpty() }
+        val extension =
+            lower.endsWith(".vsix") ||
+                firstEntry.startsWith("extension/") ||
+                firstEntry in setOf("extension.vsixmanifest", "[Content_Types].xml", "_rels/.rels")
+        if (!extension || lower.endsWith(".hermestheme")) {
+            return ParsedThemeImport(
+                archives = listOf(readThemePack(bytes)),
+                scope = ThemeApplyScope.FullPack,
+                origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+            )
+        }
+        return ParsedThemeImport(
+            archives = importVsixArchive(bytes).foldedPacks.map { ThemeArchive(it, null, false) },
+            scope = ThemeApplyScope.ColorOnly,
+            origin = ThemeOrigin(ThemeOriginKind.LocalVsix),
+        )
+    }
+
+    val raw = bytes.decodeToString(throwOnInvalidSequence = true)
+    if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
+        require(!raw.trimStart().startsWith("{") && !Regex("(?m)^\\s*(format|specVersion)\\s*:").containsMatchIn(raw)) {
+            HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
+        }
+        return ParsedThemeImport(
+            archives = listOf(ThemeArchive(CanonicalSkinDocument.parseYaml(raw).toThemeSpec(), null, false)),
+            scope = ThemeApplyScope.ColorOnly,
+            origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+        )
+    }
+    val fallbackName =
+        fileName
+            .substringAfterLast('/')
+            .substringBeforeLast('.')
+            .trim()
+            .ifBlank { "导入主题" }
+    val json = parseColorThemeJson(raw)
+    if (json.has("format") || json.has("specVersion")) {
+        return ParsedThemeImport(
+            archives = listOf(readThemeText(raw)),
+            scope = ThemeApplyScope.FullPack,
+            origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+        )
+    }
+    return ParsedThemeImport(
+        archives = listOf(ThemeArchive(importVsCodeThemeObject(json, fallbackName), null, false)),
+        scope = ThemeApplyScope.ColorOnly,
+        origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+    )
+}
+
+/** Determine scope and provenance strictly from the pasted JSON branch, never from manifest `source`. */
+internal fun parsePastedThemeImport(raw: String): ParsedThemeImport {
+    val json = parseColorThemeJson(raw)
+    if (json.has("format") || json.has("specVersion")) {
+        return ParsedThemeImport(
+            archives = listOf(readThemeText(raw)),
+            scope = ThemeApplyScope.FullPack,
+            origin = ThemeOrigin(ThemeOriginKind.PastedJson),
+        )
+    }
+    return ParsedThemeImport(
+        archives = listOf(ThemeArchive(importVsCodeThemeObject(json, "粘贴主题"), null, false)),
+        scope = ThemeApplyScope.ColorOnly,
+        origin = ThemeOrigin(ThemeOriginKind.PastedJson),
+    )
 }

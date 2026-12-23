@@ -33,12 +33,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
@@ -53,9 +53,10 @@ internal fun rememberModelWorkspaceAccess(
     onUnauthorized: (Int) -> Unit,
 ): ModelWorkspaceAccess {
     val grant = profiles.avatarGrant(profile)
-    val access = remember(sprint, profiles, profile, auth, grant) {
-        sprint.modelAccess(profile, auth, profiles, grant, onUnauthorized)
-    }
+    val access =
+        remember(sprint, profiles, profile, auth, grant) {
+            sprint.modelAccess(profile, auth, profiles, grant, onUnauthorized)
+        }
     DisposableEffect(access) {
         onDispose { access.retire() }
     }
@@ -81,7 +82,11 @@ internal fun modelPageState(access: ModelWorkspaceAccess?): ModelPageState {
 /** Removing the subtree disposes editors and pending confirmations on revocation.
  * An outage leaves that subtree, its drafts and the selected tab in place. */
 @Composable
-internal fun modelPageGate(access: ModelWorkspaceAccess?, title: String, onBack: () -> Unit): ModelPageState? {
+internal fun modelPageGate(
+    access: ModelWorkspaceAccess?,
+    title: String,
+    onBack: () -> Unit,
+): ModelPageState? {
     val state = modelPageState(access)
     if (state.permission.local) return state
     ProfileSettingsLayout(title, onBack) { ModelAccessNotice(access, state) }
@@ -89,19 +94,23 @@ internal fun modelPageGate(access: ModelWorkspaceAccess?, title: String, onBack:
 }
 
 @Composable
-internal fun ModelAccessNotice(access: ModelWorkspaceAccess?, state: ModelPageState) {
+internal fun ModelAccessNotice(
+    access: ModelWorkspaceAccess?,
+    state: ModelPageState,
+) {
     if (access == null || state.remote) return
     val scope = rememberCoroutineScope()
     var reading by remember(access) { mutableStateOf(false) }
     var problem by remember(access, state) { mutableStateOf<String?>(null) }
     val waiting = state.permission == ModelPermission.Pending || state.permission == ModelPermission.Cached
-    val message = when {
-        state.permission == ModelPermission.Revoked -> "登录或访问权限已变化。请重新打开。"
-        state.route == ServiceIssue.APP_RESTRICTED -> "系统限制了联网。请检查应用的网络权限。"
-        state.route == ServiceIssue.OFFLINE -> "手机离线。联网后再操作实例。"
-        state.permission == ModelPermission.Cached -> "暂时无法核对 Bot 权限。已暂停实例操作。"
-        else -> "尚未核对 Bot 权限。核对后可查看设置。"
-    }
+    val message =
+        when {
+            state.permission == ModelPermission.Revoked -> "登录或访问权限已变化。请重新打开。"
+            state.route == ServiceIssue.APP_RESTRICTED -> "系统限制了联网。请检查应用的网络权限。"
+            state.route == ServiceIssue.OFFLINE -> "手机离线。联网后再操作实例。"
+            state.permission == ModelPermission.Cached -> "暂时无法核对 Bot 权限。已暂停实例操作。"
+            else -> "尚未核对 Bot 权限。核对后可查看设置。"
+        }
     ModelFeedback(problem ?: message, error = !state.permission.local || problem != null)
     if (waiting && state.route == null) {
         TextButton(
@@ -125,7 +134,6 @@ internal fun ModelAccessNotice(access: ModelWorkspaceAccess?, state: ModelPageSt
         ) { Text(if (reading) "正在核对…" else "核对 Bot 权限") }
     }
 }
-
 
 /** Stable, visible destinations even when text scaling rules out a segmented row.
  * The host/profile always describes the actual owner of the operations below. */
@@ -158,15 +166,21 @@ internal fun ModelWorkspaceSections(
             // Android's font scaling is not linear. Measure the actual labels in the active
             // typeface, including icon, insets and the last (shorter) row of the grid.
             val measure = rememberTextMeasurer()
-            val widths = labels.map { (_, title) ->
-                measure.measure(title, style = type.labelLarge, softWrap = false).size.width
-            }
+            val widths =
+                labels.map { (_, title) ->
+                    measure.measure(title, style = type.labelLarge, softWrap = false).size.width
+                }
             val density = LocalDensity.current
             val gap = with(density) { 4.dp.roundToPx() }
-            fun fits(columns: Int, inset: Int): Boolean {
-                val decoration = with(density) {
-                    18.dp.roundToPx() + 6.dp.roundToPx() + 2 * inset.dp.roundToPx() + 2
-                }
+
+            fun fits(
+                columns: Int,
+                inset: Int,
+            ): Boolean {
+                val decoration =
+                    with(density) {
+                        18.dp.roundToPx() + 6.dp.roundToPx() + 2 * inset.dp.roundToPx() + 2
+                    }
                 return widths.chunked(columns).all { line ->
                     (line.maxOrNull() ?: 0) + decoration <= (constraints.maxWidth - (line.size - 1) * gap) / line.size
                 }
@@ -181,7 +195,8 @@ internal fun ModelWorkspaceSections(
                             val active = selected == index
                             val ink = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
                             Row(
-                                Modifier.weight(1f)
+                                Modifier
+                                    .weight(1f)
                                     .heightIn(min = HandTarget)
                                     .clip(shape)
                                     .background(if (active) colors.primaryContainer else colors.surfaceContainer)
@@ -228,7 +243,8 @@ internal fun ModelRouteChoice(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.heightIn(min = HandTarget)
+        Modifier
+            .heightIn(min = HandTarget)
             .clip(MaterialTheme.shapes.medium)
             .background(if (selected) colors.primaryContainer else colors.surfaceContainer)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
@@ -253,7 +269,9 @@ internal fun ModelToggle(
     onChange: (Boolean) -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = HandTarget)
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = HandTarget)
             .clip(MaterialTheme.shapes.medium)
             .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
@@ -264,11 +282,15 @@ internal fun ModelToggle(
 }
 
 @Composable
-internal fun ModelFeedback(message: String, error: Boolean = false) {
+internal fun ModelFeedback(
+    message: String,
+    error: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     Text(
         message,
-        Modifier.fillMaxWidth()
+        Modifier
+            .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite }
             .clip(MaterialTheme.shapes.medium)
             .background(if (error) colors.errorContainer else colors.secondaryContainer)
@@ -312,7 +334,9 @@ internal fun ModelEditorPane(
 ) {
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties =
+            androidx.compose.ui.window
+                .DialogProperties(usePlatformDefaultWidth = false),
     ) {
         androidx.compose.material3.Surface(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 20.dp).widthIn(max = 560.dp).fillMaxWidth(),

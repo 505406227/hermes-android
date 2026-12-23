@@ -68,7 +68,10 @@ internal fun PhoneMcpPage(
         }
     }
 
-    fun change(project: (List<PhoneServer>) -> List<PhoneServer>, work: suspend () -> Unit) {
+    fun change(
+        project: (List<PhoneServer>) -> List<PhoneServer>,
+        work: suspend () -> Unit,
+    ) {
         if (directory.changing || directory.needsCheck) return
         failed = false
         scope.launch {
@@ -90,13 +93,14 @@ internal fun PhoneMcpPage(
         confirm = false
         val server = selected ?: return@LaunchedEffect
         if (server.enabled) {
-            tools = try {
-                directory.serverTools(server) { manager.tools(server) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
+            tools =
+                try {
+                    directory.serverTools(server) { manager.tools(server) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             toolsFailed = tools == null
         }
     }
@@ -105,20 +109,29 @@ internal fun PhoneMcpPage(
     val visible = entries.filter { filter == null || it.name == filter }
     val writable = rows != null && !busy && !directory.needsCheck
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap)) {
-        if (rows == null) item {
-            if (directory.loading || !directory.failed) SettingsProgress()
-            else {
-                Text("无法读取 MCP 服务", color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = ::refresh) { Text("重试") }
+        if (rows == null) {
+            item {
+                if (directory.loading || !directory.failed) {
+                    SettingsProgress()
+                } else {
+                    Text("无法读取 MCP 服务", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = ::refresh) { Text("重试") }
+                }
             }
         }
-        if (!adding && selected == null && directory.needsCheck) item {
-            TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对上次更改") }
-        } else if (!adding && selected == null && failed && rows != null) item {
-            Text("未能更改服务状态", color = MaterialTheme.colorScheme.error)
+        if (!adding && selected == null && directory.needsCheck) {
+            item {
+                TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对上次更改") }
+            }
+        } else if (!adding && selected == null && failed && rows != null) {
+            item {
+                Text("未能更改服务状态", color = MaterialTheme.colorScheme.error)
+            }
         }
-        if (entries.isEmpty() && rows != null) item {
-            Text("暂无 MCP 服务", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+        if (entries.isEmpty() && rows != null) {
+            item {
+                Text("暂无 MCP 服务", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+            }
         }
         filter?.let { name ->
             item {
@@ -132,10 +145,16 @@ internal fun PhoneMcpPage(
                 subtitle = server.host,
                 modifier = Modifier.hermesSegmentedCard(index, visible.size),
                 icon = AppIconName.Cloud,
-                onClick = { if (!busy) { failed = false; selected = server } },
+                onClick = {
+                    if (!busy) {
+                        failed = false
+                        selected = server
+                    }
+                },
                 trailingContent = {
                     Switch(
-                        checked = server.enabled, enabled = writable,
+                        checked = server.enabled,
+                        enabled = writable,
                         onCheckedChange = { enabled ->
                             change({ list -> list.map { if (it == server) it.copy(enabled = enabled) else it } }) {
                                 manager.toggle(server, enabled)
@@ -153,13 +172,27 @@ internal fun PhoneMcpPage(
         var name by remember { mutableStateOf("") }
         val secret = remember { TextFieldState() }
         val endpoint = PublicLinks.url(url)?.takeIf { it.query == null }
-        val label = name.trim().ifEmpty { endpoint?.host?.replace('.', '-')?.take(64).orEmpty() }
+        val label =
+            name.trim().ifEmpty {
+                endpoint
+                    ?.host
+                    ?.replace('.', '-')
+                    ?.take(64)
+                    .orEmpty()
+            }
         val scheme = MaterialTheme.shapes.large
         AlertDialog(
-            onDismissRequest = { if (!busy) { failed = false; close() } },
+            onDismissRequest = {
+                if (!busy) {
+                    failed = false
+                    close()
+                }
+            },
             title = { Text("添加 MCP 服务") },
             text = {
-                val window = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                val window =
+                    (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)
+                        ?.window
                 DisposableEffect(window) {
                     val flag = WindowManager.LayoutParams.FLAG_SECURE
                     val changed = window?.attributes?.flags?.and(flag) == 0
@@ -168,27 +201,41 @@ internal fun PhoneMcpPage(
                 }
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = url, onValueChange = {
+                        value = url,
+                        onValueChange = {
                             if (PublicLinks.url(it)?.host != endpoint?.host) secret.edit { replace(0, length, "") }
                             url = it
                             failed = false
                         },
-                        enabled = !busy, singleLine = true, shape = scheme, label = { Text("服务地址") },
+                        enabled = !busy,
+                        singleLine = true,
+                        shape = scheme,
+                        label = { Text("服务地址") },
                         placeholder = { Text("https://…/mcp") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         isError = url.isNotBlank() && endpoint == null,
                         modifier = Modifier.fillMaxWidth().testTag("mcp-address"),
                     )
                     OutlinedTextField(
-                        value = name, onValueChange = { name = it; failed = false },
-                        enabled = !busy, singleLine = true, shape = scheme, label = { Text("名称") },
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            failed = false
+                        },
+                        enabled = !busy,
+                        singleLine = true,
+                        shape = scheme,
+                        label = { Text("名称") },
                         placeholder = { Text(label) },
                         isError = label.isNotEmpty() && (!nativeProfileName.matches(label) || entries.any { it.name == label }),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedSecureTextField(
-                        state = secret, textObfuscationMode = TextObfuscationMode.Hidden,
-                        enabled = !busy, shape = scheme, label = { Text("访问密钥（可选）") },
+                        state = secret,
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        enabled = !busy,
+                        shape = scheme,
+                        label = { Text("访问密钥（可选）") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (directory.needsCheck || rows == null && directory.failed) {
@@ -199,7 +246,10 @@ internal fun PhoneMcpPage(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { failed = false; close() }) { Text("取消") }
+                TextButton(enabled = !busy, onClick = {
+                    failed = false
+                    close()
+                }) { Text("取消") }
             },
             confirmButton = {
                 TextButton(

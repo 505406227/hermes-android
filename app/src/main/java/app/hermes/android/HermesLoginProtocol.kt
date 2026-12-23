@@ -161,12 +161,20 @@ internal class HermesLoginProtocol(
                 }
             }.distinctBy { it.name }
         } catch (error: AuthHttpFailure) {
-            if (error.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", error.status, retryAfterMs = error.retryAfterMs)
+            if (error.status !in
+                listOf(404, 405)
+            ) {
+                throw NativeSignInException("暂时无法获取登录方式", error.status, retryAfterMs = error.retryAfterMs)
+            }
             val announced =
                 try {
                     supportsNativeLogin()
                 } catch (statusError: AuthHttpFailure) {
-                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", statusError.status, retryAfterMs = statusError.retryAfterMs)
+                    if (statusError.status !in
+                        listOf(404, 405)
+                    ) {
+                        throw NativeSignInException("暂时无法获取登录方式", statusError.status, retryAfterMs = statusError.retryAfterMs)
+                    }
                     false
                 }
             if (!announced) throw NativeSignInException("此服务器不支持手机登录", 404)
@@ -391,7 +399,12 @@ internal class HermesLoginProtocol(
     private suspend fun supportsNativeLogin(client: OkHttpClient = http): Boolean {
         val status =
             try {
-                val request = Request.Builder().url(origin.resolve("/api/status")!!).header("Cache-Control", "no-store").build()
+                val request =
+                    Request
+                        .Builder()
+                        .url(origin.resolve("/api/status")!!)
+                        .header("Cache-Control", "no-store")
+                        .build()
                 client.newCall(request).awaitJson()
             } catch (error: AuthHttpFailure) {
                 if (error.status in 300..399) return false

@@ -28,6 +28,7 @@ import app.hermes.android.LocalPalette
 import app.hermes.android.ThemeColorTokens
 import app.hermes.android.paletteFromScheme
 import app.hermes.android.resolveColorScheme
+import app.hermes.android.resolveTokens
 
 /**
  * Hermes Android 四套官方主题包（对齐 `docs/design-system/hermes-tokens.json` 与外观系统规范）。
@@ -205,6 +206,35 @@ fun resolveHermesWindowAppearance(
         lightNavigationBars = prefersDarkInk(colorScheme.surface),
     )
 
+/** 单一主题色解析入口：统一产出补齐后的 Material 3 [ColorScheme] 与 [HermesSemanticColors]。 */
+fun resolveHermesThemeColors(
+    spec: HermesThemePackSpec,
+    darkTheme: Boolean,
+    context: Context? = null,
+): Pair<ColorScheme, HermesSemanticColors> {
+    val hasCustomForMode =
+        (if (darkTheme) spec.customDark != null else spec.customLight != null) ||
+            spec.accent != AccentSelection.ThemeDefault
+    val customTokens = if (hasCustomForMode) spec.resolveTokens(darkTheme, context) else null
+    val colorScheme =
+        completeHermesColorScheme(
+            baseScheme = spec.resolveColorScheme(darkTheme, context),
+            customTokens = customTokens,
+            darkTheme = darkTheme,
+            darkBase = spec.darkBase,
+        )
+    val harmonizeWithPrimary = spec.themePack == HermesThemePack.Dynamic && customTokens == null
+    val semanticColors =
+        resolveHermesSemanticColors(
+            colorScheme = colorScheme,
+            isDark = darkTheme,
+            harmonizeWithPrimary = harmonizeWithPrimary,
+            customTokens = customTokens,
+            darkBase = spec.darkBase,
+        )
+    return colorScheme to semanticColors
+}
+
 /**
  * The active spec drives live screens, overlays and previews, including imported color tokens.
  */
@@ -218,15 +248,9 @@ fun HermesTheme(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val colorScheme = remember(context, configuration, spec, darkTheme) { spec.resolveColorScheme(darkTheme, context) }
-    val harmonizeWithPrimary =
-        spec.themePack == HermesThemePack.Dynamic ||
-            spec.customLight != null ||
-            spec.customDark != null ||
-            spec.accent != AccentSelection.ThemeDefault
-    val semanticColors =
-        remember(colorScheme, darkTheme, harmonizeWithPrimary) {
-            resolveHermesSemanticColors(colorScheme, darkTheme, harmonizeWithPrimary)
+    val (colorScheme, semanticColors) =
+        remember(context, configuration, spec, darkTheme) {
+            resolveHermesThemeColors(spec = spec, darkTheme = darkTheme, context = context)
         }
     val typography =
         remember(spec.fontFamilyMode) {

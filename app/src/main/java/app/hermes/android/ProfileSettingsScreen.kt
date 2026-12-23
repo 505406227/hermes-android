@@ -47,10 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesChevron
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -72,7 +71,9 @@ import kotlinx.coroutines.withContext
 
 internal fun HermesWorkspace.Settings.startPage(): String =
     when {
-        openBot || initialSection == ConsolidatedSettingsSection.PROFILE || initialSection == ConsolidatedSettingsSection.MANAGED_PROFILE -> "bot"
+        openBot ||
+            initialSection == ConsolidatedSettingsSection.PROFILE ||
+            initialSection == ConsolidatedSettingsSection.MANAGED_PROFILE -> "bot"
         initialSection == ConsolidatedSettingsSection.SERVER_ACCOUNT -> "servers"
         initialSection == ConsolidatedSettingsSection.SESSION_MAINTENANCE -> "conversations"
         initialSection == ConsolidatedSettingsSection.BOT_AND_CAPABILITIES -> "capabilities"
@@ -227,8 +228,10 @@ internal val LocalAgentQuickPanelActions =
 
 internal typealias AgentArchiveSink = (fileName: String, mimeType: String, bytes: ByteArray) -> Unit
 
-internal fun resolveArchiveSink(explicit: AgentArchiveSink?, standard: AgentArchiveSink?): AgentArchiveSink? =
-    explicit ?: standard
+internal fun resolveArchiveSink(
+    explicit: AgentArchiveSink?,
+    standard: AgentArchiveSink?,
+): AgentArchiveSink? = explicit ?: standard
 
 @Immutable
 internal data class ResolvedBotManagementCallbacks(
@@ -320,14 +323,15 @@ internal fun resolveBotManagementCallbacks(
     defaultOnSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
 ): ResolvedBotManagementCallbacks =
     ResolvedBotManagementCallbacks(
-        actions = (quickActions ?: AgentQuickPanelNavigationActions()).copy(
-            onNewChat = quickActions?.onNewChat ?: defaultOnNewChat,
-            onSwitchModel = quickActions?.onSwitchModel ?: defaultOnSwitchModel,
-            onOpenTasks = explicitOnOpenTasks ?: quickActions?.onOpenTasks,
-            onOpenMemory = explicitOnOpenMemory ?: quickActions?.onOpenMemory ?: defaultOnOpenMemory,
-            onOpenCapabilities = quickActions?.onOpenCapabilities ?: defaultOnOpenCapabilities,
-            onOpenStats = explicitOnOpenStats ?: quickActions?.onOpenStats ?: defaultOnOpenStats,
-        ),
+        actions =
+            (quickActions ?: AgentQuickPanelNavigationActions()).copy(
+                onNewChat = quickActions?.onNewChat ?: defaultOnNewChat,
+                onSwitchModel = quickActions?.onSwitchModel ?: defaultOnSwitchModel,
+                onOpenTasks = explicitOnOpenTasks ?: quickActions?.onOpenTasks,
+                onOpenMemory = explicitOnOpenMemory ?: quickActions?.onOpenMemory ?: defaultOnOpenMemory,
+                onOpenCapabilities = quickActions?.onOpenCapabilities ?: defaultOnOpenCapabilities,
+                onOpenStats = explicitOnOpenStats ?: quickActions?.onOpenStats ?: defaultOnOpenStats,
+            ),
         onSaveExportedArchive = resolveArchiveSink(explicitOnSaveExportedArchive, defaultOnSaveExportedArchive),
     )
 
@@ -602,7 +606,13 @@ internal fun ProfileSettingsScreen(
                         explicitOnOpenTasks = onOpenAgentTasks,
                         explicitOnOpenMemory = onOpenAgentMemory,
                         explicitOnOpenStats = onOpenAgentStats,
-                        defaultOnNewChat = onMessageBot?.let { open -> { actor -> open(actor.profile, true); null } },
+                        defaultOnNewChat =
+                            onMessageBot?.let { open ->
+                                { actor ->
+                                    open(actor.profile, true)
+                                    null
+                                }
+                            },
                         defaultOnSwitchModel = { actor ->
                             selectedProfile = actor.profile
                             selectedField = BotProfileField.Model
@@ -624,7 +634,9 @@ internal fun ProfileSettingsScreen(
                                         null
                                     }
                                 }
-                            } else null,
+                            } else {
+                                null
+                            },
                         defaultOnOpenCapabilities =
                             if (showCapabilities) {
                                 { actor ->
@@ -635,7 +647,9 @@ internal fun ProfileSettingsScreen(
                                     page = "capabilities"
                                     null
                                 }
-                            } else null,
+                            } else {
+                                null
+                            },
                         defaultOnOpenStats =
                             if (usage != null && analyticsOwner != null && !store.loginExpired && !store.directoryDenied) {
                                 { actor ->
@@ -649,7 +663,9 @@ internal fun ProfileSettingsScreen(
                                         null
                                     }
                                 }
-                            } else null,
+                            } else {
+                                null
+                            },
                     )
                 BotManagementScreen(
                     store = store,
@@ -1128,7 +1144,11 @@ private fun ServerConnection(entry: SettingsServerEntry?) {
         }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
-        Text(entry?.connectionLabel() ?: "尚未检查", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            entry?.connectionLabel() ?: "尚未检查",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -1194,7 +1214,8 @@ internal fun SettingsServerExpandableCard(
                     ServerHealthState.UNKNOWN,
                     ServerHealthState.CHECKING,
                     ServerHealthState.GATEWAY_STOPPED,
-                    ServerHealthState.DEGRADED -> semantic.warning
+                    ServerHealthState.DEGRADED,
+                    -> semantic.warning
                     ServerHealthState.UNREACHABLE -> semantic.danger
                     null -> scheme.onSurfaceVariant
                 }
@@ -1283,7 +1304,8 @@ internal fun SettingsServerExpandableCard(
                     )
                 }
 
-                if (!cleartext && !entry.checkingLogin &&
+                if (!cleartext &&
+                    !entry.checkingLogin &&
                     !entry.signedIn &&
                     onStartNousLogin == null &&
                     (passwordProvider == null || onPasswordLogin == null)
@@ -1306,7 +1328,8 @@ internal fun SettingsServerExpandableCard(
                     }
                 }
 
-                if (!cleartext && !entry.checkingLogin &&
+                if (!cleartext &&
+                    !entry.checkingLogin &&
                     !entry.signedIn &&
                     (onStartNousLogin != null || (passwordProvider != null && onPasswordLogin != null))
                 ) {
@@ -1393,25 +1416,30 @@ internal fun SettingsServerExpandableCard(
                                 showPassword = false
                                 passwordPhase = InlineLoginButtonPhase.SIGNING_IN
                                 authError = null
-                                val attempt = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                    try {
-                                        val res = onPasswordLogin(entry.originKey, passwordProvider.name, user, chars)
-                                        ensureActive()
-                                        res
-                                            .onSuccess {
-                                                passwordPhase = InlineLoginButtonPhase.SIGNED_IN
-                                                if (stillChoosing) onSwitchToServer()
-                                            }.onFailure { err ->
-                                                passwordPhase = InlineLoginButtonPhase.FAILED
-                                                authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
+                                val attempt =
+                                    scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                        try {
+                                            val res = onPasswordLogin(entry.originKey, passwordProvider.name, user, chars)
+                                            ensureActive()
+                                            res
+                                                .onSuccess {
+                                                    passwordPhase = InlineLoginButtonPhase.SIGNED_IN
+                                                    if (stillChoosing) onSwitchToServer()
+                                                }.onFailure { err ->
+                                                    passwordPhase = InlineLoginButtonPhase.FAILED
+                                                    authError = (err as? ApiException)?.message?.takeIf(String::isNotBlank) ?: "登录失败，请重试"
+                                                }
+                                        } finally {
+                                            if (loginJob === coroutineContext[Job]) {
+                                                loginJob = null
+                                                if (passwordPhase ==
+                                                    InlineLoginButtonPhase.SIGNING_IN
+                                                ) {
+                                                    passwordPhase = InlineLoginButtonPhase.IDLE
+                                                }
                                             }
-                                    } finally {
-                                        if (loginJob === coroutineContext[Job]) {
-                                            loginJob = null
-                                            if (passwordPhase == InlineLoginButtonPhase.SIGNING_IN) passwordPhase = InlineLoginButtonPhase.IDLE
                                         }
                                     }
-                                }
                                 attempt.invokeOnCompletion { chars.fill('\u0000') }
                                 loginJob = attempt
                                 attempt.start()

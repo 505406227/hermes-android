@@ -100,6 +100,7 @@ internal fun GoalControlDialog(
             notice = "网络已变化，请刷新后再确认。"
             return
         }
+
         fun verifyTarget() {
             owner.verify()
             if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
@@ -134,15 +135,16 @@ internal fun GoalControlDialog(
                     next = stored
                     val receipt = stored?.receipt
                     if (receipt != null && receipt.session == owner.id && !receipt.status.terminal) {
-                        val updated = try {
-                            owner.readContinuation(receipt, manual)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            if (failure is ApiException && failure.httpCode == 401) throw failure
-                            notice = "尚未核对继续提示。请稍后刷新。"
-                            receipt
-                        }
+                        val updated =
+                            try {
+                                owner.readContinuation(receipt, manual)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                if (failure is ApiException && failure.httpCode == 401) throw failure
+                                notice = "尚未核对继续提示。请稍后刷新。"
+                                receipt
+                            }
                         verifyTarget()
                         if (updated != receipt && !saveNext(stored.copy(receipt = updated))) notice = "回执未保存。请刷新核对。"
                     }
@@ -282,8 +284,11 @@ internal fun GoalControlDialog(
                 ) {
                     submitted = false
                 }
-                if (!submitted && !openSession && error is NativeGatewayRpcException &&
-                    (error.code == 4001 || error.reason == "not_found") && owner.allowed()
+                if (!submitted &&
+                    !openSession &&
+                    error is NativeGatewayRpcException &&
+                    (error.code == 4001 || error.reason == "not_found") &&
+                    owner.allowed()
                 ) {
                     view = null
                     openRequired = true
@@ -313,9 +318,15 @@ internal fun GoalControlDialog(
                     saveNext(kickoff)
                 }
                 busy = false
-                if (kickoff != null && submitted && replied && owner.allowed() && owner.controlRoute == route &&
+                if (kickoff != null &&
+                    submitted &&
+                    replied &&
+                    owner.allowed() &&
+                    owner.controlRoute == route &&
                     next?.takeIf { it.id == kickoff.id }?.receipt?.status == ActionStatus.Started
-                ) onTurn()
+                ) {
+                    onTurn()
+                }
             }
         }
     }
@@ -379,7 +390,10 @@ internal fun GoalControlDialog(
                                     same &&
                                     action != null &&
                                     current.accepts(action, available),
-                            onClick = { confirmedRoute = owner.controlRoute; confirm = action },
+                            onClick = {
+                                confirmedRoute = owner.controlRoute
+                                confirm = action
+                            },
                         ) { Text("核对修改") }
                         TextButton(enabled = !busy, onClick = {
                             discard = draftKey

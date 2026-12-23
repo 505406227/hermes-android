@@ -59,4 +59,58 @@ class ComposerViewportTest {
         assertTrue(viewport.height < Dp.Infinity)
         assertEquals(0.dp, composerViewport(0.dp, 23.dp, 0.dp, true, true, false).height)
     }
+
+    @Test fun standard390dpLightPhoneKeepsParameterStripInlineAcrossLoadingAndRunningStates() {
+        for (availableWidthPx in listOf(166, 200, 222, 230, 254, 270)) {
+            for (hasChoices in listOf(false, true)) {
+                assertFalse(
+                    shouldStackComposerChoices(
+                        inline = false,
+                        hasChoices = hasChoices,
+                        availableWidthPx = availableWidthPx,
+                        minInlineWidthPx = 150,
+                        hasBoundedHeight = true,
+                        remainingHeightPx = 320,
+                        minStackRoomPx = 100,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test fun narrowWindowAtDoubleTypeSizeStacksOnlyWhenDraftAndDetailsStillHaveRoom() {
+        assertTrue(
+            shouldStackComposerChoices(
+                inline = false,
+                hasChoices = true,
+                availableWidthPx = 184,
+                minInlineWidthPx = 300,
+                hasBoundedHeight = true,
+                remainingHeightPx = 146,
+                minStackRoomPx = 124,
+            ),
+        )
+        assertFalse(
+            shouldStackComposerChoices(
+                inline = false,
+                hasChoices = true,
+                availableWidthPx = 184,
+                minInlineWidthPx = 300,
+                hasBoundedHeight = true,
+                remainingHeightPx = 88,
+                minStackRoomPx = 124,
+            ),
+        )
+        assertFalse(
+            shouldStackComposerChoices(
+                inline = true,
+                hasChoices = true,
+                availableWidthPx = 184,
+                minInlineWidthPx = 300,
+                hasBoundedHeight = false,
+                remainingHeightPx = Int.MAX_VALUE,
+                minStackRoomPx = 124,
+            ),
+        )
+    }
 }
