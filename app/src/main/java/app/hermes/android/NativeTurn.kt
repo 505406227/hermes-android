@@ -126,6 +126,7 @@ internal data class NativeCompletion(
     val delegated: List<NativeSubagentDispatch> = emptyList(),
     val persistedRowIds: List<Long> = emptyList(),
     val storageIssue: ReplyStorageIssue? = null,
+    val providerInterruption: String? = null,
 )
 
 internal enum class ReplyStorageIssue(val notice: String) {
@@ -187,7 +188,7 @@ internal class NativeSubmissionUnconfirmed(
     message: String = "消息送达情况待确认",
 ) : Exception(message)
 
-internal enum class NativeRecoveryAction { Reconnect, RetryMessage }
+internal enum class NativeRecoveryAction { Reconnect, RetryMessage, BeforeAdmission }
 
 /** 用户的一次重试仅允许重发一次结果未知的上传或消息提交。 */
 internal class NativeSubmissionRetry {
@@ -322,7 +323,10 @@ private fun pendingAdmission(
     return (0 until pending.length())
         .asSequence()
         .mapNotNull { pending.optJSONObject(it) }
-        .firstOrNull { it.clean("input_id") == submissionId && it.clean("admission_id").isNotBlank() }
+        .singleOrNull {
+            (it.opt("input_id") == submissionId || it.opt("submission_id") == submissionId) &&
+                it.nativeText("admission_id").isNotBlank()
+        }
 }
 
 /** An unacknowledged submit may have completed and disappeared from session.resume.pending. */
@@ -331,22 +335,8 @@ internal fun replayAdmissionId(
     sessionId: String,
     checkpoint: NativeCheckpoint,
     submissionId: String,
-): String? {
-    val events = replay.optJSONArray("events") ?: return null
-    for (index in 0 until events.length()) {
-        val event = events.optJSONObject(index)?.let(NativeEvent::read) ?: continue
-        if (event.type != "session.info" ||
-            event.sessionId != sessionId ||
-            event.epoch != checkpoint.epoch ||
-            event.seq <= checkpoint.firstSequence
-        ) {
-            continue
-        }
-        val row = pendingAdmission(event.payload, submissionId) ?: continue
-        if (row.optJSONObject("ref")?.clean("session_id") == sessionId) return row.clean("admission_id")
-    }
-    return null
-}
+    profile: String,
+): String? = DetachedPrompt(profile, sessionId, submissionId, checkpoint).findAdmission(replay)
 
 private fun JSONObject.executionGeneration(): Long? = optLong("execution_generation", -1L).takeIf { it >= 0L }
 
@@ -376,6 +366,42 @@ internal fun JSONObject.hasReceiptError(): Boolean {
         is Boolean -> raw
         is String -> raw.isNotBlank()
         else -> true
+    }
+}
+
+/** An admission and its terminal outcome are separate facts. Inspect the envelope and owner,
+ * not result.success/result.error, which describe the work the agent performed. */
+internal fun NativeAttachment.acceptsPromptEnvelope(
+    row: JSONObject,
+    profile: String,
+    submission: String = "",
+): Boolean {
+    if (!row.actionSignalsAgree() || !row.matchesActionOwner(profile, sessionId)) return false
+    val ref = row.optJSONObject("ref")
+    if (contract == NativeChatContract.SessionAuthority && ref?.opt("session_id") != sessionId) return false
+    if (ref != null && (ref.has("ref") ||
+            listOf("admission_id", "status", "outcome", "execution_generation", "authority_epoch", "sequence")
+                .any { ref.has(it) && (!row.has(it) || ref.opt(it) != row.opt(it)) }
+        )
+    ) return false
+    // An authority can report its home path as an opaque profile_id. Compare it only with
+    // authenticated witnesses for this session. Never display, persist or infer a name from it.
+    val info = snapshot.optJSONObject("info")
+    val epoch = snapshot.opt("replay_epoch") as? String ?: info?.opt("replay_epoch") as? String
+    if (!snapshot.matchesReplayEpoch(epoch) || info?.matchesReplayEpoch(epoch) == false || !row.matchesReplayEpoch(epoch)) {
+        return false
+    }
+    var witness: String? = null
+    for (owner in listOfNotNull(snapshot, info, row, ref)) {
+        if (listOf("profile_name", "bot_profile").any { owner.has(it) && owner.opt(it) != profile }) return false
+        if (owner.has("profile_id")) {
+            val value = (owner.opt("profile_id") as? String)?.takeIf(String::isNotBlank) ?: return false
+            if (nativeProfileName.matches(value) && value != profile || witness != null && witness != value) return false
+            witness = value
+        }
+    }
+    return submission.isBlank() || listOfNotNull(row, ref).all {
+        it.matchesExpectedSubmissionId("input_id", submission) && it.matchesExpectedSubmissionId("submission_id", submission)
     }
 }
 
@@ -442,6 +468,18 @@ internal class NativeTurnStream(
     }
     var stopping by mutableStateOf(false)
     var stopCheckedOn by mutableStateOf<NativeGatewayConnection?>(null)
+
+    var receiptHint by mutableStateOf<String?>(null)
+        private set
+
+    fun reviewStatus() {
+        if (connection == null || admissionId.isBlank() || stopping || held != null) return
+        val now = System.currentTimeMillis()
+        if (now - lastReceiptCheck < 3_000L || receiptHint == "正在核对记录…") return
+        lastReceiptCheck = now
+        receiptHint = "正在核对记录…"
+        checkReceipt.trySend(false)
+    }
 
     fun checkStopReceipt() {
         checkReceipt.trySend(true)
@@ -530,6 +568,7 @@ internal class NativeTurnStream(
         firstPhoneInput: FirstPhoneInput? = null,
         save: (NativeCheckpoint) -> Boolean,
     ): NativeCompletion {
+        receiptHint = null
         if ((checkpoint.references != null || checkpoint.reply != null) && connection.contract != NativeChatContract.SessionAuthority) {
             throw ReferenceUnavailable()
         }
@@ -552,11 +591,18 @@ internal class NativeTurnStream(
 
         fun sessionParams(): JSONObject = JSONObject().put("session_id", attached.sessionId)
 
+        val receiptEpoch = attached.snapshot.nativeText("replay_epoch").ifBlank { checkpoint.epoch }
         suspend fun getReceipt(includeResult: Boolean = false): JSONObject =
             connection.call(
                 "prompt.receipt",
                 sessionParams().put("admission_id", admissionId).apply { if (includeResult) put("include_result", true) },
-            )
+            ).also { receipt ->
+                if (!receipt.matchesReplayEpoch(receiptEpoch) ||
+                    !attached.acceptsPromptEnvelope(receipt, connection.profile, submissionId) ||
+                    receipt.clean("admission_id") != admissionId ||
+                    generation != null && receipt.has("execution_generation") && receipt.executionGeneration() != generation
+                ) throw NativeTurnUnconfirmed()
+            }
         // Replay may stream before the RPC response. The reader buffers live events until we have
         // the matching admission and have applied the replay cursor.
         var submitCheckpoint = checkpoint
@@ -573,7 +619,7 @@ internal class NativeTurnStream(
                     "session.events.since",
                     sessionParams().put("replay_epoch", checkpoint.epoch).put("last_sequence", checkpoint.firstSequence),
                 )
-            replayAdmissionId(events, attached.sessionId, checkpoint, submissionId)?.let { bind(it, null) }
+            replayAdmissionId(events, attached.sessionId, checkpoint, submissionId, connection.profile)?.let { bind(it, null) }
         }
         val receipt =
             when {
@@ -654,6 +700,10 @@ internal class NativeTurnStream(
                                 ::ensureSubmitAllowed,
                             )
                         }
+                    } catch (_: NativeReceiptScopeMismatch) {
+                        // The frame was written. Keep the uncertain checkpoint, like any other
+                        // contradictory authority receipt. The caller may only look it up.
+                        throw NativeTurnUnconfirmed()
                     } catch (error: Exception) {
                         if (error is NativeGatewayRpcException || (error is ApiException && !error.maybeAccepted)) {
                             save(prepared)
@@ -666,14 +716,6 @@ internal class NativeTurnStream(
         val target = (ref?.opt("session_id") as? String)?.trim().orEmpty()
         val receiptStatus = (receipt.opt("status") as? String)?.trim()?.lowercase().orEmpty()
         val receiptAdmissionId = (receipt.opt("admission_id") as? String)?.trim().orEmpty()
-        val receiptIdsValid =
-            submissionId.isBlank() ||
-                (
-                    receipt.matchesExpectedSubmissionId("input_id", submissionId) &&
-                        receipt.matchesExpectedSubmissionId("submission_id", submissionId) &&
-                        (ref == null || ref.matchesExpectedSubmissionId("input_id", submissionId)) &&
-                        (ref == null || ref.matchesExpectedSubmissionId("submission_id", submissionId))
-                )
         val pendingHold = if (receiptStatus == "unknown" && (recovery || checkpoint.maybeAccepted)) {
             attached.heldTurn(receiptAdmissionId, receipt.executionGeneration())
         } else {
@@ -681,10 +723,11 @@ internal class NativeTurnStream(
         }
         if (target.isEmpty() ||
             target != attached.sessionId ||
-            receipt.hasReceiptError() ||
+            !receipt.matchesReplayEpoch(receiptEpoch) ||
+            !attached.acceptsPromptEnvelope(receipt, connection.profile, submissionId) ||
             (pendingHold == null && receiptStatus !in positiveAuthorityReceiptStatuses) ||
             (pendingHold != null && generation != null && generation != pendingHold.generation) ||
-            !receiptIdsValid ||
+            (generation != null && receipt.has("execution_generation") && receipt.executionGeneration() != generation) ||
             receiptAdmissionId.isBlank() ||
             (admissionId.isNotBlank() && admissionId != receiptAdmissionId)
         ) {
@@ -712,7 +755,7 @@ internal class NativeTurnStream(
         }
         if (receiptStatus == "terminal") {
             markGap(turn)
-            return completeFromReceipt(turn, attached.sessionId, getReceipt(includeResult = true))
+            return completeFromReceipt(turn, attached.sessionId, getReceipt(includeResult = true), receiptEpoch)
         }
         if (held == null) bindKnownClarifications(connection, attached.sessionId, turn)
         this.connection = connection
@@ -734,6 +777,17 @@ internal class NativeTurnStream(
                 budget?.checkingReceipt()
                 val confirmed = getReceipt(includeResult = true)
                 onReceipt(confirmed)
+                if (receiptHint != null) {
+                    receiptHint = when {
+                        confirmed.hasReceiptError() || confirmed.clean("admission_id") != admissionId ||
+                            confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
+                            confirmed.has("execution_generation") && confirmed.executionGeneration() != generation ->
+                            "进度暂未确认。请稍后核对。"
+                        confirmed.clean("status") == "queued" -> "消息仍在排队。"
+                        confirmed.clean("status") == "started" -> "Hermes 已开始执行。还没有最终结果。"
+                        else -> "还没有最终结果。"
+                    }
+                }
                 if (pendingHold != null) {
                     if (confirmed.hasReceiptError() || confirmed.clean("admission_id") != admissionId ||
                         confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
@@ -749,7 +803,7 @@ internal class NativeTurnStream(
                     budget?.receiptChecked()
                     if (completion != null) return completion
                     markGap(turn)
-                    return completeFromReceipt(turn, attached.sessionId, confirmed)
+                    return completeFromReceipt(turn, attached.sessionId, confirmed, receiptEpoch)
                 }
                 budget?.receiptChecked()
                 continue
@@ -804,7 +858,9 @@ internal class NativeTurnStream(
                 if (error is CancellationException) throw error
                 throw DesktopDeliveryUnknown()
             }
-        if (reply.nativeText("status") != "streaming") throw DesktopDeliveryUnknown()
+        if (reply.nativeText("status") != "streaming" || !attached.acceptsPromptEnvelope(reply, link.profile)) {
+            throw DesktopDeliveryUnknown()
+        }
         submittedRowId = reply.nativeInteger("user_row_id")?.takeIf { it > 0L }
         onSubmitAccepted()
         connection = link
@@ -1203,14 +1259,23 @@ internal class NativeTurnStream(
         val storage = payload.replyStorageIssue(answerId)
         val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
         val failed = status == "failed"
+        val providerInterruption = if (status in setOf("failed", "interrupted", "cancelled")) {
+            listOf(error, wireText).firstOrNull(::providerWaitInterrupted)
+        } else null
         val notice =
-            if (failed && storage == null) {
+            if (providerInterruption != null) {
+                PROVIDER_WAIT_INTERRUPTED
+            } else if (failed && storage == null) {
                 payload.failureSurfaceNotice(now) ?: transcriptNotice(wireText) ?: conversationFailure(error.ifBlank { wireText })
             } else {
                 null
             }
         val finalText =
-            if (failed && (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))) {
+            if (providerInterruption != null && (wireText == providerInterruption || transcriptNotice(wireText) != null)) {
+                PROVIDER_WAIT_INTERRUPTED
+            } else if (status in setOf("interrupted", "cancelled") && transcriptNotice(wireText) != null) {
+                transcriptNotice(wireText).orEmpty()
+            } else if (failed && (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))) {
                 notice.orEmpty()
             } else {
                 wireText
@@ -1250,6 +1315,7 @@ internal class NativeTurnStream(
         return NativeCompletion(
             status = status,
             error = if (storage == null) notice ?: error else "",
+            providerInterruption = providerInterruption,
             userRowId = rows?.optLong("user_row_id", 0L)?.takeIf { it > 0L },
             assistantRowId = answerId,
             persistedRowIds = persisted,
@@ -1274,10 +1340,13 @@ internal class NativeTurnStream(
         turn: LiveTurn,
         sessionId: String,
         receipt: JSONObject,
+        expectedEpoch: String = epoch,
     ): NativeCompletion {
-        if (admissionId.isBlank() ||
+        if (admissionId.isBlank() || !receipt.actionSignalsAgree() || !receipt.matchesReplayEpoch(expectedEpoch) ||
+            receipt.has("session_id") && receipt.opt("session_id") != sessionId ||
             receipt.clean("admission_id") != admissionId ||
             receipt.clean("status") != "terminal" ||
+            generation != null && receipt.has("execution_generation") && receipt.executionGeneration() != generation ||
             receipt.optJSONObject("ref")?.clean("session_id") != sessionId
         ) {
             throw NativeTurnUnconfirmed()

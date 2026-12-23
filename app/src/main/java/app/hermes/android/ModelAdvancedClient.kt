@@ -85,6 +85,91 @@ internal data class RecommendedDefaultModel(
     val freeTier: Boolean? = null,
 )
 
+// GET /api/config interpolates variables by default. The server preserves
+// unnamed rows by position, so reordering that expanded view could write a
+// resolved secret back as a literal. Only raw, portable references may move.
+private val routeVariable = Regex("""^\$\{[A-Za-z_][A-Za-z0-9_]*\}$""")
+private val credentialField = Regex(
+    """(?:^|_)(?:api_?key|key|password|authorization|secret|token|cookie|credential|credentials)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun containsPrivateRouteValue(value: Any?, field: String = "", depth: Int = 0): Boolean {
+    if (depth > 24) return true
+    if (value == null || value == JSONObject.NULL) return false
+    if (value is String) {
+        if (value.isBlank() || routeVariable.matches(value)) return false
+        if (isRedactedSecretPreview(value)) return true
+        if (field.equals("base_url", true) || field.equals("url", true)) {
+            if (checkedEndpointOrigin(value) == null && !Regex("process://[A-Za-z0-9._-]+").matches(value)) return true
+        }
+    }
+    if (credentialField.containsMatchIn(field.replace('-', '_'))) return true
+    if (value is JSONObject) for (name in value.keys()) {
+        if (containsPrivateRouteValue(value.opt(name), name, depth + 1)) return true
+    }
+    if (value is JSONArray) for (index in 0 until value.length()) {
+        if (containsPrivateRouteValue(value.opt(index), "", depth + 1)) return true
+    }
+    return false
+}
+
+/** Upstream replaces route arrays, including backend-defined options and nested
+ * fallback rows. Keep unedited entries private and tied to their original origin. */
+internal class PreservedRouteFields private constructor(
+    private val encoded: String,
+    private val provider: String,
+    private val baseUrl: String,
+    private val apiMode: String,
+    val readOnly: Boolean,
+) {
+    fun accepts(nextProvider: String, nextUrl: String, nextMode: String) =
+        nextProvider.trim() == provider && nextUrl.trim() == baseUrl && nextMode.trim() == apiMode
+
+    fun applyTo(row: JSONObject) {
+        if (readOnly) protectedModelRoutes()
+        if (!accepts(row.nativeText("provider"), row.nativeText("base_url"), row.nativeText("api_mode"))) {
+            throw ApiException("此路由含已有凭据或扩展选项。请新建路由后再切换。", 400)
+        }
+        val extra = JSONObject(encoded)
+        for (key in extra.keys()) row.put(key, extra.get(key))
+    }
+
+    override fun toString() = "PreservedRouteFields"
+    override fun equals(other: Any?) = other is PreservedRouteFields && other.encoded == encoded && readOnly == other.readOnly &&
+        other.accepts(provider, baseUrl, apiMode)
+    override fun hashCode() = encoded.hashCode()
+
+    companion object {
+        fun from(row: JSONObject, handled: Set<String>, bind: Boolean = false): PreservedRouteFields? {
+            val extra = JSONObject()
+            for (key in row.keys().asSequence().sorted()) if (key !in handled) extra.put(key, row.get(key))
+            if (!bind && extra.length() == 0) return null
+            // A literal, ambiguous preview or nested secret in an extension
+            // cannot round-trip safely through a whole-array replacement.
+            val locked = containsPrivateRouteValue(extra)
+            return PreservedRouteFields(
+                if (locked) "{}" else extra.toString(), row.nativeText("provider").trim(), row.nativeText("base_url").trim(),
+                row.nativeText("api_mode").trim(), locked,
+            )
+        }
+    }
+}
+
+private fun protectedModelRoutes(): Nothing =
+    throw ApiException("路由含密钥或掩码。请先在实例中改用环境变量引用。", 400)
+
+private fun malformedModelSettings(): Nothing =
+    throw ApiException("模型配置不完整。请检查实例版本后重新读取。", 422)
+
+private fun unconfirmedModelWrite(): Nothing =
+    throw ApiException("未确认保存结果。请刷新后核对。", 502, maybeAccepted = true)
+
+private fun JSONObject.requireApplied(): JSONObject {
+    if (opt("ok") != true) unconfirmedModelWrite()
+    return this
+}
+
 @Immutable
 internal data class FallbackProviderEntry(
     val provider: String,
@@ -92,13 +177,16 @@ internal data class FallbackProviderEntry(
     val baseUrl: String = "",
     val keyEnv: String = "",
     val apiMode: String = "",
+    val preserved: PreservedRouteFields? = null,
 )
 
 @Immutable
 internal data class FallbackConfigSnapshot(
     val fallbackProviders: List<FallbackProviderEntry> = emptyList(),
     val minSwitchResetSeconds: Double = 0.0,
-)
+) {
+    val canReplaceRoutes: Boolean get() = fallbackProviders.none { it.preserved?.readOnly == true }
+}
 
 @Immutable
 internal data class AuxiliaryEffectiveRoute(
@@ -116,6 +204,7 @@ internal data class AuxiliaryTaskSlot(
     val reasoningEffort: String? = null,
     val localEndpoint: Boolean = false,
     val isPluginSlot: Boolean = false,
+    val reported: Boolean = true,
     val label: String = "",
     val hint: String = "",
     val plugin: String = "",
@@ -183,13 +272,18 @@ internal data class DelegationModelRoute(
     val fallbackProviders: List<FallbackProviderEntry> = emptyList(),
     val apiKeyPreview: String? = null,
     val originalName: String? = null,
+    val preserved: PreservedRouteFields? = null,
 )
 
 @Immutable
 internal data class DelegationModelMap(
     val options: List<DelegationModelRoute> = emptyList(),
     val defaultRoute: String? = null,
-)
+) {
+    val canReplaceRoutes: Boolean get() = options.none { route ->
+        route.preserved?.readOnly == true || route.fallbackProviders.any { it.preserved?.readOnly == true }
+    }
+}
 
 @Immutable
 internal data class DelegationProfileRoute(
@@ -237,11 +331,18 @@ internal data class MoaPresetConfig(
 internal data class MoaConfigSnapshot(
     val defaultPreset: String = "default",
     val activePreset: String = "",
-    val saveTraces: Boolean = false,
-    val traceDir: String = "",
-    val privacyFilter: String = "",
     val presets: Map<String, MoaPresetConfig> = emptyMap(),
+    val readOnly: Boolean = false,
 )
+
+@Immutable
+internal data class MoaPrivacySettings(
+    val saveTraces: Boolean,
+    val traceDir: String,
+    val privacyFilter: String,
+) {
+    override fun toString() = "MoaPrivacySettings"
+}
 
 /**
  * Section D Advanced Model REST client implementing upstream v1.0.8 endpoints:
@@ -255,6 +356,7 @@ internal data class MoaConfigSnapshot(
 internal class ModelAdvancedClient(
     private val origin: HttpUrl,
     client: OkHttpClient,
+    internal val access: ModelWorkspaceAccess? = null,
     private val currentProfile: () -> String? = { null },
 ) {
     init {
@@ -310,9 +412,16 @@ internal class ModelAdvancedClient(
         )
     }
 
+    private suspend fun rawSettings(profile: String?): JSONObject {
+        val url = buildUrlBuilder("/api/config", profile).addQueryParameter("include_defaults", "false").build()
+        return executeJsonObject(url, method = "GET")
+    }
+
     suspend fun getFallbackConfig(profile: String? = currentProfile()): FallbackConfigSnapshot {
-        val url = buildUrl("/api/config", profile)
-        val cfg = executeJsonObject(url, method = "GET")
+        val cfg = rawSettings(profile)
+        if (!cfg.has("fallback_providers") && !cfg.has("fallback") && !cfg.has("model_context_length")) malformedModelSettings()
+        if (!cfg.isNull("fallback_providers") && cfg.optJSONArray("fallback_providers") == null) malformedModelSettings()
+        if (!cfg.isNull("fallback") && cfg.optJSONObject("fallback") == null) malformedModelSettings()
         val providers = parseFallbackEntries(cfg.optJSONArray("fallback_providers"))
         val fallbackBlock = cfg.optJSONObject("fallback")
         val minReset =
@@ -330,50 +439,50 @@ internal class ModelAdvancedClient(
         fallbackProviders: List<FallbackProviderEntry>,
         minSwitchResetSeconds: Double,
         profile: String? = currentProfile(),
+        baseline: FallbackConfigSnapshot? = null,
         beforeSend: () -> Unit = {},
     ) {
         if (!minSwitchResetSeconds.isFinite() || minSwitchResetSeconds < 0.0) {
             throw ApiException("min_switch_reset_seconds 必须为非负数（0 表示关闭）", 400)
         }
-        val rows = JSONArray()
-        for ((index, entry) in fallbackProviders.withIndex()) {
-            val provider = entry.provider.trim()
-            val model = entry.model.trim()
-            if (provider.isEmpty() || model.isEmpty()) {
-                throw ApiException("第 ${index + 1} 条回退项必须同时填写服务商和模型", 400)
-            }
-            val obj =
-                JSONObject()
-                    .put("provider", provider)
-                    .put("model", model)
-                    .apply {
-                        if (entry.baseUrl.isNotBlank()) put("base_url", entry.baseUrl.trim())
-                        if (entry.keyEnv.isNotBlank()) put("key_env", entry.keyEnv.trim())
-                        if (entry.apiMode.isNotBlank()) {
-                            if (entry.apiMode !in Provider.VALID_API_MODES) {
-                                throw ApiException("回退项协议无效：${entry.apiMode}", 400)
-                            }
-                            put("api_mode", entry.apiMode)
-                        }
-                    }
-            rows.put(obj)
+        val configPatch = JSONObject()
+        if (baseline?.fallbackProviders != fallbackProviders) {
+            if (baseline?.canReplaceRoutes == false) protectedModelRoutes()
+            configPatch.put("fallback_providers", JSONArray(fallbackProviders.mapIndexed(::fallbackRow)))
         }
-        val configPatch =
-            JSONObject()
-                .put("fallback_providers", rows)
-                .put("fallback", JSONObject().put("min_switch_reset_seconds", minSwitchResetSeconds))
-        putConfigPatch(configPatch, profile, beforeSend)
+        if (baseline?.minSwitchResetSeconds != minSwitchResetSeconds) {
+            configPatch.put("fallback", JSONObject().put("min_switch_reset_seconds", minSwitchResetSeconds))
+        }
+        if (configPatch.length() > 0) putConfigPatch(configPatch, profile, beforeSend)
+    }
+
+    private fun fallbackRow(index: Int, entry: FallbackProviderEntry): JSONObject {
+        if (entry.provider.isBlank() || entry.model.isBlank()) {
+            throw ApiException("请填写第 ${index + 1} 项的服务商和模型。", 400)
+        }
+        if (entry.apiMode.isNotBlank() && entry.apiMode !in Provider.VALID_API_MODES) {
+            throw ApiException("请检查第 ${index + 1} 项的协议。", 400)
+        }
+        return JSONObject().put("provider", entry.provider.trim()).put("model", entry.model.trim()).apply {
+            if (entry.baseUrl.isNotBlank()) put("base_url", entry.baseUrl.trim())
+            if (entry.keyEnv.isNotBlank()) put("key_env", entry.keyEnv.trim())
+            if (entry.apiMode.isNotBlank()) put("api_mode", entry.apiMode)
+            entry.preserved?.applyTo(this)
+        }
     }
 
     suspend fun getAuxiliaryModels(profile: String? = currentProfile()): AuxiliaryModelsSnapshot {
         val url = buildUrl("/api/model/auxiliary", profile)
         val obj = executeJsonObject(url, method = "GET")
-        val rawTasks = obj.optJSONArray("tasks") ?: JSONArray()
+        val rawTasks = obj.optJSONArray("tasks") ?: malformedModelSettings()
         val parsedByKey = linkedMapOf<String, AuxiliaryTaskSlot>()
         for (i in 0 until rawTasks.length()) {
-            val row = rawTasks.optJSONObject(i) ?: continue
+            val row = rawTasks.optJSONObject(i) ?: malformedModelSettings()
             val key = row.nativeText("task").trim()
-            if (key.isEmpty()) continue
+            if (key.isEmpty() || key.lowercase() == AUX_RESET_ALL_TASK || parsedByKey.keys.any { it.equals(key, true) }) {
+                malformedModelSettings()
+            }
+            if (containsPrivateRouteValue(row.opt("base_url"), "base_url")) malformedModelSettings()
             val isPlugin = key !in builtinAuxByKey || row.nativeText("plugin").isNotBlank()
             val effObj = row.optJSONObject("effective")
             val effective =
@@ -404,7 +513,7 @@ internal class ModelAdvancedClient(
         val ordered =
             buildList {
                 for (descriptor in BUILTIN_AUXILIARY_SLOTS) {
-                    add(parsedByKey.remove(descriptor.key) ?: AuxiliaryTaskSlot(task = descriptor.key))
+                    add(parsedByKey.remove(descriptor.key) ?: AuxiliaryTaskSlot(task = descriptor.key, reported = false))
                 }
                 addAll(parsedByKey.values)
             }
@@ -429,6 +538,8 @@ internal class ModelAdvancedClient(
         beforeSend: () -> Unit = {},
     ): ModelSetOutcome {
         val cleanTask = task.trim().lowercase()
+        // The native empty selector means every task, including plugins.
+        if (cleanTask.isEmpty()) throw ApiException("请选择一项辅助任务。", 400)
         val cleanProvider = provider.trim()
         val cleanModel = model.trim()
         if (cleanProvider.isEmpty() && cleanTask != AUX_RESET_ALL_TASK) {
@@ -461,13 +572,29 @@ internal class ModelAdvancedClient(
                 }
         val url = buildUrl("/api/model/set", profile)
         val obj = executeJsonObject(url, method = "POST", body = body, beforeSend = beforeSend)
-        if (obj.optBoolean("confirm_required", false)) {
+        if (obj.opt("confirm_required") == true) {
+            if (obj.opt("scope") != "auxiliary" || obj.opt("provider") != cleanProvider || obj.opt("model") != cleanModel) {
+                unconfirmedModelWrite()
+            }
             return ModelSetOutcome.ConfirmationRequired(
                 scope = "auxiliary",
                 provider = obj.nativeText("provider").ifBlank { cleanProvider },
                 model = obj.nativeText("model").ifBlank { cleanModel },
                 message = sanitizeFreeTextHostPaths(obj.nativeText("confirm_message")),
             )
+        }
+        obj.requireApplied()
+        if (obj.opt("scope") != "auxiliary") unconfirmedModelWrite()
+        if (cleanTask == AUX_RESET_ALL_TASK) {
+            if (obj.opt("reset") != true) unconfirmedModelWrite()
+        } else {
+            if (obj.opt("reset") == true || obj.opt("provider") != cleanProvider || obj.opt("model") != cleanModel) {
+                unconfirmedModelWrite()
+            }
+            if (obj.has("tasks") && obj.stringList("tasks") != listOf(cleanTask)) unconfirmedModelWrite()
+            if (includeReasoningEffort && obj.has("reasoning_effort") &&
+                obj.nativeText("reasoning_effort").ifBlank { null } != normalizedEffort
+            ) unconfirmedModelWrite()
         }
         return ModelSetOutcome.Applied(
             scope = "auxiliary",
@@ -490,32 +617,44 @@ internal class ModelAdvancedClient(
         )
 
     suspend fun getAuxiliaryGlobalConfig(profile: String? = currentProfile()): AuxiliaryGlobalConfig {
-        val url = buildUrl("/api/config", profile)
-        val cfg = executeJsonObject(url, method = "GET")
-        val aux = cfg.optJSONObject("auxiliary") ?: JSONObject()
+        val cfg = rawSettings(profile)
+        val aux = cfg.optJSONObject("auxiliary") ?: if (cfg.has("model_context_length") && !cfg.has("auxiliary")) JSONObject()
+            else malformedModelSettings()
+        if (aux.has("stream_only_base_urls") && aux.optJSONArray("stream_only_base_urls") == null) malformedModelSettings()
+        val addresses = aux.stringList("stream_only_base_urls")
+        if (addresses.any { containsPrivateRouteValue(it, "base_url") }) malformedModelSettings()
         return AuxiliaryGlobalConfig(
             transientRetries = aux.nativeInteger("transient_retries")?.toInt()?.coerceIn(0, 10) ?: 2,
             freeOnly = aux.optBoolean("free_only", false),
             openrouterModel = aux.nativeText("openrouter_model"),
-            streamOnlyBaseUrls = aux.stringList("stream_only_base_urls"),
+            streamOnlyBaseUrls = addresses,
         )
     }
 
     suspend fun saveAuxiliaryGlobalConfig(
         config: AuxiliaryGlobalConfig,
         profile: String? = currentProfile(),
+        baseline: AuxiliaryGlobalConfig? = null,
         beforeSend: () -> Unit = {},
     ) {
         if (config.transientRetries !in 0..10) {
             throw ApiException("瞬态重试次数应在 0 至 10 之间", 400)
         }
-        val auxPatch =
-            JSONObject()
-                .put("transient_retries", config.transientRetries)
-                .put("free_only", config.freeOnly)
-                .put("openrouter_model", config.openrouterModel.trim())
-                .put("stream_only_base_urls", JSONArray(config.streamOnlyBaseUrls.map(String::trim).filter(String::isNotEmpty)))
-        putConfigPatch(JSONObject().put("auxiliary", auxPatch), profile, beforeSend)
+        val auxPatch = JSONObject().apply {
+            if (baseline?.transientRetries != config.transientRetries) put("transient_retries", config.transientRetries)
+            if (baseline?.freeOnly != config.freeOnly) put("free_only", config.freeOnly)
+            if (baseline?.openrouterModel != config.openrouterModel) put("openrouter_model", config.openrouterModel.trim())
+            if (baseline?.streamOnlyBaseUrls != config.streamOnlyBaseUrls) {
+                if (config.streamOnlyBaseUrls.any {
+                        it.isNotBlank() && checkedEndpointOrigin(it) == null &&
+                            !(routeVariable.matches(it) && baseline?.streamOnlyBaseUrls?.contains(it) == true)
+                    }) {
+                    throw ApiException("请检查流式响应地址。请勿填写账号、密钥或查询参数。", 400)
+                }
+                put("stream_only_base_urls", JSONArray(config.streamOnlyBaseUrls.map(String::trim).filter(String::isNotEmpty)))
+            }
+        }
+        if (auxPatch.length() > 0) putConfigPatch(JSONObject().put("auxiliary", auxPatch), profile, beforeSend)
     }
 
     suspend fun getDelegationRouting(profile: String? = currentProfile()): DelegationRoutingSnapshot {
@@ -531,7 +670,7 @@ internal class ModelAdvancedClient(
                     add(
                         DelegationBackendInfo(
                             name = name,
-                            description = sanitizeFreeTextHostPaths(row.nativeText("description")),
+                            description = row.nativeText("description"),
                             available = row.optBoolean("available", true),
                             builtin = row.optBoolean("builtin", name == "default"),
                             reason = row.nativeText("reason").ifBlank { null }?.let(::sanitizeFreeTextHostPaths),
@@ -540,10 +679,13 @@ internal class ModelAdvancedClient(
                     )
                 }
             }
-        val modelMapObj = obj.optJSONObject("model_map") ?: JSONObject()
-        val modelOptions = parseDelegationModelRoutes(modelMapObj.optJSONArray("options"))
-        val profileRoutesObj = obj.optJSONObject("profile_routes") ?: JSONObject()
-        val profileRows = parseDelegationProfileRoutes(profileRoutesObj.optJSONArray("profiles"))
+        val modelMapObj = obj.optJSONObject("model_map") ?: malformedModelSettings()
+        val modelOptions = parseDelegationModelRoutes(modelMapObj.optJSONArray("options") ?: malformedModelSettings())
+        val profileRoutesObj = obj.optJSONObject("profile_routes") ?: malformedModelSettings()
+        val profileRows = parseDelegationProfileRoutes(profileRoutesObj.optJSONArray("profiles") ?: malformedModelSettings())
+        if (modelOptions.distinctBy { it.name }.size != modelOptions.size ||
+            profileRows.distinctBy { it.name }.size != profileRows.size
+        ) malformedModelSettings()
         return DelegationRoutingSnapshot(
             configured = obj.nativeText("configured").ifBlank { "default" },
             blockedReason = obj.nativeText("blocked_reason").ifBlank { null }?.let(::sanitizeFreeTextHostPaths),
@@ -574,7 +716,8 @@ internal class ModelAdvancedClient(
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/delegation/backend", profile)
         val obj = executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
-        return obj.nativeText("backend").ifBlank { cleanBackend }
+        if (obj.requireApplied().opt("backend") != cleanBackend) unconfirmedModelWrite()
+        return cleanBackend
     }
 
     suspend fun saveDelegationModelMap(
@@ -630,18 +773,9 @@ internal class ModelAdvancedClient(
                             put("original_name", it)
                         }
                         if (route.fallbackProviders.isNotEmpty()) {
-                            put(
-                                "fallback_providers",
-                                JSONArray(
-                                    route.fallbackProviders.map { fb ->
-                                        JSONObject()
-                                            .put("provider", fb.provider.trim())
-                                            .put("model", fb.model.trim())
-                                            .apply { if (fb.baseUrl.isNotBlank()) put("base_url", fb.baseUrl.trim()) }
-                                    },
-                                ),
-                            )
+                            put("fallback_providers", JSONArray(route.fallbackProviders.mapIndexed(::fallbackRow)))
                         }
+                        route.preserved?.applyTo(this)
                         val explicitKey = newApiKeysByRouteName[name]?.trim()
                         if (!explicitKey.isNullOrEmpty()) {
                             if (isRedactedSecretPreview(explicitKey)) {
@@ -666,7 +800,8 @@ internal class ModelAdvancedClient(
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/delegation/backends/model_map", profile)
         val obj = executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
-        val returned = obj.optJSONObject("model_map") ?: JSONObject()
+        val returned = obj.requireApplied().optJSONObject("model_map") ?: unconfirmedModelWrite()
+        if (returned.optJSONArray("options") == null) unconfirmedModelWrite()
         return DelegationModelMap(
             options = parseDelegationModelRoutes(returned.optJSONArray("options")),
             defaultRoute = returned.nativeText("default").ifBlank { null },
@@ -702,17 +837,128 @@ internal class ModelAdvancedClient(
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/delegation/backends/profile_routes", profile)
         val obj = executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
-        val returned = obj.optJSONObject("profile_routes") ?: JSONObject()
+        val returned = obj.requireApplied().optJSONObject("profile_routes") ?: unconfirmedModelWrite()
+        if (returned.optJSONArray("profiles") == null) unconfirmedModelWrite()
         return DelegationProfileRoutes(
             profiles = parseDelegationProfileRoutes(returned.optJSONArray("profiles")),
             defaultProfile = returned.nativeText("default").ifBlank { null },
         )
     }
 
+    // Native MoaConfigPayload only accepts presets and their selection. Its
+    // normalizer omits save_traces and trace_dir, and ignores privacy changes.
+    // /api/config deep-merges only the supplied fields into the raw profile.
+    suspend fun getMoaPrivacy(profile: String? = currentProfile()): MoaPrivacySettings {
+        val root = executeJsonObject(buildUrl("/api/config", profile), method = "GET")
+        val config = root.optJSONObject("moa") ?: if (root.has("model_context_length") && !root.has("moa")) JSONObject()
+            else malformedModelSettings()
+        if (config.has("save_traces") && config.opt("save_traces") !is Boolean) malformedModelSettings()
+        val filter = when (config.opt("privacy_filter")?.toString()?.lowercase()?.trim()) {
+            "true", "1", "on", "yes", "full" -> "full"
+            "display" -> "display"
+            null, "", "false", "0", "off", "no", "null" -> ""
+            else -> malformedModelSettings()
+        }
+        return MoaPrivacySettings(config.opt("save_traces") == true, config.nativeText("trace_dir"), filter)
+    }
+
+    suspend fun saveMoaPrivacy(
+        original: MoaPrivacySettings,
+        next: MoaPrivacySettings,
+        profile: String? = currentProfile(),
+        beforeSend: () -> Unit = {},
+    ): MoaPrivacySettings {
+        if (next.privacyFilter !in MOA_PRIVACY_FILTERS || original.traceDir != next.traceDir) {
+            throw ApiException("请检查隐私选项。保存时不会更换记录目录。", 400)
+        }
+        val changed = JSONObject().apply {
+            if (next.saveTraces != original.saveTraces) put("save_traces", next.saveTraces)
+            if (next.privacyFilter != original.privacyFilter) put("privacy_filter", next.privacyFilter)
+        }
+        if (getMoaPrivacy(profile) != original) throw ApiException("隐私设置已变化。请重新核对。", 409)
+        if (changed.length() == 0) return original
+        putConfigPatch(JSONObject().put("moa", changed), profile, beforeSend)
+        val saved = try {
+            getMoaPrivacy(profile)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if ((error as? ApiException)?.httpCode in setOf(401, 403)) throw error
+            unconfirmedModelWrite()
+        }
+        if (saved != next) unconfirmedModelWrite()
+        return saved
+    }
+
     suspend fun getMoaConfig(profile: String? = currentProfile()): MoaConfigSnapshot {
         val url = buildUrl("/api/model/moa", profile)
         val obj = executeJsonObject(url, method = "GET")
         return parseMoaSnapshot(obj)
+    }
+
+    /** The normalized endpoint synthesizes an enabled example even for a new
+     * profile. As in upstream inventory._raw_config_has_enabled_moa_preset,
+     * only explicit raw choices can enter the editable named map. */
+    suspend fun getMoaWorkspace(profile: String? = currentProfile()): MoaConfigSnapshot {
+        val effective = getMoaConfig(profile)
+        val root = rawSettings(profile)
+        val raw = root.optJSONObject("moa")
+        if (raw == null) {
+            if (!root.has("model_context_length") || root.has("moa")) malformedModelSettings()
+            return MoaConfigSnapshot(defaultPreset = "")
+        }
+        val supplied = raw.optJSONObject("presets")
+        if (raw.has("presets") && supplied == null) malformedModelSettings()
+        val named = supplied ?: run {
+            val explicit = listOf("reference_models", "aggregator", "reference_temperature", "aggregator_temperature",
+                "max_tokens", "reference_max_tokens", "fanout").any(raw::has)
+            if (!explicit) return MoaConfigSnapshot(defaultPreset = "")
+            val id = effective.presets.keys.singleOrNull() ?: malformedModelSettings()
+            val preset = JSONObject()
+            for (key in raw.keys()) {
+                if (key !in setOf("save_traces", "trace_dir", "privacy_filter", "default_preset", "active_preset")) {
+                    preset.put(key, raw.get(key))
+                }
+            }
+            JSONObject().put(id, preset)
+        }
+        if (named.length() == 0) return MoaConfigSnapshot(defaultPreset = "")
+        val ids = named.keys().asSequence().toList()
+        if (ids.any { name ->
+            name.isBlank() || name != name.trim() || named.optJSONObject(name) == null ||
+                name !in effective.presets
+        }) malformedModelSettings()
+        val current = effective.presets.filterKeys { it in ids }
+        // Managed settings, template references and future provider extensions
+        // must not be flattened into today's editable fields on a full PUT.
+        fun slotSupported(slot: JSONObject?, resolved: MoaModelSlotConfig): Boolean {
+            if (slot == null || slot.opt("provider") != resolved.provider || slot.opt("model") != resolved.model ||
+                resolved.provider.isBlank() || resolved.model.isBlank()
+            ) return false
+            return slot.keys().asSequence().all { it in setOf("provider", "model", "enabled", "reasoning_effort") } &&
+                parseMoaSlot(slot) == resolved
+        }
+        val locked = effective.presets.keys != current.keys ||
+            (!raw.isNull("default_preset") && raw.opt("default_preset") != effective.defaultPreset) ||
+            (!raw.isNull("active_preset") && raw.opt("active_preset") != effective.activePreset) ||
+            ids.any { name ->
+            val preset = named.getJSONObject(name)
+            val refs = preset.optJSONArray("reference_models")
+            val resolved = current.getValue(name)
+            refs == null || refs.length() != resolved.referenceModels.size ||
+                (0 until refs.length()).any { !slotSupported(refs.optJSONObject(it), resolved.referenceModels[it]) } ||
+                !slotSupported(preset.optJSONObject("aggregator"), resolved.aggregator) ||
+                preset.keys().asSequence().any { it !in setOf(
+                "reference_models", "aggregator", "reference_temperature", "aggregator_temperature",
+                "reference_timeout", "degraded_reference_policy", "fanout", "enabled",
+            ) } || containsPrivateRouteValue(preset) || preset.toString().contains("$" + "{")
+        }
+        return effective.copy(
+            defaultPreset = effective.defaultPreset.takeIf { it in current } ?: ids.first(),
+            activePreset = effective.activePreset.takeIf { it in current }.orEmpty(),
+            presets = current,
+            readOnly = locked,
+        )
     }
 
     suspend fun saveMoaConfig(
@@ -745,24 +991,20 @@ internal class ModelAdvancedClient(
             JSONObject()
                 .put("default_preset", config.defaultPreset.trim())
                 .put("active_preset", config.activePreset.trim())
-                .put("save_traces", config.saveTraces)
-                .put("trace_dir", config.traceDir.trim())
-                .put("privacy_filter", config.privacyFilter.trim())
                 .put("presets", presetsObj)
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/model/moa", profile)
         val obj = executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
-        return parseMoaSnapshot(obj)
+        return parseMoaSnapshot(obj.requireApplied())
     }
 
     private fun validateMoaSnapshot(config: MoaConfigSnapshot) {
-        if (config.privacyFilter.trim() !in MOA_PRIVACY_FILTERS) {
-            throw ApiException("隐私过滤模式无效（仅支持空、display 或 full）：${config.privacyFilter}", 400)
-        }
+        if (config.readOnly) throw ApiException("此预设含受管理的设置。请先在实例中核对。", 409)
         if (config.presets.isEmpty()) {
             throw ApiException("至少需要保留一个 MoA 预设", 400)
         }
         val names = config.presets.keys.map(String::trim).toSet()
+        if (names.size != config.presets.size) throw ApiException("预设名称重复。请换一个名称。", 400)
         if ("" in names) throw ApiException("MoA 预设名称不能为空", 400)
         if (config.defaultPreset.trim() !in names) {
             throw ApiException("默认 MoA 预设「${config.defaultPreset}」不存在", 400)
@@ -771,6 +1013,14 @@ internal class ModelAdvancedClient(
             throw ApiException("当前激活 MoA 预设「${config.activePreset}」不存在", 400)
         }
         for ((name, preset) in config.presets) {
+            for (slot in preset.referenceModels + preset.aggregator) {
+                if (slot.provider.trim().equals("moa", true)) {
+                    throw ApiException("预设中的模型不能再使用多模型协作。", 400)
+                }
+                if (slot.reasoningEffort != null && normalizeAdvancedReasoningEffort(slot.reasoningEffort) == null) {
+                    throw ApiException("请重新选择思考等级。", 400)
+                }
+            }
             if (preset.referenceModels.isEmpty()) {
                 throw ApiException("预设「$name」至少需要一个参考模型", 400)
             }
@@ -781,6 +1031,9 @@ internal class ModelAdvancedClient(
             }
             if (preset.aggregator.provider.isBlank() || preset.aggregator.model.isBlank()) {
                 throw ApiException("预设「$name」缺少聚合模型（aggregator）的服务商或模型 ID", 400)
+            }
+            if (preset.referenceTemperature?.isFinite() == false || preset.aggregatorTemperature?.isFinite() == false) {
+                throw ApiException("请检查温度值。", 400)
             }
             val timeout = preset.referenceTimeout
             if (timeout != null && (!timeout.isFinite() || timeout <= 0.0)) {
@@ -806,19 +1059,17 @@ internal class ModelAdvancedClient(
         val presets = linkedMapOf<String, MoaPresetConfig>()
         if (rawPresets != null) {
             for (name in rawPresets.keys()) {
-                val pObj = rawPresets.optJSONObject(name) ?: continue
+                val pObj = rawPresets.optJSONObject(name) ?: malformedModelSettings()
                 presets[name] = parseMoaPreset(pObj)
             }
         } else if (obj.has("reference_models") || obj.has("aggregator")) {
             val defaultName = obj.nativeText("default_preset").ifBlank { "default" }
             presets[defaultName] = parseMoaPreset(obj)
         }
+        if (presets.isEmpty()) malformedModelSettings()
         return MoaConfigSnapshot(
             defaultPreset = obj.nativeText("default_preset").ifBlank { presets.keys.firstOrNull().orEmpty().ifEmpty { "default" } },
             activePreset = obj.nativeText("active_preset"),
-            saveTraces = obj.optBoolean("save_traces", false),
-            traceDir = sanitizeFreeTextHostPaths(obj.nativeText("trace_dir")),
-            privacyFilter = obj.nativeText("privacy_filter").takeIf { it in MOA_PRIVACY_FILTERS }.orEmpty(),
             presets = presets,
         )
     }
@@ -828,7 +1079,7 @@ internal class ModelAdvancedClient(
         val refs =
             buildList {
                 for (i in 0 until refsArr.length()) {
-                    val slot = refsArr.optJSONObject(i) ?: continue
+                    val slot = refsArr.optJSONObject(i) ?: malformedModelSettings()
                     add(parseMoaSlot(slot))
                 }
             }
@@ -861,17 +1112,21 @@ internal class ModelAdvancedClient(
         if (array == null) return emptyList()
         return buildList {
             for (i in 0 until array.length()) {
-                val row = array.optJSONObject(i) ?: continue
+                val row = array.optJSONObject(i) ?: malformedModelSettings()
                 val provider = row.nativeText("provider").trim()
                 val model = row.nativeText("model").trim()
-                if (provider.isEmpty() && model.isEmpty()) continue
+                if (provider.isEmpty() || model.isEmpty()) malformedModelSettings()
+                if (containsPrivateRouteValue(row.opt("base_url"), "base_url")) malformedModelSettings()
+                val env = row.nativeText("key_env")
+                if (env.isNotBlank() && !Regex("[A-Za-z_][A-Za-z0-9_]*").matches(env)) malformedModelSettings()
                 add(
                     FallbackProviderEntry(
                         provider = provider,
                         model = model,
                         baseUrl = row.nativeText("base_url"),
-                        keyEnv = row.nativeText("key_env").ifBlank { row.nativeText("api_key_env") },
+                        keyEnv = row.nativeText("key_env"),
                         apiMode = row.nativeText("api_mode"),
+                        preserved = PreservedRouteFields.from(row, setOf("provider", "model", "base_url", "key_env", "api_mode")),
                     ),
                 )
             }
@@ -880,15 +1135,21 @@ internal class ModelAdvancedClient(
 
     private fun parseDelegationModelRoutes(array: JSONArray?): List<DelegationModelRoute> {
         if (array == null) return emptyList()
-        return buildList {
+        return buildList<DelegationModelRoute> {
             for (i in 0 until array.length()) {
-                val row = array.optJSONObject(i) ?: continue
+                val row = array.optJSONObject(i) ?: malformedModelSettings()
                 val name = row.nativeText("name").trim()
-                if (name.isEmpty()) continue
+                if (name.isEmpty() || any { it.name == name }) malformedModelSettings()
+                val key = row.nativeText("api_key")
+                if (containsPrivateRouteValue(row.opt("base_url"), "base_url")) malformedModelSettings()
+                if (key.isNotEmpty() && !key.startsWith("«redacted") && key != "***" &&
+                    !Regex(""".{4}\.\.\..{4}""").matches(key)
+                ) malformedModelSettings()
+                if (!row.isNull("fallback_providers") && row.optJSONArray("fallback_providers") == null) malformedModelSettings()
                 add(
                     DelegationModelRoute(
                         name = name,
-                        description = sanitizeFreeTextHostPaths(row.nativeText("description")),
+                        description = row.nativeText("description"),
                         provider = row.nativeText("provider"),
                         model = row.nativeText("model"),
                         baseUrl = row.nativeText("base_url"),
@@ -898,6 +1159,11 @@ internal class ModelAdvancedClient(
                         fallbackProviders = parseFallbackEntries(row.optJSONArray("fallback_providers")),
                         apiKeyPreview = row.nativeText("api_key").ifBlank { null },
                         originalName = name,
+                        preserved = PreservedRouteFields.from(
+                            row, setOf("name", "description", "provider", "model", "base_url", "api_mode",
+                                "reasoning_effort", "service_tier", "fallback_providers", "api_key"),
+                            bind = row.nativeText("api_key").isNotBlank(),
+                        ),
                     ),
                 )
             }
@@ -908,13 +1174,13 @@ internal class ModelAdvancedClient(
         if (array == null) return emptyList()
         return buildList {
             for (i in 0 until array.length()) {
-                val row = array.optJSONObject(i) ?: continue
+                val row = array.optJSONObject(i) ?: malformedModelSettings()
                 val name = row.nativeText("name").trim()
-                if (name.isEmpty()) continue
+                if (name.isEmpty()) malformedModelSettings()
                 add(
                     DelegationProfileRoute(
                         name = name,
-                        description = sanitizeFreeTextHostPaths(row.nativeText("description")),
+                        description = row.nativeText("description"),
                     ),
                 )
             }
@@ -931,11 +1197,12 @@ internal class ModelAdvancedClient(
                 .put("config", configPatch)
                 .apply { validatedProfile(profile)?.let { put("profile", it) } }
         val url = buildUrl("/api/config", profile)
-        executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend)
+        executeJsonObject(url, method = "PUT", body = body, beforeSend = beforeSend).requireApplied()
     }
 
     private fun validatedProfile(profile: String?): String? {
         val clean = profile?.trim().orEmpty()
+        if (access != null && clean != access.profile) throw ApiException("Bot 已变化。请重新打开。", 403)
         if (clean.isEmpty()) return null
         if (!nativeProfileName.matches(clean)) throw ApiException("无效的 Bot Profile：$clean", 400)
         return clean
@@ -978,76 +1245,78 @@ internal class ModelAdvancedClient(
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
                 .method(method, requestBody)
-                .apply { if (write) tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend)) }
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard {
+                    access?.verify()
+                    beforeSend()
+                })
                 .build()
-        if (write) beforeSend()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            continuation.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        continuation.resumeWith(
-                            Result.failure(ApiException("模型配置接口暂不可用", retryable = true, maybeAccepted = write)),
-                        )
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use {
-                                    if (!it.isSuccessful) {
-                                        val detail = extractErrorDetail(it)
-                                        throw ApiException(
-                                            detail ?: httpMessage(it.code),
-                                            httpCode = it.code,
-                                            retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
-                                            maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
-                                        )
-                                    }
-                                    val source = it.body.source()
-                                    if (it.body.contentLength() > MAX_MODEL_ADV_HTTP_BYTES ||
-                                        source.request(MAX_MODEL_ADV_HTTP_BYTES + 1)
-                                    ) {
-                                        throw ApiException("模型配置响应超过 1 MiB 上限", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) {
-                                        JSONObject()
-                                    } else {
-                                        StrictJsonReader(raw).read() as? JSONObject
-                                            ?: throw ApiException("模型配置响应格式无效", 502)
-                                    }
-                                }
-                            }.recoverCatching { error ->
-                                when (error) {
-                                    is ApiException -> throw error
-                                    is JSONException,
-                                    is IllegalArgumentException,
-                                    is CharacterCodingException,
-                                    -> throw ApiException("模型配置响应格式无效", 502)
-                                    is IOException -> throw ApiException("读取模型配置响应失败", 503, retryable = true)
-                                    else -> throw error
-                                }
+        access?.beforeRequest(request)
+        beforeSend()
+        return access.withAccess {
+            suspendCancellableCoroutine { continuation ->
+                val call = http.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (e is NativeWriteGuardAbortedException) {
+                                continuation.resumeWith(Result.failure(e.originalCause))
+                                return
                             }
-                        continuation.resumeWith(result)
-                    }
-                },
-            )
+                            continuation.resumeWith(
+                                Result.failure(ApiException("模型配置接口暂不可用", retryable = true, maybeAccepted = write)),
+                            )
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            val result =
+                                runCatching {
+                                    response.use {
+                                        if (!it.isSuccessful) {
+                                            val detail = extractErrorDetail(it)
+                                            throw ApiException(
+                                                detail ?: httpMessage(it.code),
+                                                httpCode = it.code,
+                                                retryable = it.code == 429 || (it.code in 500..599 && it.code != 501),
+                                                maybeAccepted = write && (it.code == 408 || (it.code in 500..599 && it.code != 501)),
+                                            )
+                                        }
+                                        val source = it.body.source()
+                                        if (it.body.contentLength() > MAX_MODEL_ADV_HTTP_BYTES ||
+                                            source.request(MAX_MODEL_ADV_HTTP_BYTES + 1)
+                                        ) {
+                                            throw ApiException("模型配置响应超过 1 MiB 上限", 503, retryable = true)
+                                        }
+                                        val raw =
+                                            Charsets.UTF_8
+                                                .newDecoder()
+                                                .decode(ByteBuffer.wrap(source.readByteArray()))
+                                                .toString()
+                                        StrictJsonReader(raw).read() as? JSONObject
+                                            ?: throw ApiException("模型配置响应格式无效", 502, maybeAccepted = write)
+                                    }
+                                }.recoverCatching { error ->
+                                    when (error) {
+                                        is ApiException -> if (write && error.httpCode >= 500) unconfirmedModelWrite() else throw error
+                                        is JSONException,
+                                        is IllegalArgumentException,
+                                        is CharacterCodingException,
+                                        -> throw ApiException("模型配置响应格式无效", 502, maybeAccepted = write)
+                                        is IOException -> throw ApiException("读取模型配置响应失败", 503, retryable = true, maybeAccepted = write)
+                                        else -> throw error
+                                    }
+                                }
+                            continuation.resumeWith(result)
+                        }
+                    },
+                )
+            }
         }
     }
 

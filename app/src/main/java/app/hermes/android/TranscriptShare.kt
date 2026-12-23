@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.widthIn
@@ -49,6 +51,20 @@ internal typealias TranscriptImageLookup = (TranscriptEntry, Int) -> TranscriptI
 
 internal class TranscriptShareState {
     var preview by mutableStateOf<ExcerptSelection?>(null)
+        private set
+    private var checkSources: (() -> Boolean)? = null
+
+    fun review(selection: ExcerptSelection, current: () -> Boolean) {
+        if (!current()) {
+            changed = true
+            return
+        }
+        checkSources = current
+        preview = selection
+    }
+
+    fun matches(selection: ExcerptSelection) = preview === selection && checkSources?.invoke() == true
+
     var format by mutableStateOf(TranscriptFormat.Markdown)
     var hideNames by mutableStateOf(false)
     var selected by mutableStateOf(emptyMap<String, TranscriptEntry>())
@@ -56,6 +72,7 @@ internal class TranscriptShareState {
 
     fun back() {
         preview = null
+        checkSources = null
     }
 }
 
@@ -88,6 +105,7 @@ internal class TranscriptPick(
     val entries: List<TranscriptEntry>,
     val flow: TranscriptShareState,
     val allowed: () -> Boolean,
+    val sources: (ExcerptSelection) -> Boolean,
 ) {
     fun toggle(entry: TranscriptEntry) {
         if (!allowed() || flow.preview != null || entry !in entries) return
@@ -102,6 +120,7 @@ internal fun rememberTranscriptPick(
     entries: List<TranscriptEntry>,
     anchor: ShareAnchor?,
     allowed: () -> Boolean,
+    sources: (ExcerptSelection) -> Boolean,
 ): TranscriptPick {
     // A title refresh can rebuild an equal anchor. Key the composition by value
     // so a refresh invalidates the preview without discarding the other checks.
@@ -123,7 +142,10 @@ internal fun rememberTranscriptPick(
         }
     val focus = LocalFocusManager.current
     LaunchedEffect(flow) { focus.clearFocus(force = true) }
-    return remember(entries, flow, allowed) { TranscriptPick(entries, flow, allowed) }
+    val entered = remember(flow) { allowed }
+    return remember(entries, flow, allowed, sources) {
+        TranscriptPick(entries, flow, { entered() && allowed() }, sources)
+    }
 }
 
 /** The picker and export share one message model. No live turn, expandable tool or hidden action is composed here. */
@@ -203,6 +225,7 @@ internal fun ShareMessage(pick: TranscriptPick, entry: TranscriptEntry) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShareSelectionBar(
     pick: TranscriptPick,
@@ -218,12 +241,13 @@ internal fun ShareSelectionBar(
     val shown = flow.preview
     val scheme = MaterialTheme.colorScheme
     BackHandler(enabled = LocalPaneBackEnabled.current) { if (shown != null) flow.back() else onCancel() }
-    LaunchedEffect(valid, chosen, shown) {
+    val reviewed = shown == null || flow.matches(shown)
+    LaunchedEffect(valid, chosen, shown, reviewed) {
         if (!valid) {
             flow.selected = emptyMap()
             flow.back()
             onCancel()
-        } else if (shown != null && chosen != shown || count != flow.selected.size) {
+        } else if (!reviewed || shown != null && chosen != shown || count != flow.selected.size) {
             flow.back()
             flow.changed = true
             flow.selected = chosen.rounds.flatMap { it.messages }.associateBy { it.key }
@@ -238,28 +262,29 @@ internal fun ShareSelectionBar(
             Box(Modifier.heightIn(min = 48.dp))
             return@Column
         }
+        if (partial) Text("仅列出已载入的消息", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         if (flow.changed) Text("会话内容有更新，请重新预览", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().testTag("share-selection"),
-            verticalAlignment = Alignment.CenterVertically,
+            itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             TextButton(onClick = onCancel) { Text("取消") }
             Text(if (count == 0) "选择消息" else "已选 $count 条", style = MaterialTheme.typography.titleSmall)
             HermesButton(
-                text = "分享",
+                text = "预览",
                 modifier = Modifier.testTag("share-submit"),
                 enabled = count > 0 && count == flow.selected.size,
                 onClick = {
                     if (pick.allowed()) {
                         flow.changed = false
-                        flow.preview = chosen
+                        flow.review(chosen) { pick.allowed() && pick.sources(chosen) }
                     }
                 },
             )
         }
     }
-    if (valid && shown != null && shown == chosen && count > 0 && count == flow.selected.size) {
+    if (valid && reviewed && shown != null && shown == chosen && count > 0 && count == flow.selected.size) {
         Dialog(onDismissRequest = flow::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(
                 Modifier.padding(horizontal = 15.dp, vertical = 10.dp).widthIn(max = 480.dp).fillMaxWidth()
@@ -268,7 +293,7 @@ internal fun ShareSelectionBar(
                     .clip(MaterialTheme.shapes.extraLarge)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                TranscriptPreview(shown, flow, photos) { pick.allowed() && flow.preview === shown }
+                TranscriptPreview(shown, flow, photos) { pick.allowed() && flow.matches(shown) }
             }
         }
     }

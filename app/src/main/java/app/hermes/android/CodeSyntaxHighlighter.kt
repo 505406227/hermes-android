@@ -9,6 +9,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import app.hermes.android.designsystem.HermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
 
 internal const val CODE_HIGHLIGHT_MAX_CHARS = 20_000
 internal const val CODE_HIGHLIGHT_MAX_LINES = 500

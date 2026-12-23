@@ -1,6 +1,8 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.SharedPreferences
+import java.util.concurrent.ConcurrentHashMap
 import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,25 +60,49 @@ private fun MobileBinding.requestMac(
 ) = mac("request", id, taskId, operation, ordered(arguments))
 
 /**
- * Only one report can be in flight for a profile. Keep the one request ID needed for a GET,
- * plus keyed fingerprints. Never persist location, calendar details, leases, user consent or device keys.
+ * A foreground or background claim can finish out of order. Keep only the IDs needed for a GET
+ * and keyed fingerprints. Never persist location, calendar details, leases, user consent or device keys.
  */
 internal class MobileReceiptLog(
-    context: Context,
-    scope: AccountStorageScope,
-    profile: String,
+    private val prefs: SharedPreferences,
+    private val profile: String,
 ) {
-    private val prefs = context.applicationContext.accountPreferences("calendar_registration", scope.identity)
+    constructor(context: Context, scope: AccountStorageScope, profile: String) :
+        this(context.applicationContext.accountPreferences("calendar_registration", scope.identity), profile)
+
+    private companion object {
+        val executing = ConcurrentHashMap.newKeySet<String>()
+    }
+
     private val open = "current:$profile:pending"
     private val history = "current:$profile:recent"
+    private val epochKey = "current:$profile:receipt_epoch"
+    private val epoch = prefs.getString(epochKey, null)
+
+    private fun current() = prefs.getString(epochKey, null) == epoch &&
+        prefs.getString("current:$profile:state", null) !in setOf("retired", "repairing")
     val hasPending get() = prefs.contains(open)
 
-    fun pending(binding: MobileBinding): MobileReceipt? {
-        val fields = prefs.getString(open, null)?.split(':') ?: return null
-        check(fields.size == 4)
-        val record = MobileReceipt(fields[0], fields[1], fields[2])
-        check(fields[3] == record.seal(binding))
-        return record
+    fun pending(binding: MobileBinding): MobileReceipt? = outstanding(binding).firstOrNull()
+
+    fun outstanding(binding: MobileBinding): List<MobileReceipt> =
+        prefs.getString(open, null)?.lines().orEmpty().map { line ->
+            val fields = line.split(':')
+            check(fields.size == 4)
+            val record = MobileReceipt(fields[0], fields[1], fields[2])
+            check(fields[3] == record.seal(binding))
+            record
+        }
+
+    /** Lease rotation does not authorize running an interrupted or already completed device task twice. */
+    fun reserve(binding: MobileBinding, task: MobileTask): String? =
+        synchronized(prefs) {
+            if (!current() || outstanding(binding).any { it.id == task.id } || previous(binding, task) != null) return null
+            binding.effectKey(profile, task).takeIf { executing.add(it) }
+        }
+
+    fun release(key: String) {
+        executing.remove(key)
     }
 
     private fun recent() = prefs.getString(history, null)?.lines().orEmpty()
@@ -98,13 +124,17 @@ internal class MobileReceiptLog(
         binding: MobileBinding,
         task: MobileTask,
         answer: JSONObject,
+        parallel: Boolean = false,
     ): MobileReceipt =
         synchronized(prefs) {
-            check(!hasPending && previous(binding, task) == null)
+            check(current())
+            val pending = outstanding(binding)
+            check((parallel || pending.isEmpty()) && pending.none { it.id == task.id } && previous(binding, task) == null)
             check(answer.get("status") in setOf("succeeded", "failed", "unavailable"))
             val receipt =
                 MobileReceipt(task.id, binding.requestMac(task.id, task.operation, task.arguments), binding.mac("answer", ordered(answer)))
-            check(prefs.commitOrRestore(mapOf(open to encode(binding, receipt, receipt.id))))
+            val entries = (pending + receipt).joinToString("\n") { encode(binding, it, it.id) }
+            check(prefs.commitOrRestore(mapOf(open to entries)))
             receipt
         }
 
@@ -112,10 +142,13 @@ internal class MobileReceiptLog(
         binding: MobileBinding,
         receipt: MobileReceipt,
     ) = synchronized(prefs) {
-        check(receipt == pending(binding))
+        check(current())
+        val pending = outstanding(binding)
+        check(receipt in pending)
+        val remaining = (pending - receipt).joinToString("\n") { encode(binding, it, it.id) }
         val item = encode(binding, receipt, binding.mac("seen", binding.id, receipt.id))
         val entries = (recent() + item).takeLast(RECENT_RECEIPTS).joinToString("\n")
-        check(prefs.commitOrRestore(mapOf(open to null, history to entries)))
+        check(prefs.commitOrRestore(mapOf(open to remaining.takeIf { it.isNotEmpty() }, history to entries)))
     }
 
     private fun encode(

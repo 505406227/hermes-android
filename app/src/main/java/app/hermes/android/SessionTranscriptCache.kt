@@ -23,7 +23,7 @@ internal class SessionTranscriptCache(
     private val maxPages: Int = DIRECTORY_LIMIT,
     private val maxCachedBytes: Long = 4L * 1024 * 1024,
     private val backgroundLimit: Int = 2,
-    private val fetch: suspend (String) -> SessionMessagesOutcome,
+    private val fetch: suspend (id: String, manual: Boolean) -> SessionMessagesOutcome,
 ) {
     private data class SavedPage(
         val fingerprint: TranscriptFingerprint?,
@@ -82,6 +82,7 @@ internal class SessionTranscriptCache(
     suspend fun load(
         fingerprint: TranscriptFingerprint,
         force: Boolean = false,
+        manual: Boolean = false,
     ): SessionMessagesOutcome {
         val id = fingerprint.transcriptId
         val (request, replaced) =
@@ -99,7 +100,7 @@ internal class SessionTranscriptCache(
                     candidates[id] = fingerprint
                     attempted[id] = Attempt(fingerprint)
                 }
-                newRequest(fingerprint, foreground = true) to current
+                newRequest(fingerprint, foreground = true, manual = manual) to current
             }
         replaced?.result?.cancel()
         return request.result.await()
@@ -210,11 +211,12 @@ internal class SessionTranscriptCache(
     private fun newRequest(
         fingerprint: TranscriptFingerprint,
         foreground: Boolean,
+        manual: Boolean = false,
     ): Request {
         val id = fingerprint.transcriptId
         val result =
             scope.async(start = CoroutineStart.LAZY) {
-                val outcome = fetch(id)
+                val outcome = fetch(id, manual)
                 coroutineContext.ensureActive()
                 synchronized(lock) {
                     if (requests[id]?.result !== coroutineContext[Job]) throw CancellationException("History request superseded")

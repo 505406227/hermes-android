@@ -50,6 +50,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +81,9 @@ internal fun BotProfileCapabilities(
     onSendSlashCommand: ((String) -> Unit)? = null,
     onOpenSession: ((String) -> Unit)? = null,
     onOpenOAuthUrl: ((String) -> Unit)? = null,
+    initialSkill: String? = null,
+    initialMcp: String? = null,
+    startOnMcp: Boolean = false,
 ) {
     BackHandler(onBack = onBack)
     val api = LocalPhoneApi.current?.takeIf { profile == "default" && it.phone?.identity != null }
@@ -111,8 +117,8 @@ internal fun BotProfileCapabilities(
     }
 
     key(profile, phone != null, grant, effectiveCapClient != null, effectiveMemClient != null) {
-        val tabs = listOf("技能", "MCP", "工具与插件", "记忆与星图")
-        val pager = rememberPagerState { tabs.size }
+        val tabs = listOf("技能", "MCP", "工具与插件", if (effectiveMemClient == null) "记忆" else "记忆与星图")
+        val pager = rememberPagerState(initialPage = if (startOnMcp) 1 else 0) { tabs.size }
         val scope = rememberCoroutineScope()
         val reduced = rememberReducedMotion()
         val focus = LocalFocusManager.current
@@ -148,15 +154,15 @@ internal fun BotProfileCapabilities(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (err: Exception) {
-                    remoteSkillsError = err.message ?: "无法读取技能列表"
+                    remoteSkillsError = capabilityActionNotice(err, "无法读取技能列表。下拉重试。")
                 } finally {
                     remoteSkillsLoading = false
                 }
             }
         }
 
-        LaunchedEffect(effectiveCapClient, profile) {
-            if (effectiveCapClient != null) reloadRemoteSkills()
+        LaunchedEffect(effectiveCapClient, profile, pager.currentPage) {
+            if (pager.currentPage == 0 && effectiveCapClient != null && remoteSkills == null && !remoteSkillsLoading) reloadRemoteSkills()
         }
 
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).imePadding()) {
@@ -188,7 +194,7 @@ internal fun BotProfileCapabilities(
                     }
                 }
             }
-            SlidingChoices(
+            HermesSegmentedControl(
                 options = tabs,
                 selectedIndex = pager.currentPage,
                 onSelect = {
@@ -209,16 +215,32 @@ internal fun BotProfileCapabilities(
                 }
             val refresh: (() -> Unit)? =
                 when {
-                    pager.currentPage == 0 && effectiveCapClient != null -> ({ reloadRemoteSkills(); local?.refresh(); onRefresh?.invoke() })
-                    pager.currentPage == 0 && local != null -> ({ local.refresh(); onRefresh?.invoke() })
+                    pager.currentPage == 0 && effectiveCapClient != null -> (
+                        {
+                            reloadRemoteSkills()
+                            local?.refresh()
+                            onRefresh?.invoke()
+                        }
+                    )
+                    pager.currentPage == 0 && local != null -> (
+                        {
+                            local.refresh()
+                            onRefresh?.invoke()
+                        }
+                    )
                     pager.currentPage == 1 && directory != null -> ({ scope.launch { directory.refresh(force = true) } })
-                    pager.currentPage == 1 && effectiveCapClient != null -> ({ mcpRevision++; onRefresh?.invoke() })
+                    pager.currentPage == 1 && effectiveCapClient != null -> (
+                        {
+                            mcpRevision++
+                            onRefresh?.invoke()
+                        }
+                    )
                     else -> onRefresh
                 }
             RefreshableContent(
                 refreshing = refreshing,
                 onRefresh = refresh,
-                modifier = Modifier.fillMaxWidth().weight(1f).readingWallpaper(WallArea.Settings),
+                modifier = Modifier.fillMaxWidth().weight(1f).readingWallpaper(HermesWallpaperArea.Settings),
             ) {
                 HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
                     Column(
@@ -230,6 +252,7 @@ internal fun BotProfileCapabilities(
                                 if (effectiveCapClient != null) {
                                     RemoteSkillsManagementSection(
                                         profile = profile,
+                                        initialSkill = initialSkill,
                                         skills = remoteSkills,
                                         loading = remoteSkillsLoading,
                                         error = remoteSkillsError,
@@ -249,10 +272,11 @@ internal fun BotProfileCapabilities(
 
                             1 ->
                                 if (manager != null && directory != null) {
-                                    PhoneMcpPage(manager, directory, addingPhoneMcp) { addingPhoneMcp = false }
+                                    PhoneMcpPage(manager, directory, addingPhoneMcp, initialMcp) { addingPhoneMcp = false }
                                 } else if (effectiveCapClient != null) {
                                     RemoteMcpManagementSection(
                                         profile = profile,
+                                        initialServer = initialMcp,
                                         client = effectiveCapClient,
                                         revision = mcpRevision,
                                         adding = addingRemoteMcp,
@@ -346,6 +370,7 @@ internal fun BotProfileCapabilities(
 @Composable
 private fun RemoteSkillsManagementSection(
     profile: String,
+    initialSkill: String?,
     skills: List<ManagedSkillItem>?,
     loading: Boolean,
     error: String?,
@@ -357,7 +382,7 @@ private fun RemoteSkillsManagementSection(
     onOpenWriteApproval: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var query by remember(profile) { mutableStateOf("") }
+    var query by remember(profile, initialSkill) { mutableStateOf(initialSkill.orEmpty()) }
     var busySkill by remember(profile) { mutableStateOf<String?>(null) }
     var actionError by remember(profile) { mutableStateOf<String?>(null) }
     var actionNotice by remember(profile) { mutableStateOf<String?>(null) }
@@ -390,7 +415,9 @@ private fun RemoteSkillsManagementSection(
         remember(skills, query) {
             val all = skills.orEmpty()
             val needle = query.trim()
-            if (needle.isEmpty()) {
+            if (needle == initialSkill) {
+                all.filter { it.name == needle }
+            } else if (needle.isEmpty()) {
                 all
             } else {
                 all.filter {
@@ -403,7 +430,7 @@ private fun RemoteSkillsManagementSection(
 
     when {
         loading && skills == null -> CapabilityStatus(true)
-        skills == null -> CapabilityStatus(false, failure = error)
+        skills == null -> CapabilityStatus(false, empty = error)
         items.isEmpty() -> CapabilityStatus(false, empty = if (query.isBlank()) "暂无技能" else "没有匹配的技能")
         else ->
             LazyColumn(
@@ -446,7 +473,7 @@ private fun RemoteSkillsManagementSection(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            actionError = err.message ?: "切换技能状态失败"
+                                            actionError = capabilityActionNotice(err, "状态未确认。请刷新核对。")
                                         } finally {
                                             busySkill = null
                                         }
@@ -474,6 +501,7 @@ private fun RemoteSkillsManagementSection(
 @Composable
 private fun RemoteMcpManagementSection(
     profile: String,
+    initialServer: String?,
     client: CapabilityManagementClient,
     revision: Int,
     adding: Boolean,
@@ -499,7 +527,7 @@ private fun RemoteMcpManagementSection(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
-                error = err.message ?: "无法读取 MCP 服务列表"
+                error = capabilityActionNotice(err, "无法读取 MCP 服务。下拉重试。")
             } finally {
                 loading = false
             }
@@ -544,11 +572,15 @@ private fun RemoteMcpManagementSection(
     notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
     error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
-    val list = servers
+    var filter by remember(profile, initialServer) { mutableStateOf(initialServer) }
+    filter?.let { name ->
+        TextButton(onClick = { filter = null }) { Text("$name · 查看全部 MCP 服务") }
+    }
+    val list = servers?.filter { filter == null || it.name == filter }
     when {
         loading && list == null -> CapabilityStatus(true)
-        list == null -> CapabilityStatus(false, failure = error)
-        list.isEmpty() -> CapabilityStatus(false, empty = "暂无远程 MCP 服务，点击右上角 + 添加")
+        list == null -> CapabilityStatus(false, empty = error)
+        list.isEmpty() -> CapabilityStatus(false, empty = if (filter == null) "暂无远程 MCP 服务，点击右上角 + 添加" else "未找到这项 MCP 服务。请刷新。")
         else ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -577,11 +609,11 @@ private fun RemoteMcpManagementSection(
                                         error = null
                                         try {
                                             client.setMcpServerEnabled(profile, server.name, enabled)
-                                            servers = list.map { if (it.name == server.name) it.copy(enabled = enabled) else it }
+                                            servers = servers?.map { if (it.name == server.name) it.copy(enabled = enabled) else it }
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = err.message ?: "切换 MCP 服务状态失败"
+                                            error = capabilityActionNotice(err, "状态未确认。请刷新核对。")
                                         } finally {
                                             busy = false
                                         }
@@ -779,7 +811,7 @@ private fun AddRemoteMcpDialog(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (err: Exception) {
-                            error = err.message ?: "添加 MCP 服务失败"
+                            error = capabilityActionNotice(err, "未能添加。请核对名称和连接方式。")
                         } finally {
                             busy = false
                         }
@@ -862,7 +894,9 @@ private fun RemoteMcpDetailDialog(
                     Text("确认后将从当前 Bot 配置中移除 ${server.name}。")
                 } else {
                     Text(
-                        text = "${server.transport.label} · ${server.auth.label}${server.url?.let { "\n$it" } ?: server.command?.let { "\n$it" }.orEmpty()}",
+                        text = "${server.transport.label} · ${server.auth.label}${server.url?.let {
+                            "\n$it"
+                        } ?: server.command?.let { "\n$it" }.orEmpty()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -880,7 +914,7 @@ private fun RemoteMcpDetailDialog(
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (err: Exception) {
-                                        error = err.message ?: "连接测试失败"
+                                        error = capabilityActionNotice(err, "连接失败。请检查地址和授权。")
                                     } finally {
                                         busy = false
                                     }
@@ -903,7 +937,7 @@ private fun RemoteMcpDetailDialog(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = err.message ?: "发起 OAuth 授权失败"
+                                            error = capabilityActionNotice(err, "无法发起授权。请核对服务设置。")
                                         } finally {
                                             busy = false
                                         }
@@ -1042,7 +1076,7 @@ private fun RemoteMcpDetailDialog(
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (err: Exception) {
-                                            error = err.message ?: "保存工具过滤失败"
+                                            error = capabilityActionNotice(err, "筛选未确认。请刷新核对。")
                                         } finally {
                                             busy = false
                                         }
@@ -1071,7 +1105,7 @@ private fun RemoteMcpDetailDialog(
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (err: Exception) {
-                                    error = err.message ?: "删除失败"
+                                    error = capabilityActionNotice(err, "删除未确认。请刷新核对。")
                                 } finally {
                                     busy = false
                                 }
@@ -1109,7 +1143,7 @@ private fun McpCatalogDialog(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Exception) {
-            error = err.message ?: "无法读取 MCP 目录"
+            error = capabilityActionNotice(err, "无法读取 MCP 目录。请稍后重试。")
         } finally {
             loading = false
         }
@@ -1152,7 +1186,7 @@ private fun McpCatalogDialog(
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (err: Exception) {
-                                                    error = err.message ?: "安装失败"
+                                                    error = capabilityActionNotice(err, "安装未确认。请刷新核对。")
                                                 } finally {
                                                     busy = false
                                                 }
@@ -1267,14 +1301,13 @@ private fun MemorySummarySection(
             item {
                 SettingsSegmentedGroup {
                     sizes.entries.forEachIndexed { index, (name, bytes) ->
-                        val limit = if (name == "USER.md") DEFAULT_USER_CHAR_LIMIT else DEFAULT_MEMORY_CHAR_LIMIT
                         ProfileSettingsRow(
                             title = name,
                             index = index,
                             count = sizes.size,
                             trailing = {
                                 Text(
-                                    "$bytes / $limit B",
+                                    "$bytes B",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium.tabular(),
                                 )
@@ -1286,6 +1319,20 @@ private fun MemorySummarySection(
         }
     }
 }
+
+// Native replies may contain configuration fragments, local paths or provider errors.
+// Render only known status codes and messages authored by the client.
+internal fun capabilityActionNotice(failure: Exception, fallback: String): String =
+    when {
+        failure is CancellationException -> throw failure
+        failure is ServiceReadDeferred -> serverRetryHint(failure.retryAtMs) ?: connectionProblem(failure.issue)
+        failure is ApiException && failure.maybeAccepted -> "结果未确认。请先刷新核对。"
+        failure is ApiException && failure.httpCode == 401 -> LOGIN_EXPIRED_MESSAGE
+        failure is ApiException && failure.httpCode == 403 -> "无权访问。请核对 Bot 权限。"
+        failure is ApiException && failure.httpCode == 410 -> "服务器已停用此入口。请手动添加 MCP 服务。"
+        failure is ApiException && failure.httpCode in setOf(408, 429, 504) -> connectionProblem(httpIssue(failure.httpCode))
+        else -> fallback
+    }
 
 @Composable
 private fun CapabilityStatus(
@@ -1304,7 +1351,7 @@ private fun CapabilityStatus(
                     empty != null -> empty
                     failure == LOGIN_EXPIRED_MESSAGE -> LOGIN_EXPIRED_MESSAGE
                     failure == "当前账号无权查看此能力" -> "无权查看"
-                    !failure.isNullOrBlank() -> failure
+                    failure == "无法读取技能" -> "无法读取技能。下拉重试。"
                     else -> "暂不可用"
                 },
                 modifier = Modifier.fillMaxWidth().padding(16.dp),

@@ -34,6 +34,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.hermesEnter
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
@@ -72,7 +76,7 @@ internal fun AssistantMessageBody(
     documentPart: Int = 0,
     generating: Boolean = animateReveal,
     calendarActions: Boolean = false,
-    externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
+    externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
     if (visibleCharacters >= source.length && remember(source) { source.startsWithCalendar() }) {
@@ -250,7 +254,9 @@ private fun RevealedBlock(
     content: @Composable () -> Unit,
 ) {
     if (enter) {
-        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) { content() }
+        Box(Modifier.fillMaxWidth().hermesEnter(true, HermesMotionTokens.Durations.RevealMs, HermesMotionTokens.Displacements.RevealRise)) {
+            content()
+        }
     } else {
         content()
     }
@@ -313,12 +319,12 @@ internal fun AssistantFencedCode(
     val appearance = LocalHermesAppearance.current
     val isDark = p.bg.luminance() < 0.5f
     val syntaxColors =
-        remember(scheme, semantic, isDark, appearance.colorSource) {
+        remember(scheme, semantic, isDark, appearance.themePack) {
             resolveCodeSyntaxColors(
                 scheme = scheme,
                 semantic = semantic,
                 isDark = isDark,
-                dynamicColor = appearance.colorSource == HermesColorSource.DYNAMIC,
+                dynamicColor = appearance.themePack == HermesThemePack.Dynamic,
             )
         }
     val highlighted =

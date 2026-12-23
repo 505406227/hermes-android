@@ -37,6 +37,7 @@ import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import app.hermes.android.designsystem.HermesMotionTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -186,8 +187,8 @@ internal class AvatarImageView(
         if (fade && shown && previous != null && next !is Animatable) {
             val crossfade = TransitionDrawable(arrayOf(previous, next)).apply { isCrossFadeEnabled = true }
             setImageDrawable(crossfade)
-            crossfade.startTransition(HermesMotion.AVATAR_FADE_MS)
-            postDelayed(finishFade, HermesMotion.AVATAR_FADE_MS + 20L)
+            crossfade.startTransition(HermesMotionTokens.Durations.AvatarFadeMs)
+            postDelayed(finishFade, HermesMotionTokens.Durations.AvatarFadeMs + 20L)
         } else {
             setImageDrawable(next)
             if (shown) (next as? Animatable)?.start()

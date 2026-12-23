@@ -206,7 +206,7 @@ class MobileConnectorProtocolV2Test {
         }
 
     @Test
-    fun submitResultEnforces128KbCapRetries503AndReconciles409() =
+    fun submitResultEnforces128KbCapAndReconciles503And409WithReadOnlyProof() =
         runTest {
             withDashboardTestApi { server, api ->
                 val client = api.mobileConnectorV2("default")
@@ -246,12 +246,27 @@ class MobileConnectorProtocolV2Test {
                     )
                 val completedRecord = completedRowJson(claimed, payload.toJson())
 
-                // 503 followed by 200 retries cleanly.
+                // A 503 is ambiguous. Only the matching read-only receipt permits success.
                 server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"locked"}"""))
                 server.enqueue(jsonResponse(completedRecord))
                 val retried = client.submitResult(binding, claimed, payload)
                 assertEquals("succeeded", retried.status)
                 assertEquals(2, server.requestCount)
+                assertEquals("POST", server.takeRequest().method)
+                val proof = server.takeRequest()
+                assertEquals("GET", proof.method)
+                assertTrue(proof.path!!.endsWith("/requests/req_1?profile=default"))
+                assertNull(proof.getHeader(DEVICE_HEADER))
+
+                // A changed device, start time or profile cannot confirm this request.
+                server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "120"))
+                server.enqueue(jsonResponse(completedRowJson(claimed, payload.toJson()).put("created_at", 105.0)))
+                assertTrue(runCatching { client.submitResult(binding, claimed, payload) }.exceptionOrNull() is MobileConnectorBusyException)
+                assertEquals("POST", server.takeRequest().method)
+                assertEquals("GET", server.takeRequest().method)
+                assertTrue(runCatching { client.submitResult(binding, claimed.copy(profile = "other"), payload) }.isFailure)
+                assertTrue(runCatching { client.submitResult(binding, claimed.copy(deviceId = "other"), payload) }.isFailure)
+                assertEquals(4, server.requestCount)
 
                 // 409 conflict falls back to GET /requests/{id} and accepts matching persisted record.
                 server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":"already completed"}"""))

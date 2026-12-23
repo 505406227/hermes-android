@@ -73,7 +73,10 @@ internal object RelayJobs {
         )
     }
 
-    suspend fun drain(context: Context): Boolean {
+    suspend fun drain(context: Context): Boolean =
+        DeviceNetwork.duringWork(context) { drainPending(context) }
+
+    private suspend fun drainPending(context: Context): Boolean {
         repeat(3) {
             val before = revision.get()
             val complete = PushRelayCoordinator.sync(context)

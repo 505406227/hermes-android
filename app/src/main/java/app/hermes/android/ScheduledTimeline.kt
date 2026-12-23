@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -98,62 +99,67 @@ internal fun ScheduledTimeline(
     val pending = remember(sources) { mutableStateMapOf<String, Boolean>() }
     val permits = remember { Semaphore(4) }
     var now by remember { mutableStateOf(Instant.now()) }
-    for (plan in plans) key(plan.key, plan.source) {
-        val cache = plan.source.cache
-        val id = plan.task.id
-        DisposableEffect(plan.key, cache) {
-            if (cache != null && !cache.cannotReadRuns(id)) {
-                (cache.cachedRuns(id, limit) ?: cache.cachedRuns(id, 20))?.let { history[plan.key] = it }
+    for (plan in plans) {
+        key(plan.key, plan.source) {
+            val cache = plan.source.cache
+            val id = plan.task.id
+            DisposableEffect(plan.key, cache) {
+                if (cache != null && !cache.cannotReadRuns(id)) {
+                    (cache.cachedRuns(id, limit) ?: cache.cachedRuns(id, 20))?.let { history[plan.key] = it }
+                }
+                onDispose {
+                    history.remove(plan.key)
+                    pending.remove(plan.key)
+                }
             }
-            onDispose {
-                history.remove(plan.key)
-                pending.remove(plan.key)
+            LaunchedEffect(cache) {
+                cache?.accessRevision?.collect {
+                    if (cache.cannotReadRuns(id)) history.remove(plan.key)
+                }
             }
-        }
-        LaunchedEffect(cache) {
-            cache?.accessRevision?.collect {
-                if (cache.cannotReadRuns(id)) history.remove(plan.key)
-            }
-        }
-        LaunchedEffect(limit, revision, owner, plan.task.last) {
-            suspend fun read() {
-                var force = revision > 0
-                do {
-                    pending[plan.key] = true
-                    try {
-                        val result = permits.withPermit {
-                            plan.source.client.jobRuns(id, limit, cache, force, fromTimeline = true)
+            LaunchedEffect(limit, revision, owner, plan.task.last) {
+                suspend fun read() {
+                    var force = revision > 0
+                    do {
+                        pending[plan.key] = true
+                        try {
+                            val result =
+                                permits.withPermit {
+                                    plan.source.client.jobRuns(id, limit, cache, force, fromTimeline = true)
+                                }
+                            currentCoroutineContext().ensureActive()
+                            if (cache?.cannotReadRuns(id) != true) history[plan.key] = result
+                        } catch (error: ApiException) {
+                            currentCoroutineContext().ensureActive()
+                            if (error.httpCode in setOf(401, 403, 404)) history.remove(plan.key)
+                            if (error.httpCode == 401) {
+                                currentUnauthorized()
+                                return
+                            }
+                        } finally {
+                            pending.remove(plan.key)
                         }
-                        currentCoroutineContext().ensureActive()
-                        if (cache?.cannotReadRuns(id) != true) history[plan.key] = result
-                    } catch (error: ApiException) {
-                        currentCoroutineContext().ensureActive()
-                        if (error.httpCode in setOf(401, 403, 404)) history.remove(plan.key)
-                        if (error.httpCode == 401) {
-                            currentUnauthorized()
-                            return
-                        }
-                    } finally {
-                        pending.remove(plan.key)
-                    }
-                    now = Instant.now()
-                    if (owner == null) break
-                    delay(60_000L)
-                    force = true
-                } while (true)
+                        now = Instant.now()
+                        if (owner == null) break
+                        delay(60_000L)
+                        force = true
+                    } while (true)
+                }
+                if (owner == null) read() else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { read() }
             }
-            if (owner == null) read() else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { read() }
         }
     }
-    val visible = remember(plans, onlyProfile) {
-        plans.filter { onlyProfile == null || it.source.client.profile == onlyProfile }
-    }
+    val visible =
+        remember(plans, onlyProfile) {
+            plans.filter { onlyProfile == null || it.source.client.profile == onlyProfile }
+        }
     val byKey = remember(visible) { visible.associateBy { it.key } }
     val events =
-        visible.flatMap { plan ->
-            val runs = history[plan.key]?.rows.orEmpty()
-            scheduledEvents(plan.task, plan.source.client.profile, runs, now, zone)
-        }.filter { it.time.atZone(zone).toLocalDate() == selected }
+        visible
+            .flatMap { plan ->
+                val runs = history[plan.key]?.rows.orEmpty()
+                scheduledEvents(plan.task, plan.source.client.profile, runs, now, zone)
+            }.filter { it.time.atZone(zone).toLocalDate() == selected }
             .sortedBy { it.time }
     val loading = visible.any { pending[it.key] == true }
     val scheme = MaterialTheme.colorScheme
@@ -241,9 +247,11 @@ internal fun ScheduledTimeline(
                     }
                 }
                 for ((profile, group) in events.groupBy { it.profile }) {
-                    if (onlyProfile == null) item(key = "bot:$profile") {
-                        val first = group.first()
-                        ScheduledBotHeading(byKey.getValue("$profile:${first.job}").bot ?: profile)
+                    if (onlyProfile == null) {
+                        item(key = "bot:$profile") {
+                            val first = group.first()
+                            ScheduledBotHeading(byKey.getValue("$profile:${first.job}").bot ?: profile)
+                        }
                     }
                     itemsIndexed(group, key = { _, event -> event.key }) { index, event ->
                         val plan = byKey.getValue("${event.profile}:${event.job}")

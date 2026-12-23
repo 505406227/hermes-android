@@ -5,16 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,24 +18,16 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal val PARITY_WATCHED_SYSTEM_PERMISSION_REQUESTS: List<SystemPermissionRequest> =
@@ -58,17 +44,17 @@ internal val PARITY_WATCHED_SYSTEM_PERMISSION_REQUESTS: List<SystemPermissionReq
 internal suspend fun triggerDueParityRetries(
     controller: ErrorRecoveryController,
     context: RetryContextSnapshot,
-    isTurnRunning: () -> Boolean,
-    executeRetry: suspend () -> Unit,
-    onExecutedOnce: suspend () -> Unit = { controller.dismissError() },
+    isTurnRunning: (ArmedRetryTask) -> Boolean,
+    executeRetry: suspend (ArmedRetryTask) -> Unit,
+    onExecutedOnce: suspend (ArmedRetryTask) -> Unit = { controller.acknowledge(it) },
     taskId: String? = null,
     nowMs: Long = System.currentTimeMillis(),
 ): List<RetryExecutionOutcome> {
-    val preflight = RetryAfterPreflightGuard { isTurnRunning() }
+    val preflight = RetryAfterPreflightGuard { isTurnRunning(it) }
     val executor =
         RetryAfterExecutor {
             try {
-                executeRetry()
+                executeRetry(it)
                 Result.success(Unit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -95,9 +81,7 @@ internal suspend fun triggerDueParityRetries(
                 nowMs = nowMs,
             )
         }
-    if (outcomes.any { it is RetryExecutionOutcome.ExecutedOnce }) {
-        onExecutedOnce()
-    }
+    outcomes.filterIsInstance<RetryExecutionOutcome.ExecutedOnce>().forEach { onExecutedOnce(it.task) }
     return outcomes
 }
 
@@ -176,13 +160,13 @@ internal fun parityConfirmationSummary(action: ParityInboundAction): Pair<String
     return when (link) {
         is HermesDeepLink.PluginInstall ->
             "确认打开插件安装？" to
-                "外部链接请求安装插件「${link.name}」${link.repo?.let { "（仓库：$it）" }.orEmpty()}。确认后将打开插件中心由你核对后再安装。"
+                "插件「${link.name}」${link.repo?.let { " · $it" }.orEmpty()}。请在插件中心核对来源后再安装。"
         is HermesDeepLink.SkillInstall ->
             "确认打开技能安装？" to
-                "外部链接请求安装技能「${link.name}」${link.profile?.let { "（目标 Bot：$it）" }.orEmpty()}。确认后将打开技能策展页由你审核后再安装。"
+                "技能「${link.name}」。请核对来源后再安装。"
         is HermesDeepLink.BlueprintInstantiate ->
             "确认打开定时任务模板？" to
-                "外部链接请求实例化蓝图「${link.blueprintName}」${link.profile?.let { "（目标 Bot：$it）" }.orEmpty()}。不会自动创建任务，需你手动确认保存。"
+                "模板「${link.blueprintName}」。请核对设置后再创建任务。"
         else -> null
     }
 }
@@ -229,7 +213,7 @@ internal fun mapCommandPaletteSettingRoute(route: CommandPaletteSettingRoute): P
 
 internal fun mapCommandPaletteSystemAction(action: CommandPaletteSystemAction): ParityRoute? =
     when (action) {
-        CommandPaletteSystemAction.EXPORT_MEMORY -> ParityRoute.MemoryEditor
+        CommandPaletteSystemAction.EXPORT_MEMORY -> ParityRoute.StarMap
         CommandPaletteSystemAction.EXPORT_THEME,
         CommandPaletteSystemAction.IMPORT_THEME,
         -> ParityRoute.ThemeGallery
@@ -263,15 +247,13 @@ internal sealed interface ParityChatOverlay {
 
     data object InputHistory : ParityChatOverlay
 
-    data class InlineEdit(
-        val message: ChatMsg,
-    ) : ParityChatOverlay
-
     data object BranchSwitcher : ParityChatOverlay
 
     data object SessionBatch : ParityChatOverlay
 
     data object QueueAndStop : ParityChatOverlay
+
+    data class Interject(val target: TaskLocation, val route: Long) : ParityChatOverlay
 
     data object ArtifactDiscovery : ParityChatOverlay
 
@@ -279,11 +261,55 @@ internal sealed interface ParityChatOverlay {
 
     data class AgentQuickPanel(
         val profile: String,
+        val owner: TaskOwner? = null,
+        val modelOwner: SessionModelOwner? = null,
     ) : ParityChatOverlay
+}
+
+/** Keep the actual library detail, including its Resources parent, for Back. */
+internal fun MobileNavigation.showLinkedConversation() {
+    val library = workspace as? HermesWorkspace.Library
+    leaveDetailForChat()
+    libraryReturn = library
+}
+
+internal fun NavigationOverlay.Page.targetsDraft(
+    navigation: MobileNavigation,
+    editor: TaskLocation?,
+    session: SessionState,
+    access: TaskAccess,
+    boundProfile: String,
+): Boolean {
+    if (navigation.overlay !== this || editor == null || access.resolve(editor) !== session) return false
+    if (profile != null && editor.owner.profile != boundProfile) return false
+    val file = focus as? RouteFocus.File ?: return true
+    return file.artifact.scope.ownedBy(editor.owner) &&
+        file.artifact.sessionId == (editor.historySessionId ?: editor.sessionId)
+}
+
+/** The route has already checked its captured owner and session. Persist the append
+ * before revealing the composer. Input history and other overlays own their own return path. */
+internal fun MobileNavigation.appendPreparedDraft(
+    target: SessionState,
+    current: SessionState,
+    text: String,
+    canEdit: (SessionState) -> Boolean,
+    revealChat: () -> Unit,
+): Boolean {
+    if (target !== current || !canEdit(target) || target.stale || target.replacement.writing ||
+        target.workflow.writing || target.sideImageDispatch != null || target.queue.steering?.keptDraft == true
+    ) return false
+    val file = (overlay as? NavigationOverlay.Page)?.route is ParityRoute.WorkspaceFiles
+    if (!target.appendToDraft(text)) return false
+    // The file controller dismisses its own overlay once. Only leave an underlying
+    // workspace if it would cover the new draft, preserving an existing chat's Back path.
+    if (file && (workspace != null || page != HomePage.Chat)) revealChat()
+    return true
 }
 
 @Stable
 internal class ParityRootState(
+    val navigation: MobileNavigation,
     val serverRequestRouter: ServerRequestRouter,
     val webPreviewHost: WebPreviewHostController,
     val commandPaletteController: CommandPaletteController,
@@ -291,73 +317,76 @@ internal class ParityRootState(
     val onboardingStore: OnboardingStore,
     val mobileGrantStore: MobileGrantStore,
     val mobileCoordinator: MobileExecutionCoordinator,
-    val smartPasteController: SmartPasteController,
     val richEmbedConsentStore: RichEmbedConsentStore,
     val richEmbedMetadataClient: RichEmbedMetadataClient,
     val transcriptPlaybackMemory: TranscriptPlaybackMemory,
     val artifactTracker: ArtifactDiscoveryTracker,
     val capabilityClient: CapabilityManagementClient,
     val memoryClient: MemoryEditorClient,
-    val timelineNavigator: ConversationTimelineNavigator,
     val keepAwakeController: KeepAwakeController,
     val agentProgressProjector: AgentProgressProjector,
     val agentProgressPublisher: AgentProgressNotificationPublisher,
-    val unreadSyncController: SessionUnreadSyncController,
     val chatStatusBarConfigStore: ChatStatusBarConfigStore,
 ) {
-    var activeRoute by mutableStateOf<ParityRoute?>(null)
-    var settingsHubOpen by mutableStateOf(false)
-    var activeChatOverlay by mutableStateOf<ParityChatOverlay?>(null)
-    var pendingConfirmation by mutableStateOf<ParityInboundAction?>(null)
-    var activeSpotlightCue by mutableStateOf<DiscoveryCue?>(null)
-    var showFourTierStop by mutableStateOf(false)
-    var showWhatsNew by mutableStateOf(false)
+    var ownerForBot: (String) -> TaskOwner? = { null }
+    var defaultPage: (ParityRoute) -> NavigationOverlay.Page = { NavigationOverlay.Page(it) }
+
+    var activeRoute: ParityRoute?
+        get() = (navigation.overlay as? NavigationOverlay.Page)?.route
+        set(value) {
+            if (value != null || activeRoute != null) navigation.overlay = value?.let(defaultPage)
+        }
+    var directoryOpen: Boolean
+        get() = navigation.overlay == NavigationOverlay.Directory || navigation.overlay == NavigationOverlay.Shortcuts
+        set(value) {
+            if (value || directoryOpen) navigation.overlay = if (value) NavigationOverlay.Directory else null
+        }
+    var activeChatOverlay: ParityChatOverlay?
+        get() = (navigation.overlay as? NavigationOverlay.Conversation)?.action
+        set(value) {
+            if (value != null || activeChatOverlay != null) navigation.overlay = value?.let { NavigationOverlay.Conversation(it) }
+        }
+    var review by mutableStateOf<TemporaryTaskReview?>(null)
+    var stopRequest by mutableStateOf<TaskStopRequest?>(null)
+    val showFourTierStop get() = stopRequest != null
+
+    fun chooseStop(origin: SessionState, location: TaskLocation?, item: CommandCenterItem? = null) {
+        if (stopRequest == null) stopRequest = TaskStopRequest(navigation.captureOrigin(origin), location, item)
+    }
+
     var activeChatStatusBarConfig by mutableStateOf(chatStatusBarConfigStore.load())
-    var onboardingAutoChecked by mutableStateOf(false)
+    var sessionModelCommands by mutableStateOf<SessionModelCommands?>(null)
+    var chatCommands by mutableStateOf<SlashCommandCapabilities?>(null)
     var onCommandPaletteTarget: ((CommandPaletteTarget, CommandPaletteItem) -> Unit)? = null
 
-    fun triggerDiscoveryCueForScene(scene: FeatureScene) {
-        if (activeSpotlightCue != null) return
-        val cue = onboardingStore.nextCueForScene(scene) ?: return
-        activeSpotlightCue = cue
-    }
-
     fun openRoute(route: ParityRoute) {
-        settingsHubOpen = false
-        activeChatOverlay = null
         activeRoute = route
-        when (route) {
-            ParityRoute.Plugins,
-            ParityRoute.SkillCurator,
-            -> triggerDiscoveryCueForScene(FeatureScene.CAPABILITIES_CENTER)
-            ParityRoute.StarMap -> triggerDiscoveryCueForScene(FeatureScene.MEMORY_STAR_MAP)
-            ParityRoute.MobileGrants -> triggerDiscoveryCueForScene(FeatureScene.MOBILE_ACTIONS_GRANTS)
-            ParityRoute.GitReview,
-            ParityRoute.Terminal,
-            -> triggerDiscoveryCueForScene(FeatureScene.GIT_REVIEW_TERMINAL)
-            ParityRoute.ThemeGallery -> triggerDiscoveryCueForScene(FeatureScene.THEME_GALLERY)
-            else -> Unit
-        }
     }
 
-    fun openHub() {
-        activeRoute = null
-        activeChatOverlay = null
-        settingsHubOpen = true
+    fun openForBot(route: ParityRoute, owner: TaskOwner, focus: RouteFocus? = null): Boolean {
+        if (ownerForBot(owner.profile) != owner) return false
+        navigation.overlay = NavigationOverlay.Page(route, owner, focus)
+        return true
+    }
+
+    fun openDirectory() {
+        directoryOpen = true
+    }
+
+    fun openKeyboardHelp() {
+        navigation.overlay = NavigationOverlay.Shortcuts
     }
 
     fun openChatOverlay(overlay: ParityChatOverlay) {
-        activeRoute = null
-        settingsHubOpen = false
-        activeChatOverlay = overlay
+        activeChatOverlay = if (overlay is ParityChatOverlay.AgentQuickPanel && overlay.owner == null) {
+            overlay.copy(owner = ownerForBot(overlay.profile), modelOwner = sessionModelCommands?.owner)
+        } else overlay
     }
 
     fun closeAll() {
-        activeRoute = null
-        settingsHubOpen = false
-        activeChatOverlay = null
-        showFourTierStop = false
-        showWhatsNew = false
+        navigation.overlay = null
+        stopRequest = null
+        review = null
         commandPaletteController.close()
     }
 }
@@ -367,9 +396,10 @@ internal fun rememberParityRootState(
     context: Context,
     api: Api,
     accountKey: String,
+    navigation: MobileNavigation,
 ): ParityRootState {
     val appCtx = context.applicationContext
-    return remember(api, accountKey) {
+    return remember(api, api.services, accountKey, navigation) {
         lateinit var stateRef: ParityRootState
         val serverRequestRouter = ServerRequestRouter()
         val webPreviewHost = WebPreviewHostController()
@@ -388,14 +418,17 @@ internal fun rememberParityRootState(
                 RetryAfterScheduler(
                     store = retryStore,
                     backend = WorkManagerRetryAfterBackend(appCtx),
+                    policy = RetryLifecyclePolicy(
+                        restartPolicy = RetryRestartPolicy.INVALIDATE_ON_RESTART,
+                        maxOverdueWindowMs = 30_000L,
+                    ),
                 ),
             )
         val onboardingStore = OnboardingStore(appCtx.accountPreferences("onboarding_v1", accountKey), scopeKey = accountKey)
         val mobileGrantStore = MobileGrantStore.forContext(appCtx)
         val mobileCoordinator = MobileExecutionCoordinator(mobileGrantStore)
-        val smartPaste = SmartPasteController()
         val consentStore = RichEmbedConsentStore()
-        val metadataClient = RichEmbedMetadataClient(consentStore)
+        val metadataClient = RichEmbedMetadataClient(consentStore, services = api.services)
         val playbackMemory = TranscriptPlaybackMemory()
         val artifactTracker = ArtifactDiscoveryTracker(appCtx, accountKey)
         val capabilityClient =
@@ -414,24 +447,16 @@ internal fun rememberParityRootState(
                 client = api.authenticatedHttpClient,
                 identity = { api.identity },
             )
-        val timelineNavigator = ConversationTimelineNavigator()
         val keepAwakeController = KeepAwakeController(AndroidPhoneKeepAwakeBackend(appCtx))
         val agentProgressProjector = AgentProgressProjector()
         val agentProgressPublisher = AgentProgressNotificationPublisher(appCtx)
-        val unreadSyncGateway =
-            SessionBatchHttpClient(
-                base = api.origin,
-                client = api.authenticatedHttpClient,
-                identity = { api.identity },
-                generation = { api.nativeGateway.authenticationGeneration },
-            )
-        val unreadSyncController = SessionUnreadSyncController(unreadSyncGateway)
         val chatStatusBarConfigStore =
             ChatStatusBarConfigStore(
                 prefs = appCtx.accountPreferences("chat_status_bar", accountKey),
                 scopeKey = accountKey,
             )
         ParityRootState(
+            navigation = navigation,
             serverRequestRouter = serverRequestRouter,
             webPreviewHost = webPreviewHost,
             commandPaletteController = paletteController,
@@ -439,45 +464,19 @@ internal fun rememberParityRootState(
             onboardingStore = onboardingStore,
             mobileGrantStore = mobileGrantStore,
             mobileCoordinator = mobileCoordinator,
-            smartPasteController = smartPaste,
             richEmbedConsentStore = consentStore,
             richEmbedMetadataClient = metadataClient,
             transcriptPlaybackMemory = playbackMemory,
             artifactTracker = artifactTracker,
             capabilityClient = capabilityClient,
             memoryClient = memoryClient,
-            timelineNavigator = timelineNavigator,
             keepAwakeController = keepAwakeController,
             agentProgressProjector = agentProgressProjector,
             agentProgressPublisher = agentProgressPublisher,
-            unreadSyncController = unreadSyncController,
             chatStatusBarConfigStore = chatStatusBarConfigStore,
         ).also { stateRef = it }
     }
 }
-
-internal fun buildParityQueueControlTransport(
-    api: Api,
-    profile: String,
-): QueueControlTransport =
-    object : QueueControlTransport {
-        private val rpc = buildGatewayRpcCaller(api, profile)
-
-        override suspend fun resumeServerQueue(request: QueueResumeRequest): JSONObject =
-            rpc.call(request.method, request.params()) {}
-
-        override suspend fun cancelServerRow(request: QueueCancelRequest): JSONObject =
-            rpc.call(request.method, request.params()) {}
-
-        override suspend fun resolveUnknownRow(request: QueueResolveUnknownRequest): JSONObject =
-            rpc.call(request.method, request.params()) {}
-
-        override suspend fun changeServerRow(change: QueueChange): JSONObject =
-            rpc.call(change.method, change.params()) {}
-
-        override suspend fun executeStopStep(step: StopRpcStep): JSONObject =
-            rpc.call(step.method, step.params) {}
-    }
 
 internal fun dispatchParityErrorRecoveryAction(
     action: ErrorRecoveryAction,
@@ -493,6 +492,8 @@ internal fun dispatchParityErrorRecoveryAction(
     onReconnectServer: () -> Unit,
     onSwitchServer: () -> Unit,
     onNewChat: () -> Unit,
+    onSessionModel: () -> Unit,
+    onOpenStorage: () -> Unit = {},
 ) {
     when (action.kind) {
         ErrorRecoveryActionKind.RETRY_IN_PLACE -> {
@@ -513,7 +514,7 @@ internal fun dispatchParityErrorRecoveryAction(
             onCompactContext()
             onDismiss()
         }
-        ErrorRecoveryActionKind.SWITCH_MODEL -> onOpenRoute(ParityRoute.ModelAdvanced)
+        ErrorRecoveryActionKind.SWITCH_MODEL -> onSessionModel()
         ErrorRecoveryActionKind.SWITCH_PROVIDER,
         ErrorRecoveryActionKind.OPEN_ENDPOINT_SETTINGS,
         -> onOpenRoute(ParityRoute.Providers)
@@ -522,7 +523,7 @@ internal fun dispatchParityErrorRecoveryAction(
         ErrorRecoveryActionKind.RUN_DOCTOR,
         ErrorRecoveryActionKind.RESTART_LOCAL_RUNTIME,
         -> onOpenRoute(ParityRoute.SystemDiagnostics)
-        ErrorRecoveryActionKind.FREE_STORAGE -> onOpenRoute(ParityRoute.AutoArchive)
+        ErrorRecoveryActionKind.FREE_STORAGE -> onOpenStorage()
         ErrorRecoveryActionKind.OPEN_PERMISSIONS_OR_GRANTS -> onOpenRoute(ParityRoute.MobileGrants)
         ErrorRecoveryActionKind.RECONNECT -> {
             onDismiss()
@@ -539,12 +540,14 @@ internal fun dispatchParityErrorRecoveryAction(
 internal fun handleParityExternalShortcut(
     action: ExternalShortcutAction,
     parity: ParityRootState,
+    onRequestStop: () -> Unit,
     authorizedBots: List<Pair<String, String>>,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleSidebar: () -> Unit,
     onSelectBot: (String) -> Unit,
     onOpenTimelineSearch: () -> Unit,
+    onAdjacent: (Int) -> Unit,
 ): Boolean =
     when (action) {
         ExternalShortcutAction.OpenCommandPalette -> {
@@ -559,12 +562,16 @@ internal fun handleParityExternalShortcut(
             val anySurfaceOpen =
                 parity.commandPaletteController.visible ||
                     parity.activeRoute != null ||
-                    parity.settingsHubOpen ||
+                    parity.directoryOpen ||
                     parity.activeChatOverlay != null
-            if (anySurfaceOpen) {
+            if (parity.stopRequest != null) {
+                parity.stopRequest = null
+            } else if (parity.review != null) {
+                parity.review = null
+            } else if (anySurfaceOpen) {
                 parity.closeAll()
             } else {
-                parity.showFourTierStop = true
+                onRequestStop()
             }
             true
         }
@@ -589,7 +596,7 @@ internal fun handleParityExternalShortcut(
             true
         }
         ExternalShortcutAction.ToggleShortcutCheatsheet -> {
-            parity.openHub()
+            parity.openKeyboardHelp()
             true
         }
         is ExternalShortcutAction.SwitchBotIndex -> {
@@ -601,18 +608,18 @@ internal fun handleParityExternalShortcut(
                 false
             }
         }
-        ExternalShortcutAction.SendMessage,
-        ExternalShortcutAction.PreviousConversation,
-        ExternalShortcutAction.NextConversation,
-        -> false
+        ExternalShortcutAction.PreviousConversation, ExternalShortcutAction.NextConversation -> {
+            onAdjacent(if (action == ExternalShortcutAction.PreviousConversation) -1 else 1)
+            true
+        }
+        // Only the focused editor can own a hardware send.
+        ExternalShortcutAction.SendMessage -> false
     }
 
 /**
  * Lightweight, progressive-disclosure chat header/inline surface hosting:
  * - `GlobalRunCapsule` (only visible when background/multi-agent runs or approvals exist)
  * - `MobileLiveExecutionBanner` (only visible while a mobile capability is actively running)
- * - `CollapsedPasteTray` (only visible when long pasted blocks are attached)
- * - Compact 1-row quick tools strip (`⌘K`, 时间线, 实时语音, 队列/停止, 智能体, 模板, 产物, 粘贴/媒体)
  */
 @Composable
 internal fun ParityChatInlineBanners(
@@ -624,15 +631,13 @@ internal fun ParityChatInlineBanners(
     commandCenterSnapshot: CommandCenterSnapshot,
     minimal: Boolean,
     onJumpToCommandCenterItem: (CommandCenterItem) -> Unit,
-    onInsertDraft: (String) -> Unit,
+    onRequestStop: (CommandCenterItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (minimal) return
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
     val p = LocalPalette.current
     val capsuleState = remember(commandCenterSnapshot) { deriveGlobalRunCapsuleState(commandCenterSnapshot) }
-    val pastes = parity.smartPasteController.pastesFor(session.key)
     val subject =
         remember(api.origin, dashboardAccount, activeProfile) {
             resolveEnrolledMobileGrantSubject(context, api, dashboardAccount, activeProfile)
@@ -647,7 +652,7 @@ internal fun ParityChatInlineBanners(
                 state = capsuleState,
                 onJumpToItem = onJumpToCommandCenterItem,
                 onOpenCommandCenter = { parity.openRoute(ParityRoute.CommandCenter) },
-                onStopItem = { parity.showFourTierStop = true },
+                onStopItem = onRequestStop,
             )
         }
         if (subject != null) {
@@ -657,86 +662,13 @@ internal fun ParityChatInlineBanners(
                 onOpenPolicyManager = { parity.openRoute(ParityRoute.MobileGrants) },
             )
         }
-        if (pastes.isNotEmpty()) {
-            CollapsedPasteTray(
-                p = p,
-                pastes = pastes,
-                onToggleExpand = { id -> parity.smartPasteController.togglePreviewExpanded(session.key, id) },
-                onConvertToInline = { id ->
-                    parity.smartPasteController.convertToInlineText(session.key, id, onInsertDraft)
-                },
-                onRemove = { id -> parity.smartPasteController.removePaste(session.key, id) },
-            )
-        }
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(
-                selected = false,
-                onClick = { parity.commandPaletteController.open() },
-                label = { Text("⌘K", color = scheme.onSurface) },
-                modifier = Modifier.testTag("chat-command-palette-trigger"),
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openChatOverlay(ParityChatOverlay.Timeline) },
-                label = { Text("时间线") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openRoute(ParityRoute.LiveVoice) },
-                label = { Text("实时语音") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openChatOverlay(ParityChatOverlay.QueueAndStop) },
-                label = { Text("队列/停止") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openChatOverlay(ParityChatOverlay.InputHistory) },
-                label = { Text("输入历史") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openRoute(ParityRoute.TaskTemplates) },
-                label = { Text("模板") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openChatOverlay(ParityChatOverlay.ArtifactDiscovery) },
-                label = { Text("本会话产物") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openChatOverlay(ParityChatOverlay.SmartPasteAndRichMedia) },
-                label = { Text("粘贴/媒体") },
-            )
-            FilterChip(
-                selected = false,
-                onClick = { parity.openChatOverlay(ParityChatOverlay.SessionBatch) },
-                label = { Text("批量管理") },
-            )
-            if (activeProfile != null) {
-                FilterChip(
-                    selected = false,
-                    onClick = { parity.openChatOverlay(ParityChatOverlay.AgentQuickPanel(activeProfile)) },
-                    label = { Text("智能体") },
-                )
-            }
-        }
     }
 }
 
 @Composable
 internal fun ParityRootOverlaysHost(
     parity: ParityRootState,
+    agentActions: AgentQuickPanelNavigationActions,
     api: Api,
     accountKey: String,
     dashboardAccount: DashboardAccount?,
@@ -746,58 +678,57 @@ internal fun ParityRootOverlaysHost(
     authorizedBots: List<Pair<String, String>>,
     avatars: Map<String, Bitmap>,
     session: SessionState,
+    inputHistory: ComposerHistory?,
+    addPreparedText: (SessionState, String) -> Boolean,
     profiles: BotProfileStore,
     templates: TaskTemplateStore,
+    templateRouting: TemplateRouting,
     attachments: ComposerAttachmentStore,
     sprint: SprintWorkspaceController,
     wave2: Wave2WorkspaceController,
     localeManager: AppLocaleManager,
-    themeV2Store: ThemeV2Store,
+    themeLibrary: ThemeLibrary,
     themePreferences: HermesThemePreferences,
     directorySessions: List<DirectorySession>,
+    batchAccess: SessionBatchAccess,
     commandCenterSnapshot: CommandCenterSnapshot,
-    pendingInboundAction: ParityInboundAction?,
-    onConsumeInboundAction: () -> Unit,
     uiAuth: Int,
     online: Boolean,
     workgroupRooms: List<HostedGroupRoom> = emptyList(),
     projects: List<ProjectListing> = emptyList(),
     capabilitySnapshots: Map<String, ProfileCapabilitySnapshot> = emptyMap(),
     libraryArtifacts: List<SafeLibraryArtifact> = emptyList(),
-    slashCapabilities: SlashCommandCapabilities? = null,
+    workspaces: WorkspaceReadStores,
+    onRefreshPalette: (String, Boolean) -> Unit,
+    onSearchHistory: (String) -> Boolean,
+    onOpenManagementPage: (String, TaskOwner?) -> Unit,
+    onOpenPaletteRecord: (PaletteProof, TaskOwner) -> String?,
+    onPaletteDraft: (TaskOwner, Boolean) -> String?,
+    onInsertQuickCommand: (TaskLocation, CommandPaletteTarget.RunQuickCommand) -> String?,
     currentModelLabel: String? = null,
-    activeGoal: SessionGoalSnapshot? = null,
-    activeSubagents: List<ActiveStopSubagent> = emptyList(),
-    activeProcesses: List<ActiveStopProcess> = emptyList(),
-    serverQueue: ServerQueue? = null,
-    onInsertDraft: (String) -> Unit,
-    onSendSlashCommand: (String) -> Unit,
+    taskAccess: TaskAccess,
+    taskTools: SubagentControlClient,
+    onTaskAction: (CommandCenterAction) -> Unit,
+    webDraft: WebDraftDelivery?,
+    onUseExample: (ExampleDestination, String) -> String?,
     onOpenSession: (profile: String, sessionId: String) -> Unit,
-    onStopCurrentTurn: () -> Unit,
-    onJumpToTimelineRow: (Long?) -> Unit,
-    onRestoreReadingPosition: (ChatReadingPosition) -> Unit = {},
-    onLoadEarlierHistory: () -> Unit = {},
+    onStopTurn: (TaskLocation) -> TaskReceipt,
+    timelineReading: TimelineReading,
+    onJumpToTimelineRow: (TimelineLocation?) -> Unit,
     onSearchInConversation: (String) -> Unit = {},
-    onExecuteInlineEdit: (ChatMsg, String) -> Unit = { _, text -> onInsertDraft(text) },
-    onExecuteBranchFromMessage: (ChatMsg, String?) -> Unit = { _, text -> if (!text.isNullOrBlank()) onInsertDraft(text) },
-    onAttachImageUris: (List<Uri>) -> Unit = {},
-    onPauseLocalQueue: () -> Unit,
-    onResumeQueue: () -> Unit,
-    onRunSingleLocalQueued: (String) -> Unit,
-    onRemoveLocalQueued: (String) -> Unit,
-    onRetryLastError: () -> Unit = {},
-    onRestoreRecoveredDraft: () -> Unit = {},
-    onInspectPartialResults: () -> Unit = {},
-    onCompactContext: () -> Unit = {},
+    onExecuteBranchFromMessage: (ChatMsg) -> Unit,
+    onPaste: (SessionState) -> Boolean,
+    queueScreen: @Composable (dismiss: () -> Unit) -> Unit,
+    interjectionScreen: @Composable (ParityChatOverlay.Interject, () -> Unit) -> Unit,
+    onRunScheduled: suspend (RecoveryTicket, ArmedRetryTask) -> Result<Unit>,
     onOpenAgentManagement: (profile: String?) -> Unit = {},
     onExportSession: () -> Unit = {},
     onReconnectServer: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onOpenScheduledTasks: (profile: String?) -> Unit,
     onOpenLibrary: (profile: String?) -> Unit,
-    onOpenSettings: (profile: String?) -> Unit,
+    onNavigate: (HomeTab) -> Unit,
     onSelectBot: (String) -> Unit,
-    onNewChat: () -> Unit,
     onContinueRoutineInChat: (profile: String, sessionId: String, reply: String) -> Unit,
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
@@ -806,7 +737,6 @@ internal fun ParityRootOverlaysHost(
     val context = LocalContext.current
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     // Re-probe Android 14+ special & notification permissions automatically on return from OS Settings.
     // On revocation, immediately stop dependent foreground/notification actions and NEVER auto-replay on re-grant.
@@ -845,45 +775,108 @@ internal fun ParityRootOverlaysHost(
     }
 
     // Reconcile directory unread state & clear optimistic unread guard when viewing an active remote session.
-    val unreadOwnerKey = remember(accountKey, activeProfile) { "$accountKey:$activeProfile" }
-    LaunchedEffect(unreadOwnerKey, directorySessions) {
-        val refreshTick = parity.unreadSyncController.nextRefreshTick()
-        val rows = directorySessions.associate { it.sessionId to false }
-        parity.unreadSyncController.confirmFromListPage(unreadOwnerKey, rows, refreshTick)
-    }
-    val openedRemoteSid = session.sessionId?.takeIf(String::isNotBlank).orEmpty()
-    LaunchedEffect(unreadOwnerKey, openedRemoteSid, online) {
-        if (openedRemoteSid.isEmpty() || !online) return@LaunchedEffect
-        if (parity.unreadSyncController.effectiveUnread(unreadOwnerKey, openedRemoteSid, serverUnread = false)) {
-            parity.unreadSyncController.setUnread(
-                ownerKey = unreadOwnerKey,
-                profile = activeProfile,
-                sessionId = openedRemoteSid,
-                unread = false,
-                currentServerUnread = true,
-            )
-        }
-    }
-    DisposableEffect(unreadOwnerKey) {
-        onDispose { parity.unreadSyncController.clearScope(unreadOwnerKey) }
-    }
+    fun pageOwner(profile: String): TaskOwner? =
+        if (!taskAccess.active || sprint.isDirectoryDenied(profile)) null else taskOwner(api, uiAuth, profile, profiles, sprint)
+
+    fun pendingRoster() = profiles.directory == null && !profiles.directoryDenied && !profiles.loginExpired && taskAccess.active
 
     SideEffect {
-        parity.onCommandPaletteTarget = { target, _ ->
+        parity.ownerForBot = ::pageOwner
+        parity.defaultPage = { route -> route.boundPage(session.botProfile ?: activeProfile, pendingRoster(), ::pageOwner) }
+        parity.onCommandPaletteTarget = dispatch@{ target, item ->
+            val audience = item.scope.audience
+            val currentProfile = item.scope.profileId ?: activeProfile
+            val owner = audience?.owners?.get(currentProfile)
+            if (audience == null || !taskAccess.active || audience.login != uiAuth ||
+                audience.authentication != api.nativeGateway.authenticationGeneration ||
+                item.scope.accountId != accountKey || item.scope.normalizedServerOrigin != api.origin.toString().trimEnd('/') ||
+                pageOwner(currentProfile) != owner ||
+                audience.origin != null && (taskAccess.resolve(audience.origin) !== session || session.historyEpoch != audience.originHistory)
+            ) {
+                parity.commandPaletteController.reject("内容或权限已变化。请重新搜索。")
+                return@dispatch
+            }
             dispatchParityCommandPaletteTarget(
+                item = item,
+                owner = owner,
+                onRecord = onOpenPaletteRecord,
+                onQuick = onInsertQuickCommand,
+                onManagementPage = onOpenManagementPage,
                 target = target,
                 parity = parity,
                 activeProfile = activeProfile,
-                onNewChat = onNewChat,
-                onSelectBot = onSelectBot,
-                onOpenSession = onOpenSession,
-                onOpenAgentManagement = onOpenAgentManagement,
+                onSessionModel = { selection ->
+                    val commands = parity.sessionModelCommands
+                    val issue =
+                        if (commands == null || item.scope.accountId != accountKey ||
+                            item.scope.normalizedServerOrigin != api.origin.toString().trimEnd('/') ||
+                            item.scope.profileId != activeProfile || item.scope.sessionId != session.sessionId
+                        ) {
+                            "先打开要切换模型的对话。"
+                        } else {
+                            commands.execute(item.scope, selection)
+                        }
+                    if (issue != null) parity.commandPaletteController.reject(issue)
+                },
+                onRunAction = { selection ->
+                    val location = selection.location
+                    if (taskAccess.actionable(location) !== session || location == null ||
+                        selection.sessionId != location.sessionId || selection.runId != location.startedAt?.toString()
+                    ) {
+                        parity.commandPaletteController.reject("原任务已变化。请重新选择。")
+                    } else {
+                        when (selection.action) {
+                            CommandPaletteActiveRunAction.STOP_CURRENT_TURN -> {
+                                val receipt = onStopTurn(location)
+                                Toast.makeText(context, receipt.message, Toast.LENGTH_SHORT).show()
+                            }
+                            CommandPaletteActiveRunAction.STOP_ENTIRE_TASK -> parity.chooseStop(session, location)
+                            CommandPaletteActiveRunAction.STEER_ACTIVE_RUN -> parity.openChatOverlay(
+                                ParityChatOverlay.Interject(location, taskAccess.routeEpoch),
+                            )
+                            CommandPaletteActiveRunAction.OPEN_QUEUE -> parity.openChatOverlay(ParityChatOverlay.QueueAndStop)
+                            CommandPaletteActiveRunAction.INSPECT_ERROR_RECOVERY -> {
+                                val ticket = selection.recovery
+                                val controller = parity.errorRecoveryController
+                                val card = controller.visibleCard
+                                if (ticket != null && card != null && card.first === ticket &&
+                                    controller.recoveries.ticket(session, taskAccess) === ticket
+                                ) {
+                                    scope.launch {
+                                        if (controller.visibleCard === card && taskAccess.resolve(location, true) === session &&
+                                            parity.navigation.page == HomePage.Chat && parity.navigation.workspace == null
+                                        ) card.second.bringIntoView()
+                                    }
+                                } else parity.commandPaletteController.reject("原错误已变化。请重新查看。")
+                            }
+                            CommandPaletteActiveRunAction.INSPECT_SUBAGENTS,
+                            CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL,
+                            CommandPaletteActiveRunAction.REVIEW_PENDING_CLARIFICATION,
+                            -> {
+                                val reviewed = selection.reviewed
+                                val row = commandCenterSnapshot.items.singleOrNull {
+                                    it.source == reviewed && it.source.prompt === reviewed?.prompt && !it.expired
+                                }
+                                val parent = taskAccess.resolve(reviewed?.location, sameTurn = true)
+                                when {
+                                    row == null || parent == null || reviewed == null ->
+                                        parity.commandPaletteController.reject("原任务已变化。请刷新后查看。")
+                                    selection.action == CommandPaletteActiveRunAction.INSPECT_SUBAGENTS && row.activeSubagentCount > 0 ->
+                                        onTaskAction(CommandCenterAction.JumpToSource(row))
+                                    row.canApproveOrRespond && reviewed.pendingCard(parent) != null ->
+                                        onTaskAction(CommandCenterAction.ApproveOrRespond(row))
+                                    else -> Toast.makeText(context, "原请求已处理或已失效。", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                },
+                onDraft = onPaletteDraft,
                 onExportSession = onExportSession,
                 onReconnectServer = onReconnectServer,
                 onCheckUpdates = onCheckUpdates,
                 onOpenScheduledTasks = onOpenScheduledTasks,
                 onOpenLibrary = onOpenLibrary,
-                onInsertDraft = onInsertDraft,
             )
         }
     }
@@ -968,72 +961,146 @@ internal fun ParityRootOverlaysHost(
             .forEach { parity.serverRequestRouter.revokeProfile(it) }
     }
 
-    // First-launch onboarding auto-trigger + remote reconciliation + upgrade-only What's New sheet.
-    LaunchedEffect(accountKey, online, activeProfile) {
-        if (online) {
-            val capturedRev = parity.onboardingStore.state.value.localRevision
-            runCatching {
-                val rpc = buildGatewayRpcCaller(api, activeProfile)
-                val onboardingClient =
-                    OnboardingRpcClient(
-                        OnboardingGatewayTransport { method, params -> rpc.call(method, params) {} },
-                    )
-                val remote = onboardingClient.fetchState(sessionless = true)
-                parity.onboardingStore.reconcileRemote(remote, capturedRev)
+    // Never send a search term for indexing. An explicit refresh updates the current Bot.
+    val searching = parity.commandPaletteController.visible
+    val roster = profiles.directory?.profiles.orEmpty().mapNotNull(::pageOwner).associateBy { it.profile }
+    val activeOwner = roster[activeProfile]
+    val histories = if (searching) taskAccess.paletteHistories() else emptyList()
+    val currentCommandIssue = when {
+        parity.chatCommands == null -> "先打开可编辑的私聊。"
+        session.input.isNotEmpty() || session.draftAttachments.isNotEmpty() -> "先处理当前草稿，再填入命令。"
+        else -> null
+    }
+    var refresh by remember(activeOwner) { mutableStateOf(0) }
+    var refreshing by remember(activeOwner) { mutableStateOf(false) }
+    var issue by remember(activeOwner) { mutableStateOf<String?>(null) }
+    var livePlugins by remember(activeOwner) { mutableStateOf<List<HubAgentPlugin>>(emptyList()) }
+    var liveToolsets by remember(activeOwner) { mutableStateOf<List<ToolsetItem>>(emptyList()) }
+    val savedJobs = if (searching) roster.keys.flatMap { profile ->
+        key(profile) {
+            val cache = workspaces.forProfile(profile)
+            val revision by cache.accessRevision.collectAsState()
+            remember(cache, revision, refresh, refreshing) {
+                cache.cachedJobs().orEmpty().filter {
+                    (it.profile == null || it.profile == profile) && !cache.cannotReadJob(it.id)
+                }.map { profile to it }
             }
         }
-        if (!parity.onboardingAutoChecked) {
-            parity.onboardingAutoChecked = true
-            val snap = parity.onboardingStore.state.value
-            if (snap.shouldShowInitialFlow && parity.activeRoute == null) {
-                parity.openRoute(ParityRoute.OnboardingReplay)
-            } else if (parity.onboardingStore.shouldShowWhatsNew(FeatureDiscoveryCatalog.latestWhatsNew.versionCode)) {
-                parity.showWhatsNew = true
-            } else {
-                parity.triggerDiscoveryCueForScene(FeatureScene.CHAT_FIRST_OPEN)
+    } else emptyList()
+    LaunchedEffect(activeOwner, refresh) {
+        if (activeOwner == null || refresh == 0 || !online) return@LaunchedEffect
+        refreshing = true
+        issue = null
+        var failed = false
+        suspend fun read(action: suspend () -> Unit) {
+            if (pageOwner(activeProfile) != activeOwner || !profiles.directoryVerified) return
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (problem: Exception) {
+                failed = true
+                if ((problem as? ApiException)?.httpCode == 401 && pageOwner(activeProfile) == activeOwner) {
+                    onUnauthorized(uiAuth)
+                }
             }
         }
-    }
-    LaunchedEffect(session.displayHistory.size) {
-        if (session.displayHistory.size >= 12) {
-            parity.triggerDiscoveryCueForScene(FeatureScene.TIMELINE_FIRST_LONG_CHAT)
-        }
-    }
-    LaunchedEffect(parity.commandPaletteController.visible) {
-        if (parity.commandPaletteController.visible) {
-            parity.triggerDiscoveryCueForScene(FeatureScene.COMMAND_PALETTE)
+        try {
+            read { api.scheduledTasks(activeProfile).jobs(workspaces.forProfile(activeProfile), true) }
+            read {
+                val data = parity.capabilityClient.getPluginsHub(activeProfile).plugins
+                if (pageOwner(activeProfile) == activeOwner) livePlugins = data
+            }
+            read {
+                val data = parity.capabilityClient.listToolsets(activeProfile)
+                if (pageOwner(activeProfile) == activeOwner) liveToolsets = data
+            }
+            if (failed) issue = "部分目录未更新。可再次刷新。"
+        } finally {
+            refreshing = false
         }
     }
 
-    // Lazily enrich live Command Palette domains (scheduled tasks, plugins, toolsets) when palette opens.
-    var liveScheduledTasks by remember(accountKey, activeProfile) { mutableStateOf<List<ScheduledTask>>(emptyList()) }
-    var livePlugins by remember(accountKey, activeProfile) { mutableStateOf<List<HubAgentPlugin>>(emptyList()) }
-    var liveToolsets by remember(accountKey, activeProfile) { mutableStateOf<List<ToolsetItem>>(emptyList()) }
-    LaunchedEffect(parity.commandPaletteController.visible, accountKey, activeProfile, online) {
-        if (!parity.commandPaletteController.visible || !online) return@LaunchedEffect
-        runCatching { api.scheduledTasks(activeProfile).list() }.onSuccess { liveScheduledTasks = it }
-        runCatching { parity.capabilityClient.getPluginsHub(activeProfile).plugins }.onSuccess { livePlugins = it }
-        runCatching { parity.capabilityClient.listToolsets(activeProfile) }.onSuccess { liveToolsets = it }
+    // Keep command confirmations attached to the exact reviewed execution, even on a reused session ID.
+    val runLocation = taskAccess.locate(session)
+    val runItem = commandCenterSnapshot.items.singleOrNull {
+        runLocation != null && it.source.location == runLocation && it.source.runId != null
     }
-
-    // Keep Command Palette 17-domain data snapshot in sync with live sessions/messages/bots/capabilities.
+    val pendingCards = commandCenterSnapshot.items.filter { item ->
+        !item.expired && item.canApproveOrRespond &&
+            item.source.pendingCard(taskAccess.resolve(item.source.location, sameTurn = true)) != null
+    }
+    val approvals = pendingCards.filter { it.category == CommandCenterCategory.APPROVAL }
+    val questions = pendingCards.filter { it.category == CommandCenterCategory.CLARIFICATION }
+    fun firstSource(items: List<CommandCenterItem>) =
+        (items.firstOrNull { it.source.location == runLocation } ?: items.firstOrNull())?.source
+    val errorTicket = parity.errorRecoveryController.visibleCard?.first?.takeIf {
+        parity.navigation.page == HomePage.Chat && parity.navigation.workspace == null &&
+            parity.errorRecoveryController.recoveries.ticket(session, taskAccess) === it
+    }
+    val canStopRun = session.live?.let(session::canRequestStop) == true
+    val supportsHold = sprint.serverQueueSupportsHold[session.key] == true
+    val steerIssue = if (currentTurnRunning && parity.commandPaletteController.visible) {
+        taskAccess.interjectionIssue(runLocation, session, taskAccess.routeEpoch)
+    } else null
+    val modelOwner = parity.sessionModelCommands?.owner
+    val catalogForProfile = sprint.modelCatalogFor(activeProfile)?.takeIf {
+        authorizedBots.any { (id, _) -> id == activeProfile }
+    }
+    val choices = sprint.sessionParameters[session.key]
+    val draft = session.queue.firstTurn?.takeIf { session.sessionId == null && it.profile == activeProfile }
+    val chosenProvider =
+        if (session.sessionId == null) draft?.provider ?: catalogForProfile?.currentProvider else choices?.provider
+    val chosenModel =
+        if (session.sessionId == null) draft?.model ?: catalogForProfile?.currentModel else choices?.model
+    val modelIssue =
+        when {
+            modelOwner == null -> "先打开可切换模型的对话。"
+            choices?.modelIssue != null -> choices.modelIssue.reason
+            else -> sprint.modelCatalogIssues[activeProfile]?.reason
+        }
+    val modelFavorites = sprint.modelLibrary(activeProfile, uiAuth)?.favorites.orEmpty()
+    val modelEntries =
+        remember(catalogForProfile, chosenProvider, chosenModel, modelFavorites) {
+            catalogForProfile?.paletteModels(chosenProvider.orEmpty(), chosenModel.orEmpty(), modelFavorites).orEmpty()
+        }
     LaunchedEffect(
         accountKey,
         activeProfile,
         session.sessionId,
-        session.displayHistory.size,
+        modelOwner,
+        modelIssue,
+        modelEntries,
+        runLocation,
+        canStopRun,
+        supportsHold,
+        steerIssue,
+        session.displayTitle,
+        session.queue.entries.size,
+        commandCenterSnapshot.counts,
+        histories,
+        searching,
+        roster,
+        uiAuth,
+        session.historyEpoch,
+        currentCommandIssue,
+        parity.chatCommands,
         directorySessions,
         authorizedBots,
         workgroupRooms,
         projects,
-        capabilitySnapshots,
+        capabilitySnapshots.toMap(),
         libraryArtifacts,
-        liveScheduledTasks,
+        parity.artifactTracker.revision,
+        savedJobs,
         livePlugins,
         liveToolsets,
-        sprint.modelCatalogs[activeProfile],
+        sprint.modelCatalogFor(activeProfile),
         currentModelLabel,
-        parity.errorRecoveryController.activeReport,
+        runItem,
+        approvals,
+        questions,
+        errorTicket,
         online,
     ) {
         val originStr = api.origin.toString().trimEnd('/')
@@ -1043,13 +1110,19 @@ internal fun ParityRootOverlaysHost(
                 accountId = accountKey,
                 profileId = activeProfile,
                 sessionId = session.sessionId,
+                modelOwner = modelOwner,
+                audience = PaletteAudience(uiAuth, api.nativeGateway.authenticationGeneration, roster, runLocation, session.historyEpoch),
             )
-        val profileLabels = authorizedBots.toMap()
-        val allowedProfileSet = authorizedBots.mapTo(mutableSetOf()) { it.first }
+        if (!searching) {
+            parity.commandPaletteController.updateSnapshot(CommandPaletteDataSourceSnapshot(scope = scopeMeta))
+            return@LaunchedEffect
+        }
+        val profileLabels = roster.keys.associateWith { profiles.summaries[it]?.label?.ifBlank { null } ?: it }
+        val allowedProfileSet = roster.keys
         val agents =
-            authorizedBots.map { (prof, label) ->
+            profileLabels.map { (prof, label) ->
                 val summary = profiles.summaries[prof]
-                val catalog = sprint.modelCatalogs[prof]
+                val catalog = sprint.modelCatalogFor(prof)
                 CommandPaletteAgentEntry(
                     profileId = prof,
                     displayName = label,
@@ -1058,47 +1131,42 @@ internal fun ParityRootOverlaysHost(
                     isCurrent = prof == activeProfile,
                 )
             }
-        val sessions =
-            directorySessions
-                .filter { entry ->
-                    val owner = entry.sessionId.sessionProfile() ?: activeProfile
-                    owner in allowedProfileSet
-                }.take(80)
-                .map { entry ->
-                    val owner = entry.sessionId.sessionProfile() ?: activeProfile
-                    CommandPaletteSessionEntry(
-                        sessionId = entry.sessionId,
-                        title = entry.title.ifBlank { entry.sessionId },
-                        profileId = owner,
-                        profileLabel = profileLabels[owner] ?: owner,
-                        updatedAtMs = entry.lastActiveAt * 1000L,
-                        pinned = entry.pinned,
-                        archived = entry.archived,
-                    )
+        val byLogical = histories.groupBy { it.location.owner.profile to it.location.sessionId }
+        val byPhysical = histories.groupBy { it.location.owner.profile to it.location.historySessionId }
+        val sessions = directorySessions.mapNotNull { entry ->
+            val profile = entry.sessionId.sessionProfile() ?: return@mapNotNull null
+            if (profile !in allowedProfileSet || entry.allKnownKeys().any {
+                    sprint.isPhysicalSessionDenied(profile, it.rawSessionId())
                 }
-        val activeSid = session.sessionId ?: session.key
-        val messages =
-            session.displayHistory
-                .takeLast(40)
-                .mapIndexedNotNull { idx, msg ->
-                    val text = msg.plainText.trim()
-                    if (text.isEmpty()) return@mapIndexedNotNull null
-                    CommandPaletteMessageEntry(
-                        messageId = msg.serverId?.toString() ?: "local-$idx",
-                        sessionId = activeSid,
-                        sessionTitle = session.displayTitle.ifBlank { "当前会话" },
-                        snippet = text.take(120),
-                        role = msg.role,
-                        profileId = session.botProfile ?: activeProfile,
-                        sentAtMs = msg.sentAt,
-                    )
-                }
+            ) return@mapNotNull null
+            val logical = byLogical[profile to entry.sessionId.rawSessionId()].orEmpty()
+            val physical = byPhysical[profile to entry.storedSessionId.rawSessionId()].orEmpty()
+            val history = logical.singleOrNull() ?: physical.singleOrNull()
+            if (logical.any { it !== history } || physical.any { it !== history }) return@mapNotNull null
+            val selection = taskAccess.captureDirectoryPermission(roster.getValue(profile), entry.allKnownKeys())
+            entry.paletteSession(profileLabels[profile], history, selection)
+        }.toMutableList()
+        val indexed = sessions.mapTo(mutableSetOf()) { it.profileId to it.sessionId }
+        histories.forEach { history ->
+            val profile = history.location.owner.profile
+            val sid = history.location.sessionId ?: return@forEach
+            if (indexed.add(profile to sid)) {
+                sessions += CommandPaletteSessionEntry(
+                    sid, history.title, profileId = profile, profileLabel = profileLabels[profile],
+                    proof = PaletteProof.Session(null, history),
+                )
+            }
+        }
+        val messages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            histories.flatMap { it.messagesForSearch() }
+        }
         val workgroups =
             workgroupRooms.map { room ->
                 CommandPaletteWorkgroupEntry(
                     workgroupId = room.key,
                     name = room.name,
-                    membersSummary = "${room.members.size} 位成员",
+                    membersSummary = "${room.profile} · ${room.members.size} 位成员",
+                    proof = PaletteProof.Group(room),
                     updatedAtMs = room.updatedAt,
                 )
             }
@@ -1106,40 +1174,58 @@ internal fun ParityRootOverlaysHost(
             projects.map { listing ->
                 CommandPaletteProjectEntry(
                     projectId = listing.project.id,
+                    proof = PaletteProof.Project(listing),
                     name = listing.project.name,
                     pathOrSummary = listing.project.directories.firstOrNull() ?: listing.project.description,
-                    sharedBotCount = listing.project.record?.agents?.size ?: 1,
+                    sharedBotCount =
+                        listing.project.record
+                            ?.agents
+                            ?.size ?: 1,
                 )
             }
-        val trackedArtifacts = parity.artifactTracker.allTrackedArtifacts()
+        val trackedArtifacts = parity.artifactTracker.allTrackedArtifacts(allowed = { source ->
+            val issuer = roster[source.profile]
+            issuer != null && source.ownedBy(issuer) && taskAccess.retains(issuer, source.sessionId)
+        })
         val artifactEntries =
             (
-                libraryArtifacts.take(40).map { item ->
+                libraryArtifacts.mapNotNull { item ->
+                    val address = roster[item.profile] ?: return@mapNotNull null
+                    val permit = taskAccess.captureDirectoryPermission(address, setOf(item.sessionId))
                     CommandPaletteArtifactEntry(
                         artifactId = item.id,
+                        proof = PaletteProof.Artifact(item, permit),
                         title = item.title,
                         kindLabel = item.kind.name,
                         profileId = item.profile,
                         updatedAtMs = item.timestampMs,
                     )
                 } +
-                    trackedArtifacts.take(30).map { tracked ->
+                    trackedArtifacts.map { tracked ->
                         CommandPaletteArtifactEntry(
-                            artifactId = tracked.slug,
+                            artifactId = phoneTextDigest(tracked.key),
+                            proof = PaletteProof.Tracked(
+                                tracked,
+                                permission = taskAccess.captureDirectoryPermission(roster.getValue(tracked.profile), setOf(tracked.sessionId)),
+                            ),
                             title = tracked.title,
-                            kindLabel = tracked.kind.name,
+                            kindLabel = if (tracked.path == null) tracked.kind.label else "${tracked.area.label} · ${tracked.kind.label}",
                             profileId = tracked.profile,
                             updatedAtMs = tracked.updatedAtMs,
                         )
                     }
-            ).distinctBy { it.artifactId }
+            )
         val fileEntries =
-            trackedArtifacts.take(40).mapNotNull { tracked ->
+            trackedArtifacts.mapNotNull { tracked ->
                 val path = tracked.path?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                 CommandPaletteFileEntry(
                     path = path,
                     displayName = tracked.title,
-                    locationSummary = path,
+                    proof = PaletteProof.Tracked(
+                        tracked, openFile = true,
+                        permission = taskAccess.captureDirectoryPermission(roster.getValue(tracked.profile), setOf(tracked.sessionId)),
+                    ),
+                    locationSummary = "${tracked.profile} · ${tracked.area.label} · $path",
                     sessionId = tracked.sessionId,
                     profileId = tracked.profile,
                 )
@@ -1162,7 +1248,7 @@ internal fun ParityRootOverlaysHost(
                         CommandPaletteToolEntry(
                             toolName = ts.name,
                             displayName = ts.label.ifBlank { ts.name },
-                            description = ts.description,
+                            description = (listOf(ts.description) + ts.tools).filter(String::isNotBlank).joinToString(" · "),
                             toolsetOrServer = ts.platformLabel.ifBlank { ts.platform },
                             profileId = activeProfile,
                         ),
@@ -1190,58 +1276,59 @@ internal fun ParityRootOverlaysHost(
                     profileId = activeProfile,
                 )
             }
-        val catalog = sprint.modelCatalogs[activeProfile]
+        val catalog = catalogForProfile
         val providerEntries =
-            catalog?.providers.orEmpty().map { prov ->
+            catalog?.uniqueRoutes().orEmpty().map { prov ->
                 CommandPaletteProviderEntry(
                     slug = prov.slug,
                     name = prov.name,
                     authenticated = prov.authenticated,
                     modelCount = prov.models.size,
                 )
-            }
-        val modelEntries =
-            catalog?.let { cat ->
-                cat.providers.flatMap { prov ->
-                    prov.models.take(25).map { modelId ->
-                        CommandPaletteModelEntry(
-                            modelId = modelId,
-                            displayName = modelId,
-                            providerSlug = prov.slug,
-                            providerName = prov.name,
-                            isCurrent = modelId == cat.currentModel && prov.slug == cat.currentProvider,
-                            authenticated = prov.authenticated,
-                        )
-                    }
-                }
-            }.orEmpty()
+            }.withLocalProviderCatalog()
         val scheduledEntries =
-            liveScheduledTasks.map { task ->
+            savedJobs.map { (profile, task) ->
                 CommandPaletteScheduledTaskEntry(
                     taskId = task.id,
                     name = task.name,
                     scheduleSummary = task.schedule.display.ifBlank { task.schedule.value.ifBlank { task.next } },
-                    ownerProfileId = task.profile ?: activeProfile,
+                    ownerProfileId = profile,
+                    proof = PaletteProof.Schedule(task),
                     paused = !task.enabled || task.state.equals("paused", ignoreCase = true),
                 )
             }
         val activeRun =
             CommandPaletteActiveRunSnapshot(
                 isRunning = currentTurnRunning,
+                location = runLocation,
                 runId = session.live?.startedAt?.toString(),
                 sessionId = session.sessionId,
                 queuedCount = session.queue.entries.size,
-                activeSubagentCount = activeSubagents.size,
-                pendingApprovalCount = commandCenterSnapshot.counts.pendingApprovals,
-                pendingClarificationCount = commandCenterSnapshot.counts.pendingClarifications,
-                hasActiveError = parity.errorRecoveryController.activeReport != null,
-                statusSummary = if (currentTurnRunning) "回复进行中" else "",
+                activeSubagentCount = runItem?.activeSubagentCount ?: 0,
+                childRun = runItem?.source,
+                pendingApprovalCount = approvals.size,
+                approval = firstSource(approvals),
+                pendingClarificationCount = questions.size,
+                clarification = firstSource(questions),
+                hasActiveError = errorTicket != null,
+                recovery = errorTicket,
+                statusSummary = if (currentTurnRunning) {
+                    listOf(originStr, activeProfile, session.displayTitle).joinToString(" · ")
+                } else "",
+                stopUnavailable = if (canStopRun) null else "请先核对原任务和停止状态。",
+                stopImpact = if (supportsHold) {
+                    "服务器也会暂停后续消息及关联目标。"
+                } else "服务器上的后续消息可能继续执行。",
+                steerUnavailable = steerIssue,
             )
         parity.commandPaletteController.updateSnapshot(
             CommandPaletteDataSourceSnapshot(
                 scope = scopeMeta,
                 connected = online,
-                currentModelLabel = currentModelLabel ?: catalog?.currentModel?.takeIf(String::isNotBlank),
+                currentModelLabel = chosenModel?.takeIf { it.isNotBlank() },
+                modelIssue = modelIssue,
+                modelScopeLabel =
+                    if (session.sessionId == null) "$activeProfile 的新对话" else "$activeProfile · ${session.displayTitle}",
                 defaultModelLabel = catalog?.currentModel?.takeIf(String::isNotBlank),
                 activeSessionId = session.sessionId,
                 activeProfileId = activeProfile,
@@ -1259,30 +1346,10 @@ internal fun ParityRootOverlaysHost(
                 providers = providerEntries,
                 scheduledTasks = scheduledEntries,
                 activeRun = activeRun,
-                slashCapabilities = slashCapabilities ?: SlashCommandCapabilities(sessionAuthority = true),
+                slashCapabilities = parity.chatCommands ?: SlashCommandCapabilities(),
+                commandIssue = currentCommandIssue,
             ),
         )
-    }
-
-    // Dispatch inbound deep links, launcher shortcuts, quick tiles, Health Connect rationale, and handoffs.
-    LaunchedEffect(pendingInboundAction, authorizedBots) {
-        val action = pendingInboundAction ?: return@LaunchedEffect
-        onConsumeInboundAction()
-        if (requiresParityConfirmation(action)) {
-            parity.pendingConfirmation = action
-        } else {
-            executeConfirmedParityInboundAction(
-                action = action,
-                parity = parity,
-                authorizedProfiles = authorizedBots.mapTo(mutableSetOf()) { it.first },
-                onInsertDraft = onInsertDraft,
-                onSelectBot = onSelectBot,
-                onOpenSession = onOpenSession,
-                onOpenScheduledTasks = onOpenScheduledTasks,
-                onNewChat = onNewChat,
-                onShowMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
-            )
-        }
     }
 
     // 1. Server-initiated WebSocket reverse-request dialogs (sudo, secret, vault.*, setup_beat, etc.)
@@ -1292,313 +1359,53 @@ internal fun ParityRootOverlaysHost(
     )
 
     // 2. Unified Command Palette Sheet (Ctrl/Cmd+K or header trigger)
-    CommandPaletteSheet(controller = parity.commandPaletteController)
+    CommandPaletteSheet(
+        controller = parity.commandPaletteController,
+        onSearchHistory = onSearchHistory,
+        scopeLabel = when {
+            refreshing -> "正在刷新目录…"
+            issue != null -> issue
+            !online -> "仅查本机已载入的对话和功能。连接后可刷新。"
+            else -> "查本机已载入的对话和功能。计划和扩展按 $activeProfileLabel 刷新。"
+        },
+        onRefresh = if (!online || activeOwner == null || refreshing) null else {
+            {
+                if (searching && !refreshing && pageOwner(activeProfile) == activeOwner && profiles.directoryVerified) {
+                    refreshing = true
+                    onRefreshPalette(activeProfile, true)
+                    refresh++
+                }
+            }
+        },
+    )
 
     // 3. Multi-tab Web Preview & Live Element Comment Workspace Dialog
+    val previewSource = session.previewSession(activeProfile)
     val previewProvenance =
-        remember(api.origin, accountKey, activeProfile, session.sessionId, session.key) {
+        remember(api.origin, accountKey, activeProfile, activeProfileLabel, previewSource) {
             WebPreviewProvenance(
                 serverId = api.origin.toString().trimEnd('/'),
                 accountKey = accountKey,
                 botProfile = activeProfile,
-                sessionId = session.sessionId ?: session.key,
+                sessionId = previewSource,
                 sourceLabel = activeProfileLabel,
             )
         }
-    WebPreviewWorkspaceDialog(
-        controller = parity.webPreviewHost,
-        p = p,
-        provenance = previewProvenance,
-        onHandoffAccepted = { payload ->
-            onInsertDraft(payload.promptText)
-        },
-    )
-
-    // 4. Structured Error Recovery Host (with real Retry / Arm / Cancel / Draft / Partial / Compact actions)
-    val retryScope =
-        remember(api.origin, accountKey, activeProfile, session.sessionId, uiAuth) {
-            RetryExecutionScope(
-                serverOrigin = api.origin.toString().trimEnd('/'),
-                accountId = accountKey,
-                botProfile = activeProfile,
-                sessionId = session.sessionId ?: session.key,
-                authEpoch = uiAuth.toLong(),
-            )
-        }
-    val latestRetryScope by rememberUpdatedState(retryScope)
-    val latestOnRetryLastError by rememberUpdatedState(onRetryLastError)
-    val latestTurnRunning by rememberUpdatedState(currentTurnRunning)
-
-    fun buildLiveRetryContext(): RetryContextSnapshot =
-        RetryContextSnapshot(
-            activeServerOrigin = latestRetryScope.serverOrigin,
-            activeAccountId = latestRetryScope.accountId,
-            activeBotProfile = latestRetryScope.botProfile,
-            activeSessionId = latestRetryScope.sessionId,
-            currentAuthEpoch = latestRetryScope.authEpoch,
-        )
-
-    LaunchedEffect(accountKey, parity.errorRecoveryController) {
-        parity.errorRecoveryController.scheduler.restoreAfterProcessRestart(buildLiveRetryContext())
-    }
-    DisposableEffect(accountKey, parity.errorRecoveryController) {
-        val delegate =
-            object : RetryAfterBackgroundRuntime.Delegate {
-                override suspend fun onBackgroundRetryWake(
-                    context: Context,
-                    taskId: String,
-                ) {
-                    triggerDueParityRetries(
-                        controller = parity.errorRecoveryController,
-                        context = buildLiveRetryContext(),
-                        isTurnRunning = { latestTurnRunning },
-                        executeRetry = { withContext(Dispatchers.Main.immediate) { latestOnRetryLastError() } },
-                        onExecutedOnce = {
-                            withContext(Dispatchers.Main.immediate) {
-                                parity.errorRecoveryController.dismissError()
-                            }
-                        },
-                        taskId = taskId,
-                    )
-                }
-            }
-        RetryAfterBackgroundRuntime.delegate = delegate
-        onDispose {
-            if (RetryAfterBackgroundRuntime.delegate === delegate) {
-                RetryAfterBackgroundRuntime.delegate = null
-            }
-        }
-    }
-    val armedRetryTasks by parity.errorRecoveryController.scheduler.tasks.collectAsState()
-    val nextArmedRetry =
-        armedRetryTasks
-            .filter {
-                it.status == ArmedRetryStatus.ARMED &&
-                    it.scope.sessionScopeKey == retryScope.sessionScopeKey
-            }.minByOrNull { it.retryAtEpochMs }
-    val nextArmedTaskId = nextArmedRetry?.taskId.orEmpty()
-    val nextArmedRetryAtMs = nextArmedRetry?.retryAtEpochMs ?: 0L
-    LaunchedEffect(nextArmedTaskId, nextArmedRetryAtMs, retryScope) {
-        if (nextArmedTaskId.isEmpty() || nextArmedRetryAtMs <= 0L) return@LaunchedEffect
-        val waitMs = (nextArmedRetryAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        if (waitMs > 0L) delay(waitMs)
-        triggerDueParityRetries(
-            controller = parity.errorRecoveryController,
-            context = buildLiveRetryContext(),
-            isTurnRunning = { latestTurnRunning },
-            executeRetry = { withContext(Dispatchers.Main.immediate) { latestOnRetryLastError() } },
-            onExecutedOnce = {
-                withContext(Dispatchers.Main.immediate) {
-                    parity.errorRecoveryController.dismissError()
-                }
-            },
-            taskId = nextArmedTaskId,
-        )
-    }
-    DisposableEffect(lifecycle, retryScope) {
-        val observer =
-            LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    val snapshot = buildLiveRetryContext()
-                    parity.errorRecoveryController.onScreenReturned(snapshot)
-                    scope.launch {
-                        triggerDueParityRetries(
-                            controller = parity.errorRecoveryController,
-                            context = snapshot,
-                            isTurnRunning = { latestTurnRunning },
-                            executeRetry = { withContext(Dispatchers.Main.immediate) { latestOnRetryLastError() } },
-                            onExecutedOnce = {
-                                withContext(Dispatchers.Main.immediate) {
-                                    parity.errorRecoveryController.dismissError()
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val turnOrRequestId = session.live?.startedAt?.toString() ?: session.key
-    ErrorRecoveryHost(
-        controller = parity.errorRecoveryController,
-        scope = retryScope,
-        turnOrRequestId = turnOrRequestId,
-        payloadText = session.input,
-        actionHandler =
-            object : ErrorRecoveryActionHandler {
-                override fun onAction(
-                    action: ErrorRecoveryAction,
-                    report: StructuredErrorReport,
-                    armedTask: ArmedRetryTask?,
-                ) {
-                    dispatchParityErrorRecoveryAction(
-                        action = action,
-                        armedTask = armedTask,
-                        onDismiss = parity.errorRecoveryController::dismissError,
-                        onRetryInPlace = onRetryLastError,
-                        onArmRetryAfter = {
-                            val outcome =
-                                parity.errorRecoveryController.armRetryOnce(
-                                    scope = retryScope,
-                                    turnOrRequestId = turnOrRequestId,
-                                    payloadText = session.input,
-                                )
-                            val feedback =
-                                when (outcome) {
-                                    is ArmRetryOutcome.Armed -> "已预约恢复后自动重试一次"
-                                    is ArmRetryOutcome.Rejected -> outcome.detail
-                                }
-                            Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
-                        },
-                        onCancelArmedRetry = { taskId ->
-                            parity.errorRecoveryController.cancelArmedRetry(taskId)
-                            Toast.makeText(context, "已取消预约重试", Toast.LENGTH_SHORT).show()
-                        },
-                        onRestoreDraft = onRestoreRecoveredDraft,
-                        onInspectPartialResults = onInspectPartialResults,
-                        onCompactContext = onCompactContext,
-                        onOpenRoute = parity::openRoute,
-                        onReconnectServer = onReconnectServer,
-                        onSwitchServer = onSwitchServer,
-                        onNewChat = onNewChat,
-                    )
-                }
-            },
-    )
-
-    // 5. Progressive Feature Discovery Spotlight Overlay & Upgrade What's New Sheet
-    FeatureSpotlightOverlay(
-        cue = parity.activeSpotlightCue,
-        onAcknowledge = { cue ->
-            parity.onboardingStore.markCueSeen(cue.id)
-            parity.activeSpotlightCue = null
-        },
-        onDismissForever = { cue ->
-            parity.onboardingStore.dismissCue(cue.id)
-            parity.activeSpotlightCue = null
-        },
-    )
-    if (parity.showWhatsNew) {
-        WhatsNewSheet(
-            release = FeatureDiscoveryCatalog.latestWhatsNew,
-            onDismiss = {
-                parity.showWhatsNew = false
-                parity.onboardingStore.markWhatsNewSeen(FeatureDiscoveryCatalog.latestWhatsNew.versionCode)
-            },
-            onTryThemes = {
-                parity.showWhatsNew = false
-                parity.onboardingStore.markWhatsNewSeen(FeatureDiscoveryCatalog.latestWhatsNew.versionCode)
-                parity.openRoute(ParityRoute.ThemeGallery)
-            },
+    androidx.compose.runtime.CompositionLocalProvider(LocalWebDraft provides webDraft) {
+        WebPreviewWorkspaceDialog(
+            controller = parity.webPreviewHost,
+            p = p,
+            provenance = previewProvenance,
         )
     }
 
-    // 6. Mandatory Confirmation Dialog for Plugin/Skill Install & Blueprint Deep Links
-    parity.pendingConfirmation?.let { pendingAction ->
-        val summary = parityConfirmationSummary(pendingAction)
-        if (summary != null) {
-            AlertDialog(
-                onDismissRequest = { parity.pendingConfirmation = null },
-                title = { Text(summary.first) },
-                text = { Text(summary.second) },
-                dismissButton = {
-                    TextButton(onClick = { parity.pendingConfirmation = null }) { Text("取消") }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            parity.pendingConfirmation = null
-                            executeConfirmedParityInboundAction(
-                                action = pendingAction,
-                                parity = parity,
-                                authorizedProfiles = authorizedBots.mapTo(mutableSetOf()) { it.first },
-                                onInsertDraft = onInsertDraft,
-                                onSelectBot = onSelectBot,
-                                onOpenSession = onOpenSession,
-                                onOpenScheduledTasks = onOpenScheduledTasks,
-                                onNewChat = onNewChat,
-                                onShowMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
-                            )
-                        },
-                    ) { Text("确认继续") }
-                },
-            )
-        }
-    }
+    // The job follows its original target. Its recovery UI lives inside that chat transcript.
+    ScheduledRecoveryHost(parity.errorRecoveryController, taskAccess, session, onRunScheduled)
 
-    // 7. Four-Tier Granular Stop Sheet (Current Turn, Entire Goal, Background Process, Specific Subagent)
-    if (parity.showFourTierStop) {
-        val sid = session.sessionId ?: session.key
-        var liveActiveGoal by remember(sid, activeProfile, activeGoal) { mutableStateOf(activeGoal) }
-        LaunchedEffect(sid, activeProfile, uiAuth) {
-            val remoteSid = session.sessionId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
-            val profileEpoch = sprint.captureProfileEpoch(activeProfile)
-            val sessionEpoch = sprint.captureSessionEpoch(session.key)
-            runCatching {
-                sprint.withAttachedAuthoritySession(
-                    session = session,
-                    profile = activeProfile,
-                    allowSessionControl = false,
-                    authGen = uiAuth,
-                    epoch = profileEpoch,
-                    sessionEpoch = sessionEpoch,
-                ) { handle ->
-                    val reply = handle.connection.call("session.control.read", JSONObject().put("session_id", remoteSid))
-                    reply.sessionGoal(handle.attached.snapshot.nativeText("replay_epoch"))
-                }
-            }.getOrNull()?.let { fetched -> liveActiveGoal = fetched }
-        }
-        val targets =
-            remember(sid, currentTurnRunning, session.live?.native?.generation, liveActiveGoal, activeProcesses, activeSubagents) {
-                val built =
-                    buildGranularStopTargets(
-                        sessionId = sid,
-                        turnRunning = currentTurnRunning,
-                        executionGeneration = session.live?.native?.generation,
-                        holdQueueOnTurnStop = true,
-                        activeGoal = liveActiveGoal,
-                        activeProcesses = activeProcesses,
-                        activeSubagents = activeSubagents,
-                    )
-                built.ifEmpty {
-                    listOf(
-                        GranularStopTarget(
-                            id = "stop-turn:$sid",
-                            tier = StopGranularityTier.CURRENT_TURN,
-                            title = StopGranularityTier.CURRENT_TURN.title,
-                            subtitle = StopGranularityTier.CURRENT_TURN.scopeNote,
-                            sessionId = sid,
-                            steps = emptyList(),
-                        ),
-                    )
-                }
-            }
-        val stopTransport = remember(api, activeProfile) { buildParityQueueControlTransport(api, activeProfile) }
-        FourTierStopSheet(
-            targets = targets,
-            onConfirmStop = { target ->
-                parity.showFourTierStop = false
-                if (target.tier == StopGranularityTier.CURRENT_TURN) {
-                    onStopCurrentTurn()
-                    Toast.makeText(context, "已请求停止：${target.title}", Toast.LENGTH_SHORT).show()
-                } else {
-                    if (target.tier == StopGranularityTier.ENTIRE_GOAL_OR_TASK && currentTurnRunning) {
-                        onStopCurrentTurn()
-                    }
-                    scope.launch {
-                        var failedMsg: String? = null
-                        for (step in target.steps) {
-                            runCatching { stopTransport.executeStopStep(step) }
-                                .onFailure { err -> failedMsg = err.message ?: "停止指令未获服务端确认" }
-                            if (failedMsg != null) break
-                        }
-                        val toastText = failedMsg ?: "已执行：${target.title}"
-                        Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onDismiss = { parity.showFourTierStop = false },
+    parity.stopRequest?.let { request ->
+        TargetStopSheet(
+            request, taskAccess, sprint, taskTools, onStopTurn,
+            onDismiss = { if (parity.stopRequest === request) parity.stopRequest = null },
         )
     }
 
@@ -1606,88 +1413,95 @@ internal fun ParityRootOverlaysHost(
     parity.activeChatOverlay?.let { overlay ->
         ParityChatOverlayHost(
             overlay = overlay,
+            taskAccess = taskAccess,
             parity = parity,
             api = api,
             accountKey = accountKey,
             activeProfile = activeProfile,
-            activeProfileLabel = activeProfileLabel,
-            avatars = avatars,
+            agentActions = agentActions,
             session = session,
+            inputHistory = inputHistory,
+            addPreparedText = addPreparedText,
             sprint = sprint,
             directorySessions = directorySessions,
-            serverQueue = serverQueue,
+            batchAccess = batchAccess,
             uiAuth = uiAuth,
-            onInsertDraft = onInsertDraft,
+            timelineReading = timelineReading,
             onJumpToTimelineRow = onJumpToTimelineRow,
-            onRestoreReadingPosition = onRestoreReadingPosition,
-            onLoadEarlierHistory = onLoadEarlierHistory,
             onSearchInConversation = onSearchInConversation,
-            onExecuteInlineEdit = onExecuteInlineEdit,
             onExecuteBranchFromMessage = onExecuteBranchFromMessage,
-            onAttachImageUris = onAttachImageUris,
-            onPauseLocalQueue = onPauseLocalQueue,
-            onResumeQueue = onResumeQueue,
-            onRunSingleLocalQueued = onRunSingleLocalQueued,
-            onRemoveLocalQueued = onRemoveLocalQueued,
-            onOpenRoute = { route -> parity.openRoute(route) },
-            onOpenAgentManagement = onOpenAgentManagement,
-            onOpenScheduledTasks = onOpenScheduledTasks,
-            onOpenSettings = onOpenSettings,
+            onPaste = onPaste,
+            queueScreen = queueScreen,
+            interjectionScreen = interjectionScreen,
             onOpenSession = onOpenSession,
-            onNewChat = onNewChat,
-            onDismiss = { parity.activeChatOverlay = null },
+            onDismiss = { if (parity.activeChatOverlay === overlay) parity.activeChatOverlay = null },
         )
     }
 
-    // 9. Chapter 5 Settings Hub Dialog (with Onboarding Replay & What's New controls)
-    if (parity.settingsHubOpen) {
-        WorkspaceDialog(onClose = { parity.settingsHubOpen = false }) {
-            ParitySettingsHubScreen(
+    // Help is an ordinary destination. It never opens itself on login or upgrade.
+    if (parity.directoryOpen) {
+        WorkspaceDialog(onClose = { parity.directoryOpen = false }) {
+            WorkspaceIndex(
+                keyboardHelp = parity.navigation.overlay == NavigationOverlay.Shortcuts,
+                onNavigate = {
+                    parity.directoryOpen = false
+                    onNavigate(it)
+                },
                 onOpenRoute = { parity.openRoute(it) },
                 onOpenCommandPalette = {
-                    parity.settingsHubOpen = false
+                    parity.directoryOpen = false
                     parity.commandPaletteController.open()
                 },
-                onBack = { parity.settingsHubOpen = false },
-                onReplayOnboarding = {
-                    parity.onboardingStore.replayOnboarding()
-                    parity.openRoute(ParityRoute.OnboardingReplay)
-                },
-                onReplayDiscoveryTips = {
-                    parity.onboardingStore.replayAllDiscovery()
-                    Toast.makeText(context, "已重置所有场景功能提示", Toast.LENGTH_SHORT).show()
-                },
-                onOpenWhatsNew = {
-                    parity.settingsHubOpen = false
-                    parity.showWhatsNew = true
-                },
+                onBack = { parity.directoryOpen = false },
             )
         }
     }
 
     // 10. Full-Screen Parity Module Route Host
-    parity.activeRoute?.let { route ->
+    (parity.navigation.overlay as? NavigationOverlay.Page)?.let { page ->
+        val route = page.route
+        var helpChild by remember(parity) { mutableStateOf<ParityRoute?>(null) }
+        val helpState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        BoundRoutePage(
+            page, activeProfile, ::pageOwner, pendingRoster(),
+            onDismiss = { if (parity.navigation.overlay === page) parity.activeRoute = null },
+        ) { boundProfile ->
+        val routeEditor = remember(page) { taskAccess.locate(session) }
+        fun addToOriginal(text: String): Boolean {
+            if (page.targetsDraft(parity.navigation, routeEditor, session, taskAccess, boundProfile) &&
+                addPreparedText(session, text)
+            ) return true
+            Toast.makeText(context, "未能保存草稿。请先打开原对话。", Toast.LENGTH_SHORT).show()
+            return false
+        }
         ParityRouteHost(
             route = route,
+            routeFocus = page.focus,
+            capabilitySnapshot = capabilitySnapshots[boundProfile] ?: ProfileCapabilitySnapshot(),
+            reloadCapabilities = { onRefreshPalette(boundProfile, false) },
             api = api,
             accountKey = accountKey,
             dashboardAccount = dashboardAccount,
-            activeProfile = activeProfile,
-            activeProfileLabel = activeProfileLabel,
+            activeProfile = boundProfile,
+            activeProfileLabel = profiles.summaries[boundProfile]?.label?.ifBlank { null } ?: boundProfile,
             authorizedBots = authorizedBots,
             avatars = avatars,
             session = session,
             profiles = profiles,
             templates = templates,
+            templateRouting = templateRouting,
             attachments = attachments,
             sprint = sprint,
             wave2 = wave2,
             capabilityClient = parity.capabilityClient,
             memoryClient = parity.memoryClient,
             localeManager = localeManager,
-            themeV2Store = themeV2Store,
+            themeLibrary = themeLibrary,
             themePreferences = themePreferences,
             onboardingStore = parity.onboardingStore,
+            helpState = helpState,
+            onUseExample = onUseExample,
+            onManageBot = onOpenAgentManagement,
             mobileGrantStore = parity.mobileGrantStore,
             mobileCoordinator = parity.mobileCoordinator,
             commandCenterSnapshot = commandCenterSnapshot,
@@ -1695,95 +1509,35 @@ internal fun ParityRootOverlaysHost(
             uiAuth = uiAuth,
             online = online,
             onDismiss = {
-                parity.activeRoute = null
-                parity.activeChatStatusBarConfig = parity.chatStatusBarConfigStore.load()
+                if (parity.navigation.overlay === page) {
+                    parity.activeRoute = if (route == helpChild) ParityRoute.OnboardingReplay else null
+                    helpChild = null
+                    parity.activeChatStatusBarConfig = parity.chatStatusBarConfigStore.load()
+                }
             },
-            onNavigateRoute = { next -> parity.openRoute(next) },
-            onInsertDraft = onInsertDraft,
-            onSendSlashCommand = onSendSlashCommand,
+            onSelectBot = onSelectBot,
+            onNavigateRoute = { next ->
+                if (parity.navigation.overlay === page) {
+                    helpChild = next.takeIf { route == ParityRoute.OnboardingReplay }
+                    if (page.owner != null) parity.openForBot(next, page.owner) else parity.openRoute(next)
+                }
+            },
+            onInsertDraft = ::addToOriginal,
+            onSendSlashCommand = ::addToOriginal,
             onOpenSession = onOpenSession,
-            onRequestStop = { parity.showFourTierStop = true },
+            onReview = onTaskAction,
+            taskAccess = taskAccess,
+            onRequestStop = { item ->
+                val source = item.source
+                val location = source.location ?: source.sessionId?.let { taskAccess.locate(source.profile, it) }
+                parity.chooseStop(session, location, item)
+            },
             onContinueRoutineInChat = onContinueRoutineInChat,
             onSwitchServer = onSwitchServer,
             onSignOut = onSignOut,
             onUnauthorized = onUnauthorized,
             artifactTracker = parity.artifactTracker,
         )
-    }
-}
-
-private fun executeConfirmedParityInboundAction(
-    action: ParityInboundAction,
-    parity: ParityRootState,
-    authorizedProfiles: Set<String>,
-    onInsertDraft: (String) -> Unit,
-    onSelectBot: (String) -> Unit,
-    onOpenSession: (profile: String, sessionId: String) -> Unit,
-    onOpenScheduledTasks: (profile: String?) -> Unit,
-    onNewChat: () -> Unit,
-    onShowMessage: (String) -> Unit,
-) {
-    when (action) {
-        is ParityInboundAction.DeepLink -> {
-            when (val link = action.link) {
-                is HermesDeepLink.Launch -> {
-                    val targetProfile = link.profile?.takeIf { it in authorizedProfiles }
-                    if (targetProfile != null) onSelectBot(targetProfile)
-                    if (!link.sessionId.isNullOrBlank() && targetProfile != null) {
-                        onOpenSession(targetProfile, link.sessionId)
-                    } else if (link.mode == HermesLaunchTargetMode.NEW_CHAT) {
-                        onNewChat()
-                    }
-                    link.prompt?.let(onInsertDraft)
-                    when (link.mode) {
-                        HermesLaunchTargetMode.VOICE -> parity.openRoute(ParityRoute.LiveVoice)
-                        HermesLaunchTargetMode.COMMAND_CENTER -> parity.openRoute(ParityRoute.CommandCenter)
-                        HermesLaunchTargetMode.FILES -> parity.openRoute(ParityRoute.WorkspaceFiles())
-                        else -> Unit
-                    }
-                }
-                is HermesDeepLink.PluginInstall -> parity.openRoute(ParityRoute.Plugins)
-                is HermesDeepLink.SkillInstall -> {
-                    link.profile?.takeIf { it in authorizedProfiles }?.let(onSelectBot)
-                    parity.openRoute(ParityRoute.SkillCurator)
-                }
-                is HermesDeepLink.BlueprintInstantiate -> {
-                    val target = link.profile?.takeIf { it in authorizedProfiles }
-                    onOpenScheduledTasks(target)
-                }
-                is HermesDeepLink.ConnectionsDone -> {
-                    parity.openRoute(ParityRoute.HostedConnectors)
-                }
-                is HermesDeepLink.Unsupported -> onShowMessage(link.reason)
-            }
-        }
-        is ParityInboundAction.LauncherShortcut -> {
-            when (action.parsed.kind) {
-                LauncherShortcutKind.NEW_CHAT -> onNewChat()
-                LauncherShortcutKind.VOICE_INPUT -> parity.openRoute(ParityRoute.LiveVoice)
-                LauncherShortcutKind.OPEN_BOT -> {
-                    action.parsed.botProfile?.takeIf { it in authorizedProfiles }?.let(onSelectBot)
-                }
-            }
-        }
-        is ParityInboundAction.QuickTile -> {
-            when (action.mode) {
-                QuickTileActionMode.NEW_CHAT -> onNewChat()
-                QuickTileActionMode.LIVE_VOICE -> parity.openRoute(ParityRoute.LiveVoice)
-                QuickTileActionMode.COMMAND_CENTER -> parity.openRoute(ParityRoute.CommandCenter)
-                QuickTileActionMode.LAST_CHAT -> Unit
-            }
-        }
-        is ParityInboundAction.ExternalHandoff -> {
-            if (action.handoff.profile in authorizedProfiles) {
-                onSelectBot(action.handoff.profile)
-            }
-            if (action.handoff.prompt.isNotBlank()) {
-                onInsertDraft(action.handoff.prompt)
-            }
-        }
-        ParityInboundAction.HealthConnectPermissionsRationale -> {
-            parity.openRoute(ParityRoute.MobileGrants)
         }
     }
 }
@@ -1791,35 +1545,27 @@ private fun executeConfirmedParityInboundAction(
 @Composable
 private fun ParityChatOverlayHost(
     overlay: ParityChatOverlay,
+    taskAccess: TaskAccess,
     parity: ParityRootState,
     api: Api,
     accountKey: String,
     activeProfile: String,
-    activeProfileLabel: String,
-    avatars: Map<String, Bitmap>,
+    agentActions: AgentQuickPanelNavigationActions,
     session: SessionState,
+    inputHistory: ComposerHistory?,
+    addPreparedText: (SessionState, String) -> Boolean,
     sprint: SprintWorkspaceController,
     directorySessions: List<DirectorySession>,
-    serverQueue: ServerQueue?,
+    batchAccess: SessionBatchAccess,
     uiAuth: Int,
-    onInsertDraft: (String) -> Unit,
-    onJumpToTimelineRow: (Long?) -> Unit,
-    onRestoreReadingPosition: (ChatReadingPosition) -> Unit,
-    onLoadEarlierHistory: () -> Unit,
+    timelineReading: TimelineReading,
+    onJumpToTimelineRow: (TimelineLocation?) -> Unit,
     onSearchInConversation: (String) -> Unit,
-    onExecuteInlineEdit: (ChatMsg, String) -> Unit,
-    onExecuteBranchFromMessage: (ChatMsg, String?) -> Unit,
-    onAttachImageUris: (List<Uri>) -> Unit,
-    onPauseLocalQueue: () -> Unit,
-    onResumeQueue: () -> Unit,
-    onRunSingleLocalQueued: (String) -> Unit,
-    onRemoveLocalQueued: (String) -> Unit,
-    onOpenRoute: (ParityRoute) -> Unit,
-    onOpenAgentManagement: (String?) -> Unit,
-    onOpenScheduledTasks: (String?) -> Unit,
-    onOpenSettings: (String?) -> Unit,
+    onExecuteBranchFromMessage: (ChatMsg) -> Unit,
+    onPaste: (SessionState) -> Boolean,
+    queueScreen: @Composable (dismiss: () -> Unit) -> Unit,
+    interjectionScreen: @Composable (ParityChatOverlay.Interject, () -> Unit) -> Unit,
     onOpenSession: (String, String) -> Unit,
-    onNewChat: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1827,614 +1573,257 @@ private fun ParityChatOverlayHost(
     val scope = rememberCoroutineScope()
 
     when (overlay) {
-        ParityChatOverlay.Timeline -> {
-            val bookmarkStore =
-                remember(accountKey) {
-                    ConversationTimelineBookmarkStore(context, accountKey)
-                }
-            val sid = session.sessionId ?: session.key
-            val bookmarkScope =
-                remember(accountKey, activeProfile, sid) {
-                    TimelineBookmarkScope(
-                        accountKey = accountKey,
-                        profile = activeProfile,
-                        sessionKey = sid,
-                    )
-                }
-            var bookmarkedIds by remember(bookmarkScope) { mutableStateOf(bookmarkStore.bookmarksFor(bookmarkScope)) }
-            val nodes =
-                remember(session.displayHistory.size, bookmarkedIds) {
-                    deriveLoadedTimelineNodes(session.displayHistory, bookmarkedIds)
-                }
-            ConversationTimelineSheet(
-                nodes = nodes,
-                activeIndex = (nodes.size - 1).coerceAtLeast(0),
-                questionsOnlyReadingMode = parity.timelineNavigator.questionsOnlyReadingMode,
-                canReturnToPreviousPosition = parity.timelineNavigator.canReturnToPreviousPosition,
-                hasMoreTimelineHistory = !session.noMore,
-                loadingTimelineHistory = session.loadingMore,
-                onJumpToNode = { node ->
-                    val plan =
-                        parity.timelineNavigator.planJump(
-                            sessionKey = session.key,
-                            node = node,
-                            remoteEntries = emptyList(),
-                            hasMoreEarlierHistory = !session.noMore,
-                            currentReadingPosition = session.readingPosition,
-                        )
-                    when (plan) {
-                        is TimelineJumpPlan.RevealLoaded -> {
-                            onJumpToTimelineRow(plan.location.rowId)
-                            if (plan.shouldLoadEarlierHistory) onLoadEarlierHistory()
-                        }
-                        is TimelineJumpPlan.LoadAndRevealRemote -> {
-                            onLoadEarlierHistory()
-                            onJumpToTimelineRow(plan.aroundRowId)
-                        }
-                    }
-                    onDismiss()
-                },
-                onReturnToPreviousPosition = {
-                    parity.timelineNavigator.returnReadingPosition?.let(onRestoreReadingPosition)
-                    onDismiss()
-                },
-                onToggleQuestionsOnly = { enabled ->
-                    parity.timelineNavigator.questionsOnlyReadingMode = enabled
-                },
-                onToggleBookmark = { node ->
-                    bookmarkedIds = bookmarkStore.toggle(bookmarkScope, node.id)
-                },
-                onBranchFromNode = { node ->
-                    val targetMsg =
-                        node.localMessageIndex?.let { session.displayHistory.getOrNull(it) }
-                            ?: node.serverRowId?.let { rid -> session.displayHistory.firstOrNull { it.serverId == rid } }
-                    if (targetMsg != null) {
-                        onDismiss()
-                        onExecuteBranchFromMessage(targetMsg, null)
-                    } else {
-                        Toast.makeText(context, "请先加载该条历史消息后再创建分支", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onSearchInConversation = { query ->
-                    onSearchInConversation(query)
-                    onDismiss()
-                },
-                onLoadMoreTimelineHistory = onLoadEarlierHistory,
-                onDismiss = onDismiss,
+        ParityChatOverlay.Timeline ->
+            SessionQuestionTimeline(
+                session, timelineReading,
+                reveal = onJumpToTimelineRow,
+                branch = onExecuteBranchFromMessage,
+                search = onSearchInConversation,
+                dismiss = onDismiss,
             )
-        }
         ParityChatOverlay.InputHistory -> {
-            val historyScope =
-                remember(accountKey, api.origin, activeProfile) {
-                    InputHistoryScope(
-                        accountKey = accountKey,
-                        originKey = api.origin.toString().trimEnd('/'),
-                        profile = activeProfile,
-                    )
-                }
-            val controller =
-                remember(historyScope, api) {
-                    val store = CrossDeviceInputHistoryStore(context, accountKey)
-                    val client =
-                        CrossDeviceInputHistoryClient(
-                            PromptHistoryRpcCaller { method, params ->
-                                buildGatewayRpcCaller(api, activeProfile).call(method, params) {}
-                            },
-                        )
-                    CrossDeviceInputHistoryController(historyScope, store, client)
-                }
-            LaunchedEffect(controller) { controller.refresh() }
+            val original = remember { session }
+            val slot = remember { session.composerSlot }
+            val revision = remember { session.accessRevision }
+            val sameTarget = session === original && session.composerSlot == slot && session.accessRevision == revision
             CrossDeviceInputHistorySheet(
-                entries = controller.entries,
-                syncedRemote = controller.syncedRemote,
-                loading = controller.loading,
+                history = inputHistory?.takeIf { sameTarget && it.profile == session.botProfile },
                 onSelectEntry = { entry ->
-                    onInsertDraft(entry)
-                    onDismiss()
+                    original.composerSlot == slot && original.accessRevision == revision &&
+                        original.botProfile == inputHistory?.profile && addPreparedText(original, entry)
                 },
-                onRefresh = { scope.launch { controller.refresh(force = true) } },
-                onClearLocal = { controller.clearLocalHistory() },
                 onDismiss = onDismiss,
             )
-        }
-        is ParityChatOverlay.InlineEdit -> {
-            val targetIdx =
-                session.displayHistory.indexOfFirst {
-                    it === overlay.message || (it.serverId != null && it.serverId == overlay.message.serverId)
-                }
-            val subsequentTurns = if (targetIdx >= 0) (session.displayHistory.size - 1 - targetIdx).coerceAtLeast(0) else 0
-            WorkspaceDialog(onClose = onDismiss) {
-                ProfileSettingsLayout("原地修改消息", onDismiss) {
-                    InlineMessageEditCard(
-                        initialText = overlay.message.plainText,
-                        subsequentTurnCount = subsequentTurns,
-                        onSubmitInPlace = { edited ->
-                            onExecuteInlineEdit(overlay.message, edited)
-                            onDismiss()
-                        },
-                        onBranchInstead = { edited ->
-                            onExecuteBranchFromMessage(overlay.message, edited)
-                            onDismiss()
-                        },
-                        onCancel = onDismiss,
-                    )
-                }
-            }
         }
         ParityChatOverlay.BranchSwitcher -> {
-            val currentSid = session.sessionId ?: session.key
-            val metas =
-                remember(directorySessions, activeProfile) {
-                    directorySessions.map { item ->
-                        SessionBranchMeta(
-                            sessionId = item.sessionId,
-                            profile = activeProfile,
-                            title = item.title,
-                            lineageRootId = item.lineageRootId,
-                            lastActiveSec = item.lastActiveAt,
-                        )
+            val original = remember { timelineReading }
+            val profile = session.botProfile
+            val sid = session.historySessionId
+            val sources = directorySessions + sprint.archivedEntries.values.flatten()
+            val originalTargets = remember {
+                sources.mapNotNull { row ->
+                    val owner = profile?.let(batchAccess.owner) ?: return@mapNotNull null
+                    val target = BatchTarget.from(row, owner) ?: return@mapNotNull null
+                    val stillAllowed = batchAccess.capture(target, emptySet())
+                    target.id to { stillAllowed() && batchAccess.retains(target, emptySet()) }
+                }.toMap()
+            }
+            fun current() = original === timelineReading && original.current()
+            val group =
+                if (profile != null && sid != null && current()) {
+                    val metas = sources.mapNotNull { row ->
+                        row.branchMeta(profile)?.takeIf { originalTargets[it.sessionId]?.invoke() == true }
                     }
+                    resolveSiblingBranches(sid, metas)?.takeIf { it.canSwitch }
+                } else {
+                    null
                 }
-            val group = remember(metas, currentSid) { resolveSiblingBranches(currentSid, metas) }
             if (group != null) {
                 SiblingBranchSwitcherSheet(
                     group = group,
                     onSelectBranch = { branch ->
-                        onDismiss()
-                        onOpenSession(activeProfile, branch.sessionId)
+                        if (current() && branch.profile == profile && originalTargets[branch.sessionId]?.invoke() == true) {
+                            if (branch.sessionId != sid) onOpenSession(branch.profile, branch.sessionId)
+                        } else {
+                            session.queueNotice = "分支已变化。请重新选择。"
+                        }
                     },
                     onDismiss = onDismiss,
                 )
             } else {
                 LaunchedEffect(Unit) {
-                    Toast.makeText(context, "当前会话暂无平级分支", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "没有可切换的分支。请刷新对话列表。", Toast.LENGTH_SHORT).show()
                     onDismiss()
                 }
             }
         }
-        ParityChatOverlay.SessionBatch -> {
-            val batchOwnerKey = remember(accountKey, activeProfile) { "$accountKey:$activeProfile" }
-            val batchController =
-                remember(api, accountKey, activeProfile, parity.unreadSyncController) {
-                    val gateway =
-                        SessionBatchHttpClient(
-                            base = api.origin,
-                            client = api.authenticatedHttpClient,
-                            identity = { api.identity },
-                            generation = { api.nativeGateway.authenticationGeneration },
-                        )
-                    SessionBatchController(
-                        gateway = gateway,
-                        unreadSync = parity.unreadSyncController,
-                    ).apply {
-                        bindScope(batchOwnerKey)
-                        enterSelection(session.sessionId)
-                    }
-                }
-            val unreadRevision = parity.unreadSyncController.revision
-            val snapshots =
-                remember(directorySessions, activeProfile, batchOwnerKey, unreadRevision) {
-                    directorySessions.map { item ->
-                        SessionFlagsSnapshot(
-                            sessionId = item.sessionId,
-                            profile = activeProfile,
-                            archived = item.archived,
-                            pinned = item.pinned,
-                            unread =
-                                parity.unreadSyncController.effectiveUnread(
-                                    ownerKey = batchOwnerKey,
-                                    sessionId = item.sessionId,
-                                    serverUnread = false,
-                                ),
-                        )
-                    }
-                }
-            WorkspaceDialog(onClose = onDismiss) {
-                ProfileSettingsLayout("会话批量管理", onDismiss) {
-                    SessionBatchActionBar(
-                        uiState = batchController.state,
-                        selectedSnapshots = snapshots.filter { it.sessionId in batchController.state.selectedIds },
-                        totalVisibleCount = snapshots.size,
-                        onSelectAll = { batchController.selectAll(snapshots.map { it.sessionId }) },
-                        onExitSelection = {
-                            batchController.exitSelection()
-                            onDismiss()
-                        },
-                        onExecuteAction = { action, keepPinned ->
-                            scope.launch {
-                                batchController.execute(
-                                    action = action,
-                                    targets = snapshots,
-                                    profile = activeProfile,
-                                    keepPinnedOnDelete = keepPinned,
-                                )
-                            }
-                        },
-                        onUndo = { scope.launch { batchController.undoLast() } },
-                        onDismissBanner = { batchController.dismissBanner() },
-                    )
-                }
-            }
-        }
-        ParityChatOverlay.QueueAndStop -> {
-            val queueTransport = remember(api, activeProfile) { buildParityQueueControlTransport(api, activeProfile) }
-            val queueController =
-                remember(accountKey, activeProfile, api, queueTransport) {
-                    val store =
-                        BusyInputModeStore(
-                            SharedPrefsBusyModeStorage(context.accountPreferences("busy_input_mode", accountKey)),
-                        )
-                    val modeGateway =
-                        GatewayBusyInputModeClient { method, params ->
-                            buildGatewayRpcCaller(api, activeProfile).call(method, params) {}
-                        }
-                    QueueExecutionController(
-                        modeStore = store,
-                        modeGateway = modeGateway,
-                        queueTransport = queueTransport,
-                        profile = activeProfile,
-                    )
-                }
-            var liveServerQueue by remember(session.sessionId, activeProfile, serverQueue) { mutableStateOf(serverQueue) }
-            LaunchedEffect(session.sessionId, activeProfile, uiAuth) {
-                val remoteSid = session.sessionId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
-                val profileEpoch = sprint.captureProfileEpoch(activeProfile)
-                val sessionEpoch = sprint.captureSessionEpoch(session.key)
-                runCatching {
-                    sprint.withAttachedAuthoritySession(
-                        session = session,
-                        profile = activeProfile,
-                        allowSessionControl = false,
-                        authGen = uiAuth,
-                        epoch = profileEpoch,
-                        sessionEpoch = sessionEpoch,
-                    ) { handle ->
-                        handle.attached.serverQueue()
-                    }
-                }.getOrNull()?.let { fetched -> liveServerQueue = fetched }
-            }
-            LaunchedEffect(queueController) { queueController.refreshBusyMode() }
-            LaunchedEffect(queueController, liveServerQueue) { queueController.syncServerQueueState(liveServerQueue) }
-            val localEntries =
-                session.queue.entries.map { entry ->
-                    LocalQueuedEntry(
-                        id = entry.id,
-                        text = entry.text,
-                        attachmentCount = entry.attachments.size,
-                        hasQuoteReply = entry.reply != null,
-                    )
-                }
-            val effectiveQueueState =
-                queueController.state.copy(
-                    localPaused = session.queue.paused,
-                    serverHeld = liveServerQueue?.held == true || sprint.serverQueueHeld[session.key] == true,
-                    hasLostUnknownRows = liveServerQueue?.hasLostUnknownRows == true,
-                )
-            WorkspaceDialog(onClose = onDismiss) {
-                ProfileSettingsLayout("发送队列与停止控制", onDismiss) {
-                    BusyInputModePickerRow(
-                        selected = effectiveQueueState.busyInputMode,
-                        enabled = !effectiveQueueState.busyModeSyncing,
-                        onSelect = { mode -> scope.launch { queueController.updateBusyMode(mode) } },
-                    )
-                    QueueExecutionPanel(
-                        uiState = effectiveQueueState,
-                        serverQueue = liveServerQueue,
-                        localEntries = localEntries,
-                        onPauseLocal = onPauseLocalQueue,
-                        onResumeQueue = {
-                            val currentSq = liveServerQueue
-                            val sid = session.sessionId
-                            if (currentSq != null && currentSq.held && !sid.isNullOrBlank()) {
-                                scope.launch {
-                                    if (queueController.resumeQueue(sid, currentSq)) {
-                                        onResumeQueue()
-                                    }
-                                }
-                            } else {
-                                onResumeQueue()
-                            }
-                        },
-                        onRunSingleLocalNow = { entry -> onRunSingleLocalQueued(entry.id) },
-                        onRemoveLocal = { entry -> onRemoveLocalQueued(entry.id) },
-                        onSteerServerRow =
-                            liveServerQueue?.let { sq ->
-                                { row ->
-                                    scope.launch {
-                                        val change = QueueChange(sq.sessionId, sq.epoch, row, sq.running, edit = null)
-                                        if (sq.accepts(change)) {
-                                            runCatching { queueTransport.changeServerRow(change) }
-                                        }
-                                    }
-                                }
-                            },
-                        onCancelServerRow =
-                            liveServerQueue?.let { sq ->
-                                { row -> scope.launch { queueController.cancelServerRow(sq, row.id) } }
-                            },
-                        onDiscardLostRow =
-                            liveServerQueue?.let { sq ->
-                                { row -> scope.launch { queueController.discardLostUnknownRow(sq, row.id) } }
-                            },
-                    )
-                }
-            }
-        }
-        ParityChatOverlay.ArtifactDiscovery -> {
-            val sid = session.sessionId ?: session.key
-            var items by remember(sid) { mutableStateOf(parity.artifactTracker.artifactsForSession(sid)) }
-            LaunchedEffect(sid, session.displayHistory.size) {
-                session.displayHistory.takeLast(12).forEach { msg ->
-                    val toolParts = msg.parts.filterIsInstance<Part.Tool>()
-                    parity.artifactTracker.recordMessage(
-                        serverOrigin = api.origin.toString().trimEnd('/'),
-                        serverLabel = if (api.phone != null) "本机" else api.origin.host,
-                        profile = activeProfile,
-                        sessionId = sid,
-                        markdown = msg.plainText,
-                        toolParts = toolParts,
-                        messageId = msg.serverId,
-                    )
-                }
-                items = parity.artifactTracker.artifactsForSession(sid)
-            }
-            WorkspaceDialog(onClose = onDismiss) {
-                ProfileSettingsLayout("本会话产物发现", onDismiss) {
-                    if (items.isEmpty()) {
-                        SettingsNoticeCard(text = "当前会话暂未发现可追踪的产物文件或链接。", tone = HermesBadgeTone.Neutral)
-                    } else {
-                        items.forEach { artifact ->
-                            ArtifactDiscoveryCard(
-                                artifact = artifact,
-                                onOpen = { onOpenRoute(ParityRoute.WorkspaceFiles(artifact.path)) },
-                                onViewHistory = {
-                                    onOpenRoute(
-                                        ParityRoute.WorkspaceFiles(
-                                            initialPath = artifact.path,
-                                            initialHistoryArtifactSlug = artifact.slug,
-                                        ),
-                                    )
-                                },
-                                onDismiss = {
-                                    parity.artifactTracker.dismiss(sid, artifact.slug)
-                                    items = parity.artifactTracker.artifactsForSession(sid)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        ParityChatOverlay.SessionBatch ->
+            SessionBatchScreen(
+                access = batchAccess,
+                directory = directorySessions + sprint.archivedEntries.values.flatten(),
+            ) { onDismiss() }
+        ParityChatOverlay.QueueAndStop -> queueScreen(onDismiss)
+        is ParityChatOverlay.Interject -> interjectionScreen(overlay, onDismiss)
+        ParityChatOverlay.ArtifactDiscovery ->
+            ConversationDiscoveries(api, parity, taskAccess, session, onDismiss)
         ParityChatOverlay.SmartPasteAndRichMedia -> {
-            val descriptors =
-                remember(session.displayHistory.size) {
-                    session.displayHistory
-                        .takeLast(10)
-                        .flatMap { RichEmbedUrlClassifier.extractFromMarkdown(it.plainText) }
-                        .distinctBy { it.canonicalUrl }
-                        .take(8)
+            val originalOwner = remember { taskAccess.locate(session) }
+            val historyEpoch = remember { session.historyEpoch }
+            fun ownsHistory() = session.historyEpoch == historyEpoch && taskAccess.resolve(originalOwner) === session
+            val mediaProfile = originalOwner?.owner?.profile
+            val access = remember { mediaProfile?.let { api.nativeGateway.phoneProfileAccess(it) } }
+            var permitted by remember { mutableStateOf(access?.current == true) }
+            DisposableEffect(access) {
+                val detach = access?.onRevoked {
+                    parity.richEmbedMetadataClient.clearGrantCache(access)
+                    scope.launch { permitted = false }
                 }
-            val mediaItems =
-                remember(session.displayHistory.size) {
-                    session.displayHistory
-                        .takeLast(10)
-                        .flatMap { msg ->
-                            val urls = RichEmbedUrlClassifier.extractFromMarkdown(msg.plainText)
-                            urls.mapNotNull { d ->
-                                val lower = d.canonicalUrl.lowercase()
-                                when {
-                                    lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".m4a") ->
-                                        TranscriptMediaItem(
-                                            id = d.canonicalUrl,
-                                            kind = TranscriptMediaKind.AUDIO,
-                                            title = d.canonicalUrl.substringAfterLast('/'),
-                                            sourceUri = d.canonicalUrl,
-                                            mimeType = "audio/mpeg",
-                                            isRemote = true,
-                                        )
-                                    lower.endsWith(".mp4") || lower.endsWith(".webm") ->
-                                        TranscriptMediaItem(
-                                            id = d.canonicalUrl,
-                                            kind = TranscriptMediaKind.VIDEO,
-                                            title = d.canonicalUrl.substringAfterLast('/'),
-                                            sourceUri = d.canonicalUrl,
-                                            mimeType = "video/mp4",
-                                            isRemote = true,
-                                        )
-                                    else -> null
-                                }
-                            }
-                        }.distinctBy { it.id }
-                        .take(6)
-                }
+                onDispose { detach?.dispose() }
+            }
+            val granted = permitted && ownsHistory()
+            val history = if (granted) session.displayHistory else emptyList()
+            var page by remember { mutableStateOf(0) }
+            val end = (history.size - page * 10).coerceIn(0, history.size)
+            val start = (end - 10).coerceAtLeast(0)
+            val recent = history.subList(start, end).map { it.plainText }
+            val descriptors = remember(recent) {
+                recent.flatMap { RichEmbedUrlClassifier.extractFromMarkdown(it, maxItems = 8) }
+                    .distinctBy { mediaReference(it.canonicalUrl) }
+            }
+            val mediaItems = remember(recent) {
+                recent.flatMap(::transcriptMedia).distinctBy { it.id }
+                    .map { media -> media.copy(id = mediaReference("$mediaProfile/${session.key}/${media.id}")) }
+            }
             WorkspaceDialog(onClose = onDismiss) {
                 ProfileSettingsLayout("智能粘贴与富媒体预览", onDismiss) {
+                    val original = remember { session }
+                    val slot = remember { session.composerSlot }
+                    val revision = remember { session.accessRevision }
                     TextButton(
+                        enabled = original === session && original.composerSlot == slot && original.accessRevision == revision,
                         onClick = {
-                            val payload = inspectSystemClipboard(context)
-                            parity.smartPasteController.handleClipboardPayload(
-                                sessionKey = session.key,
-                                payload = payload,
-                                onInsertInline = onInsertDraft,
-                                onAttachImageUris = { uris ->
-                                    val parsed = uris.mapNotNull { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
-                                    if (parsed.isNotEmpty()) {
-                                        onAttachImageUris(parsed)
-                                        Toast.makeText(context, "已导入 ${parsed.size} 张剪贴板图片到草稿", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
-                            val notice = parity.smartPasteController.noticeFor(session.key)
-                            if (!notice.isNullOrBlank()) {
-                                Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
-                            } else if (payload is ClipboardPastePayload.Empty) {
-                                Toast.makeText(context, "剪贴板暂无可导入内容", Toast.LENGTH_SHORT).show()
-                            }
+                            if (original.composerSlot == slot && original.accessRevision == revision && onPaste(original)) onDismiss()
                         },
-                    ) { Text("从剪贴板智能粘贴") }
-                    val pastes = parity.smartPasteController.pastesFor(session.key)
-                    if (pastes.isNotEmpty()) {
-                        CollapsedPasteTray(
-                            p = p,
-                            pastes = pastes,
-                            onToggleExpand = { parity.smartPasteController.togglePreviewExpanded(session.key, it) },
-                            onConvertToInline = { id ->
-                                parity.smartPasteController.convertToInlineText(session.key, id, onInsertDraft)
+                    ) { Text("从剪贴板粘贴文字或图片") }
+                    if (granted && history.isNotEmpty()) {
+                        val range = if (end == 0) "消息已变化。请返回最新一组。" else "第 ${start + 1}–$end 条消息"
+                        Text(range)
+                        if (page > 0) TextButton(onClick = { page-- }) { Text("查看后 10 条") }
+                        if (mediaItems.isEmpty() && descriptors.isEmpty()) Text("这组消息没有可预览的媒体。")
+                    }
+                    if (granted) {
+                        val consent = parity.richEmbedConsentStore
+                        ProfileSettingSwitch(
+                            title = "外链预览",
+                            checked = consent.modeFor(accountKey) != RichEmbedPrivacyMode.OFF,
+                            onCheckedChange = { enabled ->
+                                if (!ownsHistory() || access?.current != true) return@ProfileSettingSwitch
+                                consent.setMode(accountKey, if (enabled) RichEmbedPrivacyMode.ASK else RichEmbedPrivacyMode.OFF)
+                                if (!enabled) {
+                                    consent.clearAllowed(accountKey)
+                                    parity.richEmbedMetadataClient.clearAccountCache(accountKey)
+                                }
                             },
-                            onRemove = { parity.smartPasteController.removePaste(session.key, it) },
+                            supporting = "关闭后停止播放并清除本次登录的预览授权。",
                         )
                     }
-                    mediaItems.forEach { media ->
-                        if (media.kind == TranscriptMediaKind.AUDIO) {
-                            TranscriptAudioCard(
+                    if (granted && access != null && mediaProfile != null) mediaItems.forEach { media ->
+                        key(api.services, session.key, media.id, parity.richEmbedConsentStore.revision(accountKey)) {
+                            TranscriptMediaCard(
                                 p = p,
                                 item = media,
                                 accountKey = accountKey,
                                 playbackMemory = parity.transcriptPlaybackMemory,
                                 consentStore = parity.richEmbedConsentStore,
-                            )
-                        } else {
-                            TranscriptVideoCard(
-                                p = p,
-                                item = media,
-                                accountKey = accountKey,
-                                playbackMemory = parity.transcriptPlaybackMemory,
-                                consentStore = parity.richEmbedConsentStore,
+                                metadataClient = parity.richEmbedMetadataClient,
+                                profile = mediaProfile,
+                                grant = access,
                             )
                         }
                     }
-                    descriptors.forEach { descriptor ->
-                        RichUrlEmbedCard(
-                            p = p,
-                            descriptor = descriptor,
-                            accountKey = accountKey,
-                            consentStore = parity.richEmbedConsentStore,
-                            metadataClient = parity.richEmbedMetadataClient,
-                            onOpenUrl = { url ->
-                                runCatching {
-                                    val uri = Uri.parse(url)
-                                    if (uri.scheme.equals("https", ignoreCase = true)) {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-                                        )
+                    if (granted && access != null) descriptors.forEach { descriptor ->
+                        key(api.services, session.key, access, mediaReference(descriptor.canonicalUrl)) {
+                            RichUrlEmbedCard(
+                                p = p,
+                                descriptor = descriptor,
+                                accountKey = accountKey,
+                                grant = access,
+                                consentStore = parity.richEmbedConsentStore,
+                                metadataClient = parity.richEmbedMetadataClient,
+                                onOpenUrl = { url ->
+                                    if (!ownsHistory() || !access.current) return@RichUrlEmbedCard
+                                    runCatching {
+                                        val uri = Uri.parse(url)
+                                        if (uri.scheme.equals("https", ignoreCase = true)) {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                                            )
+                                        }
+                                    }.onFailure {
+                                        Toast.makeText(context, "无法打开链接。请检查浏览器。", Toast.LENGTH_SHORT).show()
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
+                    if (granted && start > 0) TextButton(onClick = { page++ }) { Text("查看前 10 条") }
                 }
             }
         }
         is ParityChatOverlay.AgentQuickPanel -> {
-            val isWorking = session.live != null && session.live?.finished == false
-            val model =
-                AgentQuickPanelModel(
-                    profileId = overlay.profile,
-                    displayName = activeProfileLabel,
-                    status = if (isWorking) AgentQuickStatus.WORKING else AgentQuickStatus.IDLE,
-                )
+            val target = overlay.owner?.takeIf { it.profile == overlay.profile }
+            val scope = overlay.modelOwner?.takeIf { session.botProfile == target?.profile }
             AgentQuickPanelSheet(
-                model = model,
+                owner = target,
+                actions = agentActions.copy(
+                    onSessionModel = if (scope == null) null else { actor ->
+                        val commands = parity.sessionModelCommands
+                        if (commands == null || session.botProfile != actor.profile || commands.owner !== scope) {
+                            "对话已变化。请重新打开。"
+                        } else {
+                            commands.execute(CommandPaletteScope(modelOwner = scope), null)
+                        }
+                    },
+                ),
                 onDismiss = onDismiss,
-                avatarBitmap = avatars[overlay.profile],
-                onNewChat = {
-                    onDismiss()
-                    onNewChat()
-                },
-                onSwitchModel = { onOpenRoute(ParityRoute.ModelAdvanced) },
-                onOpenTasks = {
-                    onDismiss()
-                    onOpenScheduledTasks(overlay.profile)
-                },
-                onOpenMemory = { onOpenRoute(ParityRoute.MemoryEditor) },
-                onOpenCapabilities = { onOpenRoute(ParityRoute.Plugins) },
-                onOpenStats = { onOpenRoute(ParityRoute.Analytics) },
-                onOpenExportImport = {
-                    onDismiss()
-                    onOpenAgentManagement(overlay.profile)
-                },
-                onOpenSettings = {
-                    onDismiss()
-                    onOpenSettings(overlay.profile)
-                },
             )
         }
     }
 }
 
-internal fun buildParityCommandCenterSnapshot(
-    serverOrigin: String,
-    serverLabel: String,
-    activeProfile: String,
-    allowedProfiles: Set<String>,
-    session: SessionState,
-    directorySessions: List<DirectorySession>,
-): CommandCenterSnapshot {
-    val activeRuns =
-        buildList {
-            if (session.live != null && session.live?.finished == false) {
-                add(
-                    CommandCenterRunInput(
-                        runId = session.live?.startedAt?.toString() ?: session.key,
-                        profile = session.botProfile ?: activeProfile,
-                        sessionId = session.sessionId ?: session.key,
-                        stage = CommandCenterStage.STREAMING,
-                        title = session.displayTitle.ifBlank { "当前会话" },
-                        updatedAtEpochMs = session.live?.startedAt ?: System.currentTimeMillis(),
-                    ),
-                )
-            }
-            directorySessions
-                .filter { it.running && it.sessionId != session.sessionId }
-                .take(12)
-                .forEach { entry ->
-                    add(
-                        CommandCenterRunInput(
-                            runId = "dir:${entry.sessionId}",
-                            profile = entry.sessionId.sessionProfile() ?: activeProfile,
-                            sessionId = entry.sessionId,
-                            stage = CommandCenterStage.STREAMING,
-                            title = entry.title.ifBlank { entry.sessionId },
-                            updatedAtEpochMs = entry.startedAt * 1000L,
-                        ),
-                    )
-                }
-        }
-    val slice =
-        CommandCenterServerSlice(
-            serverId = serverOrigin,
-            serverLabel = serverLabel,
-            allowedProfiles = allowedProfiles.ifEmpty { setOf(activeProfile) },
-            runs = activeRuns,
-        )
-    return CommandCenterAggregator.aggregate(listOf(slice))
-}
-
 internal fun dispatchParityCommandPaletteTarget(
+    item: CommandPaletteItem,
+    owner: TaskOwner?,
+    onRecord: (PaletteProof, TaskOwner) -> String?,
+    onQuick: (TaskLocation, CommandPaletteTarget.RunQuickCommand) -> String?,
+    onManagementPage: (String, TaskOwner?) -> Unit,
     target: CommandPaletteTarget,
     parity: ParityRootState,
+    onRunAction: (CommandPaletteTarget.RunActiveRunAction) -> Unit,
+    onSessionModel: (CommandPaletteTarget.SelectModel?) -> Unit,
     activeProfile: String,
-    onNewChat: () -> Unit,
-    onSelectBot: (String) -> Unit,
-    onOpenSession: (profile: String, sessionId: String) -> Unit,
-    onOpenAgentManagement: (profile: String?) -> Unit = {},
+    onDraft: (TaskOwner, Boolean) -> String?,
     onExportSession: () -> Unit = {},
     onReconnectServer: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onOpenScheduledTasks: (profile: String?) -> Unit,
     onOpenLibrary: (profile: String?) -> Unit,
-    onInsertDraft: (String) -> Unit,
 ) {
+    fun stale() = parity.commandPaletteController.reject("内容或权限已变化。请重新搜索。")
+    fun open(route: ParityRoute, focus: RouteFocus? = null) {
+        if (route == ParityRoute.ThemeGallery || route == ParityRoute.GatewayConnections) {
+            parity.navigation.overlay = NavigationOverlay.Page(route, focus = focus)
+        } else if (owner == null || !parity.openForBot(route, owner, focus)) stale()
+    }
     when (target) {
-        is CommandPaletteTarget.OpenSetting -> parity.openRoute(mapCommandPaletteSettingRoute(target.route))
+        is CommandPaletteTarget.OpenSetting -> when (target.route) {
+            CommandPaletteSettingRoute.CURRENT_MODEL -> onSessionModel(null)
+            CommandPaletteSettingRoute.ABOUT_AND_UPDATES -> onManagementPage("about", null)
+            CommandPaletteSettingRoute.VOICE_AND_SPEECH ->
+                if (owner != null) onManagementPage("voice", owner) else stale()
+            CommandPaletteSettingRoute.NOTIFICATIONS_AND_RELAY ->
+                if (owner != null) onManagementPage("conversations", owner) else stale()
+            CommandPaletteSettingRoute.CAPABILITIES_SKILLS -> open(ParityRoute.Plugins, RouteFocus.Skills)
+            CommandPaletteSettingRoute.CAPABILITIES_MCP -> open(ParityRoute.Plugins, RouteFocus.Mcp)
+            CommandPaletteSettingRoute.CAPABILITIES_PLUGINS -> open(ParityRoute.Plugins, RouteFocus.Plugins)
+            CommandPaletteSettingRoute.DEFAULT_MODEL ->
+                if (owner != null) onManagementPage("bot", owner) else stale()
+            CommandPaletteSettingRoute.AGENT_MANAGEMENT ->
+                if (owner != null) onManagementPage("bots", owner) else stale()
+            else -> open(mapCommandPaletteSettingRoute(target.route), target.route.focus())
+        }
         is CommandPaletteTarget.RunSystemAction -> {
             val mapped = mapCommandPaletteSystemAction(target.action)
             when {
-                mapped != null -> parity.openRoute(mapped)
-                target.action == CommandPaletteSystemAction.NEW_CHAT -> onNewChat()
+                target.action == CommandPaletteSystemAction.OPEN_MODEL_PICKER -> onSessionModel(null)
+                mapped != null -> open(mapped, target.action.focus())
+                target.action == CommandPaletteSystemAction.NEW_CHAT ->
+                    if (owner != null && owner.profile == activeProfile) {
+                        onDraft(owner, false)?.let(parity.commandPaletteController::reject)
+                    } else stale()
                 target.action == CommandPaletteSystemAction.IMPORT_AGENT ||
                     target.action == CommandPaletteSystemAction.EXPORT_AGENT ->
-                    onOpenAgentManagement(target.profileId ?: activeProfile)
+                    open(ParityRoute.BotDistribution(importing = target.action == CommandPaletteSystemAction.IMPORT_AGENT))
                 target.action == CommandPaletteSystemAction.EXPORT_SESSION -> onExportSession()
                 target.action == CommandPaletteSystemAction.RECONNECT_SERVER -> onReconnectServer()
                 target.action == CommandPaletteSystemAction.CHECK_UPDATES -> onCheckUpdates()
@@ -2443,31 +1832,30 @@ internal fun dispatchParityCommandPaletteTarget(
                 else -> Unit
             }
         }
-        is CommandPaletteTarget.OpenSession -> onOpenSession(target.profileId ?: activeProfile, target.sessionId)
-        is CommandPaletteTarget.JumpToMessage -> onOpenSession(target.profileId ?: activeProfile, target.sessionId)
-        is CommandPaletteTarget.SelectAgent -> onSelectBot(target.profileId)
-        is CommandPaletteTarget.OpenFile -> parity.openRoute(ParityRoute.WorkspaceFiles(target.path))
-        is CommandPaletteTarget.OpenSkill -> parity.openRoute(ParityRoute.SkillCurator)
-        is CommandPaletteTarget.OpenTool,
-        is CommandPaletteTarget.OpenPlugin,
-        -> parity.openRoute(ParityRoute.Plugins)
-        is CommandPaletteTarget.OpenProvider -> parity.openRoute(ParityRoute.Providers)
-        is CommandPaletteTarget.SelectModel -> parity.openRoute(ParityRoute.ModelAdvanced)
-        is CommandPaletteTarget.OpenScheduledTask -> onOpenScheduledTasks(target.ownerProfileId ?: activeProfile)
-        is CommandPaletteTarget.OpenArtifact -> onOpenLibrary(target.profileId ?: activeProfile)
-        is CommandPaletteTarget.RunQuickCommand -> onInsertDraft(target.command)
-        is CommandPaletteTarget.RunActiveRunAction -> {
-            when (target.action) {
-                CommandPaletteActiveRunAction.STOP_CURRENT_TURN,
-                CommandPaletteActiveRunAction.STOP_ENTIRE_TASK,
-                -> parity.showFourTierStop = true
-                CommandPaletteActiveRunAction.OPEN_QUEUE -> parity.openChatOverlay(ParityChatOverlay.QueueAndStop)
-                CommandPaletteActiveRunAction.INSPECT_ERROR_RECOVERY -> parity.openRoute(ParityRoute.SystemDiagnostics)
-                else -> parity.openRoute(ParityRoute.CommandCenter)
-            }
-        }
+        is CommandPaletteTarget.OpenSession,
+        is CommandPaletteTarget.JumpToMessage,
+        is CommandPaletteTarget.OpenScheduledTask,
         is CommandPaletteTarget.OpenWorkgroup,
         is CommandPaletteTarget.OpenProject,
-        -> parity.openRoute(ParityRoute.CommandCenter)
+        is CommandPaletteTarget.OpenFile,
+        is CommandPaletteTarget.OpenArtifact,
+        -> {
+            val proof = item.proof
+            if (proof == null || owner == null) stale() else onRecord(proof, owner)?.let(parity.commandPaletteController::reject)
+        }
+        is CommandPaletteTarget.SelectAgent ->
+            if (owner != null && owner.profile == target.profileId) {
+                onDraft(owner, true)?.let(parity.commandPaletteController::reject)
+            } else stale()
+        is CommandPaletteTarget.OpenSkill -> open(ParityRoute.Plugins, RouteFocus.Skill(target.skillId))
+        is CommandPaletteTarget.OpenTool -> open(ParityRoute.Plugins, RouteFocus.Tool(target.toolName, target.toolsetOrServer))
+        is CommandPaletteTarget.OpenPlugin -> open(ParityRoute.Plugins, RouteFocus.Plugin(target.pluginId))
+        is CommandPaletteTarget.OpenProvider -> open(ParityRoute.Providers, RouteFocus.Provider(target.providerSlug))
+        is CommandPaletteTarget.SelectModel -> onSessionModel(target)
+        is CommandPaletteTarget.RunQuickCommand -> {
+            val origin = item.scope.audience?.origin
+            if (origin == null) stale() else onQuick(origin, target)?.let(parity.commandPaletteController::reject)
+        }
+        is CommandPaletteTarget.RunActiveRunAction -> onRunAction(target)
     }
 }

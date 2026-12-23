@@ -103,13 +103,12 @@
     <string name="parity_system_logs">السجلات المباشرة</string>
     <string name="parity_voice_live_title">المحادثة الصوتية المباشرة</string>
     <string name="parity_themes_title">المظهر والسمات</string>
-    <string name="parity_themes_marketplace">سوق سمات VS Code</string>
 
-    <!-- Onboarding & Language Settings -->
-    <string name="parity_onboarding_welcome">مرحبًا بك في Hermes</string>
-    <string name="parity_onboarding_skip">تخطي</string>
-    <string name="parity_onboarding_next">التالي</string>
-    <string name="parity_onboarding_finish">ابدأ الاستخدام</string>
+    <!-- Contextual guidance and language -->
+    <string name="parity_hint_dismiss">إغلاق التلميح</string>
+    <string name="parity_hint_unread">اسحب حتى تظهر علامة صح، ثم أفلت لتمييز العنصر كمقروء.</string>
+    <string name="parity_hint_all">اسحب حتى تظهر علامة صح، ثم أفلت لتمييز الكل كمقروء.</string>
+    <string name="parity_hint_activity">اسحب إلى اليسار لأكثر من النصف لفتح نشاط المحادثة.</string>
     <string name="parity_language_title">لغة التطبيق</string>
     <string name="parity_language_system">لغة النظام الافتراضية</string>
     <string name="parity_language_system_desc">يتبع لغة نظام Android (حاليًا: %1$s)</string>

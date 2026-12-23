@@ -22,7 +22,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,23 +81,22 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -107,14 +105,20 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlin.math.abs
+import app.hermes.android.designsystem.HermesDesign
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.hermesSessionRowSwipe
+import app.hermes.android.designsystem.tabular
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal const val SIDEBAR_SWIPE_EDGE_EXCLUSION_DP_VALUE: Float = 20f
 private val SIDEBAR_SWIPE_ARCHIVE_WIDTH = 72.dp
@@ -392,6 +396,7 @@ internal fun assessSessionDelete(
             ?: when {
                 item.hasPendingApproval || item.status == "待批准" -> "请先处理待批准操作"
                 item.status == "运行中" || item.status == "待输入" -> "请先停止回复"
+                item.hasLocalDraft -> "请先处理尚未发送的草稿。"
                 else -> null
             }
     val isPinned = item.cloudPinned || localShelf == SessionShelf.Pinned
@@ -399,7 +404,7 @@ internal fun assessSessionDelete(
         buildString {
             append("将从服务器永久删除「${item.title}」及其对话记录（可能连带清除已压缩的历史链与关联子会话），且无法一键恢复。")
             if (item.hasLocalDraft) {
-                append("\n本机保留的未发草稿也将一并清理。")
+                append("\n请先处理尚未发送的草稿。")
             }
         }
     return SessionDeleteAssessment(
@@ -638,7 +643,8 @@ internal fun formatSidebarServerHealthSubtitle(health: ServerHealthSnapshot?): S
             health.latencyMs?.let { "在线 · ${it}ms" } ?: "在线正常"
         ServerHealthState.UNKNOWN -> "状态未知"
         ServerHealthState.CHECKING -> "检测中…"
-        ServerHealthState.GATEWAY_STOPPED -> "服务已停止"
+        ServerHealthState.GATEWAY_STOPPED -> ServerHealthState.GATEWAY_STOPPED.label
+        ServerHealthState.DEGRADED -> "服务受限"
         ServerHealthState.UNREACHABLE -> "无法连接"
         null -> "已保存"
     }
@@ -667,6 +673,17 @@ internal data class SidebarMutationCallbacks(
 )
 
 private val LocalSessionOrganization = staticCompositionLocalOf<SessionOrganization?> { null }
+
+/** Only permission-filtered entries from the current account may contribute to acknowledgements. */
+internal data class DrawerDestinations(
+    val total: UnreadSnapshot,
+    val rows: Map<String, UnreadSnapshot>,
+    val prepareMark: (UnreadSnapshot) -> PendingRead?,
+    val select: (HomeTab) -> Unit,
+)
+
+private val LocalDrawerDestinations = staticCompositionLocalOf<DrawerDestinations?> { null }
+
 private val LocalSidebarMutations = staticCompositionLocalOf<SidebarMutationCallbacks> { SidebarMutationCallbacks() }
 
 internal fun sidebarSessionKey(
@@ -735,7 +752,12 @@ internal fun sessionSidebarItems(
                 includeCached &&
                     !session.previewUnavailable &&
                     !session.stale &&
-                    (!state.directory.hasResult || session.botProfile in state.directory.failedProfiles || session.hasComposerDraft || session.live != null) &&
+                    (
+                        !state.directory.hasResult ||
+                            session.botProfile in state.directory.failedProfiles ||
+                            session.hasComposerDraft ||
+                            session.live != null
+                    ) &&
                     (session.sessionId != null || session.hasComposerDraft)
             if (session.hostedRoomKey != null ||
                 session.key in matched ||
@@ -816,6 +838,10 @@ private fun SessionState.activeSidebarTitle(): String {
     return title?.takeIf { it.isNotBlank() } ?: fallback.ifBlank { "未命名会话" }
 }
 
+internal fun DrawerState.leavesChatVisible(sheetWidth: Int): Boolean =
+    currentValue == DrawerValue.Closed && targetValue == DrawerValue.Closed &&
+        !(sheetWidth > 0 && currentOffset > -sheetWidth)
+
 @Composable
 internal fun SessionDrawer(
     palette: Palette,
@@ -826,9 +852,6 @@ internal fun SessionDrawer(
     onRefresh: () -> Unit,
     onOpenChanged: (Boolean) -> Unit = {},
     onVisibleSessionsChanged: (List<DirectorySession>) -> Unit = {},
-    onScheduledTasks: (() -> Unit)? = null,
-    onOpenInbox: (() -> Unit)? = null,
-    inboxLabel: String = "待我处理",
     coveredByWorkspace: Boolean = false,
     drawer: DrawerState = rememberDrawerState(DrawerValue.Closed),
     localSearch: LocalSessionSearchSource? = null,
@@ -843,16 +866,13 @@ internal fun SessionDrawer(
     drawerCounts: DrawerCounts = DrawerCounts(),
     onOpenResults: (() -> Unit)? = null,
     onOpenBranchesLibrary: (() -> Unit)? = null,
-    routinesInboxSupported: Boolean = false,
-    routinesUnreadCount: Int = 0,
-    onOpenRoutinesInbox: (() -> Unit)? = null,
     botFilterOptions: List<SidebarBotFilterOption> = emptyList(),
     selectedBotFilter: String? = null,
     onSelectBotFilter: ((String?) -> Unit)? = null,
     supportsExternalChannelsToggle: Boolean = false,
     includeExternalChannels: Boolean = false,
     onToggleExternalChannels: ((Boolean) -> Unit)? = null,
-    remoteSearch: (suspend (query: String, profile: String?) -> Result<List<RemoteSessionSearchHit>>)? = null,
+    remoteSearch: SessionQueryScope? = null,
     onRemoteSearchHit: ((RemoteSessionSearchHit) -> Unit)? = null,
     isOffline: Boolean = false,
     supportsCloudArchive: Boolean = false,
@@ -865,16 +885,13 @@ internal fun SessionDrawer(
     savedServers: List<SidebarServerQuickOption> = emptyList(),
     onQuickSwitchServer: ((String) -> Unit)? = null,
     onOpenServerSettings: (() -> Unit)? = null,
-    kanbanAvailable: Boolean = false,
-    onOpenKanban: (() -> Unit)? = null,
-    onOpenLibrary: (() -> Unit)? = null,
-    analyticsAvailable: Boolean = false,
-    onOpenAnalytics: (() -> Unit)? = null,
     multiSelectDeleteMode: Boolean = false,
     onExitMultiSelectDelete: (() -> Unit)? = null,
-    onBulkDeleteSessions: (suspend (List<SessionSidebarItem>) -> Result<Int>)? = null,
+    onBulkDeleteSessions: (@Composable (List<SessionSidebarItem>, (Set<String>) -> Unit) -> Unit)? = null,
     pendingApprovalSessionKeys: Set<String> = emptySet(),
     minimalHistory: (() -> Unit)? = null,
+    destinations: DrawerDestinations? = null,
+    recentList: (@Composable () -> Unit)? = null,
     scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
     content: @Composable (() -> Unit) -> Unit,
 ) {
@@ -885,8 +902,6 @@ internal fun SessionDrawer(
         ) { content(minimalHistory) }
         return
     }
-    // Keep signature compatibility for frozen MainActivity while intentionally removing sidebar "待我处理" approval entry.
-    check(onOpenInbox == null || inboxLabel.length >= 0)
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1017,6 +1032,7 @@ internal fun SessionDrawer(
                 LocalAvatarPageVisible provides drawerVisible,
                 LocalSessionOrganization provides organization,
                 LocalSidebarMutations provides mutations,
+                LocalDrawerDestinations provides destinations,
             ) {
                 SessionSidebar(
                     palette = palette,
@@ -1031,39 +1047,6 @@ internal fun SessionDrawer(
                         onNewChat()
                     },
                     onRefresh = onRefresh,
-                    onScheduledTasks = onScheduledTasks,
-                    routinesInboxSupported = routinesInboxSupported,
-                    routinesUnreadCount = routinesUnreadCount,
-                    onOpenRoutinesInbox =
-                        onOpenRoutinesInbox?.let { open ->
-                            {
-                                close()
-                                open()
-                            }
-                        },
-                    kanbanAvailable = kanbanAvailable,
-                    onOpenKanban =
-                        onOpenKanban?.let { open ->
-                            {
-                                close()
-                                open()
-                            }
-                        },
-                    onOpenLibrary =
-                        onOpenLibrary?.let { open ->
-                            {
-                                close()
-                                open()
-                            }
-                        },
-                    analyticsAvailable = analyticsAvailable,
-                    onOpenAnalytics =
-                        onOpenAnalytics?.let { open ->
-                            {
-                                close()
-                                open()
-                            }
-                        },
                     onOpenResults =
                         onOpenResults?.let { open ->
                             {
@@ -1137,15 +1120,23 @@ internal fun SessionDrawer(
         Box(Modifier.fillMaxSize().then(contentSemantics).then(backdrop)) {
             CompositionLocalProvider(
                 LocalAvatarPageVisible provides (!coveredByWorkspace && !drawer.isOpen),
+                LocalDrawerLeavesChatVisible provides {
+                    !coveredByWorkspace && !multiSelectDeleteMode && drawer.leavesChatVisible(sheetWidth)
+                },
                 LocalPaneBackEnabled provides (
-                    LocalPaneBackEnabled.current && !coveredByWorkspace && !multiSelectDeleteMode &&
-                        drawer.isClosed && drawer.targetValue == DrawerValue.Closed
+                    LocalPaneBackEnabled.current &&
+                        !coveredByWorkspace &&
+                        !multiSelectDeleteMode &&
+                        drawer.isClosed &&
+                        drawer.targetValue == DrawerValue.Closed
                 ),
             ) {
-                content {
-                    if (!coveredByWorkspace && scheduleNavigation.canOpenDrawer()) {
-                        prepareToOpen()
-                        scope.launch { drawer.open() }
+                ConversationPanes(recentList) {
+                    content {
+                        if (!coveredByWorkspace && scheduleNavigation.canOpenDrawer()) {
+                            prepareToOpen()
+                            scope.launch { drawer.open() }
+                        }
                     }
                 }
             }
@@ -1165,20 +1156,11 @@ private fun SessionSidebar(
     onClose: () -> Unit,
     onNewChat: () -> Unit,
     onRefresh: () -> Unit,
-    onScheduledTasks: (() -> Unit)?,
-    routinesInboxSupported: Boolean,
-    routinesUnreadCount: Int,
-    onOpenRoutinesInbox: (() -> Unit)?,
-    kanbanAvailable: Boolean,
-    onOpenKanban: (() -> Unit)?,
-    onOpenLibrary: (() -> Unit)?,
-    analyticsAvailable: Boolean,
-    onOpenAnalytics: (() -> Unit)?,
     onOpenResults: (() -> Unit)?,
     onOpenBranchesLibrary: (() -> Unit)?,
     drawerCounts: DrawerCounts,
     localSearch: LocalSessionSearchSource?,
-    remoteSearch: (suspend (query: String, profile: String?) -> Result<List<RemoteSessionSearchHit>>)?,
+    remoteSearch: SessionQueryScope?,
     onRemoteSearchHit: ((RemoteSessionSearchHit) -> Unit)?,
     isOffline: Boolean,
     query: String,
@@ -1204,12 +1186,11 @@ private fun SessionSidebar(
     onOpenServerSettings: (() -> Unit)?,
     multiSelectDeleteMode: Boolean,
     onExitMultiSelectDelete: (() -> Unit)?,
-    onBulkDeleteSessions: (suspend (List<SessionSidebarItem>) -> Result<Int>)?,
+    onBulkDeleteSessions: (@Composable (List<SessionSidebarItem>, (Set<String>) -> Unit) -> Unit)?,
     pendingApprovalSessionKeys: Set<String>,
     footer: (@Composable (Boolean, () -> Unit) -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
     val reducedMotion = rememberReducedMotion()
     val historyList = rememberLazyListState()
     val shelves = LocalSessionOrganization.current?.entries.orEmpty()
@@ -1217,9 +1198,7 @@ private fun SessionSidebar(
     var serverSwitcherOpen by remember { mutableStateOf(false) }
     var revealedRowKey by remember { mutableStateOf<String?>(null) }
     var selectedDeleteKeys by remember(multiSelectDeleteMode) { mutableStateOf(emptySet<String>()) }
-    var bulkDeleteConfirmOpen by remember { mutableStateOf(false) }
-    var bulkDeleteBusy by remember { mutableStateOf(false) }
-    var bulkDeleteError by remember { mutableStateOf<String?>(null) }
+    var bulkReview by remember(multiSelectDeleteMode) { mutableStateOf<List<SessionSidebarItem>?>(null) }
     var blockedHintText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(drawerVisible) {
@@ -1290,7 +1269,7 @@ private fun SessionSidebar(
         drawerState = if (drawer.isOpen && !drawerVisible) inactiveDrawer else drawer,
         modifier =
             Modifier
-                .widthIn(max = 336.dp)
+                .widthIn(max = HermesDesign.windowProfile.metrics.drawerWidth)
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .onSizeChanged { onSheetWidth(it.width) }
@@ -1312,7 +1291,7 @@ private fun SessionSidebar(
                         onExitMultiSelectDelete?.invoke()
                     },
                     style = HermesButtonStyle.Text,
-                    enabled = !bulkDeleteBusy,
+                    enabled = bulkReview == null,
                 )
                 Text(
                     text = "已选 ${selectedDeleteItems.size} 项",
@@ -1327,7 +1306,7 @@ private fun SessionSidebar(
                         selectedDeleteKeys = selectAllBulkDeleteKeys(displayedItems, shelves)
                     },
                     style = HermesButtonStyle.Text,
-                    enabled = !bulkDeleteBusy,
+                    enabled = bulkReview == null,
                 )
             }
             if (!blockedHintText.isNullOrBlank()) {
@@ -1353,6 +1332,9 @@ private fun SessionSidebar(
                 onNewChat = onNewChat,
                 onClose = onClose,
             )
+            if (!editingSearch && !serverSwitcherOpen) {
+                LocalDrawerDestinations.current?.let { destinations -> DrawerNavigation(destinations.select) }
+            }
             AnimatedVisibility(
                 visible = serverSwitcherOpen && canExpandServers,
                 enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160)),
@@ -1383,7 +1365,7 @@ private fun SessionSidebar(
                 editing = editingSearch,
                 onActivate = onStartSearch,
                 onFinishEditing = onFinishEditing,
-                cloudSearchEnabled = remoteSearch != null && !isOffline,
+                cloudSearchEnabled = remoteSearch?.remoteAvailable == true && !isOffline,
             )
         }
 
@@ -1398,9 +1380,14 @@ private fun SessionSidebar(
             )
         }
 
-        val layer = sidebarBackLayer(
-            serverSwitcherOpen, revealedRowKey != null, editingSearch || query.isNotEmpty(), multiSelectDeleteMode, showArchived,
-        )
+        val layer =
+            sidebarBackLayer(
+                serverSwitcherOpen,
+                revealedRowKey != null,
+                editingSearch || query.isNotEmpty(),
+                multiSelectDeleteMode,
+                showArchived,
+            )
         BackHandler(enabled = drawerVisible && layer != null) {
             when (layer) {
                 SidebarBackLayer.Server -> serverSwitcherOpen = false
@@ -1409,10 +1396,11 @@ private fun SessionSidebar(
                     onFinishEditing()
                     onQuery("")
                 }
-                SidebarBackLayer.Selection -> if (!bulkDeleteBusy) {
-                    selectedDeleteKeys = emptySet()
-                    onExitMultiSelectDelete?.invoke()
-                }
+                SidebarBackLayer.Selection ->
+                    if (bulkReview == null) {
+                        selectedDeleteKeys = emptySet()
+                        onExitMultiSelectDelete?.invoke()
+                    }
                 SidebarBackLayer.Archive -> showArchived = false
                 null -> Unit
             }
@@ -1458,67 +1446,6 @@ private fun SessionSidebar(
                     emptyList()
                 } else {
                     buildList {
-                        // Approval inbox ("待我处理") is intentionally removed from sidebar; approvals live inline in sessions.
-                        if (routinesInboxSupported && onOpenRoutinesInbox != null) {
-                            add(
-                                SidebarWorkspaceNavItem(
-                                    key = "sidebar:nav:routines-inbox",
-                                    icon = AppIconName.Inbox,
-                                    label = "定时收件箱",
-                                    count = routinesUnreadCount,
-                                    showDot = routinesUnreadCount > 0,
-                                    onClick = onOpenRoutinesInbox,
-                                ),
-                            )
-                        }
-                        if (kanbanAvailable && onOpenKanban != null) {
-                            add(
-                                SidebarWorkspaceNavItem(
-                                    key = "sidebar:nav:kanban",
-                                    icon = AppIconName.Kanban,
-                                    label = "任务看板",
-                                    count = 0,
-                                    showDot = false,
-                                    onClick = onOpenKanban,
-                                ),
-                            )
-                        }
-                        if (onScheduledTasks != null) {
-                            add(
-                                SidebarWorkspaceNavItem(
-                                    key = "sidebar:nav:cron",
-                                    icon = AppIconName.Cron,
-                                    label = "定时任务",
-                                    count = drawerCounts.activeScheduleCount,
-                                    showDot = false,
-                                    onClick = onScheduledTasks,
-                                ),
-                            )
-                        }
-                        if (onOpenLibrary != null) {
-                            add(
-                                SidebarWorkspaceNavItem(
-                                    key = "sidebar:nav:library",
-                                    icon = AppIconName.Library,
-                                    label = "产物总库",
-                                    count = 0,
-                                    showDot = false,
-                                    onClick = onOpenLibrary,
-                                ),
-                            )
-                        }
-                        if (analyticsAvailable && onOpenAnalytics != null) {
-                            add(
-                                SidebarWorkspaceNavItem(
-                                    key = "sidebar:nav:analytics",
-                                    icon = AppIconName.Analytics,
-                                    label = "用量统计",
-                                    count = 0,
-                                    showDot = false,
-                                    onClick = onOpenAnalytics,
-                                ),
-                            )
-                        }
                         if (onOpenResults != null && drawerCounts.unreadResultCount > 0) {
                             add(
                                 SidebarWorkspaceNavItem(
@@ -1595,12 +1522,9 @@ private fun SessionSidebar(
             ) {
                 HermesButton(
                     text = if (selectedDeleteItems.isEmpty()) "选择会话删除" else "删除已选 (${selectedDeleteItems.size})",
-                    onClick = {
-                        bulkDeleteError = null
-                        bulkDeleteConfirmOpen = true
-                    },
+                    onClick = { bulkReview = selectedDeleteItems },
                     style = HermesButtonStyle.Danger,
-                    enabled = selectedDeleteItems.isNotEmpty() && !bulkDeleteBusy && onBulkDeleteSessions != null,
+                    enabled = selectedDeleteItems.isNotEmpty() && onBulkDeleteSessions != null,
                     leadingIcon = AppIconName.Trash,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1610,29 +1534,16 @@ private fun SessionSidebar(
         }
     }
 
-    if (bulkDeleteConfirmOpen && selectedDeleteItems.isNotEmpty() && onBulkDeleteSessions != null) {
-        SessionBulkDeleteConfirmDialog(
-            selectedItems = selectedDeleteItems,
-            busy = bulkDeleteBusy,
-            errorText = bulkDeleteError,
-            onConfirm = {
-                bulkDeleteBusy = true
-                bulkDeleteError = null
-                scope.launch {
-                    val res = onBulkDeleteSessions(selectedDeleteItems)
-                    bulkDeleteBusy = false
-                    val error = res.exceptionOrNull()
-                    if (error == null || error is ApiException && error.maybeAccepted) {
-                        bulkDeleteConfirmOpen = false
-                        selectedDeleteKeys = emptySet()
-                        onExitMultiSelectDelete?.invoke()
-                    } else {
-                        bulkDeleteError = "请先查看会话列表，确认哪些会话已删除"
-                    }
-                }
-            },
-            onDismiss = { bulkDeleteConfirmOpen = false },
-        )
+    bulkReview?.let { initial ->
+        onBulkDeleteSessions?.invoke(initial) { deleted ->
+            bulkReview = null
+            val removed = initial.mapNotNull { item ->
+                val (profile, id) = resolveSidebarPhysicalSessionId(item) ?: return@mapNotNull null
+                item.key.takeIf { profileSessionKey(profile, id) in deleted }
+            }.toSet()
+            selectedDeleteKeys = selectedDeleteKeys - removed
+            if (selectedDeleteKeys.isEmpty()) onExitMultiSelectDelete?.invoke()
+        }
     }
 }
 
@@ -1651,13 +1562,21 @@ private fun SidebarServerHeader(
     val statusDotColor =
         when (health?.state) {
             ServerHealthState.HEALTHY -> semantic.success
-            ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED -> semantic.warning
+            ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED, ServerHealthState.DEGRADED -> semantic.warning
             ServerHealthState.UNREACHABLE -> semantic.danger
             null -> semantic.success
         }
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics {
+                    dismiss("收起会话栏") {
+                        onClose()
+                        true
+                    }
+                }.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1708,11 +1627,9 @@ private fun SidebarServerHeader(
             contentDescription = "新建会话",
             onClick = onNewChat,
         )
-        HermesIconButton(
-            icon = AppIconName.Close,
-            contentDescription = "收起会话栏",
-            onClick = onClose,
-        )
+        LocalDrawerDestinations.current?.let { destinations ->
+            UnreadBadge(destinations.total, "unread-all", destinations.prepareMark, all = true)
+        }
     }
 }
 
@@ -1738,7 +1655,7 @@ internal fun SidebarServerQuickSwitcherPanel(
             val dotColor =
                 when (server.health?.state) {
                     ServerHealthState.HEALTHY -> semantic.success
-                    ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED -> semantic.warning
+                    ServerHealthState.UNKNOWN, ServerHealthState.CHECKING, ServerHealthState.GATEWAY_STOPPED, ServerHealthState.DEGRADED -> semantic.warning
                     ServerHealthState.UNREACHABLE -> semantic.danger
                     null -> scheme.onSurfaceVariant
                 }
@@ -2035,9 +1952,16 @@ private fun SessionHistoryList(
     val pull = rememberPullToRefreshState()
     val rows = rememberSidebarRows(items, list, drawerOpen, headerCount = shortcuts.size)
     ConversationListEntry(
-        list, drawerOpen && reportViewport && !multiSelectMode,
-        items.any { !it.cloudArchived && (it.status == RUNNING_LABEL || it.hasPendingApproval ||
-            it.matchesPendingApproval(pendingApprovalSessionKeys)) },
+        list,
+        drawerOpen && reportViewport && !multiSelectMode,
+        items.any {
+            !it.cloudArchived &&
+                (
+                    it.status == RUNNING_LABEL ||
+                        it.hasPendingApproval ||
+                        it.matchesPendingApproval(pendingApprovalSessionKeys)
+                )
+        },
         rows.firstOrNull()?.key,
     )
     val current = items.associateBy { it.key }
@@ -2159,7 +2083,7 @@ private fun SessionHistoryList(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            EmptyStateArt(size = 112.dp)
+                            HermesEmptyStateArt(size = 112.dp)
                             Text(
                                 text = feedback,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2260,7 +2184,9 @@ internal fun SidebarSessionRow(
     var activeDragOffsetPx by remember(row.key) { mutableFloatStateOf(0f) }
     var isDraggingSwipe by remember(row.key) { mutableStateOf(false) }
     val displayedOffsetPx = if (isDraggingSwipe) activeDragOffsetPx else swipeOffset.value
-    var rowWindowLeftPx by remember(row.key) { mutableFloatStateOf(0f) }
+    var rowWindowStartPx by remember(row.key) { mutableFloatStateOf(0f) }
+    val windowWidth = LocalWindowInfo.current.containerSize.width
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val latestOnRevealChanged by rememberUpdatedState(onRevealChanged)
 
     fun animateSwipeTo(target: Float) {
@@ -2359,102 +2285,40 @@ internal fun SidebarSessionRow(
         if (!multiSelectMode && swipePolicy.canSwipe && fullRevealPx > 0f) {
             Modifier
                 .onGloballyPositioned { coords ->
-                    rowWindowLeftPx = coords.positionInWindow().x
-                }.pointerInput(
-                    row.key,
-                    swipePolicy.showArchive,
-                    swipePolicy.showDelete,
-                    archiveRevealPx,
-                    fullRevealPx,
-                    edgeExclusionPx,
-                    reducedMotion,
-                ) {
-                    val touchSlop = viewConfiguration.touchSlop
-                    while (currentCoroutineContext().isActive) {
-                        var completedDrag: Pair<Float, Float>? = null
-                        try {
-                            awaitPointerEventScope {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val startWindowX = rowWindowLeftPx + down.position.x
-                                // Ignore leftmost 20dp curved screen edge so ColorOS edge-back never conflicts.
-                                if (!isSidebarSwipeStartAllowed(startWindowX, edgeExclusionPx)) {
-                                    return@awaitPointerEventScope
-                                }
-                                val velocityTracker = VelocityTracker()
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var horizontalLocked = false
-                                var dragOffset = swipeOffset.value
-                                val pointerId = down.id
-                                while (true) {
-                                    val pass = if (horizontalLocked) PointerEventPass.Initial else PointerEventPass.Main
-                                    val event = awaitPointerEvent(pass)
-                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                    if (!change.pressed) {
-                                        if (horizontalLocked) change.consume()
-                                        break
-                                    }
-                                    val delta = change.positionChange()
-                                    totalDx += delta.x
-                                    totalDy += delta.y
-                                    if (!horizontalLocked) {
-                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
-                                            // Vertical scroll wins.
-                                            return@awaitPointerEventScope
-                                        }
-                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
-                                            // Only claim left->right drag OR closing an already revealed row; never steal drawer-close swipe.
-                                            if (totalDx > 0f || dragOffset > 0f) {
-                                                horizontalLocked = true
-                                                activeDragOffsetPx = dragOffset
-                                                isDraggingSwipe = true
-                                            } else {
-                                                return@awaitPointerEventScope
-                                            }
-                                        }
-                                    }
-                                    if (horizontalLocked) {
-                                        change.consume()
-                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                        dragOffset = (dragOffset + delta.x).coerceIn(0f, fullRevealPx)
-                                        activeDragOffsetPx = dragOffset
-                                    }
-                                }
-                                if (horizontalLocked) {
-                                    completedDrag = dragOffset to velocityTracker.calculateVelocity().x
-                                }
+                    val left = coords.positionInWindow().x
+                    rowWindowStartPx = if (rtl) windowWidth - left - coords.size.width else left
+                }.hermesSessionRowSwipe(
+                    owner = row.key,
+                    revealed = revealed,
+                    distance = fullRevealPx,
+                    allowStart = { x -> isSidebarSwipeStartAllowed(rowWindowStartPx + x, edgeExclusionPx) },
+                    initialOffset = { swipeOffset.value },
+                    onDrag = { offset ->
+                        if (offset != null) activeDragOffsetPx = offset
+                        isDraggingSwipe = offset != null
+                    },
+                    onRelease = { offset, velocity, _ ->
+                        val stage =
+                            resolveSidebarSwipeStage(
+                                offsetPx = offset,
+                                velocityPxPerSec = velocity,
+                                archiveRevealPx = archiveRevealPx,
+                                fullRevealPx = fullRevealPx,
+                                showDelete = swipePolicy.showDelete,
+                            )
+                        val target =
+                            when (stage) {
+                                SidebarSwipeStage.CLOSED -> 0f
+                                SidebarSwipeStage.ARCHIVE_ONLY -> archiveRevealPx
+                                SidebarSwipeStage.FULL_REVEAL -> fullRevealPx
                             }
-                            val finished = completedDrag
-                            if (finished != null) {
-                                val (finalOffset, vx) = finished
-                                swipeOffset.snapTo(finalOffset)
-                                isDraggingSwipe = false
-                                val stage =
-                                    resolveSidebarSwipeStage(
-                                        offsetPx = finalOffset,
-                                        velocityPxPerSec = vx,
-                                        archiveRevealPx = archiveRevealPx,
-                                        fullRevealPx = fullRevealPx,
-                                        showDelete = swipePolicy.showDelete,
-                                    )
-                                val targetPx =
-                                    when (stage) {
-                                        SidebarSwipeStage.CLOSED -> 0f
-                                        SidebarSwipeStage.ARCHIVE_ONLY -> archiveRevealPx
-                                        SidebarSwipeStage.FULL_REVEAL -> fullRevealPx
-                                    }
-                                latestOnRevealChanged(stage != SidebarSwipeStage.CLOSED)
-                                animateSwipeTo(targetPx)
-                            } else if (isDraggingSwipe) {
-                                isDraggingSwipe = false
-                            }
-                        } finally {
-                            if (isDraggingSwipe) {
-                                isDraggingSwipe = false
-                            }
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            swipeOffset.snapTo(offset)
+                            latestOnRevealChanged(stage != SidebarSwipeStage.CLOSED)
+                            animateSwipeTo(target)
                         }
-                    }
-                }
+                    },
+                )
         } else {
             Modifier
         }
@@ -2468,7 +2332,7 @@ internal fun SidebarSessionRow(
                 .clip(rowShape)
                 .then(swipeGestureModifier),
     ) {
-        // Underlying left-side swipe action rail (Archive tonal + optional Delete danger)
+        // Underlying start-side swipe action rail (Archive tonal + optional Delete danger)
         if (!multiSelectMode && swipePolicy.canSwipe && displayedOffsetPx > 0.5f) {
             Row(
                 modifier =
@@ -2557,7 +2421,7 @@ internal fun SidebarSessionRow(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .graphicsLayer { translationX = displayedOffsetPx }
+                    .offset { IntOffset(displayedOffsetPx.roundToInt(), 0) }
                     .clip(rowShape)
                     .background(foregroundBg, rowShape)
                     .semantics(mergeDescendants = true) {
@@ -2718,6 +2582,13 @@ internal fun SidebarSessionRow(
                 }
             }
 
+            if (!multiSelectMode && item != null) {
+                val destinations = LocalDrawerDestinations.current
+                val id = sidebarCanonicalDedupKey(item)
+                destinations?.rows?.get(id)?.let { unread ->
+                    UnreadBadge(unread, "drawer-unread-$id", destinations.prepareMark)
+                }
+            }
             if (displayStatus != null) {
                 SidebarSessionStatusLabel(
                     status = displayStatus,

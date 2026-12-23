@@ -1,0 +1,162 @@
+package app.hermes.android
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.util.UUID
+
+private const val QUESTION_PREFIX = "setup-question:"
+
+internal val SharedContentBatch.isFirstQuestion: Boolean
+    get() = id.startsWith(QUESTION_PREFIX) && attachments.isEmpty()
+
+/** Do not replace another question, a pending attachment, or a newer version of the same text. */
+internal fun SharedContentLedger.reviseQuestion(
+    before: SharedContentBatch?,
+    text: String,
+): SharedContentLedger? {
+    if (text.isBlank() || before?.isFirstQuestion == false) return null
+    if (before == null) {
+        val created = SharedContentBatch(QUESTION_PREFIX + UUID.randomUUID(), emptyList(), text)
+        return record(created.id).copy(batches = batches + created)
+    }
+    if (batches.singleOrNull { it.id == before.id } != before) return null
+    return copy(batches = batches.map { if (it == before) it.copy(text = text) else it })
+}
+
+@Composable
+internal fun FirstQuestion(
+    inbox: SharedContentInbox?,
+    modifier: Modifier = Modifier,
+) {
+    if (inbox == null) return
+    val focus = LocalFocusManager.current
+    val saved = inbox.firstQuestion
+    var editing by remember(saved?.id) { mutableStateOf(false) }
+    var value by remember(saved) { mutableStateOf(saved?.text.orEmpty()) }
+    var problem by remember(saved) { mutableStateOf(false) }
+    fun close() {
+        value = saved?.text.orEmpty()
+        problem = false
+        editing = false
+        focus.clearFocus()
+    }
+
+    if (!editing && saved == null) {
+        TextButton(
+            onClick = { editing = true },
+            modifier = modifier.fillMaxWidth().testTag("setup-write"),
+        ) { Text("先写问题") }
+        return
+    }
+    BackHandler(enabled = editing, onBack = ::close)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (editing) {
+                OutlinedTextField(
+                    value,
+                    onValueChange = {
+                        value = it
+                        problem = false
+                    },
+                    label = { Text("想问什么？") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth().testTag("setup-question"),
+                )
+                Text("连接后再选择会话。不会自动发送。", style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(
+                        onClick = ::close,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("取消") }
+                    HermesButton(
+                        text = "保存到本机",
+                        onClick = {
+                            if (inbox.saveFirstQuestion(saved, value)) {
+                                editing = false
+                                focus.clearFocus()
+                            } else {
+                                problem = true
+                            }
+                        },
+                        enabled = value.isNotBlank(),
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.weight(2f).testTag("setup-save-question"),
+                    )
+                }
+            } else if (saved != null) {
+                Text("问题已保存在本机", style = MaterialTheme.typography.labelLarge)
+                Text(saved.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { editing = true }, modifier = Modifier.weight(1f)) { Text("编辑") }
+                    TextButton(
+                        onClick = { problem = !inbox.removeFirstQuestion(saved) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("删除") }
+                }
+            }
+            if (problem) Text("未能更新。请重试。", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun ReadyQuestion(
+    question: SharedContentBatch,
+    destination: String,
+    add: (() -> Unit)?,
+    choose: () -> Unit,
+    remove: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("setup-ready"),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Text(destination, style = MaterialTheme.typography.labelLarge)
+            Text(question.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = remove) { Text("删除") }
+                if (add != null) {
+                    TextButton(onClick = choose) { Text("更换") }
+                }
+                HermesButton(
+                    text = if (add == null) "选择会话" else "加入草稿",
+                    onClick = add ?: choose,
+                    style = HermesButtonStyle.Tonal,
+                    modifier = Modifier.testTag("setup-add-question"),
+                )
+            }
+        }
+    }
+}

@@ -5,10 +5,13 @@ internal sealed interface InboxTarget {
         val sessionKey: String,
         val startedAt: Long? = null,
         val section: String? = null,
+        val location: TaskLocation? = null,
+        val prompt: Part? = null,
     ) : InboxTarget
 
     data class Directory(
         val entry: DirectorySession,
+        val owner: TaskOwner? = null,
     ) : InboxTarget
 
     data class Group(
@@ -27,11 +30,11 @@ internal data class InboxItem(
 
 internal fun InboxTarget.matches(selected: InboxTarget): Boolean =
     when (this) {
-        is InboxTarget.Prompt -> this == selected
-        is InboxTarget.Directory -> selected is InboxTarget.Directory && entry.sessionId == selected.entry.sessionId
+        is InboxTarget.Prompt -> selected is InboxTarget.Prompt && this == selected && prompt === selected.prompt
+        is InboxTarget.Directory -> selected is InboxTarget.Directory && entry == selected.entry && owner == selected.owner
         is InboxTarget.Group ->
             selected is InboxTarget.Group &&
-                room.key == selected.room.key &&
+                room.profile == selected.room.profile && room.key == selected.room.key &&
                 pendingSend == selected.pendingSend &&
                 (selected.action == null || action?.sameCard(selected.action) == true)
     }
@@ -49,7 +52,7 @@ internal fun SessionState.pendingInboxTurn(
 ): LiveTurn? {
     if (hostedRoomKey != null ||
         !allowed(botProfile) ||
-        previewUnavailable ||
+        stale || previewUnavailable ||
         isSessionDenied(botProfile, sessionId) ||
         isSessionDenied(botProfile, storedSessionId) ||
         isSessionDenied(botProfile, confirmedRealSid)

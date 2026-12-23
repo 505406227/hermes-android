@@ -57,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlin.math.roundToInt
 
 internal fun stepTerminalHistory(
@@ -245,7 +247,7 @@ internal fun TerminalScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             ) {
-                EmptyStateArt(size = 96.dp)
+                HermesEmptyStateArt(size = 96.dp)
                 Text("还没有打开的终端会话", color = scheme.onSurfaceVariant)
                 HermesButton(
                     text = "新建终端",
@@ -266,7 +268,9 @@ internal fun TerminalScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${activeTab.serverLabel} · ${activeTab.mode.label}${if (activeTab.shell.isNotBlank()) " (${activeTab.shell})" else ""}",
+                        text =
+                            "${activeTab.serverLabel} · ${activeTab.mode.label}" +
+                                if (activeTab.shell.isNotBlank()) " (${activeTab.shell})" else "",
                         color = scheme.onSurface,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -430,8 +434,10 @@ internal fun TerminalScreen(
                             val isLineSelected =
                                 selectionStartLine != null &&
                                     line.lineIndex in
-                                    minOf(selectionStartLine!!, selectionEndLine ?: selectionStartLine!!)..
-                                    maxOf(selectionStartLine!!, selectionEndLine ?: selectionStartLine!!)
+                                    minOf(
+                                        selectionStartLine!!,
+                                        selectionEndLine ?: selectionStartLine!!,
+                                    )..maxOf(selectionStartLine!!, selectionEndLine ?: selectionStartLine!!)
                             val styled =
                                 remember(line, termFg, termBg) {
                                     buildTerminalAnnotatedString(line, defaultFg = termFg, defaultBg = termBg)
@@ -687,9 +693,10 @@ private fun buildTerminalAnnotatedString(
         val bg = if (span.style.inverse) rawFg else rawBg
         val decoration =
             when {
-                span.style.underline && span.style.strikethrough -> TextDecoration.combine(
-                    listOf(TextDecoration.Underline, TextDecoration.LineThrough),
-                )
+                span.style.underline && span.style.strikethrough ->
+                    TextDecoration.combine(
+                        listOf(TextDecoration.Underline, TextDecoration.LineThrough),
+                    )
                 span.style.underline -> TextDecoration.Underline
                 span.style.strikethrough -> TextDecoration.LineThrough
                 else -> TextDecoration.None

@@ -27,6 +27,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
+/** Keep the actual stored receipt distinct from a verified group event fetched only for display. */
+internal class ResultReadingTarget(
+    val stored: TaskResult,
+    val epoch: Long,
+    private val preview: TaskResult = stored,
+) {
+    fun display(entry: TaskResult): TaskResult? {
+        // Reading changes the badge. A successful storage check may add the formerly missing row.
+        val expected = if (stored.storageIssue != null && entry.storageIssue == null &&
+            entry.rowId != null && (stored.rowId == null || stored.rowId == entry.rowId)
+        ) stored.copy(storageIssue = null, rowId = entry.rowId) else stored
+        if (expected.copy(unread = entry.unread) != entry) return null
+        if (preview == stored) return entry
+        if (entry.source.kind != ResultKind.Group || entry.body.isNotBlank() || preview.body.isBlank() ||
+            preview.copy(source = preview.source.copy(title = stored.source.title), body = stored.body) != stored
+        ) return null
+        return preview.copy(unread = entry.unread)
+    }
+}
+
 @Composable
 internal fun visibleResultEntries(
     store: ResultInboxStore,

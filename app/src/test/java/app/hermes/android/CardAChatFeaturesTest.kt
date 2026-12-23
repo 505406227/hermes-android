@@ -136,70 +136,24 @@ class CardAChatFeaturesTest {
 
     @Test
     fun inlineEditBuildsSafeTruncateAndSplitsCanonicalRewindWithoutDestructiveGuessing() {
-        val modern = HermesFeatures.parse("1.0.8")
-        val durableMissingRow =
-            InlineMessageEditPlan(
-                sessionId = "s1",
-                profile = "alpha",
-                targetRowId = null,
-                targetMessageUid = "u1",
-                targetUserOrdinal = 2,
-                originalText = "旧问题",
-                editedText = "新问题",
-                subsequentTurnCount = 3,
-                durableSession = true,
-            )
-        // Durable session without server rowId MUST fail closed.
-        val blocked = validateInlineMessageEdit(durableMissingRow, isRunning = false, isReadOnly = false, features = modern)
-        assertTrue(blocked is InlineEditValidation.Blocked)
-
-        val validPlan = durableMissingRow.copy(targetRowId = 42L, submissionId = "sub-edit-1")
-        assertEquals(InlineEditValidation.Ready, validateInlineMessageEdit(validPlan, isRunning = false, isReadOnly = false, features = modern))
-        assertTrue(validateInlineMessageEdit(validPlan, isRunning = true, isReadOnly = false, features = modern) is InlineEditValidation.Blocked)
-
-        val legacyParams = buildInlineEditSubmitParams(validPlan)
-        assertEquals("s1", legacyParams.getString("session_id"))
-        assertEquals("新问题", legacyParams.getString("text"))
-        assertEquals("sub-edit-1", legacyParams.getString("submission_id"))
-        assertEquals(42L, legacyParams.getLong("truncate_before_row_id"))
-        assertEquals(2, legacyParams.getInt("truncate_before_user_ordinal"))
-        assertTrue(legacyParams.getBoolean("confirm_truncate"))
-
-        // Canonical split moves truncate_before_row_id into revision-fenced session.mutate(rewind)
-        // and strips all truncate_* + profile keys so BOTH frames pass SessionAuthority chatCallAllowed!
-        val split =
-            requireNotNull(
-                splitCanonicalRewindAndSubmit(
-                    params = legacyParams,
-                    expectedRevision = 5L,
-                    expectedGeneration = 2L,
-                    requestId = "req-rewind-1",
-                ),
-            )
-        val rewind = requireNotNull(split.rewindMutationParams)
-        assertEquals("rewind", rewind.getString("operation"))
+        val rewind = rewindRequest("s1", 42, 5, 2, "req-rewind-1")
         assertEquals("req-rewind-1", rewind.getString("request_id"))
         assertEquals(5L, rewind.getLong("expected_revision"))
         assertEquals(2L, rewind.getLong("expected_generation"))
         assertEquals(42L, rewind.getJSONObject("payload").getLong("target_message_id"))
         assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "session.mutate", rewind))
-        assertFalse(split.submitParams.has("truncate_before_row_id"))
-        assertFalse(split.submitParams.has("truncate_before_user_ordinal"))
-        assertFalse(split.submitParams.has("confirm_truncate"))
-        assertFalse(split.submitParams.has("profile"))
-        assertEquals("新问题", split.submitParams.getString("text"))
-        assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", split.submitParams))
-
-        // Ordinal-only canonical split MUST fail closed.
+        assertFalse(rewind.has("text"))
+        assertFalse(rewind.has("submission_id"))
+        val submit = JSONObject().put("session_id", "s1").put("submission_id", "sub-edit-1").put("text", "新问题")
+        assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", submit))
+        for (key in listOf("truncate_before_user_ordinal", "truncate_before_row_id", "confirm_truncate", "profile")) {
+            assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "prompt.submit", JSONObject(submit.toString()).put(key, 1)))
+        }
         try {
-            splitCanonicalRewindAndSubmit(
-                params = JSONObject().put("session_id", "s1").put("truncate_before_user_ordinal", 1),
-                expectedRevision = 5L,
-                expectedGeneration = 2L,
-            )
-            fail("Expected ordinal-only canonical split to fail closed")
+            rewindRequest("s1", 0, 5, 2, "missing")
+            fail("Expected missing physical anchor to fail closed")
         } catch (_: IllegalArgumentException) {
-            // Expected
+            // Only a positive physical id is accepted, regardless of any client ordinal.
         }
 
         val branchParams =
@@ -243,175 +197,448 @@ class CardAChatFeaturesTest {
     // 3. Batch Session Organization & Manual Read / Unread
     // ========================================================================
 
+    private class BatchFixture(
+        val server: MockWebServer,
+        api: Api,
+    ) {
+        var generation = 1L
+        var route = 1L
+        var active = true
+        var allowed = true
+        var blocked: String? = null
+        val removed = mutableListOf<Pair<String, Set<String>>>()
+        val denied = mutableSetOf<String>()
+        val pinned = mutableSetOf<String>()
+        val draftOrActive = mutableSetOf<String>()
+        val revisions = mutableMapOf<String, Int>()
+        val changed = mutableListOf<String>()
+
+        fun owner(profile: String) = TaskOwner("https://example.invalid", "test-owner", 1, generation, profile, 1L, 0L to 0L)
+
+        fun target(
+            profile: String = "alpha",
+            id: String = "s1",
+            unread: Boolean? = null,
+        ): BatchTarget {
+            val qualified = profileSessionKey(profile, id)
+            val directory = DirectorySession(qualified, setOf(qualified), "Question", 0L, false, unread = unread)
+            return requireNotNull(BatchTarget.from(directory, owner(profile)))
+        }
+
+        val access = SessionBatchAccess(
+            api.sessionControl("test-owner", GatewayCapabilityCache(), SessionWriteCoordinator()),
+            ::owner,
+            retains = { target, segments ->
+                active && target.owner == owner(target.profile) &&
+                    (segments + target.id).none(denied::contains)
+            },
+            blocked = { target, segments, _, keepPinned ->
+                val ids = segments + target.id
+                when {
+                    ids.any(draftOrActive::contains) -> "请先处理草稿或运行中的任务。"
+                    keepPinned && ids.any(pinned::contains) -> "请先取消置顶。"
+                    else -> blocked
+                }
+            },
+            route = { route },
+            permitted = { _, _, _ -> allowed },
+            changed = { changed.add(it) },
+            deleted = { profile, ids -> removed.add(profile to ids) },
+            unauthorized = { active = false },
+            capture = { target, segments ->
+                val before = (segments + target.id).associateWith { revisions[it] }
+                val valid: () -> Boolean = { before.all { (id, revision) -> revisions[id] == revision } }
+                valid
+            },
+        )
+
+        fun enqueue(json: JSONObject) {
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(json.toString()))
+        }
+
+        fun detail(
+            row: BatchTarget,
+            archived: Boolean = false,
+            pinned: Boolean = false,
+            unread: Boolean? = false,
+            profile: String = row.profile,
+            revision: Long = 7,
+            lineage: List<String>? = null,
+        ) {
+            enqueue(
+                JSONObject().put("session_id", row.id).put("exists", true)
+                    .put("runtime_generation", 5).put("runtime_revision", revision),
+            )
+            enqueue(
+                JSONObject().put("id", row.id).put("source", "cli").put("profile", profile)
+                    .put("runtime_generation", 5).put("runtime_revision", revision)
+                    .put("pinned", if (pinned) 1 else 0).put("archived", archived)
+                    .apply {
+                        unread?.let { put("unread", it) }
+                        lineage?.let { put("_lineage_ids", JSONArray(it)) }
+                    },
+            )
+        }
+
+        fun deletion(row: BatchTarget, vararg others: String) =
+            JSONObject().put("ok", true).put("operation", "delete").put("session_id", row.id)
+                .put("profile", row.profile).put("revision", 8).put("execution_generation", 5)
+                .put("deleted_ids", JSONArray(listOf(row.id) + others.toList()))
+
+        fun receipt(
+            row: BatchTarget,
+            field: String,
+            flag: Boolean,
+            revision: Int = 8,
+            generation: Int = 5,
+        ) = JSONObject().put("ok", true).put("session_id", row.id).put("profile", row.profile)
+            .put("revision", revision).put("execution_generation", generation)
+            .put("operation", "sidebar").put(field, flag)
+
+        fun assertReads(row: BatchTarget) {
+            val path = "/api/sessions/${row.id}"
+            assertEquals("$path/mutation-snapshot?profile=${row.profile}", server.takeRequest().path)
+            assertEquals("$path?profile=${row.profile}", server.takeRequest().path)
+        }
+
+        fun assertMutation(row: BatchTarget, field: String, flag: Boolean, expected: Long = 7) {
+            val req = server.takeRequest()
+            assertEquals("PATCH", req.method)
+            assertEquals("/api/sessions/${row.id}", req.path)
+            val body = JSONObject(req.body.readUtf8())
+            assertEquals(row.profile, body.getString("profile"))
+            assertEquals(expected, body.getLong("expected_revision"))
+            assertEquals(5, body.getInt("expected_generation"))
+            assertTrue(body.getString("request_id").isNotBlank())
+            assertEquals(flag, body.getBoolean(field))
+        }
+    }
+
     @Test
     fun batchHttpClientAndControllerSupportPatchDeletePinnedGuardUndoAndUnreadWriteGuard() =
         runBlocking {
-            MockWebServer().use { server ->
-                // 1) Archive s1 (s2 already archived -> skipped), 2) Undo archive s1, 3) Delete s1 (200) & s3 (409 session_pinned)
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"ok":true}"""))
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"ok":true}"""))
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"ok":true}"""))
-                server.enqueue(MockResponse().setResponseCode(409).addHeader("Content-Type", "application/json").setBody("""{"detail":"session_pinned"}"""))
-                server.start()
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val first = target()
+                    val other = target(id = "s2")
+                    val batch = SessionBatchController(access, listOf(first, other))
+                    batch.review(SessionBatchAction.ARCHIVE)
+                    assertEquals(0, server.requestCount)
+                    batch.selectAll(false)
+                    detail(first)
+                    detail(other, archived = true)
+                    batch.review(SessionBatchAction.ARCHIVE)
+                    assertReads(first)
+                    assertReads(other)
+                    assertEquals(listOf(first.key), batch.prepared)
+                    assertEquals(BatchPhase.Unchanged, batch.rows.getValue(other.key).phase)
+                    assertEquals(setOf(first.key, other.key), batch.selection)
+                    enqueue(receipt(first, "archived", true))
+                    batch.confirm()
+                    assertMutation(first, "archived", true)
+                    assertEquals(listOf(first.key), batch.lastChange)
+                    enqueue(receipt(first, "archived", false, revision = 9))
+                    batch.undoLast()
+                    assertMutation(first, "archived", false, 8)
+                    assertTrue(batch.selection.isEmpty())
+                    assertEquals(false, batch.rows.getValue(first.key).snapshot?.archived)
 
-                var authGen = 1L
-                val httpClient =
-                    SessionBatchHttpClient(
-                        base = server.url("/"),
-                        client =
-                            OkHttpClient
-                                .Builder()
-                                .addInterceptor { chain ->
-                                    verifyNativeWriteGuard(chain.request())
-                                    chain.proceed(chain.request())
-                                }.build(),
-                        identity = { NativeAccountIdentity("u1", "local") },
-                        generation = { authGen },
+                    batch.selectAll(false)
+                    detail(first, revision = 9, lineage = listOf("compressed-part", first.id))
+                    detail(other, pinned = true)
+                    batch.review(SessionBatchAction.DELETE)
+                    assertReads(first)
+                    assertReads(other)
+                    assertEquals(listOf(first.key), batch.prepared)
+                    assertEquals(BatchPhase.Skipped, batch.rows.getValue(other.key).phase)
+                    enqueue(
+                        JSONObject().put("ok", true).put("session_id", first.id).put("operation", "delete")
+                            .put("revision", 10).put("execution_generation", 5)
+                            .put("deleted_ids", JSONArray().put(first.id).put("compressed-part")),
                     )
-                val unreadSync = SessionUnreadSyncController(httpClient)
-                val batch = SessionBatchController(httpClient, unreadSync)
-                batch.bindScope("local:alpha")
-
-                val rows =
-                    listOf(
-                        SessionFlagsSnapshot("s1", "alpha", archived = false, pinned = false, unread = false),
-                        SessionFlagsSnapshot("s2", "alpha", archived = true, pinned = false, unread = false),
-                        SessionFlagsSnapshot("s3", "alpha", archived = false, pinned = true, unread = true),
-                    )
-                batch.selectAll(listOf("s1", "s2"))
-                val archiveOutcome = batch.execute(SessionBatchAction.ARCHIVE, rows, profile = "alpha")
-                assertTrue(archiveOutcome.allSucceeded)
-                assertEquals(listOf("s1", "s2"), archiveOutcome.succeededIds)
-                // Only s1 actually changed, so Undo restores ONLY s1 (never touches already-archived s2!).
-                assertEquals(listOf("s1"), archiveOutcome.undoEntry?.priorSnapshots?.map { it.sessionId })
-                val patchReq = server.takeRequest()
-                assertEquals("PATCH", patchReq.method)
-                assertEquals("/api/sessions/s1", patchReq.path)
-                val patchJson = JSONObject(patchReq.body.readUtf8())
-                assertTrue(patchJson.getBoolean("archived"))
-                assertEquals("alpha", patchJson.getString("profile"))
-
-                assertTrue(batch.undoLast())
-                val undoReq = server.takeRequest()
-                assertEquals("PATCH", undoReq.method)
-                assertFalse(JSONObject(undoReq.body.readUtf8()).getBoolean("archived"))
-
-                // Selection mode with empty selection must be a safe no-op (never falls back to all targets!).
-                batch.enterSelection()
-                assertTrue(batch.state.selectedIds.isEmpty())
-                val emptySelectedOutcome = batch.execute(SessionBatchAction.DELETE, rows, profile = "alpha")
-                assertEquals(0, emptySelectedOutcome.totalAttempted)
-                batch.exitSelection()
-
-                // Delete with keepPinned=true respects server 409 session_pinned gracefully.
-                val deleteOutcome =
-                    batch.execute(
-                        action = SessionBatchAction.DELETE,
-                        targets = listOf(rows[0], rows[2].copy(pinned = false)),
-                        profile = "alpha",
-                        keepPinnedOnDelete = true,
-                    )
-                assertEquals(listOf("s1"), deleteOutcome.succeededIds)
-                assertEquals(listOf("s3"), deleteOutcome.skippedPinnedIds)
-                assertNull(deleteOutcome.undoEntry)
-                assertEquals("DELETE", server.takeRequest().method)
-                val delPinnedReq = server.takeRequest()
-                assertTrue(delPinnedReq.path.orEmpty().contains("keep_pinned=true"))
-
-                // Manual unread toggle with stale-page write guard outranks pre-save refresh and rolls back on failure.
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"ok":true}"""))
-                val stalePageTick = unreadSync.nextRefreshTick()
-                assertTrue(unreadSync.setUnread("local:alpha", "alpha", "s1", unread = true, currentServerUnread = false))
-                // Stale page started BEFORE save reported unread=false -> guard still reports true!
-                unreadSync.confirmFromListPage("local:alpha", mapOf("s1" to false), stalePageTick)
-                assertTrue(unreadSync.effectiveUnread("local:alpha", "s1", serverUnread = false))
-
-                // Failed PATCH restores prior valid guard (still true), and when NO prior guard exists
-                // a failed "Mark Unread" MUST NOT install a fake 10s false guard hiding real new replies!
-                server.enqueue(MockResponse().setResponseCode(500).addHeader("Content-Type", "application/json").setBody("""{"detail":"err"}"""))
-                assertFalse(unreadSync.setUnread("local:alpha", "alpha", "s1", unread = false, currentServerUnread = true))
-                assertTrue(unreadSync.effectiveUnread("local:alpha", "s1", serverUnread = false))
-
-                server.enqueue(MockResponse().setResponseCode(500).addHeader("Content-Type", "application/json").setBody("""{"detail":"err"}"""))
-                assertFalse(unreadSync.setUnread("local:alpha", "alpha", "s-fresh", unread = true, currentServerUnread = false))
-                // Real new reply arrives immediately (serverUnread = true) -> visible right away, NOT masked!
-                assertTrue(unreadSync.effectiveUnread("local:alpha", "s-fresh", serverUnread = true))
-
-                // Cross-scope switch mid-batch aborts old loop and never bleeds into the newly bound scope.
-                val slowCalls = mutableListOf<String>()
-                val slowGateway =
-                    object : SessionOrganizationGateway {
-                        override suspend fun patchSession(
-                            sessionId: String,
-                            profile: String?,
-                            patch: SessionSidebarPatch,
-                            requestId: String,
-                        ) {
-                            slowCalls += sessionId
-                            delay(50)
-                        }
-
-                        override suspend fun deleteSession(
-                            sessionId: String,
-                            profile: String?,
-                            keepPinned: Boolean,
-                            requestId: String,
-                        ): SessionDeleteOutcome = SessionDeleteOutcome.Deleted
-                    }
-                val scopedBatch = SessionBatchController(slowGateway)
-                scopedBatch.bindScope("local:alpha")
-                val batchJob =
-                    launch {
-                        scopedBatch.execute(
-                            SessionBatchAction.ARCHIVE,
-                            listOf(
-                                SessionFlagsSnapshot("s1", "alpha", archived = false),
-                                SessionFlagsSnapshot("s2", "alpha", archived = false),
-                            ),
-                            profile = "alpha",
-                        )
-                    }
-                delay(15)
-                // Re-entrant execute while running is safely ignored.
-                val reentrant =
-                    scopedBatch.execute(
-                        SessionBatchAction.PIN,
-                        listOf(SessionFlagsSnapshot("s1", "alpha", pinned = false)),
-                        profile = "alpha",
-                    )
-                assertEquals(0, reentrant.totalAttempted)
-                // Switching scope mid-loop prevents s2 from running and keeps beta's UI state clean.
-                scopedBatch.bindScope("local:beta")
-                batchJob.join()
-                assertEquals(listOf("s1"), slowCalls)
-                assertEquals("local:beta", scopedBatch.state.scopeKey)
-                assertNull(scopedBatch.state.lastUndo)
-                assertNull(scopedBatch.state.bannerMessage)
-                assertFalse(scopedBatch.state.running)
-
-                // Generation change aborts write via NativeWriteGuard before network.
-                val countBefore = server.requestCount
-                val abortClient =
-                    SessionBatchHttpClient(
-                        base = server.url("/"),
-                        client =
-                            OkHttpClient
-                                .Builder()
-                                .addInterceptor { chain ->
-                                    authGen = 2L
-                                    verifyNativeWriteGuard(chain.request())
-                                    chain.proceed(chain.request())
-                                }.build(),
-                        identity = { NativeAccountIdentity("u1", "local") },
-                        generation = { authGen },
-                    )
-                try {
-                    abortClient.patchSession("s1", "alpha", SessionSidebarPatch(pinned = true), "req-abort")
-                    fail("Expected 401 NativeWriteGuard abort")
-                } catch (expected: ApiException) {
-                    assertEquals(401, expected.httpCode)
+                    batch.confirm()
+                    val req = server.takeRequest()
+                    assertEquals("DELETE", req.method)
+                    assertEquals("true", req.requestUrl?.queryParameter("keep_pinned"))
+                    assertEquals("9", req.requestUrl?.queryParameter("expected_revision"))
+                    assertEquals("5", req.requestUrl?.queryParameter("expected_generation"))
+                    assertEquals("alpha", req.requestUrl?.queryParameter("profile"))
+                    assertEquals(listOf("alpha" to setOf("s1", "compressed-part")), removed)
+                    assertTrue(batch.lastChange.isEmpty())
+                    assertEquals(setOf(other.key), batch.selection)
                 }
-                assertEquals(countBefore, server.requestCount)
+            }
+        }
+
+    @Test
+    fun deleteKeepsUnrelatedSameBotRowsEvenWhenAnotherReceiptClaimsTheyDisappeared() = runBlocking {
+        for (exists in listOf(true, false)) {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val first = target()
+                    val other = target(id = "s2")
+                    val batch = SessionBatchController(access, listOf(first, other))
+                    batch.selectAll(false)
+                    detail(first)
+                    detail(other)
+                    batch.review(SessionBatchAction.DELETE)
+                    assertReads(first)
+                    assertReads(other)
+                    enqueue(deletion(first, other.id))
+                    enqueue(JSONObject().put("session_id", other.id).put("exists", exists)
+                        .put("runtime_generation", 5).put("runtime_revision", 7))
+                    batch.confirm()
+                    assertEquals(6, server.requestCount)
+                    assertEquals("DELETE", server.takeRequest().method)
+                    val check = server.takeRequest()
+                    assertEquals("GET", check.method)
+                    assertEquals("/api/sessions/s2/mutation-snapshot?profile=alpha", check.path)
+                    assertEquals(listOf("alpha" to setOf(first.id)), removed)
+                    assertEquals(setOf(other.key), batch.selection)
+                    assertEquals(BatchPhase.Rejected, batch.rows.getValue(other.key).phase)
+                    val status = batch.rows.getValue(first.key).status
+                    assertTrue(status.contains(if (exists) "仍在服务器" else "已不在服务器"))
+                    assertTrue(status.contains("已保留本机记录"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun deleteReceiptCannotAuthorizeAnUnknownProtectedOrRevokedIdEvenWithKeepPinnedOff() = runBlocking {
+        for (protection in listOf("unknown", "draft", "active", "remote-pin", "local-pin", "denied", "regranted", "other-bot")) {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val first = target()
+                    val other = target(if (protection == "other-bot") "beta" else "alpha", "s2")
+                        .copy(pinned = protection == "remote-pin")
+                    val rows = if (protection == "unknown") listOf(first) else listOf(first, other)
+                    val batch = SessionBatchController(access, rows, setOf(first.key))
+                    batch.protectPinned(false)
+                    detail(first)
+                    batch.review(SessionBatchAction.DELETE)
+                    assertReads(first)
+                    when (protection) {
+                        "draft", "active" -> draftOrActive.add(other.id)
+                        "local-pin" -> pinned.add(other.id)
+                        "denied" -> denied.add(other.id)
+                        "regranted" -> revisions[other.id] = 1
+                    }
+                    enqueue(deletion(first, other.id))
+                    server.enqueue(MockResponse().setResponseCode(403)) // Fail fast if a forbidden read goes out.
+                    batch.confirm()
+                    assertEquals(protection, 3, server.requestCount)
+                    assertEquals("DELETE", server.takeRequest().method)
+                    assertEquals(protection, listOf("alpha" to setOf(first.id)), removed)
+                    assertTrue(batch.rows.getValue(first.key).status.contains("未核实"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun deleteGuardsAllConfirmedSegmentsAgainWhenTheReceiptArrives() = runBlocking {
+        for (protection in listOf("pinned", "draft", "revoked", "regranted")) {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val first = target()
+                    val batch = SessionBatchController(access, listOf(first), setOf(first.key))
+                    detail(first, lineage = listOf("root-part", first.id))
+                    batch.review(SessionBatchAction.DELETE)
+                    assertReads(first)
+                    server.enqueue(MockResponse().setBody(deletion(first, "root-part").toString())
+                        .setBodyDelay(150, java.util.concurrent.TimeUnit.MILLISECONDS))
+                    val pending = launch { batch.confirm() }
+                    kotlinx.coroutines.withTimeout(3000) { while (server.requestCount < 3) delay(5) }
+                    when (protection) {
+                        "pinned" -> pinned.add("root-part")
+                        "draft" -> draftOrActive.add("root-part")
+                        "revoked" -> denied.add("root-part")
+                        "regranted" -> revisions["root-part"] = 1
+                    }
+                    pending.join()
+                    assertEquals("DELETE", server.takeRequest().method)
+                    assertTrue(protection, removed.isEmpty())
+                    assertEquals(setOf(first.key), batch.selection)
+                    assertEquals(BatchPhase.Unconfirmed, batch.rows.getValue(first.key).phase)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun deleteUsesOnlyTheIntersectionOfDirectoryLineageReviewAndReceipt() = runBlocking {
+        withDashboardTestApi { server, api ->
+            with(BatchFixture(server, api)) {
+                val row = requireNotNull(
+                    JSONObject().put("id", "tip").put("profile", "alpha").put("source", "cli")
+                        .put("message_count", 5).put("started_at", 1).put("_lineage_root_id", "root-part")
+                        .put("_lineage_ids", JSONArray(listOf("root-part", "middle-part", "tip")))
+                        .directorySession("alpha"),
+                )
+                val first = requireNotNull(BatchTarget.from(row, owner("alpha")))
+                val batch = SessionBatchController(access, listOf(first), setOf(first.key))
+                detail(first)
+                batch.review(SessionBatchAction.DELETE)
+                assertReads(first)
+                // A delegate was never independently linked. An omitted root is not a deletion claim.
+                enqueue(deletion(first, "middle-part", "delegate"))
+                batch.confirm()
+                assertEquals("DELETE", server.takeRequest().method)
+                assertEquals(listOf("alpha" to setOf("tip", "middle-part")), removed)
+                assertEquals(3, server.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun deleteRejectsLineageWithoutItsRepresentativeAndCannotWidenAnUnreviewedRequest() = runBlocking {
+        withDashboardTestApi { server, api ->
+            with(BatchFixture(server, api)) {
+                val first = target()
+                val batch = SessionBatchController(access, listOf(first), setOf(first.key))
+                detail(first, lineage = listOf("unrelated"))
+                batch.review(SessionBatchAction.DELETE)
+                assertReads(first)
+                assertTrue(batch.prepared.isEmpty())
+                assertEquals(BatchPhase.Rejected, batch.rows.getValue(first.key).phase)
+                enqueue(deletion(first, "unrelated"))
+                val result = access.controller.deleteSession(
+                    first.profile, first.id, expectedRevision = 7, expectedGeneration = 5, keepPinned = true,
+                )
+                check(result is SessionMutationOutcome.Applied)
+                assertEquals(setOf(first.id), result.value.deletedIds)
+                assertEquals(setOf("unrelated"), result.value.unreviewedIds)
+                assertEquals(3, server.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun batchSameBareIdDifferentBotsIndependentReadMarksRefuseUnknownAndConflictingResponses() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val first = target(unread = false)
+                    val other = target("beta", unread = true)
+                    assertEquals(first.id, other.id)
+                    val batch = SessionBatchController(access, listOf(first, other))
+                    batch.toggle(other.key)
+                    assertEquals(setOf("mo-bot/beta/s1"), batch.selection)
+                    detail(other, unread = true)
+                    batch.review(SessionBatchAction.MARK_READ)
+                    assertReads(other)
+                    assertEquals(listOf(other.key), batch.visibleKeys)
+                    batch.backToSelection()
+                    assertEquals(listOf(first.key, other.key), batch.visibleKeys)
+                    assertEquals(setOf(other.key), batch.selection)
+                    batch.toggle(first.key)
+                    detail(other, unread = true)
+                    detail(first, unread = false)
+                    batch.review(SessionBatchAction.MARK_READ)
+                    assertReads(other)
+                    assertReads(first)
+                    assertEquals(listOf(other.key), batch.prepared)
+                    enqueue(receipt(other, "unread", false))
+                    batch.confirm()
+                    assertMutation(other, "unread", false)
+                    assertEquals(false, batch.rows.getValue(other.key).snapshot?.unread)
+                    assertEquals(listOf("beta"), changed)
+                    batch.selectAll(false)
+                    detail(first, unread = null)
+                    detail(other, revision = 8)
+                    batch.review(SessionBatchAction.MARK_UNREAD)
+                    assertReads(first)
+                    assertReads(other)
+                    assertEquals(listOf(other.key), batch.prepared)
+                    enqueue(receipt(other, "unread", true, 9).put("success", false))
+                    batch.confirm()
+                    assertMutation(other, "unread", true, 8)
+                    assertEquals(BatchPhase.Unconfirmed, batch.rows.getValue(other.key).phase)
+                    assertEquals(false, batch.rows.getValue(other.key).snapshot?.unread)
+                    assertNull(batch.rows.getValue(first.key).snapshot?.unread)
+                    assertEquals(setOf(first.key, other.key), batch.selection)
+                    // A failed write must never mask a genuinely new unread from a fresh page.
+                    detail(first, unread = true)
+                    detail(other, profile = "alpha")
+                    batch.review(SessionBatchAction.MARK_UNREAD)
+                    assertEquals(true, batch.rows.getValue(first.key).snapshot?.unread)
+                    assertEquals(BatchPhase.Rejected, batch.rows.getValue(other.key).phase)
+                    assertTrue(batch.prepared.isEmpty())
+                    assertEquals(16, server.requestCount)
+                }
+            }
+        }
+
+    @Test
+    fun batchRejectsStaleAccessWrongInstanceRoutesVersionConflictsAndReentrantWrites() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                with(BatchFixture(server, api)) {
+                    val one = target()
+                    val two = target(id = "s2")
+                    val batch = SessionBatchController(access, listOf(one, two))
+                    batch.toggle(one.key)
+                    detail(one)
+                    batch.review(SessionBatchAction.PIN)
+                    assertReads(one)
+                    route++
+                    batch.confirm()
+                    assertEquals(2, server.requestCount)
+                    detail(one)
+                    batch.review(SessionBatchAction.PIN)
+                    assertReads(one)
+                    server.enqueue(MockResponse().setResponseCode(409))
+                    batch.confirm()
+                    assertMutation(one, "pinned", true)
+                    assertEquals(BatchPhase.Rejected, batch.rows.getValue(one.key).phase)
+                    assertNull(batch.rows.getValue(one.key).undo)
+                    assertEquals(5, server.requestCount)
+                    batch.toggle(two.key)
+                    detail(one)
+                    detail(two)
+                    batch.review(SessionBatchAction.PIN)
+                    assertReads(one)
+                    assertReads(two)
+                    server.enqueue(
+                        MockResponse().setBody(receipt(one, "pinned", true).toString())
+                            .setBodyDelay(120, java.util.concurrent.TimeUnit.MILLISECONDS),
+                    )
+                    val pending = launch { batch.confirm() }
+                    kotlinx.coroutines.withTimeout(3000) {
+                        while (server.requestCount < 10) delay(5)
+                    }
+                    batch.confirm()
+                    generation++
+                    pending.join()
+                    assertMutation(one, "pinned", true)
+                    assertTrue(batch.selection.containsAll(listOf(one.key, two.key)))
+                    assertTrue(batch.lastChange.isEmpty())
+                    assertFalse(batch.busy)
+                    allowed = false
+                    batch.review(SessionBatchAction.ARCHIVE)
+                    assertEquals(10, server.requestCount)
+
+                    val next = SessionBatchController(access, listOf(target()))
+                    next.selectAll(false)
+                    next.review(SessionBatchAction.MARK_READ)
+                    assertEquals(10, server.requestCount)
+                    next.backToSelection()
+                    allowed = true
+                    blocked = "尚有草稿"
+                    next.review(SessionBatchAction.DELETE)
+                    assertEquals(10, server.requestCount)
+                    val bad = one.copy(owner = owner("beta"))
+                    assertFalse(bad.accepts())
+                    val wrong = one.copy(owner = owner("alpha").copy(account = "other"))
+                    try {
+                        access.controller.reviewSession(wrong) {}
+                        fail("Expected an account mismatch before HTTP")
+                    } catch (e: ApiException) {
+                        assertEquals(403, e.httpCode)
+                    }
+                    assertEquals(10, server.requestCount)
+                }
             }
         }
 
@@ -437,74 +664,55 @@ class CardAChatFeaturesTest {
                         "config.set" -> {
                             if (failModeSave) throw ApiException("只读配置", 409)
                             remoteMode = requireNotNull(BusyInputMode.fromWire(params.getString("value")))
-                            JSONObject().put("value", remoteMode.wire)
+                            JSONObject().put("key", "busy").put("value", remoteMode.wire)
                         }
                         else -> JSONObject()
                     }
                 }
             val executedRpc = mutableListOf<Pair<String, JSONObject>>()
-            var resumeAckOk = true
-            val transport =
-                object : QueueControlTransport {
-                    override suspend fun resumeServerQueue(request: QueueResumeRequest): JSONObject {
-                        executedRpc += request.method to request.params()
-                        return JSONObject().put("ref", JSONObject().put("session_id", request.sessionId)).put("queue_held", !resumeAckOk)
-                    }
-
-                    override suspend fun cancelServerRow(request: QueueCancelRequest): JSONObject {
-                        executedRpc += request.method to request.params()
-                        return JSONObject().put("ref", JSONObject().put("session_id", request.sessionId)).put("admission_id", request.admissionId)
-                    }
-
-                    override suspend fun resolveUnknownRow(request: QueueResolveUnknownRequest): JSONObject {
-                        executedRpc += request.method to request.params()
-                        return JSONObject().put("ref", JSONObject().put("session_id", request.sessionId)).put("admission_id", request.admissionId)
-                    }
-
-                    override suspend fun changeServerRow(change: QueueChange): JSONObject = JSONObject()
-
-                    override suspend fun executeStopStep(step: StopRpcStep): JSONObject {
-                        executedRpc += step.method to step.params
-                        return JSONObject().put("ok", true)
-                    }
-                }
-
-            val controller = QueueExecutionController(BusyInputModeStore(InMemoryBusyModeStorage()), modeGateway, transport, profile = "alpha")
+            val controller = QueueExecutionController(BusyInputModeStore(InMemoryBusyModeStorage()), modeGateway, profile = "alpha")
+            assertEquals(BusyInputMode.INTERRUPT, controller.refreshBusyMode())
             assertTrue(controller.updateBusyMode(BusyInputMode.STEER))
             assertEquals(BusyInputMode.STEER, controller.state.busyInputMode)
-
             failModeSave = true
             assertFalse(controller.updateBusyMode(BusyInputMode.QUEUE))
             assertEquals(BusyInputMode.STEER, controller.state.busyInputMode)
+            assertFalse(controller.state.confirmed)
 
-            // Durable hold resume refuses to unpark local queue when server does not clear queue_held.
-            val heldQueue =
-                ServerQueue(
-                    sessionId = "s1",
-                    epoch = "ep1",
-                    running = null,
-                    held = true,
-                    rows = listOf(ServerQueueRow("adm-1", "in-1", "排队消息", "queued", false, canEdit = true, canSteer = false)),
-                )
-            controller.pauseLocalQueue()
-            controller.syncServerQueueState(heldQueue)
-            resumeAckOk = false
-            assertFalse(controller.resumeQueue("s1", heldQueue))
-            assertTrue(controller.state.localPaused)
-            assertTrue(controller.state.serverHeld)
-
-            resumeAckOk = true
-            assertTrue(controller.resumeQueue("s1", heldQueue))
-            assertFalse(controller.state.localPaused)
-            assertFalse(controller.state.serverHeld)
-
-            // Single-item run while paused sends ONLY that entry and keeps localPaused == true.
-            controller.pauseLocalQueue()
-            val localItems = listOf(LocalQueuedEntry("l1", "第一条"), LocalQueuedEntry("l2", "第二条"))
+            // Release and local dispatch use independent consent. No ACK may unpark unselected messages.
+            val heldQueue = ServerQueue(
+                "s1", "ep1", null, true, listOf(ServerQueueRow(
+                    "adm-1", "in-1", "排队消息", "queued", false, true, false,
+                    identity = QueueIdentity(phoneTextDigest("alpha"), 1, 4, null, false),
+                )), 4, 1, true,
+            )
+            val resume = QueueDecision(heldQueue)
+            val handle = JSONObject().put("ref", JSONObject().put("session_id", "s1").put("profile_id", "alpha"))
+                .put("instance_id", "gateway").put("authority_epoch", 4).put("revision", 12)
+                .put("execution_generation", 1).put("execution_state", "idle")
+            val localItems = listOf(QueuedPrompt("l1", "第一条"), QueuedPrompt("l2", "第二条"))
+            val chat = SessionState("local").apply {
+                botProfile = "alpha"
+                sessionId = "s1"
+                saveComposer(ComposerQueue(localItems, paused = true))
+            }
+            assertTrue(resume.receipt(handle, heldQueue) is TaskReceipt.Unconfirmed)
+            assertTrue(chat.queue.paused)
+            assertTrue(heldQueue.held)
+            val released = heldQueue.copy(held = false)
+            assertTrue(resume.receipt(handle, released) is TaskReceipt.Completed)
+            assertFalse(released.held)
+            assertTrue(chat.queue.paused)
+            val owner = TaskOwner("https://one.test", "id", 1, 2, "alpha", 7, 4L to 1L)
+            val pick = LocalQueueAction(
+                TaskLocation.capture(owner, chat, 1), chat.queue, LocalQueueOperation.SendOne, localItems[1], 2, null,
+            )
             val sentIds = mutableListOf<String>()
-            assertTrue(controller.runSingleLocalItemNow("l2", localItems) { sentIds += it.id; true })
+            pick.single(chat)?.let { sentIds += it.id }
             assertEquals(listOf("l2"), sentIds)
-            assertTrue(controller.state.localPaused)
+            assertTrue(chat.saveComposer(pick.remainingAfterSingle()))
+            assertTrue(chat.queue.paused)
+            assertEquals(listOf("l1"), chat.queue.entries.map { it.id })
 
             // 4-Tier Stop Granularity builds exact targeted RPCs for all 4 tiers.
             val goalSnap =
@@ -543,7 +751,29 @@ class CardAChatFeaturesTest {
             // Execute specific subagent stop -> ONLY calls subagent.interrupt, does NOT touch main turn or queue!
             val subTarget = targets.first { it.tier == StopGranularityTier.SPECIFIC_SUBAGENT }
             executedRpc.clear()
-            assertTrue(controller.executeGranularStop(subTarget))
+            suspend fun dispatch(choice: GranularStopTarget, slow: Boolean = false): TaskReceipt =
+                performTargetStop(
+                    choice, current = { true }, running = true,
+                    pauseGoal = {
+                        val step = choice.steps.single { it.method == "session.control" }
+                        executedRpc += step.method to step.params
+                        true
+                    },
+                    interrupt = {
+                        val step = choice.steps.single { it.method == "session.interrupt" }
+                        executedRpc += step.method to step.params
+                        TaskReceipt.Acknowledged("停止请求已送达")
+                    },
+                    stopChild = { id ->
+                        if (slow) delay(200)
+                        val step = choice.steps.single()
+                        assertEquals(id, step.params.getString("subagent_id"))
+                        executedRpc += step.method to step.params
+                        TaskReceipt.Acknowledged("子代理已收到请求")
+                    },
+                    stopProcesses = { error("wrong tier") },
+                )
+            assertTrue(dispatch(subTarget) is TaskReceipt.Acknowledged)
             assertEquals(listOf("subagent.interrupt"), executedRpc.map { it.first })
             assertEquals("sub-42", executedRpc.single().second.getString("subagent_id"))
 
@@ -551,7 +781,7 @@ class CardAChatFeaturesTest {
             val goalTarget = targets.first { it.tier == StopGranularityTier.ENTIRE_GOAL_OR_TASK }
             assertTrue(goalTarget.requiresConfirmation)
             executedRpc.clear()
-            assertTrue(controller.executeGranularStop(goalTarget))
+            assertTrue(dispatch(goalTarget) is TaskReceipt.Acknowledged)
             assertEquals(listOf("session.control", "session.interrupt"), executedRpc.map { it.first })
             assertEquals("goal.pause", executedRpc[0].second.getString("action"))
             assertTrue(executedRpc[1].second.getBoolean("hold_queue"))
@@ -572,39 +802,23 @@ class CardAChatFeaturesTest {
                         return mode
                     }
                 }
-            val slowTransport =
-                object : QueueControlTransport {
-                    override suspend fun resumeServerQueue(request: QueueResumeRequest): JSONObject {
-                        delay(200)
-                        return JSONObject().put("queue_held", false)
-                    }
-
-                    override suspend fun cancelServerRow(request: QueueCancelRequest): JSONObject = JSONObject()
-
-                    override suspend fun resolveUnknownRow(request: QueueResolveUnknownRequest): JSONObject = JSONObject()
-
-                    override suspend fun changeServerRow(change: QueueChange): JSONObject = JSONObject()
-
-                    override suspend fun executeStopStep(step: StopRpcStep): JSONObject {
-                        delay(200)
-                        return JSONObject().put("ok", true)
-                    }
-                }
-            val slowController = QueueExecutionController(BusyInputModeStore(InMemoryBusyModeStorage()), slowModeGateway, slowTransport, profile = "alpha")
-            val modeJob = launch { slowController.updateBusyMode(BusyInputMode.QUEUE) }
+            val slowController = QueueExecutionController(BusyInputModeStore(InMemoryBusyModeStorage()), slowModeGateway, profile = "alpha")
+            slowController.refreshBusyMode()
+            assertEquals(BusyInputMode.QUEUE, slowController.state.busyInputMode)
+            val modeJob = launch { slowController.updateBusyMode(BusyInputMode.STEER) }
             delay(15)
             assertTrue(slowController.state.busyModeSyncing)
             modeJob.cancelAndJoin()
             assertFalse(slowController.state.busyModeSyncing)
-            assertEquals(BusyInputMode.INTERRUPT, slowController.state.busyInputMode)
+            assertEquals(BusyInputMode.QUEUE, slowController.state.busyInputMode)
 
-            val stopJob = launch { slowController.executeGranularStop(subTarget) }
+            val gate = TaskActionGate()
+            val stopJob = launch { gate.run { dispatch(subTarget, slow = true) } }
             delay(15)
-            assertTrue(slowController.state.busyAction)
-            // Re-entrant call while busyAction == true returns false immediately.
-            assertFalse(slowController.executeGranularStop(subTarget))
+            assertTrue(gate.busy)
+            assertTrue(gate.run { error("reentrant stop") } is TaskReceipt.Refused)
             stopJob.cancelAndJoin()
-            assertFalse(slowController.state.busyAction)
+            assertFalse(gate.busy)
         }
 
     // ========================================================================

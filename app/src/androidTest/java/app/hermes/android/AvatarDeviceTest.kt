@@ -49,6 +49,8 @@ import androidx.core.content.FileProvider
 import androidx.core.view.children
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.LocalHermesReducedMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -201,7 +203,7 @@ class AvatarDeviceTest {
         ui.setContent {
             view = LocalView.current
             scroll = rememberScrollState()
-            CompositionLocalProvider(LocalAvatarBook provides reopened, LocalReduceMotion provides reduce.value) {
+            CompositionLocalProvider(LocalAvatarBook provides reopened, LocalHermesReducedMotion provides reduce.value) {
                 Column(Modifier.height(100.dp).verticalScroll(scroll)) {
                     BotAvatar(bot, 72.dp, Modifier.testTag("avatar"), working = working.value, isRemote = remote.value)
                     Spacer(Modifier.height(440.dp))

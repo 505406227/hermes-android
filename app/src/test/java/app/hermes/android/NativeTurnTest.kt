@@ -748,6 +748,71 @@ class NativeTurnTest {
             }
         }
 
+    @Test fun plainTextSubmissionNeedsAnUnambiguousReceiptBeforeRecordingOrSharingInput() = runTest {
+        fun streaming() = JSONObject().put("status", "streaming")
+        val malformed = listOf(
+            streaming().put("ok", "true"),
+            streaming().put("success", false),
+            streaming().put("accepted", false),
+            streaming().put("session_id", "another"),
+            streaming().put("profile", "peer"),
+            streaming().put("ref", JSONObject().put("profile_id", "peer").put("session_id", "a")),
+            streaming().put("ref", JSONObject().put("ok", false)),
+            streaming().put("ref", JSONObject().put("status", "rejected")),
+            streaming().put("ref", JSONObject().put("ref", JSONObject().put("profile", "peer"))),
+        )
+        for (reply in malformed) {
+            val wire = AuthoritySocketFixture { _, _ -> reply }
+            val socket = wire.attach(sessionAuthority = false)
+            try {
+                val attached = NativeAttachment("a", "stored", JSONObject(), NativeChatContract.PlainDesktop)
+                assertTrue(attached.acceptsPromptEnvelope(streaming(), socket.profile))
+                var accepted = false
+                var checkpoint = NativeCheckpoint()
+                val stream = NativeTurnStream(checkpoint)
+                val failure = runCatching {
+                    stream.read(socket, attached, LiveTurn(), "synthetic", "request", false, checkpoint,
+                        onSubmitAccepted = { accepted = true },
+                        save = { checkpoint = it; true })
+                }.exceptionOrNull()
+                assertTrue(failure is DesktopDeliveryUnknown)
+                assertFalse(accepted)
+                assertTrue(checkpoint.maybeAccepted)
+                assertTrue(checkpoint.plainDesktop)
+                assertEquals(1, wire.methods.count { it == "prompt.submit" })
+            } finally {
+                socket.close()
+            }
+        }
+    }
+
+    @Test fun anAcceptedFailureRemainsAnAdmissionButAnUnrelatedTerminalReceiptCannotSettleIt() = runTest {
+        val info = JSONObject().put("profile_id", "/fixture/bot").put("profile_name", "default")
+        val attached = NativeAttachment("session-1", "session-1", JSONObject().put("info", info))
+        fun terminal(owner: String = "/fixture/bot") = JSONObject()
+            .put("admission_id", "adm").put("status", "terminal")
+            .put("outcome", "failed").put("result", JSONObject().put("error", "synthetic error").put("success", false))
+            .put("ref", JSONObject().put("session_id", "session-1").put("profile_id", owner))
+        assertTrue(attached.acceptsPromptEnvelope(terminal(), "default", "sub"))
+        assertFalse(attached.acceptsPromptEnvelope(terminal("/fixture/another"), "default", "sub"))
+        val socket = scriptedAuthorityConnection(submitReply = terminal(), receiptReply = terminal("/fixture/another"))
+        try {
+            var accepted = 0
+            var checkpoint = NativeCheckpoint("epoch-1", 4L)
+            val stream = NativeTurnStream(checkpoint)
+            val failure = runCatching {
+                stream.read(socket, attached, LiveTurn(), "question", "sub", false, checkpoint,
+                    onSubmitAccepted = { accepted++ },
+                    save = { checkpoint = it; true })
+            }.exceptionOrNull()
+            assertEquals(1, accepted)
+            assertTrue(failure is NativeTurnUnconfirmed)
+            assertEquals("adm", checkpoint.admissionId)
+        } finally {
+            socket.close()
+        }
+    }
+
     @Test
     fun authoritySubmitReceiptRequiresPositiveStatusMatchingSessionRefSubmissionIdAndNonBlankAdmissionId() =
         runTest {
@@ -755,6 +820,12 @@ class NativeTurnTest {
 
             val rejectedReceipts =
                 listOf(
+                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("success", false).put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("profile", "peer").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("session_id", "other").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("ref", validRef().put("ok", false)),
+                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("ref", validRef().put("profile_id", "peer")),
+                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("ref", validRef().put("admission_id", "other")),
                     // Missing or invalid status
                     JSONObject().put("admission_id", "adm-1").put("ref", validRef()),
                     JSONObject().put("admission_id", "adm-1").put("status", "").put("ref", validRef()),
@@ -814,6 +885,10 @@ class NativeTurnTest {
                         .put("admission_id", "adm-1")
                         .put("status", "admitted")
                         .put("ref", validRef().put("submission_id", "other-sub")),
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted")
+                        .put("replay_epoch", "another").put("ref", validRef()),
+                    JSONObject().put("admission_id", "adm-1").put("status", "admitted")
+                        .put("ref", validRef().put("replay_epoch", "another")),
                 )
 
             for (badReceipt in rejectedReceipts) {
@@ -842,6 +917,7 @@ class NativeTurnTest {
                     assertTrue("Expected NativeTurnUnconfirmed for receipt=$badReceipt, got $err", err is NativeTurnUnconfirmed)
                     assertFalse("onSubmitAccepted must NOT fire for receipt=$badReceipt", acceptedFired)
                     assertEquals("admissionId must remain blank for receipt=$badReceipt", "", stream.admissionId)
+                    assertTrue("A rejected echo does not disprove dispatch", lastSaved?.maybeAccepted == true)
                     val savedAdmission = lastSaved?.admissionId.orEmpty()
                     assertEquals(
                         "saved checkpoint must not record admissionId for receipt=$badReceipt",
@@ -962,13 +1038,13 @@ class NativeTurnTest {
             try {
                 val prompt = offerApproval("tap")
                 stream.stopping = true
-                answerNativeApproval(this, session, turn, prompt, "session")
+                answerNativeApproval(this, session, turn, prompt, "session") { true }
                 assertNull(session.approvalBusy)
                 stream.stopping = false
                 testScheduler.runCurrent()
                 assertTrue(sent.isEmpty())
 
-                answerNativeApproval(this, session, turn, prompt, "once")
+                answerNativeApproval(this, session, turn, prompt, "once") { true }
                 stream.stopping = true
                 testScheduler.runCurrent()
                 assertTrue(sent.isEmpty())
@@ -976,7 +1052,7 @@ class NativeTurnTest {
                 assertNull((turn.parts.single() as Part.Approval).resolved)
 
                 stream.stopping = false
-                answerNativeApproval(this, session, turn, prompt, "deny")
+                answerNativeApproval(this, session, turn, prompt, "deny") { true }
                 testScheduler.runCurrent()
                 assertEquals("deny", sent.single().getString("choice"))
             } finally {
@@ -994,13 +1070,13 @@ class NativeTurnTest {
             try {
                 val prompt = offerApproval("tap")
                 turn.waitingApproval = true
-                answerNativeApproval(this, session, turn, prompt, "once")
+                answerNativeApproval(this, session, turn, prompt, "once") { true }
                 testScheduler.runCurrent()
                 assertEquals("invalid", (turn.parts.single() as Part.Approval).resolved)
                 assertFalse(turn.waitingApproval)
                 assertNull(turn.promptFeedback[prompt.requestId])
                 assertNull(session.approvalBusy)
-                answerNativeApproval(this, session, turn, prompt, "once")
+                answerNativeApproval(this, session, turn, prompt, "once") { true }
                 testScheduler.runCurrent()
                 assertEquals(1, sent.size)
             } finally {
@@ -1018,11 +1094,11 @@ class NativeTurnTest {
             try {
                 for ((index, choice) in listOf("session", "once", "deny").withIndex()) {
                     val prompt = offerApproval("tap-$index")
-                    answerNativeApproval(this, session, turn, prompt, "always")
+                    answerNativeApproval(this, session, turn, prompt, "always") { true }
                     testScheduler.runCurrent()
                     assertEquals(index, sent.size)
 
-                    repeat(2) { answerNativeApproval(this, session, turn, prompt, choice) }
+                    repeat(2) { answerNativeApproval(this, session, turn, prompt, choice) { true } }
                     testScheduler.runCurrent()
                     assertEquals(index + 1, sent.size)
                     val params = sent.last()
@@ -1033,7 +1109,7 @@ class NativeTurnTest {
                     assertEquals(choice, (turn.parts.last() as Part.Approval).resolved)
                     assertNull(session.approvalBusy)
 
-                    answerNativeApproval(this, session, turn, prompt, choice)
+                    answerNativeApproval(this, session, turn, prompt, choice) { true }
                     testScheduler.runCurrent()
                     assertEquals(index + 1, sent.size)
                 }
@@ -1052,19 +1128,59 @@ class NativeTurnTest {
             stream.connection = original
             try {
                 val prompt = offerApproval("tap")
-                answerNativeApproval(this, session, turn, prompt, "session")
+                answerNativeApproval(this, session, turn, prompt, "session") { true }
                 stream.connection = replacement
                 testScheduler.runCurrent()
                 assertTrue(sent.isEmpty())
                 assertNull(session.approvalBusy)
                 assertNull((turn.parts.single() as Part.Approval).resolved)
 
-                answerNativeApproval(this, session, turn, prompt, "once")
+                answerNativeApproval(this, session, turn, prompt, "once") { true }
                 testScheduler.runCurrent()
                 assertEquals("once", sent.single().getString("choice"))
             } finally {
                 original.close()
                 replacement.close()
+            }
+        }
+
+    @Test
+    fun pendingDecisionsDoNotSurviveGrantLossOrAReusedRequestId() =
+        runTest {
+            val sent = mutableListOf<JSONObject>()
+            val link = scriptedAuthorityConnection(JSONObject(), approvals = sent)
+            val session = SessionState("local").apply { live = turn }
+            stream.connection = link
+            try {
+                var grant = 4
+                val prompt = offerApproval("tap")
+                answerNativeApproval(this, session, turn, prompt, "once") { grant == 4 }
+                grant = 5 // regrant of a profile with the same name
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+                assertNull(session.approvalBusy)
+
+                answerNativeApproval(this, session, turn, prompt, "once") { grant == 5 }
+                session.holdForAccessLoss()
+                session.live = turn
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+
+                session.sessionId = "other-session"
+                answerNativeApproval(this, session, turn, prompt, "once") { true }
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+                session.sessionId = "session-1"
+                val foreign = prompt.copy()
+                answerNativeApproval(this, session, turn, foreign, "session") { true }
+                testScheduler.runCurrent()
+                assertTrue(sent.isEmpty())
+                answerNativeApproval(this, session, turn, prompt, "deny") { true }
+                testScheduler.runCurrent()
+                assertEquals("deny", sent.single().getString("choice"))
+                assertNull(session.approvalBusy)
+            } finally {
+                link.close()
             }
         }
 

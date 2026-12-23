@@ -16,6 +16,36 @@ class DraftReplacementTest {
             listOf(SessionReference("other", "引用")),
         )
 
+    @Test fun leavingTheEditorKeepsOnlyChangedTextAndNeverReplacesTheComposerOrSubmitsIt() {
+        val context = OfflineComposerFixture()
+        val drafts = ComposerDraftStore(context.getSharedPreferences("drafts", 0))
+        val session = SessionState("chat").apply {
+            botProfile = "bot"
+            sessionId = "chat"
+            bindDraft(drafts, "chat")
+            saveComposer(ComposerQueue(draftReferences = source), "unrelated", listOf(file))
+        }
+        val original = ChatMsg("user", listOf(Part.Text("before")), serverId = 9)
+        val edit = InlineRewrite("before", message = original, rewind = true)
+        session.rewrite = edit
+        assertTrue(session.leaveRewrite(edit))
+        assertNull(session.rewriteText)
+        session.rewrite = edit
+        edit.editor.edit { replace(0, length, "changed") }
+        edit.submitting = true
+        assertFalse(session.leaveRewrite(edit))
+        assertSame(edit, session.rewrite)
+        edit.submitting = false
+        assertTrue(session.leaveRewrite(edit))
+        assertNull(session.rewrite)
+        assertEquals("changed", drafts.readRewrite("chat"))
+        assertEquals("changed", session.rewriteText)
+        assertEquals("unrelated", session.composerEditor.text.toString())
+        assertEquals(listOf(file), session.draftAttachments)
+        assertEquals(source, session.queue.draftReferences)
+        assertNull(session.nativePending)
+    }
+
     @Test fun preflightFailureAndPageChangeKeepAnIndependentRewriteBuffer() {
         val context = OfflineComposerFixture()
         val drafts = ComposerDraftStore(context.getSharedPreferences("drafts", 0))
@@ -99,7 +129,10 @@ class DraftReplacementTest {
             assertEquals("newer", drafts.read("chat"))
             val refreshed = DraftReplacement(current, record.draftText, record)
             val accepted = controller.bringBackPendingRecoveryDraft(current, approved = refreshed)
-            assertEquals(!record.canCheckProgressOnly, accepted)
+            assertEquals(phase != RewindResendPhase.SUBMIT_UNCONFIRMED, accepted)
+            if (record.canCheckProgressOnly && accepted) {
+                assertTrue(record.canCopyUnverifiedDraft && refreshed.needsConfirmation)
+            }
             assertEquals(if (accepted) "old" else "newer", drafts.read("chat"))
             assertEquals(
                 if (accepted) emptyList() else listOf(file),

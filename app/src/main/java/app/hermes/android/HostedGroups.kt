@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -19,7 +22,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.HttpUrl
 import org.json.JSONObject
 import java.util.Base64
 import java.util.Collections
@@ -65,7 +67,10 @@ internal class HostedGroups(
     private val inFlightActions = mutableSetOf<String>()
     private val seenBroadcastsLock = Any()
     private val seenBroadcasts = LinkedHashSet<String>()
-    private val peerVault = PeerGrantVault()
+    private val peerTimers = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val peerVault = PeerGrantVault(elapsed = SystemClock::elapsedRealtime, cleanup = peerTimers)
+
+    fun retainPeerLogin(revision: Int) = peerVault.retainLogin(revision)
 
     @Volatile
     private var allowedHosts: Set<String>? = null
@@ -112,92 +117,90 @@ internal class HostedGroups(
         return capLink.copy(peerRoutes = routes)
     }
 
-    fun canLinkPeer(
-        room: HostedGroupRoom,
-        savedServers: List<DashboardServer>,
-    ): Boolean =
-        savedServers.size >= 2 &&
-            room.created &&
-            canReadRoom(room) &&
-            capabilitiesByProfile[room.profile]?.roomLink?.enabled == true &&
-            supports(room.profile, "groups.peer.register") &&
-            supports(room.profile, "groups.peer.revoke")
-
-    suspend fun linkPeerMember(
-        room: HostedGroupRoom,
-        peerOrigin: HttpUrl,
-        peerProfile: String,
-        peerGateway: NativeGateway,
-        savedServers: List<DashboardServer>,
-        hostOrigin: HttpUrl? = null,
-        handle: String = peerProfile,
-        displayName: String = peerProfile,
-    ): GroupPeerLinkResult =
-        locks.getOrPut(room.key) { Mutex() }.withLock {
-            check(!closed) { "登录状态已变化" }
-            ensureHost(room.profile)
-            check(room.created && !missing(room)) { "群聊已不可访问" }
-            check(canLinkPeer(room, savedServers)) { "当前群聊未满足跨机配对条件" }
-            require(peerGateway.origin == peerOrigin) { "对端连接地址与目标服务器不匹配" }
-            val hostGateway = gatewayFor(room.profile)
-            val resolvedHostOrigin = hostGateway.origin
-            require(hostOrigin == null || hostOrigin == resolvedHostOrigin) { "当前群主服务器地址与连接不匹配" }
-            require(resolvedHostOrigin.toString() != peerOrigin.toString()) { "请选择另一台已保存的服务器进行跨机配对" }
-            val hostVersion = profileVersions[room.profile]
-            val roomVersion = roomVersions[room.key]
-            val guard: () -> Unit = {
-                check(!closed) { "登录状态已变化" }
-                ensureHost(room.profile)
-                check(
-                    room.created &&
-                        !missing(room) &&
-                        profileVersions[room.profile] == hostVersion &&
-                        roomVersions[room.key] == roomVersion,
-                ) { "群聊已不可访问" }
+    /**
+     * Cross-server seats are immutable in Hermes. Create before the first message so that no
+     * message or attachment leaves a partially authorized room. A lost response can only be read back.
+     */
+    suspend fun establishPeerRoom(
+        draft: HostedGroupRoom,
+        verifyOnly: Boolean,
+        allowedByUser: DeliveryPermission,
+    ): HostedGroupRoom = locks.getOrPut(draft.key) { Mutex() }.withLock {
+        require(!draft.created && draft.authorityGateway != null && draft.members.any { it.isRemote })
+        val current = captureDownload(draft)
+        val guard = {
+            check(current() && allowedByUser()) { "群聊权限已变化" }
+        }
+        guard()
+        val reply = gatewayFor(draft.profile).withGroupConnection(beforeSend = guard) { call ->
+            if (verifyOnly) {
+                readGroupStateRoom(draft.profile, call("groups.state", JSONObject().put("room_id", draft.id)))
+            } else {
+                val caps = groupCapabilities(call)
+                guard()
+                if (!caps.supportsCreation || !caps.allows("groups.peer.register") || !caps.allows("groups.state") ||
+                    caps.authorityGateway != draft.authorityGateway ||
+                    draft.members.filter { it.isLocal }.any { it.profile !in caps.seats } ||
+                    draft.members.filter { it.isRemote }.any { it.pin == null || it.pin.installation == caps.authorityGateway }
+                ) throw GroupPeerProblem("群主或可邀请的成员已变化。请重新选择。")
+                currentCoroutineContext().ensureActive()
+                guard()
+                readGroupRoom(draft.profile, call("groups.create", draft.createParams()).getJSONObject("room"))
             }
-            val result =
-                hostGateway.withGroupConnection(beforeSend = guard) { hostCall ->
-                    peerGateway.withProfile(peerProfile).withGroupConnection(beforeSend = guard) { peerCall ->
-                        linkPeerGroupRoom(
-                            room = room,
-                            hostCall = hostCall,
-                            peerOrigin = peerOrigin,
-                            peerProfile = peerProfile,
-                            peerCall = peerCall,
-                            savedServers = savedServers,
-                            hostOrigin = resolvedHostOrigin,
-                            vault = peerVault,
-                            handle = handle,
-                            displayName = displayName,
-                        )
+        }
+        guard()
+        if (!reply.hasSameGroupSeats(draft)) throw GroupPeerProblem("群聊回执与原选择不一致。请刷新群列表。")
+        rememberRoom(reply)
+        bind(reply.key, reply)
+        reply
+    }
+
+    fun peerExpiry(room: HostedGroupRoom, member: HostedGroupMember, choice: GroupPeerChoice): PeerGrantDeadline? =
+        if (canReadRoom(room)) peerVault.expiresFor(room, member, choice) else null
+
+    suspend fun changePeer(
+        room: HostedGroupRoom,
+        member: HostedGroupMember,
+        choice: GroupPeerChoice,
+        peer: NativeGateway,
+        action: PeerGrantAction,
+        current: DeliveryPermission,
+    ) = locks.getOrPut(room.key) { Mutex() }.withLock {
+        val permission = captureDownload(room)
+        val host = gatewayFor(room.profile)
+        val guard = {
+            check(current() && permission() && room.created && peer.origin == choice.account.server.origin && peer.origin != host.origin)
+        }
+        guard()
+        try {
+            host.withGroupConnection(beforeSend = guard) { raw ->
+                val hostCall: GroupRpc = { method, params ->
+                    try {
+                        raw(method, params)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        throw GroupPeerProblem(groupPeerNotice(error, "群主"))
                     }
                 }
-            following[room.key]?.trySend(Unit)
-            result
+                try {
+                    peer.withProfile(member.profile).withGroupConnection(beforeSend = guard) { call ->
+                        updateGroupPeer(room, member, choice, hostCall, call, peerVault, action, guard)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    throw GroupPeerProblem(groupPeerNotice(error, "对端"))
+                }
+                guard()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw GroupPeerProblem(groupPeerNotice(error, "群主"))
+        } finally {
+            if (permission()) following[room.key]?.trySend(Unit)
         }
-
-    suspend fun revokePeerMember(
-        room: HostedGroupRoom,
-        confirmed: Boolean,
-        memberId: String? = null,
-        revocationHandle: String? = null,
-    ) = locks.getOrPut(room.key) { Mutex() }.withLock {
-        require(confirmed) { "撤销跨机远端成员需要二次确认" }
-        check(!closed) { "登录状态已变化" }
-        ensureHost(room.profile)
-        check(room.created && !missing(room)) { "群聊已不可访问" }
-        check(supports(room.profile, "groups.peer.revoke")) { "当前群聊暂不支持撤销远端成员" }
-        gatewayFor(room.profile).withGroupConnection { hostCall ->
-            revokePeerGroupMember(
-                room = room,
-                hostCall = hostCall,
-                confirmed = true,
-                memberId = memberId,
-                revocationHandle = revocationHandle,
-                vault = peerVault,
-            )
-        }
-        following[room.key]?.trySend(Unit)
     }
 
     fun manageCapabilities(room: HostedGroupRoom): HostedGroupManageCapabilities {
@@ -217,7 +220,7 @@ internal class HostedGroups(
                     hist.idleForMemberEdit &&
                     !hasPendingActions &&
                     snapshot.effectiveRevision != null &&
-                    !snapshot.hasPeerOrUnknownMembers &&
+                    latestRoom.members.canKeepOriginalSeats(snapshot.hasPeerOrUnknownMembers) &&
                     snapshot.contextLoaded,
             canEditContext = manage.canEditContext && snapshot.contextLoaded,
             canContinue =
@@ -696,6 +699,7 @@ internal class HostedGroups(
     }
 
     private fun forgetHistory(room: HostedGroupRoom) {
+        peerVault.forget(room.profile, room.id)
         suspendHistory(room)
         snapshots.saveHistory(room, null)
         onForgetRoom?.invoke(room)
@@ -718,6 +722,7 @@ internal class HostedGroups(
     }
 
     private fun forgetProfile(profile: String) {
+        peerVault.forget(profile)
         profileVersions[profile] = (profileVersions[profile] ?: 0) + 1
         val rooms = directory[profile].orEmpty() + bindings.values.filter { it.profile == profile && it.created }
         for (room in rooms.distinctBy { it.key }) forgetHistory(room)
@@ -802,12 +807,12 @@ internal class HostedGroups(
         snapshots.saveRooms(profile, rooms)
     }
 
-    suspend fun refreshRooms(profile: String) {
+    suspend fun refreshRooms(profile: String, manual: Boolean = true) {
         directoryLock.withLock {
             ensureHost(profile)
             val version = profileVersions[profile]
             try {
-                gatewayFor(profile).withGroupConnection { call -> refreshDirectory(profile, version, call) }
+                gatewayFor(profile).withRoomReads(profile, manual) { call -> refreshDirectory(profile, version, call) }
             } catch (failure: Exception) {
                 if (!closed && profileVersions[profile] == version && failure.groupAccessLost()) forgetProfile(profile)
                 throw failure
@@ -822,9 +827,10 @@ internal class HostedGroups(
     suspend fun refreshRooms(
         profile: String,
         roomIds: Set<String>,
+        manual: Boolean = true,
     ) {
         if (roomIds.isEmpty()) {
-            refreshRooms(profile)
+            refreshRooms(profile, manual)
             return
         }
         directoryLock.withLock {
@@ -843,7 +849,7 @@ internal class HostedGroups(
             }
             if (unopened.isEmpty()) return
             try {
-                gatewayFor(profile).withGroupConnection { call ->
+                gatewayFor(profile).withRoomReads(profile, manual, unopened.mapTo(mutableSetOf()) { it.id }) { call ->
                     for (page in unopened.chunked(4)) {
                         coroutineScope {
                             for (target in page) {
@@ -1151,7 +1157,7 @@ internal class HostedGroups(
                                 }
                             }
                         try {
-                            hostGateway.withGroupConnection { call ->
+                            hostGateway.withRoomReads(room.profile, manual = false, rooms = setOf(room.id)) { call ->
                                 while (!closed && following[room.key] === wake) {
                                     version = roomVersions[room.key]
                                     val history = refreshHistory(room, call, warm = false)
@@ -1345,7 +1351,7 @@ internal class HostedGroups(
             verifySendGuard(guard, method = "groups.send", requireAttachmentsUpload = attachments.isNotEmpty())
             if (!room.created) {
                 verifySendGuard(guard, method = "groups.create")
-                if (room.members.any { it.profile !in eligible }) throw GroupSendBlocked("可邀请成员已变更，请重新选择群成员")
+                if (room.members.any { !it.isLocal || it.profile !in eligible }) throw GroupSendBlocked("可邀请成员已变更，请重新选择群成员")
             }
             deliver(guard, intent, isNewIntent && !keepDrop, attempt)
         }
@@ -1393,7 +1399,7 @@ internal class HostedGroups(
                         verifySendGuard(guard, method = "groups.create", requireAttachmentsUpload = intent.files.isNotEmpty())
                         ensureIntentSaved("groups.create")
                         val title =
-                            if (guard.room.workroom) {
+                            if (guard.room.workroom || guard.room.name != "群聊 · ${guard.room.members.size} 位 Bot") {
                                 guard.room.name
                             } else {
                                 nativeOpeningTitle(intent.text).ifBlank {
@@ -1591,7 +1597,8 @@ internal class HostedGroups(
             check(!closed) { "登录状态已变化" }
             ensureHost(room.profile)
             check(!missing(room) && currentRoomWriteBaseline(room).sameRoomStateAs(baseline)) { "群聊状态已变更，请刷新核对" }
-            check(manageCapabilities(room).canUpdateMembers) { "当前群聊不满足修改成员条件（需空闲且全为本地席位）" }
+            check(room.members == baseline.members) { "群成员已变化，请重新核对" }
+            check(manageCapabilities(room).canUpdateMembers) { "请在讨论结束后刷新并核对群成员" }
             val effectiveRoom =
                 currentRoom.copy(
                     revision = baseline.effectiveRevision,
@@ -1615,7 +1622,7 @@ internal class HostedGroups(
                         ) { "群聊状态已变更，请刷新核对" }
                         if (!writeSent) {
                             check(manageCapabilities(room).canUpdateMembers) {
-                                "当前群聊不满足修改成员条件（需空闲且全为本地席位）"
+                                "请在讨论结束后刷新并核对群成员"
                             }
                             check(currentRoomWriteBaseline(room).sameRoomStateAs(baseline)) {
                                 "群聊状态已变更，请刷新核对"
@@ -1692,6 +1699,7 @@ internal class HostedGroups(
         room: HostedGroupRoom,
         draft: HostedGroupContextDraft,
         eventId: String = UUID.randomUUID().toString(),
+        expected: HostedGroupRoomContext? = null,
     ): HostedGroupRoom =
         locks.getOrPut(room.key) { Mutex() }.withLock {
             check(!closed) { "登录状态已变化" }
@@ -1700,6 +1708,9 @@ internal class HostedGroups(
             check(manageCapabilities(room).canEditContext) { "暂时无法编辑群目标和笔记" }
             val currentRoom = directory[room.profile]?.find { it.key == room.key } ?: room
             val baseline = currentRoomWriteBaseline(room)
+            if (expected != null && !sameRoomContext(expected, true, baseline.effectiveContext, baseline.contextLoaded)) {
+                throw ApiException("群信息已变化", 409)
+            }
             val effectiveRoom =
                 currentRoom.copy(
                     revision = baseline.effectiveRevision,
@@ -1728,6 +1739,14 @@ internal class HostedGroups(
                         }
                     },
                 ) { call ->
+                    // groups.context has no expected_revision. Check the live snapshot immediately before sending.
+                    val fresh = readGroupStateRoom(room.profile, call("groups.state", JSONObject().put("room_id", room.id)))
+                    if (fresh.id != room.id ||
+                        !sameRoomContext(fresh.context, fresh.contextLoaded, baseline.effectiveContext, baseline.contextLoaded) ||
+                        !sameRoomMembers(fresh.members, fresh.hasPeerOrUnknownMembers, baseline.members, baseline.hasPeerOrUnknownMembers) ||
+                        currentRoom.authorityGateway != null && currentRoom.authorityGateway != fresh.authorityGateway ||
+                        currentRoom.authorityEpoch != null && currentRoom.authorityEpoch != fresh.authorityEpoch
+                    ) return@withGroupConnection null
                     updateGroupContextRoom(
                         effectiveRoom,
                         draft,
@@ -1738,6 +1757,9 @@ internal class HostedGroups(
                             }
                         },
                     )
+                } ?: run {
+                    triggerFreshRefresh(room, roomVersion)
+                    throw ApiException("群信息已变化", 409)
                 }
             check(!closed) { "登录状态已变化" }
             ensureHost(room.profile)
@@ -2070,6 +2092,7 @@ internal class HostedGroups(
         room: HostedGroupRoom,
         event: HostedGroupEvent,
         file: HostedGroupFile,
+        allowed: () -> Boolean = { true },
     ): ByteArray {
         ensureHost(room.profile)
         val hostVersion = profileVersions[room.profile]
@@ -2078,13 +2101,16 @@ internal class HostedGroups(
         check(supports(room.profile, "groups.attachment.download")) { "当前群聊无法下载附件" }
         require(file in event.files && file.size in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()) { "附件超过手机连接可下载的大小" }
         val response =
-            gatewayFor(room.profile).callGroup(
-                "groups.attachment.download",
+            gatewayFor(room.profile).readGroupFile(
+                room.profile,
                 JSONObject()
                     .put("room_id", room.id)
                     .put("event_id", event.id)
                     .put("attachment_id", file.id),
-            )
+            ) {
+                profileVersions[room.profile] == hostVersion && roomVersions[room.key] == roomVersion &&
+                    !missing(room) && allowed()
+            }
         require(groupFile(response) == file) { "群附件回执不匹配" }
         val bytes =
             withContext(Dispatchers.IO) {
@@ -2093,7 +2119,7 @@ internal class HostedGroups(
                 }
             }
         ensureHost(room.profile)
-        check(profileVersions[room.profile] == hostVersion && roomVersions[room.key] == roomVersion && !missing(room)) { "来源群已不可访问" }
+        check(profileVersions[room.profile] == hostVersion && roomVersions[room.key] == roomVersion && !missing(room) && allowed()) { "来源群已不可访问" }
         return bytes
     }
 
@@ -2173,6 +2199,7 @@ internal class HostedGroups(
         synchronized(actionLock) { inFlightActions.clear() }
         synchronized(seenBroadcastsLock) { seenBroadcasts.clear() }
         peerVault.clear()
+        peerTimers.cancel()
     }
 
     fun clearSnapshots() {

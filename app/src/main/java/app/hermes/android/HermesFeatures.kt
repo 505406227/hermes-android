@@ -371,7 +371,7 @@ internal data class HermesFeatures(
         ): HermesFeatures =
             when (health?.state) {
                 ServerHealthState.UNREACHABLE -> HermesFeatures(connectionIssue = "离线，无法连接服务", capabilities = capabilities)
-                ServerHealthState.GATEWAY_STOPPED -> HermesFeatures(connectionIssue = "服务已停止", capabilities = capabilities)
+                ServerHealthState.GATEWAY_STOPPED -> HermesFeatures(connectionIssue = ServerHealthState.GATEWAY_STOPPED.label, capabilities = capabilities)
                 ServerHealthState.CHECKING -> HermesFeatures(connectionIssue = "正在核实服务版本", capabilities = capabilities)
                 else -> parse(health?.version ?: capabilities?.reportedVersion, capabilities)
             }

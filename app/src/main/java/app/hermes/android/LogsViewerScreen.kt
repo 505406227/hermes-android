@@ -41,6 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -86,7 +89,10 @@ internal fun LogsViewerScreen(
             if (total == 0) {
                 false
             } else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val lastVisible =
+                    listState.layoutInfo.visibleItemsInfo
+                        .lastOrNull()
+                        ?.index ?: 0
                 lastVisible < total - 2
             }
         }
@@ -291,7 +297,7 @@ internal fun LogsViewerScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                     ) {
-                        EmptyStateArt(size = 96.dp)
+                        HermesEmptyStateArt(size = 96.dp)
                         Text("当前筛选条件下暂无日志记录", color = scheme.onSurfaceVariant, fontSize = 13.sp)
                     }
                 } else {

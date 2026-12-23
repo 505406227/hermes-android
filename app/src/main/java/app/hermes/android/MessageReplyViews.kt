@@ -39,17 +39,13 @@ internal class ReplySelection {
     ): Boolean {
         val message = touched ?: return false
         val reply = message.selectedReply(selected) ?: return false
-        if (session.messages.none {
-                it.serverId == reply.rowId &&
-                    it.role == reply.author &&
-                    it.selectedReply(selected) == reply
-            }
-        ) {
-            return false
-        }
+        if (session.messages.singleOrNull { it.serverId == reply.rowId } != message) return false
         val profile = session.botProfile ?: return false
         val id = session.sessionId ?: return false
-        proposal = ReplyProposal(DraftReply(profile, id, reply), selected, session.queue.draftReply)
+        proposal = ReplyProposal(
+            DraftReply(profile, id, reply), selected, session.queue.draftReply,
+            session, session.historySessionId, session.historyEpoch, session.accessRevision, message,
+        )
         return true
     }
 }
@@ -58,7 +54,20 @@ internal data class ReplyProposal(
     val draft: DraftReply,
     val selected: String,
     val previous: DraftReply?,
-)
+    private val target: SessionState,
+    private val physical: String?,
+    private val history: Long,
+    private val revision: Long,
+    private val original: ChatMsg,
+) {
+    fun validFor(session: SessionState): Boolean =
+        target === session && session.historySessionId == physical && session.historyEpoch == history &&
+            session.accessRevision == revision && !session.stale &&
+            draft.matches(session.botProfile, session.sessionId) && !session.directoryViewOnly &&
+            !session.showingPreview && !session.previewUnavailable && session.hostedRoomKey == null &&
+            session.queue.draftReply == previous &&
+            session.messages.singleOrNull { it.serverId == draft.message.rowId } == original
+}
 
 internal fun Modifier.trackReplySelection(
     selection: ReplySelection,
@@ -82,17 +91,7 @@ internal fun ReplyChoiceDialog(
     dismiss: () -> Unit,
 ) {
     val reply = proposal.draft
-    val canUse =
-        sendable &&
-            reply.matches(session.botProfile, session.sessionId) &&
-            !session.directoryViewOnly &&
-            !session.previewUnavailable &&
-            session.hostedRoomKey == null &&
-            session.queue.draftReply == proposal.previous &&
-            session.messages.any {
-                it.serverId == reply.message.rowId &&
-                    it.selectedReply(proposal.selected) == reply.message
-            }
+    val canUse = sendable && proposal.validFor(session)
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("引用这段追问") },
@@ -122,7 +121,7 @@ internal fun ReplyChoiceDialog(
                 TextButton(
                     enabled = canUse,
                     onClick = {
-                        if (onPlain(quotedPassage(proposal.selected))) {
+                        if (proposal.validFor(session) && onPlain(quotedPassage(proposal.selected))) {
                             dismiss()
                             onSaved()
                         }
@@ -131,8 +130,7 @@ internal fun ReplyChoiceDialog(
                 TextButton(
                     enabled = canUse && features.structuredReply,
                     onClick = {
-                        if (session.queue.draftReply == proposal.previous &&
-                            reply.matches(session.botProfile, session.sessionId) &&
+                        if (proposal.validFor(session) &&
                             session.saveComposer(session.queue.copy(draftReply = reply))
                         ) {
                             dismiss()
@@ -199,7 +197,7 @@ internal fun MessageReply.location(session: SessionState): TimelineLocation? {
         history,
         session.historyEpoch,
         session.accessRevision,
-    ).takeIf { it.belongsTo(session) }
+    ).boundTo(session).takeIf { it.belongsTo(session) }
 }
 
 @Composable

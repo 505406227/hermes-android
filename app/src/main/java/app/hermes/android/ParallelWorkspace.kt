@@ -209,7 +209,6 @@ internal fun ParallelPanel(
                         onOpenSession = onOpenSession,
                         onOpenSource = onOpenSource,
                         onUnauthorized = onUnauthorized,
-                        confirmForkSnapshot = store::confirmForkSnapshot,
                         cache = cache,
                         localHistory = localHistory,
                         onReturnToSource = onReturnToSource,

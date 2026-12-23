@@ -33,7 +33,14 @@ internal fun ForkSource.anchor(): ParallelAnchor {
     val row = message.serverId?.takeIf { it > 0L }
     if (id == null || row == null) throw ParallelFailure("消息同步后即可创建方案")
     if (session.directoryViewOnly || session.directoryLegacy) throw ParallelFailure("这个会话仅能查看，无法创建并行方案。")
-    val body = message.replyBodyForActions() ?: throw ParallelFailure("请选择一条已经完成的助手回答。")
+    if (session.previewUnavailable || session.stale || session.showingPreview || session.hostedRoomKey != null ||
+        session.messages.singleOrNull { it.serverId == row } != message
+    ) throw ParallelFailure("原消息已变化。请重新选择。")
+    val body = if (message.isTimelineQuestion()) {
+        message.timelineDisplayBody()
+    } else {
+        message.replyBodyForActions() ?: throw ParallelFailure("请选择已同步的提问或完整回答。")
+    }
     return ParallelAnchor(id, row, message.role, body.trimStart().take(240), session.displayTitle)
 }
 
@@ -110,7 +117,7 @@ internal class ParallelStore private constructor(
 
     fun get(id: String): ParallelPlan = list().firstOrNull { it.id == id } ?: throw ParallelFailure("找不到这组并行方案。")
 
-    /** Reuses a normal child resume or comparison read. A failed read leaves the saved branch receipt intact. */
+    /** Only an explicit branch open or creation can confirm the copied prefix. Retain failed receipts. */
     fun confirmForkSnapshot(
         child: String,
         snapshot: JSONObject,
@@ -140,11 +147,13 @@ internal class ParallelStore private constructor(
     /** An unfinished tap keeps its request id, even if the gateway already committed before a disconnect. */
     fun directFork(anchor: ParallelAnchor): Pair<ParallelPlan, ParallelLane> =
         synchronized(lock) {
-            if (anchor.role != "assistant" || anchor.excerpt.isBlank()) throw ParallelFailure("请选择一条已经完成的助手回答。")
+            if (anchor.role !in setOf("assistant", "user") || anchor.excerpt.isBlank()) {
+                throw ParallelFailure("请选择已同步的提问或完整回答。")
+            }
             val plans = list()
             val groups =
                 plans.filter {
-                    it.anchor.role == anchor.role &&
+                    it.anchor.role == anchor.role && it.anchor.excerpt == anchor.excerpt &&
                         it.anchor.rowId == anchor.rowId &&
                         (it.anchor.sessionId == anchor.sessionId || it.lanes.any { lane -> lane.fence?.sessionId == anchor.sessionId })
                 }
@@ -295,7 +304,7 @@ private fun decodePlan(json: JSONObject): ParallelPlan {
                 row.optBoolean("opened"),
             ).also { lane ->
                 require(lane.id.isNotBlank() && (lane.question.isNotBlank() || lane.direct))
-                require(!lane.direct || (lane.question.isEmpty() && !lane.submitted && anchor.role == "assistant"))
+                require(!lane.direct || (lane.question.isEmpty() && !lane.submitted))
                 require(!lane.opened || (lane.direct && lane.child != null))
                 require((lane.child == null) == (lane.copied == null))
                 require(lane.child == null || (fence != null && lane.child != fence.sessionId && checkNotNull(lane.copied) > 0))

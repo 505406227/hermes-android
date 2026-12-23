@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -110,7 +112,7 @@ internal fun SkillCuratorSheet(
     fun dispatchSlash(command: String) {
         if (onSendSlashCommand != null) {
             onSendSlashCommand(command)
-            notice = "已发送命令：$command"
+            notice = "请核对草稿后再发送。"
         } else {
             copyTextWithToast(context, "Hermes 命令", command, "已复制命令：$command")
             notice = "已复制命令到剪贴板，可在对话中发送：$command"
@@ -643,7 +645,14 @@ internal fun SkillEditorSheet(
                 )
                 Spacer(Modifier.width(8.dp))
                 HermesButton(
-                    text = if (saving) "保存中…" else if (existing == null) "创建技能" else "保存 SKILL.md",
+                    text =
+                        if (saving) {
+                            "保存中…"
+                        } else if (existing == null) {
+                            "创建技能"
+                        } else {
+                            "保存 SKILL.md"
+                        },
                     enabled = !saving && !loading && name.isNotBlank() && content.isNotBlank(),
                     onClick = {
                         scope.launch {
@@ -801,12 +810,13 @@ internal fun SkillWriteApprovalDialog(
 internal fun SkillHubBrowseSheet(
     profile: String,
     client: CapabilityManagementClient,
+    initial: HermesDeepLink.SkillInstall? = null,
     onInstalled: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var query by remember(profile) { mutableStateOf("") }
+    var query by remember(profile, initial) { mutableStateOf(initial?.name.orEmpty()) }
     var entries by remember(profile) { mutableStateOf<List<SkillHubEntry>>(emptyList()) }
     var loading by remember(profile) { mutableStateOf(true) }
     var error by remember(profile) { mutableStateOf<String?>(null) }
@@ -821,12 +831,11 @@ internal fun SkillHubBrowseSheet(
             error = null
             try {
                 val sources = client.listSkillHubSources(profile)
-                entries =
-                    if (sources.featured.isNotEmpty()) {
-                        sources.featured
-                    } else {
-                        client.listOfficialSkills(profile)
-                    }
+                val featured = sources.featured.ifEmpty { client.listOfficialSkills(profile) }
+                if (query.isBlank()) {
+                    entries = featured
+                    if (featured.isEmpty()) error = "暂无推荐。请按名称搜索。"
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (err: Exception) {
@@ -837,7 +846,11 @@ internal fun SkillHubBrowseSheet(
         }
     }
 
-    LaunchedEffect(profile, client) { loadOfficialOrFeatured() }
+    LaunchedEffect(profile, client, initial) {
+        entries = emptyList()
+        error = null
+        if (initial == null) loadOfficialOrFeatured() else loading = false
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -865,28 +878,58 @@ internal fun SkillHubBrowseSheet(
             ) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    supportingText = {
+                        if (initial != null) {
+                            if (query.trim() == initial.name) {
+                                Text("外部链接 · " + listOfNotNull(initial.name, initial.source).joinToString(" · ") + "。请搜索并核对来源。")
+                            } else {
+                                Text("已修改名称。将在全部来源搜索。")
+                            }
+                        }
+                    },
+                    onValueChange = {
+                        if (query != it) {
+                            query = it
+                            entries = emptyList()
+                            error = null
+                            notice = null
+                        }
+                    },
                     placeholder = { Text("搜索技能目录、标签或仓库") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 HermesButton(
                     text = "搜索",
-                    enabled = !loading,
+                    enabled = !loading && busyId == null,
                     onClick = {
                         scope.launch {
                             if (query.isBlank()) {
                                 loadOfficialOrFeatured()
                                 return@launch
                             }
+                            val requested = query
+                            val link = initial?.takeIf { requested.trim() == it.name }
                             loading = true
                             error = null
+                            notice = null
                             try {
-                                entries = client.searchSkillHub(profile, query).results
+                                val result = client.searchSkillHub(
+                                    profile, requested, source = link?.hubSource() ?: "all",
+                                    limit = if (link == null) 20 else 50,
+                                )
+                                if (query == requested) {
+                                    entries = if (link != null) result.results.filter(link::matchesSkill) else result.results
+                                    error = when {
+                                        result.timedOut.isNotEmpty() -> "部分来源超时。请稍后再搜索。"
+                                        entries.isEmpty() -> "本次结果没有匹配项。请核对名称和来源。"
+                                        else -> null
+                                    }
+                                }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (err: Exception) {
-                                error = err.message ?: "搜索失败"
+                                if (query == requested) error = "搜索失败。检查连接后重试。"
                             } finally {
                                 loading = false
                             }
@@ -900,9 +943,7 @@ internal fun SkillHubBrowseSheet(
 
             if (loading) {
                 SettingsProgress()
-            } else if (entries.isEmpty()) {
-                SettingsNoticeCard("未找到匹配的技能条目")
-            } else {
+            } else if (entries.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
@@ -935,6 +976,12 @@ internal fun SkillHubBrowseSheet(
                                             else -> HermesBadgeTone.Neutral
                                         },
                                     tabular = false,
+                                )
+                            }
+                            if (initial != null) {
+                                Text(
+                                    text = listOf(entry.source, entry.identifier).filter(String::isNotBlank).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                             if (entry.description.isNotBlank()) {
@@ -1109,7 +1156,9 @@ internal fun SkillHubBrowseSheet(
                     }
                     result.findings.forEach { finding ->
                         Text(
-                            text = "[${finding.severity}] ${finding.file}${finding.line?.let { ":$it" }.orEmpty()} — ${finding.description}",
+                            text = "[${finding.severity}] ${finding.file}${finding.line?.let {
+                                ":$it"
+                            }.orEmpty()} — ${finding.description}",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

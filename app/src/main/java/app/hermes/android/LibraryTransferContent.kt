@@ -6,7 +6,21 @@ internal data class LibraryTransferContent(
     val mime: String,
     val text: String? = null,
     val size: Long = 0L,
+    private val generatedImage: Boolean = false,
 ) {
+    /** Native image_generate receipts have no length. Only that exact source can
+     * defer its length check until the authenticated, size-bounded media response. */
+    fun verifiedSize(bytes: ByteArray): Long {
+        val actual = bytes.size.toLong()
+        require(text == null && actual in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong())
+        if (generatedImage) {
+            require(size == 0L && mime in composerImageMimes && imageMime(bytes) == mime)
+        } else {
+            require(actual == size)
+        }
+        return actual
+    }
+
     val draftText: String?
         get() = text?.removePrefix("\uFEFF")
 }
@@ -41,6 +55,9 @@ internal fun SafeLibraryArtifact.transferContent(): LibraryTransferContent? {
         LibraryArtifactKind.ATTACHMENT -> {
             val delivery = deliveryReference()
             if (delivery != null) {
+                if (delivery.media) {
+                    return LibraryTransferContent(title, delivery.mime, generatedImage = true)
+                }
                 if (delivery.size <= 0L || delivery.large) return null
                 return LibraryTransferContent(title, delivery.mime, size = delivery.size)
             }

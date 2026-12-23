@@ -21,11 +21,10 @@ internal data class ForkDestination(
 /** A click owns navigation only while its source chat is still in view. The durable lane owns the remote mutation. */
 internal class DirectForkAction(
     private val store: ParallelStore,
-    backend: ParallelBackend,
+    private val backend: ParallelBackend,
     private val clicks: ForkClickWindow,
 ) {
-    private val branches = ParallelBranches(store, backend)
-    private var visit = 0L
+    @Volatile private var visit = 0L
     var busyRow by mutableStateOf<Long?>(null)
         private set
 
@@ -37,7 +36,7 @@ internal class DirectForkAction(
         scope: CoroutineScope,
         source: ForkSource,
         canNavigate: () -> Boolean,
-        onOpen: (ForkDestination) -> Unit,
+        onOpen: (ForkDestination) -> Boolean,
         onFailure: (Exception) -> Unit,
     ) {
         if (busyRow != null || !canNavigate() || clicks.trailing(source.session.sessionId)) return
@@ -49,21 +48,29 @@ internal class DirectForkAction(
                 return
             }
         val click = ++visit
+        fun verifySelection() {
+            if (click != visit || !canNavigate()) throw ParallelFailure("原会话或授权已变化。请重新核对。")
+        }
+        val branches = ParallelBranches(store, backend, ::verifySelection)
         busyRow = anchor.rowId
         scope.launch {
             try {
-                val (group, pending) = withContext(Dispatchers.IO) { store.directFork(anchor) }
+                val (group, pending) =
+                    withContext(Dispatchers.IO) {
+                        verifySelection()
+                        store.directFork(anchor)
+                    }
                 val destination = branches.open(group, pending.id)
                 if (click != visit || !canNavigate()) return@launch
+                if (!onOpen(destination)) return@launch
                 clicks.opened(destination.child)
-                onOpen(destination)
                 withContext(Dispatchers.IO) {
                     store.openedChild(destination.child)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (visit == click && canNavigate()) onFailure(error)
+                if (visit == click) onFailure(error)
             } finally {
                 busyRow = null
             }

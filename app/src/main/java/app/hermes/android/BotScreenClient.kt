@@ -881,6 +881,7 @@ internal class BotScreenClient(
     authenticatedClient: OkHttpClient,
     private val rpc: BotScreenRpcCaller,
     private val profile: String? = null,
+    private val services: ServiceAvailability? = null,
 ) {
     init {
         val loopback = origin.host in setOf("127.0.0.1", "localhost", "::1", "[::1]")
@@ -1020,8 +1021,19 @@ internal class BotScreenClient(
                 .build()
         val session = BotScreenStreamSession(canSendInput = canSendInput)
         val closeNotified = AtomicBoolean(false)
+        val target =
+            services?.let {
+                ServiceTarget(
+                    ServiceId.HERMES_WS_DISPLAY,
+                    ServiceAction.STREAM,
+                    it.instancePath,
+                    profile = profile?.let { name -> ServiceScope.of(name) },
+                )
+            }
         val socket =
-            wsClient.newWebSocket(
+            wsClient.openObservedSocket(
+                services,
+                target,
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(

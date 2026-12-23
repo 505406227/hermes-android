@@ -1,7 +1,7 @@
 package app.hermes.android
 
 import android.util.Base64
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -491,51 +491,86 @@ internal class MobileConnectorProtocolV2(
         binding: MobileBinding,
         request: MobileClaimedRequest,
         result: MobileDeviceResultPayload,
-        maxRetries: Int = 2,
+        recovery: ForegroundResultDelivery? = null,
     ): MobileRequestRecord {
         require(v2RequestIdRegex.matches(request.id)) { "Invalid request_id" }
         require(v2LeaseRegex.matches(request.lease)) { "Invalid lease" }
+        require(request.profile == profile && request.deviceId == binding.id && request.status == "running")
+        require(request.createdAt.isFinite() && request.expiresAt.isFinite() && request.expiresAt > request.createdAt)
         require(binding.token.length >= MOBILE_CONNECTOR_MIN_TOKEN_LENGTH) { "Device token too short" }
         result.validateSizeLimit()
-        val resultJson = result.toJson()
+        // Freeze exactly one result. Neither a read-back nor a manual retry may run the executor.
+        val original = request.copy(arguments = JSONObject(request.arguments.toString()))
+        val resultJson = JSONObject(result.toJson().toString())
         val payload = JSONObject().put("lease", request.lease).put("result", resultJson)
-        var lastError: Throwable? = null
-        val attempts = maxOf(1, maxRetries + 1)
-        for (attempt in 0 until attempts) {
-            try {
-                val raw =
-                    send(
-                        method = "POST",
-                        path = "devices/${binding.id}/results/${request.id}",
-                        body = payload,
-                        deviceToken = binding.token,
-                    )
-                return verifyCompletedRecord(parseRequestRecord(raw), binding, request, resultJson)
-            } catch (busy: MobileConnectorBusyException) {
-                lastError = busy
-                if (attempt + 1 < attempts) {
-                    delay(150L * (attempt + 1))
-                }
-            } catch (conflict: MobileConnectorConflictException) {
-                // Re-read the recorded state: if an earlier attempt landed before response loss, accept it.
-                val recorded = runCatching { getRequest(request.id) }.getOrNull()
-                if (recorded != null && matchesCompletedRecord(recorded, binding, request, resultJson)) {
-                    return recorded
-                }
-                throw conflict
-            } catch (network: IOException) {
-                if (network is MobileConnectorProtocolException) throw network
-                lastError = network
-                val recorded = runCatching { getRequest(request.id) }.getOrNull()
-                if (recorded != null && matchesCompletedRecord(recorded, binding, request, resultJson)) {
-                    return recorded
-                }
-                if (attempt + 1 < attempts) {
-                    delay(150L * (attempt + 1))
-                }
+        val path = "devices/${binding.id}/results/${request.id}"
+        val services = api.services
+        val target = services.rest(base.encodedPath + path, "POST", profile)
+        val route = services.epochFor(target)
+        val receipt = services.rest(base.encodedPath + "requests/${request.id}", profile = profile)
+
+        fun canResubmit(): Boolean =
+            resultJson.optString("status") == "succeeded" && recovery?.valid() == true && api.services === services &&
+                route == services.epochFor(target) && services.mayRead(target, manual = true)
+
+        suspend fun readReceipt(manual: Boolean = false): MobileRequestRecord {
+            services.requireRead(receipt, manual)
+            return getRequest(request.id)
+        }
+
+        suspend fun deliver(manual: Boolean): MobileRequestRecord {
+            val raw =
+                send(
+                    method = "POST",
+                    path = path,
+                    body = payload,
+                    deviceToken = binding.token,
+                    beforeSend = { if (manual) check(canResubmit()) },
+                )
+            return verifyCompletedRecord(parseRequestRecord(raw), binding, original, resultJson)
+        }
+
+        fun waiting(record: MobileRequestRecord): Boolean =
+            record.status == "running" && record.result == null && sameRequest(record, binding, original)
+
+        suspend fun checkAfter(failure: IOException): MobileRequestRecord {
+            if (failure is MobileConnectorProtocolException &&
+                failure !is MobileConnectorConflictException &&
+                failure !is MobileConnectorBusyException
+            ) throw failure
+            return try {
+                readReceipt()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                throw failure
             }
         }
-        throw lastError ?: IOException("Failed to submit device request result")
+
+        try {
+            return deliver(manual = false)
+        } catch (failure: IOException) {
+            // The sole automatic follow-up is a GET. A conflict may mean a rotated lease.
+            val first = checkAfter(failure)
+            if (matchesCompletedRecord(first, binding, original, resultJson)) return first
+            if (!waiting(first) || failure is MobileConnectorConflictException || recovery == null || !canResubmit()) {
+                throw failure
+            }
+            val choice = recovery.offer()
+            if (choice == ResultDeliveryChoice.CANCEL || !recovery.valid()) throw failure
+            if (choice == ResultDeliveryChoice.RESUBMIT && !recovery.confirmStillAuthorized()) throw failure
+            // The original response might have landed while the person was deciding.
+            val latest = readReceipt(manual = true)
+            if (matchesCompletedRecord(latest, binding, original, resultJson)) return latest
+            if (choice != ResultDeliveryChoice.RESUBMIT || !waiting(latest) || !canResubmit()) throw failure
+            return try {
+                deliver(manual = true)
+            } catch (second: IOException) {
+                val proof = checkAfter(second)
+                if (!matchesCompletedRecord(proof, binding, original, resultJson)) throw second
+                proof
+            }
+        }
     }
 
     suspend fun getRequest(requestId: String): MobileRequestRecord {
@@ -586,6 +621,7 @@ internal class MobileConnectorProtocolV2(
         val status = row.getString("status")
         val createdAt = (row.get("created_at") as Number).toDouble()
         val expiresAt = (row.get("expires_at") as Number).toDouble()
+        require(row.has("result")) { "Missing result state" }
         val result = if (row.isNull("result")) null else row.getJSONObject("result")
         require(createdAt.isFinite() && expiresAt.isFinite()) { "Invalid request record timestamps" }
         return MobileRequestRecord(
@@ -601,20 +637,29 @@ internal class MobileConnectorProtocolV2(
         )
     }
 
+    private fun sameRequest(
+        record: MobileRequestRecord,
+        binding: MobileBinding,
+        request: MobileClaimedRequest,
+    ): Boolean =
+        record.profile == profile &&
+            record.deviceId == binding.id &&
+            record.id == request.id &&
+            record.createdAt == request.createdAt &&
+            record.expiresAt == request.expiresAt &&
+            record.operation == request.operation &&
+            sameV2Json(record.arguments, request.arguments)
+
     private fun matchesCompletedRecord(
         record: MobileRequestRecord,
         binding: MobileBinding,
         request: MobileClaimedRequest,
         expectedResult: JSONObject,
     ): Boolean =
-        record.profile == profile &&
-            record.deviceId == binding.id &&
-            record.id == request.id &&
-            record.operation == request.operation &&
+        sameRequest(record, binding, request) &&
             record.status == expectedResult.optString("status") &&
             record.result != null &&
-            sameV2Json(record.result, expectedResult) &&
-            sameV2Json(record.arguments, request.arguments)
+            sameV2Json(record.result, expectedResult)
 
     private fun verifyCompletedRecord(
         record: MobileRequestRecord,
@@ -685,6 +730,7 @@ internal class MobileConnectorProtocolV2(
         body: JSONObject? = null,
         deviceToken: String? = null,
         includeProfile: Boolean = true,
+        beforeSend: () -> Unit = {},
     ): JSONObject =
         suspendCancellableCoroutine { continuation ->
             val check =
@@ -692,6 +738,7 @@ internal class MobileConnectorProtocolV2(
                     continuation.context.ensureActive()
                     check(api.identity == owner && generation == api.nativeGateway.authenticationGeneration)
                     guard()
+                    beforeSend()
                 }
             val url = base.newBuilder().addPathSegments(path)
             if (includeProfile) url.addQueryParameter("profile", profile)
@@ -793,6 +840,6 @@ private fun sameV2Json(
         a is JSONArray && b is JSONArray ->
             a.length() == b.length() &&
                 (0 until a.length()).all { idx -> sameV2Json(a.opt(idx), b.opt(idx)) }
-        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        a is Number && b is Number -> a.toString().toBigDecimal().compareTo(b.toString().toBigDecimal()) == 0
         else -> a == b
     }

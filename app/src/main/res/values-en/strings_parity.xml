@@ -103,13 +103,12 @@
     <string name="parity_system_logs">Live Logs</string>
     <string name="parity_voice_live_title">Live Voice</string>
     <string name="parity_themes_title">Appearance &amp; Themes</string>
-    <string name="parity_themes_marketplace">VS Code Theme Marketplace</string>
 
-    <!-- Onboarding & Language Settings -->
-    <string name="parity_onboarding_welcome">Welcome to Hermes</string>
-    <string name="parity_onboarding_skip">Skip</string>
-    <string name="parity_onboarding_next">Next</string>
-    <string name="parity_onboarding_finish">Get Started</string>
+    <!-- Contextual guidance and language -->
+    <string name="parity_hint_dismiss">Dismiss hint</string>
+    <string name="parity_hint_unread">Drag until you see a check mark. Release to mark as read.</string>
+    <string name="parity_hint_all">Drag until you see a check mark. Release to mark all as read.</string>
+    <string name="parity_hint_activity">Swipe left past halfway to open conversation activity.</string>
     <string name="parity_language_title">App Language</string>
     <string name="parity_language_system">System Default</string>
     <string name="parity_language_system_desc">Follows Android system language (currently: %1$s)</string>

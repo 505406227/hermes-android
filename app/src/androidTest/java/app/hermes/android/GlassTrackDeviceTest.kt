@@ -18,6 +18,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.LocalHermesReducedMotion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,19 +33,26 @@ class GlassTrackDeviceTest {
     @Test
     fun draggingBothWaysDoesNotNavigateUntilReleaseAndTapsCanInterrupt() {
         RuntimeShader(LensSource)
-        var tab by mutableStateOf(HomeTab.Messages)
+        var tab by mutableStateOf(HomeTab.Conversations)
         val changes = mutableListOf<HomeTab>()
         ui.mainClock.autoAdvance = false
         ui.setContent {
             HermesTheme {
-                HomeNavigationBar(tab, { tab = it; changes.add(it) }, motion = rememberSlidingMotion(tab.ordinal))
+                HomeNavigationBar(tab, {
+                    tab = it
+                    changes.add(it)
+                }, motion = rememberSlidingMotion(tab.ordinal))
             }
         }
         try {
             ui.mainClock.advanceTimeBy(100)
             val rail = ui.onNodeWithTag("home-navigation")
             val thumb = ui.onNodeWithTag("home-indicator", useUnmergedTree = true)
-            fun x() = thumb.fetchSemanticsNode().boundsInRoot.center.x
+
+            fun x() =
+                thumb
+                    .fetchSemanticsNode()
+                    .boundsInRoot.center.x
             val first = x()
             rail.performTouchInput {
                 down(Offset(width * .18f, centerY))
@@ -59,16 +69,16 @@ class GlassTrackDeviceTest {
                 up()
             }
             ui.mainClock.advanceTimeBy(570)
-            assertEquals(listOf(HomeTab.Settings), changes)
+            assertEquals(listOf(HomeTab.Management), changes)
             val last = x()
-            ui.onNodeWithTag("home-Messages").performClick()
+            ui.onNodeWithTag("home-Conversations").performClick()
             ui.mainClock.advanceTimeBy(96)
             val midway = x()
             assertTrue("no jump: $first $midway $last", midway in first + 1f..last - 1f)
-            ui.onNodeWithTag("home-Workbench").performClick()
+            ui.onNodeWithTag("home-Activity").performClick()
             ui.mainClock.advanceTimeBy(560)
-            assertEquals((first + last) / 2f, x(), 2f)
-            ui.onNodeWithTag("home-Workbench").assertIsSelected()
+            assertEquals(first + (last - first) / 3f, x(), 2f)
+            ui.onNodeWithTag("home-Activity").assertIsSelected()
         } finally {
             ui.mainClock.autoAdvance = true
         }
@@ -79,9 +89,11 @@ class GlassTrackDeviceTest {
         var active by mutableStateOf(0)
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalReduceMotion provides true) {
-                    SlidingChoices(
-                        listOf("私聊", "群聊"), active, { active = it },
+                CompositionLocalProvider(LocalHermesReducedMotion provides true) {
+                    HermesSegmentedControl(
+                        listOf("私聊", "群聊"),
+                        active,
+                        { active = it },
                         Modifier.fillMaxWidth().testTag("test-strip"),
                     )
                 }
@@ -104,8 +116,11 @@ class GlassTrackDeviceTest {
                 Column {
                     CopyMessageButton("试验文本", modifier = Modifier.testTag("copy"))
                     HermesIconButton(
-                        AppIconName.Speaker, "声音", { wave = !wave },
-                        modifier = Modifier.testTag("voice"), selected = wave,
+                        AppIconName.Speaker,
+                        "声音",
+                        { wave = !wave },
+                        modifier = Modifier.testTag("voice"),
+                        selected = wave,
                     )
                 }
             }

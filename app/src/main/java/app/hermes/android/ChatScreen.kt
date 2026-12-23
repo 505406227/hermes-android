@@ -45,8 +45,10 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -57,12 +59,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesDesign
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.hermesEnter
+import app.hermes.android.designsystem.rememberHermesSwitchFade
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
@@ -116,6 +125,11 @@ internal fun ChatScreen(
     onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
     onRetry: () -> Unit,
     onRetryHistory: () -> Unit,
+    onReopenHistory: (() -> Unit)? = null,
+    onReviewRunning: ((LiveTurn) -> Unit)? = null,
+    onTakeOver: ((LiveTurn) -> Unit)? = null,
+    onDeviceEngine: Boolean = false,
+    recoveryActions: (@Composable (() -> Unit) -> Unit)? = null,
     onTogglePart: (SubagentTimelineMessage, Int) -> Unit,
     onSettled: (LiveTurn) -> Unit,
     groupTimeline: (@Composable (Modifier) -> Unit)? = null,
@@ -137,7 +151,7 @@ internal fun ChatScreen(
     toolAccount: DashboardAccount? = null,
     phoneAssistAccount: DashboardAccount? = null,
     minimal: Boolean = false,
-    toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
+    toolFullOutputs: Map<ToolOutputKey, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
     subagentRoster: List<SubagentRosterItem> = emptyList(),
     teammateWaits: List<TeammateDeliveryWait> = emptyList(),
@@ -153,12 +167,12 @@ internal fun ChatScreen(
     onOpenContextUsage: (() -> Unit)? = null,
     sessionChoices: SessionChoiceControls? = null,
     onOpenModelParameters: (() -> Unit)? = null,
-    onToggleFastMode: (() -> Unit)? = null,
     externalChannelLabel: String? = null,
     btwExchanges: List<BtwExchange> = emptyList(),
     onDismissBtw: ((String) -> Unit)? = null,
     slashCapabilities: SlashCommandCapabilities? = null,
-    onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
+    onSlashCommand: ((ComposerCommand) -> Unit)? = null,
+    commandAllowed: () -> Boolean = { true },
     pendingRewindRecovery: PendingRewindRecovery? = null,
     onRestorePendingRewind: (() -> Unit)? = null,
     onCheckPendingRewindProgress: (() -> Unit)? = null,
@@ -179,12 +193,14 @@ internal fun ChatScreen(
     backgroundTasks: List<BackgroundTaskItem> = emptyList(),
     onDismissBackgroundTask: ((String) -> Unit)? = null,
     onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
-    handoffPlatforms: List<String> = emptyList(),
+    onLoadHandoff: (suspend (ComposerCommand) -> List<String>)? = null,
     handoffBusy: Boolean = false,
     handoffError: String? = null,
-    onConfirmHandoff: ((platform: String) -> Unit)? = null,
+    onConfirmHandoff: ((platform: String, configured: Set<String>, request: ComposerCommand, queued: () -> Unit) -> Unit)? = null,
     availableHeight: Dp = Dp.Infinity,
     onComposerFocusChanged: ((Boolean) -> Unit)? = null,
+    keyboardOwnerCurrent: () -> Boolean = { true },
+    keyboardSubmissionAllowed: () -> Boolean = { false },
     voiceAction: VoiceCaptureAction? = null,
     voiceState: VoiceDictationState = VoiceDictationState.Idle,
     onCancelVoiceRecording: (() -> Unit)? = null,
@@ -193,8 +209,7 @@ internal fun ChatScreen(
     onDiscardVoiceFailed: (() -> Unit)? = null,
     mentionCandidates: List<BotMentionCandidate> = emptyList(),
     onSpeakReply: ((ChatMsg, String) -> Unit)? = null,
-    externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
-    onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
+    linkPreviews: SessionLinkPreviews? = null,
     libraryActions: LibraryActions? = null,
     onOpenBranches: (() -> Unit)? = null,
     onOpenTimelineSheet: (() -> Unit)? = null,
@@ -202,12 +217,11 @@ internal fun ChatScreen(
     timelineBookmarkedIds: Set<String> = emptySet(),
     questionsOnlyReadingMode: Boolean = false,
     onExitQuestionsOnly: (() -> Unit)? = null,
-    onOpenInlineEditModal: ((ChatMsg) -> Unit)? = null,
+    onBranchWithDraft: ((ChatMsg, String) -> Unit)? = null,
     statusBarConfig: ChatStatusBarConfig? = null,
     liveMetrics: SessionLiveMetrics? = null,
     onOpenAnalytics: (() -> Unit)? = null,
-    upstreamSlashCapabilities: UpstreamSlashCapabilities? = null,
-    onUpstreamSlashCommand: ((UpstreamSlashCommandSpec) -> Unit)? = null,
+    onConversationDisplayed: (@Composable (Boolean) -> Unit)? = null,
 ) {
     val fillReply = PhoneAssist.rememberReplyFiller(phoneAssistAccount.takeUnless { minimal || !allowHistory || !allowChat })
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
@@ -236,7 +250,7 @@ internal fun ChatScreen(
             pendingRewindRecovery == null &&
             transcriptRequest == null
     val messages = if (allowHistory) session.displayHistory else emptyList()
-    val v2Style = LocalThemePackV2Style.current
+    val messageGap = HermesDesign.dimens.spacing.messageGap
     val timelineNodes =
         remember(messages, timelineBookmarkedIds) {
             deriveLoadedTimelineNodes(messages, timelineBookmarkedIds)
@@ -256,9 +270,23 @@ internal fun ChatScreen(
         messages.isEmpty() && !showUnanchored && session.appliedHistory == null && subagentTurns.any { it.parentFinished }
     val stream = live?.native
     val childTimeline =
-        remember(messages, subagentTurns, liveAdmission, watchStatus, confirmedTargets, visibleCachedMatch, liveNotice, showUnanchored,
-            stream, stream?.userMessage, stream?.confirmedInputRow, stream?.projectedRowId, stream?.hiddenInputRow,
-            stream?.inputQueued, stream?.completion?.status) {
+        remember(
+            messages,
+            subagentTurns,
+            liveAdmission,
+            watchStatus,
+            confirmedTargets,
+            visibleCachedMatch,
+            liveNotice,
+            showUnanchored,
+            stream,
+            stream?.userMessage,
+            stream?.confirmedInputRow,
+            stream?.projectedRowId,
+            stream?.hiddenInputRow,
+            stream?.inputQueued,
+            stream?.completion?.status,
+        ) {
             subagentTimelineMessages(
                 messages,
                 subagentTurns,
@@ -311,27 +339,20 @@ internal fun ChatScreen(
     val primaryScroll = rememberScrollState()
     val scrollState = if (editing?.message == null) primaryScroll else rememberScrollState(initial = Int.MAX_VALUE)
     val reading = remember(session) { ChatReadingLayout() }
-    val switchFade = rememberSwitchFade(session.key)
+    val switchFade = rememberHermesSwitchFade(session.key)
     val requestedSource by rememberUpdatedState(sourceToReveal)
     val currentCachedMatch by rememberUpdatedState(visibleCachedMatch)
     val clearSourceRequest by rememberUpdatedState(onSourceRevealed)
     val clearPromptRequest by rememberUpdatedState(onPromptRevealed)
 
     var localContextSheetOpen by remember(session.key) { mutableStateOf(false) }
-    var undoDialogOpen by remember(session.key) { mutableStateOf(false) }
-    var rewindSheetOpen by remember(session.key) { mutableStateOf(false) }
-    var handoffDialogOpen by remember(session.key) { mutableStateOf(false) }
-    var handoffSubmittedWhileOpen by remember(session.key) { mutableStateOf(false) }
+    var pendingUndo by remember(session, allowHistory, allowChat) { mutableStateOf<ComposerCommand?>(null) }
+    var pendingRewind by remember(session, allowHistory, allowChat) { mutableStateOf<ComposerCommand?>(null) }
+    var pendingHandoff by remember(session, allowHistory, allowChat) { mutableStateOf<ComposerCommand?>(null) }
+    var pendingRetry by remember(session, allowHistory, allowChat) { mutableStateOf<ComposerRetry?>(null) }
+    var statusDialog by remember(session, allowHistory) { mutableStateOf(false) }
+    var showMessageTime by remember(session) { mutableStateOf(false) }
     var moaSheetTarget by remember(session.key) { mutableStateOf<Pair<List<MoaReferenceOutput>, String>?>(null) }
-
-    LaunchedEffect(handoffDialogOpen, handoffBusy, handoffError, handoffSubmittedWhileOpen) {
-        if (handoffDialogOpen && handoffSubmittedWhileOpen && !handoffBusy) {
-            handoffSubmittedWhileOpen = false
-            if (handoffError == null) {
-                handoffDialogOpen = false
-            }
-        }
-    }
 
     val openContextSheet: (() -> Unit)? =
         when {
@@ -684,18 +705,28 @@ internal fun ChatScreen(
         fun current() = requestedSource === request && allowHistory && request.belongsTo(session)
 
         fun loaded() =
-            (request.reply == null && request.rowId != null && currentCachedMatch?.serverId == request.rowId) ||
+            (request.reply == null && request.original == null && !request.expectQuestion &&
+                request.rowId != null && currentCachedMatch?.serverId == request.rowId) ||
                 request.hasCandidate(session)
         if (!current()) {
             clearSourceRequest(request)
             return@LaunchedEffect
         }
 
+        if (request.followLatest) {
+            jumpToBottom()
+            if (scrollState.maxValue != Int.MAX_VALUE) {
+                scrollState.dispatchRawDelta((scrollState.maxValue - scrollState.value).toFloat())
+            }
+            return@LaunchedEffect
+        }
         val previous = reading.capture(scrollState.value, scrollState.viewportSize) ?: session.readingPosition
         val followed = following.value
         following.value = false
         pendingJump = false
-        while (current() && !loaded() && !session.noMore) {
+        while (current() && !loaded() && !session.noMore && request.original == null &&
+            (request.rowId == null || session.messages.none { it.serverId == request.rowId })
+        ) {
             if (session.historyRetrying || session.loadingMore || session.directoryOpening) {
                 snapshotFlow {
                     !current() || !session.historyRetrying && !session.loadingMore && !session.directoryOpening
@@ -712,7 +743,7 @@ internal fun ChatScreen(
         // loaded, wait for it to replace any old layout, then check again before scrolling.
         val id = request.resolvedRow(session)
         val top =
-            if (current() && loaded() && id != null) {
+            if (current() && loaded() && (id != null || request.original != null || request.returnTo != null)) {
                 withTimeoutOrNull(3_000L) {
                     withFrameNanos { }
                     withFrameNanos { }
@@ -721,7 +752,12 @@ internal fun ChatScreen(
                         if (scrollState.maxValue == Int.MAX_VALUE || scrollState.viewportSize <= 0) {
                             null
                         } else {
-                            reading.source(id, request.reply?.message?.author)
+                            when {
+                                request.returnTo != null -> reading.restore(request.returnTo)
+                                id != null -> reading.source(id, request.reply?.message?.author ?: request.original?.role)
+                                request.original != null -> session.displayedOriginal(request.original)?.let(reading::exactLocal)
+                                else -> null
+                            }
                         }
                     }.filterNotNull().first()
                 }
@@ -729,16 +765,29 @@ internal fun ChatScreen(
                 null
             }
         if (current()) {
-            if (top != null && id != null && loaded() && request.resolvedRow(session) == id) {
+            if (top != null && loaded() && request.resolvedRow(session) == id) {
+                openingReply = false
+                previewTurn = null
+                userMovedScroll = true
                 scrollState.dispatchRawDelta((top.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
                 session.readingPosition = reading.capture(scrollState.value, scrollState.viewportSize)
+                if (request.prefetchEarlier && session.historyError == null && !session.noMore) {
+                    loadScope.launch {
+                        if (request.belongsTo(session) && !session.loadingMore && request.hasCandidate(session)) loadMore()
+                    }
+                }
             } else {
                 following.value = followed
                 session.readingPosition = if (followed) null else previous
                 previous?.let(reading::restore)?.let { before ->
                     scrollState.dispatchRawDelta((before.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
                 }
-                session.queueNotice = if (request.reply == null) "未能定位到原消息" else "无法核实原消息，仍可查看引用内容"
+                session.queueNotice = when {
+                    request.reply != null -> "无法核实原消息，仍可查看引用内容"
+                    request.returnTo != null -> "原位置已变化。请重新选择提问。"
+                    session.historyError != null -> "无法加载原消息。检查连接后重试。"
+                    else -> "消息已变化。请重新搜索。"
+                }
             }
         }
         clearSourceRequest(request)
@@ -774,11 +823,19 @@ internal fun ChatScreen(
     }
 
     val canSend = allowHistory && session.canSubmitInDirectory()
-    val reviewWorkgroup = onWorkgroupProposal?.takeIf {
-        canSend && allowChat && !minimal && editing == null && transcriptRequest == null &&
-            locationSharingRoom == null && session.hostedRoomKey == null && !session.directoryLegacy &&
-            !session.showingPreview && !session.previewUnavailable
-    }
+    val reviewWorkgroup =
+        onWorkgroupProposal?.takeIf {
+            canSend &&
+                allowChat &&
+                !minimal &&
+                editing == null &&
+                transcriptRequest == null &&
+                locationSharingRoom == null &&
+                session.hostedRoomKey == null &&
+                !session.directoryLegacy &&
+                !session.showingPreview &&
+                !session.previewUnavailable
+        }
     val editorFocus = remember(session) { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var focusAfterQuote by remember(session) { mutableIntStateOf(0) }
@@ -808,7 +865,10 @@ internal fun ChatScreen(
         if (focusAfterQuote > 0 && editorFocus.requestFocus()) keyboard?.show()
     }
     val replySelection =
-        remember(session, session.botProfile, session.sessionId, allowHistory, session.previewUnavailable) { ReplySelection() }
+        remember(
+            session, session.botProfile, session.sessionId, session.historySessionId,
+            session.accessRevision, session.historyEpoch, allowHistory, session.previewUnavailable,
+        ) { ReplySelection() }
     val canReply =
         canSend &&
             allowChat &&
@@ -866,8 +926,10 @@ internal fun ChatScreen(
                     if (locationSharingRoom == null) {
                         privateTranscript(
                             timeline.filter { row ->
-                                row.historyIndex != null && row.message !== visibleCachedMatch &&
-                                    row.message.completedReply && row.message.nativeFailure == null
+                                row.historyIndex != null &&
+                                    row.message !== visibleCachedMatch &&
+                                    row.message.completedReply &&
+                                    row.message.nativeFailure == null
                             },
                             speaker,
                             sharing = true,
@@ -876,7 +938,7 @@ internal fun ChatScreen(
                         groupTranscript(locationSharingRoom, groupHistory?.events.orEmpty().filter { it.canShareMessage() })
                     }
                 }
-            rememberTranscriptPick(entries, transcriptRequest.origin, sharing.allowed)
+            rememberTranscriptPick(entries, transcriptRequest.origin, sharing.allowed, sharing.sources)
         } else {
             null
         }
@@ -886,6 +948,7 @@ internal fun ChatScreen(
     if (allowHistory && transcriptRequest?.tool == TranscriptTool.Search) {
         TranscriptToolDialog(
             session = session,
+            initialQuery = transcriptRequest.initialQuery,
             timeline = timeline,
             assistant = assistantProfile ?: appDisplayName(),
             room = locationSharingRoom,
@@ -896,7 +959,17 @@ internal fun ChatScreen(
                 entry.groupEvent?.let(onRevealGroupEvent)
                 entry.row?.let { row ->
                     val top = reading.source(row)
-                    if (top != null) {
+                    val target =
+                        if (row.server != null) {
+                            session.displayHistory.singleOrNull { it.serverId == row.server && it.role == row.role }
+                        } else {
+                            row.local as? ChatMsg
+                        }
+                    val location = target?.let(session::locateHistoryMessage)
+                    if (location != null && (top == null || questionsOnlyReadingMode && row.role != "user")) {
+                        if (questionsOnlyReadingMode && row.role != "user") onExitQuestionsOnly?.invoke()
+                        onReplyJump(location)
+                    } else if (top != null) {
                         openingReply = false
                         following.value = false
                         pendingJump = false
@@ -912,13 +985,23 @@ internal fun ChatScreen(
         )
     }
 
-    val dock = rememberAttachmentDock(session.key, editing == null && transcriptRequest == null && allowHistory && allowChat && allowAttachments && session.canOpenAttachmentPanel())
-    val photoDrag = rememberChatPhotoDrag(session, dock, attachmentIntake, onSendDroppedPhoto)
+    val dock =
+        rememberAttachmentDock(
+            session.key,
+            editing == null &&
+                transcriptRequest == null &&
+                allowHistory &&
+                allowChat &&
+                allowAttachments &&
+                session.canOpenAttachmentPanel(),
+        )
+    val attachmentNotice = MIXED_GROUP_ATTACHMENT_NOTICE.takeIf { locationSharingRoom?.hasPeerOrUnknownMembers == true }
+    val photoDrag = rememberChatPhotoDrag(session, dock, attachmentIntake, onSendDroppedPhoto, attachmentNotice)
     val currentDock by rememberUpdatedState(dock)
 
     fun beginRewrite(draft: InlineRewrite) {
         if (currentDock.open) currentDock.close()
-        rewindSheetOpen = false
+        pendingRewind = null
         if (canBeginRewrite) session.rewrite = draft
     }
     PhotoDragChatColumn(p, photoDrag, session, modifier) {
@@ -929,8 +1012,15 @@ internal fun ChatScreen(
                 } else {
                     groupHistory?.needsBackfill == true || groupHistory?.hasMore == true
                 }
-            val first = remember(pick.flow) { reading.capture(scrollState.value, scrollState.viewportSize)?.candidates?.firstOrNull()?.row }
-            ShareMessageList(pick, first, Modifier.weight(1f).fillMaxWidth().readingWallpaper(WallArea.Chat))
+            val first =
+                remember(pick.flow) {
+                    reading
+                        .capture(scrollState.value, scrollState.viewportSize)
+                        ?.candidates
+                        ?.firstOrNull()
+                        ?.row
+                }
+            ShareMessageList(pick, first, Modifier.weight(1f).fillMaxWidth().readingWallpaper(HermesWallpaperArea.Chat))
             ShareSelectionBar(pick, locationSharingRoom?.name ?: session.displayTitle, partial, sharing?.photos, onCloseTranscriptTool)
             return@PhotoDragChatColumn
         }
@@ -941,24 +1031,32 @@ internal fun ChatScreen(
                 editing == null &&
                 replacement == null &&
                 replySelection.proposal == null &&
-                !handoffDialogOpen &&
+                pendingHandoff == null &&
                 !localContextSheetOpen &&
-                !undoDialogOpen &&
-                !rewindSheetOpen &&
+                pendingUndo == null &&
+                pendingRetry == null &&
+                !statusDialog &&
+                pendingRewind == null &&
                 moaSheetTarget == null &&
                 previewTurn == null &&
                 sessionChoices?.menu == null &&
                 sessionChoices?.confirmation == null
-        val readerVisible = canShowFeedback && allowHistory && !session.previewUnavailable && groupTimeline == null
+        var placed by remember(session, session.accessRevision, session.historySessionId) { mutableStateOf(false) }
+        val conversationDisplayed = canShowFeedback && allowHistory && placed &&
+            !session.previewUnavailable && !session.stale && !session.showingPreview &&
+            (groupTimeline != null || timeline.isNotEmpty() || live != null)
+        onConversationDisplayed?.invoke(conversationDisplayed)
+        val readerVisible = conversationDisplayed && groupTimeline == null
         if (readerVisible) ResultReading(resultInbox, unreadResults, reading, scrollState, session)
         val messageArea =
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .clipToBounds()
+                .onGloballyPositioned { placed = it.isAttached && !it.boundsInWindow().isEmpty }
                 .openChatSidePanel(sidePanel.takeIf { editing == null })
                 .photoMessageArea(photoDrag, dock)
-                .readingWallpaper(WallArea.Chat)
+                .readingWallpaper(HermesWallpaperArea.Chat)
         val scheme = MaterialTheme.colorScheme
         val typography = MaterialTheme.typography
 
@@ -1021,8 +1119,8 @@ internal fun ChatScreen(
                     historyError != null -> HistoryErrorBlock(historyError, onRetryHistory)
                     session.stale -> Text("找不到这段对话", color = scheme.onSurfaceVariant)
                     session.sessionId != null && session.directoryViewOnly ->
-                        EmptyStateArt(size = 128.dp, contentDescription = "暂无消息")
-                    canSend -> EmptyStateArt(size = if (opening == null) 148.dp else 106.dp)
+                        HermesEmptyStateArt(size = 128.dp, contentDescription = "暂无消息")
+                    canSend -> HermesEmptyStateArt(size = if (opening == null) 148.dp else 106.dp)
                 }
                 if (btwExchanges.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
@@ -1072,7 +1170,11 @@ internal fun ChatScreen(
                 RefreshableContent(
                     refreshing = pullingHistory || session.historyRetrying || session.loadingMore,
                     onRefresh = {
-                        if (session.noMore || historyError != null || forkPreview.isNotEmpty() || (session.showingPreview && !session.awaitingEarlierReply)) {
+                        if (session.noMore ||
+                            historyError != null ||
+                            forkPreview.isNotEmpty() ||
+                            (session.showingPreview && !session.awaitingEarlierReply)
+                        ) {
                             onRetryHistory()
                         } else if (!session.loadingMore) {
                             loadScope.launch {
@@ -1111,8 +1213,10 @@ internal fun ChatScreen(
                             cardActions,
                             rememberToolLocations(
                                 toolAccount.takeIf {
-                                    allowHistory && !session.previewUnavailable &&
-                                        locationSharingRoom == null && forkPreview.isEmpty()
+                                    allowHistory &&
+                                        !session.previewUnavailable &&
+                                        locationSharingRoom == null &&
+                                        forkPreview.isEmpty()
                                 },
                                 session.botProfile,
                                 session.historySessionId,
@@ -1138,8 +1242,9 @@ internal fun ChatScreen(
                                 rememberTranscriptRenderSlice(
                                     sessionKey = session.key,
                                     timeline = timeline,
-                                    readingPosition = session.readingPosition,
-                                    revealRowId = sourceToReveal?.resolvedRow(session) ?: sourceToReveal?.rowId,
+                                    readingPosition = sourceToReveal?.returnTo ?: session.readingPosition,
+                                    revealLocal = sourceToReveal?.original?.takeIf { it.serverId == null }?.let(session::displayedOriginal),
+                                    revealRowId = sourceToReveal?.takeIf { it.belongsTo(session) }?.let { it.resolvedRow(session) ?: it.rowId },
                                     reopenedReplyRowId = (end as? ReopenedTranscriptEnd.Reply)?.rowId,
                                     scrollState = scrollState,
                                     following = following.value,
@@ -1154,7 +1259,10 @@ internal fun ChatScreen(
                             for (prevIdx in renderSlice.window.startIndex - 1 downTo 0) {
                                 val prevMsg = timeline[prevIdx].message
                                 if (folds.getOrNull(prevIdx)?.isVisible(prevMsg.parts) == false) continue
-                                if (prevMsg.role == "assistant" && prevMsg.parts.isNotEmpty() && prevMsg.parts.all { it is Part.Subagent }) {
+                                if (prevMsg.role == "assistant" &&
+                                    prevMsg.parts.isNotEmpty() &&
+                                    prevMsg.parts.all { it is Part.Subagent }
+                                ) {
                                     continue
                                 }
                                 previousRole = prevMsg.role
@@ -1173,9 +1281,9 @@ internal fun ChatScreen(
                                 val spacerGap =
                                     if (previousRole != null) {
                                         if (previousRole == "user" && m.role == "assistant") {
-                                            (v2Style.density.messageSpacing * 0.5f).coerceAtLeast(4.dp)
+                                            (messageGap * 0.5f).coerceAtLeast(4.dp)
                                         } else {
-                                            v2Style.density.messageSpacing
+                                            messageGap
                                         }
                                     } else {
                                         null
@@ -1231,6 +1339,16 @@ internal fun ChatScreen(
                                                 .hermesEnter(local != null && m.role == "user")
                                                 .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier),
                                         ) {
+                                            if (showMessageTime && (sentAt ?: m.sentAt) > 0L && m.role in setOf("user", "assistant")) {
+                                                val context = androidx.compose.ui.platform.LocalContext.current
+                                                val time = java.util.Date(sentAt ?: m.sentAt)
+                                                Text(
+                                                    android.text.format.DateFormat.getDateFormat(context).format(time) + "  " +
+                                                        android.text.format.DateFormat.getTimeFormat(context).format(time),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                             m.replyTo?.let { ReplyHeader(it, session, onReplyJump) }
                                             val branchable =
                                                 !minimal &&
@@ -1261,9 +1379,12 @@ internal fun ChatScreen(
                                                         canEditResend ||
                                                             m.attachmentIds.isEmpty() &&
                                                             m.attachmentNames.isEmpty() &&
-                                                            m.replyTo == null
+                                                            !m.hasHiddenOriginalAttachments && m.replyTo == null
                                                     )
                                             val rowId = m.serverId
+                                            val inHistory = row.historyIndex != null && m !== visibleCachedMatch &&
+                                                locationSharingRoom == null && m.completedReply && m.nativeFailure == null
+                                            val messageActions = sharing?.takeIf { inHistory }
                                             val rowReactions = rowId?.let(reactionsByRowId::get).orEmpty()
                                             val rowPendingReaction = rowId?.let(pendingReactionByRowId::get)
                                             val rowMoaRefs = rowId?.let(moaReferencesByRowId::get).orEmpty()
@@ -1276,7 +1397,7 @@ internal fun ChatScreen(
                                                 fold = fold,
                                                 references = references,
                                                 sent = if (references == null) null else session.referencesFor(m),
-                                                onRetry = onRetry,
+                                                onRetry = onRetryHistory,
                                                 onTogglePart = { partIndex ->
                                                     val tool = m.parts.getOrNull(partIndex) as? Part.Tool
                                                     if (tool != null && live != null && hasRunningTool) {
@@ -1291,10 +1412,32 @@ internal fun ChatScreen(
                                                 },
                                                 onTapMessage = { if (currentDock.open) currentDock.close() },
                                                 messageAttachments = messageAttachments,
+                                                onKeep = if (rowId != null && rowId > 0L) messageActions?.keep else null,
+                                                onShare = messageActions?.open?.let { open ->
+                                                    {
+                                                        if (messageActions.allowed() && session.displayedOriginal(m) != null) {
+                                                            open(ShareAnchor.Message(row.readingRow()))
+                                                        } else {
+                                                            session.queueNotice = "消息已变化。请重新选择。"
+                                                        }
+                                                    }
+                                                },
+                                                onQuoteMessage = if (inHistory && canReply && rowId != null) {
+                                                    { excerpt ->
+                                                        replySelection.touched = m
+                                                        if (!replySelection.propose(session, excerpt)) {
+                                                            session.queueNotice = "未能核对原文。请重新选择。"
+                                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                },
                                                 toolFullOutputs = toolFullOutputs,
                                                 onLoadToolFullOutput = onLoadToolFullOutput,
-                                                externalPreviews = externalPreviews,
-                                                onRequestExternalPreview = onRequestExternalPreview,
+                                                externalPreviews = linkPreviews?.states.orEmpty(),
+                                                onRequestExternalPreview = linkPreviews?.let { links ->
+                                                    { ref -> links.request(ref) { session.displayedOriginal(m) != null } }
+                                                },
                                                 onEditResendRequest =
                                                     if (canEditThisUser) {
                                                         {
@@ -1312,9 +1455,13 @@ internal fun ChatScreen(
                                                     } else {
                                                         null
                                                     },
-                                                onOpenInlineEditModal =
-                                                    if (canEditThisUser && onOpenInlineEditModal != null) {
-                                                        { onOpenInlineEditModal(m) }
+                                                onForkQuestion =
+                                                    if (onBranchWithDraft != null && m.isTimelineQuestion() &&
+                                                        m.serverId != null && live == null && canBeginRewrite && !session.showingPreview &&
+                                                        session.forkPreview.isEmpty() && locationSharingRoom == null &&
+                                                        m !== visibleCachedMatch && row.historyIndex != null && forkingRow == null
+                                                    ) {
+                                                        { onBranch(m) }
                                                     } else {
                                                         null
                                                     },
@@ -1322,7 +1469,13 @@ internal fun ChatScreen(
                                                     reviewWorkgroup
                                                         ?.takeIf { row.historyIndex != null && m !== visibleCachedMatch }
                                                         ?.let { open -> { plan -> open(m, plan) } },
-                                                listeningSession = session.historySessionId?.let { profileSessionKey(session.botProfile, it) },
+                                                listeningSession =
+                                                    session.historySessionId?.let {
+                                                        profileSessionKey(
+                                                            session.botProfile,
+                                                            it,
+                                                        )
+                                                    },
                                                 listeningProfile = assistantProfile,
                                                 onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
                                                 onFillReply =
@@ -1339,13 +1492,31 @@ internal fun ChatScreen(
                                                 onBranch = if (branchable) ({ onBranch(m) }) else null,
                                                 forkBusy = forking,
                                                 onOpenBranches = if (minimal) null else onOpenBranches,
-                                                onRegenerate = if (showRegenerate && !regenerateBusy) ({ onRegenerateLast(m) }) else null,
+                                                onRegenerate = if (showRegenerate && !regenerateBusy && inHistory) {
+                                                    {
+                                                        val draft = ComposerCommandDraft(session, commandAllowed)
+                                                        val review = ComposerRetry(draft)
+                                                        val problem = review.issue()
+                                                        when {
+                                                            draft.input.isNotEmpty() || draft.files.isNotEmpty() ->
+                                                                session.queueNotice = "请先保存当前草稿，再重新生成。"
+                                                            problem != null -> session.queueNotice = problem
+                                                            review.answer != m || review.asNew || review.recovery != null ->
+                                                                session.queueNotice = "对话已变化。请重新核对回答。"
+                                                            else -> pendingRetry = review
+                                                        }
+                                                    }
+                                                } else {
+                                                    null
+                                                },
                                                 reactions = rowReactions,
                                                 pendingReaction = rowPendingReaction,
                                                 allowReactions =
                                                     canReactToMessage(
                                                         rowId,
-                                                        !minimal && allowReactions && onToggleReaction != null,
+                                                        !minimal && allowReactions && onToggleReaction != null && inHistory &&
+                                                            !session.showingPreview && !session.previewUnavailable &&
+                                                            !session.stale && !m.partialUserInput && forkPreview.isEmpty(),
                                                     ),
                                                 onToggleReaction =
                                                     if (!minimal && rowId != null && onToggleReaction != null) {
@@ -1394,13 +1565,23 @@ internal fun ChatScreen(
                                         fold = fold,
                                         moaProgress = moaProgress,
                                         onRetry = onRetry,
+                                        onReviewRunning = onReviewRunning,
+                                        onTakeOver = onTakeOver,
+                                        onStop = onStop.takeIf { allowChat && session.canRequestStop(live) },
+                                        pendingStop = session.feedback.pendingStop()?.text,
+                                        onDeviceEngine = onDeviceEngine,
+                                        hasRecoveryActions = recoveryActions != null,
                                         toolFullOutputs = toolFullOutputs,
                                         onLoadToolFullOutput = onLoadToolFullOutput,
-                                        externalPreviews = externalPreviews,
-                                        onRequestExternalPreview = onRequestExternalPreview,
+                                        externalPreviews = linkPreviews?.states.orEmpty(),
+                                        onRequestExternalPreview = linkPreviews?.let { links ->
+                                            { ref -> links.request(ref) { session.live === live } }
+                                        },
                                     )
                                 }
                             }
+
+                            recoveryActions?.invoke { focusAfterQuote++ }
 
                             if (bottomRoundSubagentState.visible && subagentReply == null) renderSubagents()
 
@@ -1468,7 +1649,7 @@ internal fun ChatScreen(
                 ) {
                     ConversationTimelineEdgeRail(
                         nodes = timelineNodes,
-                        activeIndex = (timelineNodes.size - 1).coerceAtLeast(0),
+                        activeIndex = session.activeQuestion(timelineNodes),
                         onJumpToNode = onTimelineJumpToNode,
                         onOpenSheet = onOpenTimelineSheet,
                         questionsOnlyActive = questionsOnlyReadingMode,
@@ -1490,11 +1671,19 @@ internal fun ChatScreen(
             }
         }
         val pendingNotice = session.queueFeedback.takeIf { canShowFeedback && !session.previewUnavailable }
-        val choice = sessionChoices?.takeIf {
-            canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
-        }
+        val choice =
+            sessionChoices?.takeIf {
+                canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
+            }
         val visibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: choice?.pending?.hint
         val status: @Composable () -> Unit = {
+            if (allowHistory && allowChat && onReopenHistory != null && session.canReviewInterruptedSession()) {
+                HermesButton(
+                    text = "重新连接此对话",
+                    style = HermesButtonStyle.Text,
+                    onClick = { if (session.canReviewInterruptedSession()) onReopenHistory() },
+                )
+            }
             if (visibleHint != null && visibleHint != historyError && visibleHint != live?.native?.notice) {
                 if (pendingNotice != null && pendingNotice.issue == null) {
                     WhileReaderFocused(session, pendingNotice) {
@@ -1558,124 +1747,87 @@ internal fun ChatScreen(
             }
         }
 
-        val handleSlashSelect: ((SlashCommandSpec) -> Unit)? =
-            if (slashCapabilities != null) {
-                { spec ->
-                    val unavailable = slashCapabilities.issueFor(spec.id) ?: spec.issue
-                    if (unavailable != null) {
-                        session.queueNotice = unavailable.reason
+        val handleSlashSelect: (ComposerCommand) -> Unit = handle@{ request ->
+            val issue = request.issue() ?: slashCapabilities?.issueFor(request.id)?.reason
+            if (issue != null || !allowChat || !allowHistory || minimal) {
+                session.queueNotice = issue ?: "会话状态已变化。请重新选择。"
+                return@handle
+            }
+            fun unavailable() {
+                session.queueNotice = "当前会话暂不支持这项操作。原稿已保留。"
+            }
+            keyboard?.hide()
+            when (request.id) {
+                SlashCommandId.Handoff -> if (onConfirmHandoff != null && onLoadHandoff != null && !handoffBusy) {
+                    pendingHandoff = request
+                } else {
+                    unavailable()
+                }
+                SlashCommandId.Undo -> if (!request.spec.command.startsWith(request.draft.input.trim(), ignoreCase = true)) {
+                    session.queueNotice = "请先保存当前草稿，再撤销。"
+                } else if (onUndoLastTurn != null && request.draft.sameHistory()) {
+                    pendingUndo = request
+                } else {
+                    session.queueNotice = "请先刷新对话，核对要撤销的问答。"
+                }
+                SlashCommandId.Rewind -> if (rewindCandidates.isNotEmpty() && onEditResend != null && request.draft.sameHistory()) {
+                    pendingRewind = request
+                } else {
+                    session.queueNotice = "没有可回退的问题。请先刷新对话。"
+                }
+                SlashCommandId.Retry -> {
+                    val review = ComposerRetry(request.draft)
+                    val reason = review.issue()
+                    when {
+                        reason != null -> session.queueNotice = reason
+                        review.recovery == null && (regenerateBusy || !canRegenerateLast) -> unavailable()
+                        else -> pendingRetry = review
+                    }
+                }
+                SlashCommandId.Context -> if (openContextSheet == null) unavailable() else request.open(openContextSheet)
+                SlashCommandId.Model -> when {
+                    sessionChoices != null && sessionChoices.canShow(SessionMenu.Models) ->
+                        request.open { sessionChoices.open(SessionMenu.Models) }
+                    onOpenModelParameters != null -> request.open(onOpenModelParameters)
+                    else -> unavailable()
+                }
+                SlashCommandId.Reasoning -> if (sessionChoices != null && sessionChoices.canShow(SessionMenu.Reasoning)) {
+                    request.open { sessionChoices.open(SessionMenu.Reasoning) }
+                } else {
+                    unavailable()
+                }
+                SlashCommandId.Status -> request.open { statusDialog = true }
+                SlashCommandId.Timestamps -> {
+                    val show = nextMessageTimeDisplay(showMessageTime, request.argument)
+                    if (show == null) {
+                        session.queueNotice = "可用参数为 on、off、toggle、status。"
                     } else {
-                        when (spec.id) {
-                            SlashCommandId.Btw -> {
-                                session.input = "/btw "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Bg -> {
-                                session.input = "/bg "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Moa -> {
-                                session.input = "/moa "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Goal -> {
-                                session.input = "/goal "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Loop -> {
-                                session.input = "/loop "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Plan -> {
-                                session.input = "/plan "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Refine -> {
-                                session.input = "/refine "
-                                focusAfterQuote++
-                            }
-                            SlashCommandId.Handoff -> {
-                                session.input = ""
-                                val validPlatforms =
-                                    (handoffPlatforms.ifEmpty { slashCapabilities.handoffPlatforms })
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                if (validPlatforms.isNotEmpty() && onConfirmHandoff != null) {
-                                    handoffDialogOpen = true
-                                } else {
-                                    onSlashCommand?.invoke(spec)
-                                }
-                            }
-                            SlashCommandId.Undo -> {
-                                session.input = ""
-                                if (onUndoLastTurn != null) {
-                                    undoDialogOpen = true
-                                } else {
-                                    onSlashCommand?.invoke(spec)
-                                }
-                            }
-                            SlashCommandId.Rewind -> {
-                                if (rewindCandidates.isNotEmpty() && onEditResend != null) {
-                                    session.input = ""
-                                    rewindSheetOpen = true
-                                } else {
-                                    session.queueNotice = "当前没有可回退的用户消息"
-                                }
-                            }
-                            SlashCommandId.Context -> {
-                                session.input = ""
-                                if (openContextSheet != null) {
-                                    openContextSheet()
-                                } else {
-                                    onSlashCommand?.invoke(spec)
-                                }
-                            }
-                            SlashCommandId.Model -> {
-                                session.input = ""
-                                if (onOpenModelParameters != null) {
-                                    onOpenModelParameters()
-                                } else {
-                                    onSlashCommand?.invoke(spec)
-                                }
-                            }
-                            SlashCommandId.Fast -> {
-                                session.input = ""
-                                if (onToggleFastMode != null) {
-                                    onToggleFastMode()
-                                } else {
-                                    onSlashCommand?.invoke(spec)
-                                }
-                            }
-                            SlashCommandId.Compact -> {
-                                session.input = ""
-                                if (live != null && !live.finished) {
-                                    session.queueNotice = "请等当前回答完成后再压缩"
-                                } else {
-                                    onSlashCommand?.invoke(spec)
-                                }
-                            }
-                            SlashCommandId.Stop -> {
-                                session.input = ""
-                                live?.let(onStop)
-                            }
-                            SlashCommandId.New -> {
-                                session.input = ""
-                                onSlashCommand?.invoke(spec)
-                            }
+                        request.open {
+                            showMessageTime = show
+                            session.queueNotice = if (show) "已显示消息时间" else "已隐藏消息时间"
                         }
                     }
                 }
-            } else {
-                onSlashCommand
+                SlashCommandId.History -> if (onOpenTimelineSheet == null) unavailable() else request.open(onOpenTimelineSheet)
+                SlashCommandId.Branch -> {
+                    val last = session.messages.lastOrNull()
+                    when {
+                        request.draft.sameHistory() && !session.directoryLegacy && live == null &&
+                            last != null && (last.serverId ?: 0L) > 0L && forkingRow == null -> request.open { onBranch(last) }
+                        onOpenBranches != null -> request.open(onOpenBranches)
+                        else -> unavailable()
+                    }
+                }
+                else -> if (onSlashCommand != null) onSlashCommand(request) else unavailable()
             }
+        }
 
         if (!minimal && allowHistory && statusBarConfig != null && liveMetrics != null) {
             val metricsToShow =
-                if (v2Style.layout == LayoutPreset.POWER) {
-                    statusBarConfig.visibleItems().take(6)
-                } else {
-                    statusBarConfig.portraitDisplayedItems()
-                }
+                statusBarConfig.liveItems(
+                    liveMetrics,
+                    modelPicker = editing == null && sessionChoices != null && locationSharingRoom == null && !session.directoryViewOnly,
+                )
             if (metricsToShow.isNotEmpty()) {
                 Row(
                     modifier =
@@ -1700,7 +1852,9 @@ internal fun ChatScreen(
                                         } else {
                                             Modifier
                                         },
-                                    ).padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ).heightIn(min = if (onOpenAnalytics != null) 48.dp else 0.dp)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(
                                 text = chipText,
@@ -1715,6 +1869,9 @@ internal fun ChatScreen(
         }
 
         if (editing == null) {
+            if (attachmentNotice != null && session.draftAttachments.isNotEmpty()) {
+                SettingsNoticeCard(attachmentNotice, tone = HermesBadgeTone.Warning)
+            }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
                 ChatComposer(
                     p = p,
@@ -1739,8 +1896,7 @@ internal fun ChatScreen(
                     editorFocus = editorFocus,
                     slashCapabilities = if (minimal) null else slashCapabilities,
                     onSlashCommand = if (minimal) null else handleSlashSelect,
-                    upstreamSlashCapabilities = if (minimal) null else upstreamSlashCapabilities,
-                    onUpstreamSlashCommand = if (minimal) null else onUpstreamSlashCommand,
+                    commandAllowed = commandAllowed,
                     pendingRewindRecovery = pendingRewindRecovery,
                     onRestorePendingRewind = onRestorePendingRewind,
                     onCheckPendingRewindProgress = onCheckPendingRewindProgress,
@@ -1760,6 +1916,8 @@ internal fun ChatScreen(
                     priorityNotice = pendingNotice,
                     onReviewPrompt = { keyboard?.hide() },
                     onComposerFocusChanged = onComposerFocusChanged,
+                    keyboardOwnerCurrent = keyboardOwnerCurrent,
+                    keyboardSubmissionAllowed = keyboardSubmissionAllowed,
                     voiceAction = voiceAction,
                     voiceState = voiceState,
                     onCancelVoiceRecording = onCancelVoiceRecording,
@@ -1768,23 +1926,22 @@ internal fun ChatScreen(
                     onDiscardVoiceFailed = onDiscardVoiceFailed,
                     mentionCandidates = mentionCandidates,
                     onConfirmWorkflowTurn = onConfirmWorkflowTurn,
-                    onRequestHandoff =
-                        if ((handoffPlatforms.isNotEmpty() || slashCapabilities?.handoffPlatforms?.isNotEmpty() == true) &&
-                            onConfirmHandoff != null
-                        ) {
-                            ({ handoffDialogOpen = true })
-                        } else {
-                            null
-                        },
                 )
             }
         } else {
             val valid =
-                allowChat && allowHistory && !session.directoryViewOnly && !session.running && !session.groupSending &&
+                allowChat &&
+                    allowHistory &&
+                    !session.directoryViewOnly &&
+                    !session.running &&
+                    !session.groupSending &&
                     when {
                         editing.roomEvent != null ->
                             onRewriteAsNew != null &&
-                                groupHistory?.events?.any { it.id == editing.roomEvent.id && it.mine && it.text == editing.roomEvent.text } == true
+                                groupHistory?.events?.any {
+                                    it.id == editing.roomEvent.id && it.mine && it.text == editing.roomEvent.text
+                                } ==
+                                true
                         else ->
                             editing.message != null &&
                                 session.appliedHistory == editing.revision &&
@@ -1797,9 +1954,20 @@ internal fun ChatScreen(
             InlineRewriteComposer(
                 draft = editing,
                 valid = valid,
+                branch =
+                    if (editing.rewind && editing.message != null && onBranchWithDraft != null && forkingRow == null) {
+                        { text ->
+                            if (valid && !editing.submitting && session.saveRewrite(editing, sync = true)) {
+                                onBranchWithDraft(editing.message, text)
+                            } else {
+                                session.queueNotice = "请先核对原提问。修改已保留。"
+                            }
+                        }
+                    } else {
+                        null
+                    },
                 onCancel = {
-                    session.finishRewrite(editing, handedOff = true)
-                    onComposerFocusChanged?.invoke(false)
+                    if (session.leaveRewrite(editing)) onComposerFocusChanged?.invoke(false)
                 },
                 onFocusChanged = onComposerFocusChanged,
             ) { text ->
@@ -1839,55 +2007,119 @@ internal fun ChatScreen(
         )
     }
 
-    if (undoDialogOpen && onUndoLastTurn != null) {
+    if (statusDialog && allowHistory) {
+        ComposerStatusDialog(session, sessionChoices?.state, serverQueueHeld, serverQueueCount) { statusDialog = false }
+    }
+
+    pendingRetry?.let { review ->
+        ComposerRetryDialog(
+            review,
+            confirm = {
+                pendingRetry = null
+                val reason = review.issue()
+                val question = review.question
+                when {
+                    reason != null -> session.queueNotice = reason
+                    review.recovery != null -> if (review.draft.place("")) onRetry()
+                    question == null || !canRegenerateLast || regenerateBusy ->
+                        session.queueNotice = "请先核对上次问题。"
+                    review.asNew -> if (review.draft.place(question.plainText)) onSend(question.plainText)
+                    review.answer != null && onRegenerateLast != null ->
+                        if (review.draft.place("")) onRegenerateLast(review.answer)
+                    canEditResend && onEditResend != null ->
+                        if (review.draft.place("")) onEditResend(question, question.plainText) {}
+                    else -> session.queueNotice = "未能核对问题。请刷新对话。"
+                }
+            },
+            dismiss = { pendingRetry = null },
+        )
+    }
+
+    pendingUndo?.let { request ->
         UndoConfirmDialog(
             busy = false,
             onConfirm = {
-                undoDialogOpen = false
-                onUndoLastTurn()
+                pendingUndo = null
+                if (request.draft.sameHistory() && onUndoLastTurn != null) {
+                    request.open(onUndoLastTurn)
+                } else {
+                    session.queueNotice = "对话已变化。请重新核对要撤销的问答。"
+                }
             },
-            onDismiss = { undoDialogOpen = false },
+            onDismiss = { pendingUndo = null },
         )
     }
 
-    if (handoffDialogOpen && onConfirmHandoff != null) {
-        val effectivePlatforms = handoffPlatforms.ifEmpty { slashCapabilities?.handoffPlatforms.orEmpty() }
+    pendingHandoff?.let { request ->
+        var platforms by remember(request) { mutableStateOf<List<String>?>(null) }
+        var read by remember(request) { mutableIntStateOf(0) }
+        val current = request.draft.current() && onLoadHandoff != null && onConfirmHandoff != null
+        LaunchedEffect(request, read, current) {
+            if (current) {
+                platforms = onLoadHandoff?.invoke(request).orEmpty()
+            } else {
+                pendingHandoff = null
+                session.queueNotice = "会话或网络已变化。请重新核对接收平台。"
+            }
+        }
+        val effectivePlatforms = platforms.orEmpty()
         HandoffConfirmDialog(
             platforms = effectivePlatforms,
+            requested = request.argument,
+            loading = platforms == null,
+            reload = {
+                platforms = null
+                read++
+            },
             busy = handoffBusy,
             error = handoffError,
             onConfirm = { platform ->
-                handoffSubmittedWhileOpen = true
-                onConfirmHandoff(platform)
+                if (request.draft.current() && onConfirmHandoff != null && platform in effectivePlatforms) {
+                    onConfirmHandoff(platform, effectivePlatforms.toSet(), request) {
+                        if (pendingHandoff === request) {
+                            request.draft.place("")
+                            pendingHandoff = null
+                        }
+                    }
+                } else {
+                    pendingHandoff = null
+                    session.queueNotice = "会话或接收平台已变化。请重新选择。"
+                }
             },
-            onDismiss = {
-                handoffSubmittedWhileOpen = false
-                handoffDialogOpen = false
-            },
+            onDismiss = { pendingHandoff = null },
         )
     }
 
-    if (rewindSheetOpen && onEditResend != null) {
+    pendingRewind?.let { request ->
+        fun withReviewedHistory(action: () -> Unit) {
+            pendingRewind = null
+            if (request.draft.sameHistory() && onEditResend != null) {
+                request.open(action)
+            } else {
+                session.queueNotice = "对话已变化。请重新核对要回退的问题。"
+            }
+        }
         RewindTargetSheet(
             candidates = rewindCandidates,
             onEditAndResend = { chosen ->
-                beginRewrite(
-                    InlineRewrite(
-                        chosen.message.plainText,
-                        message = chosen.message,
-                        originalReply = chosen.message.rewriteReply(session),
-                        revision = session.appliedHistory,
-                        rewind = true,
-                        laterTurns = chosen.subsequentTurns,
-                    ),
-                )
+                withReviewedHistory {
+                    beginRewrite(
+                        InlineRewrite(
+                            chosen.message.plainText,
+                            message = chosen.message,
+                            originalReply = chosen.message.rewriteReply(session),
+                            revision = session.appliedHistory,
+                            rewind = true,
+                            laterTurns = chosen.subsequentTurns,
+                        ),
+                    )
+                }
             },
-            onBranchInstead = { chosen -> onBranch(chosen.message) },
-            onPrefillOnly = { row -> requestReplacement(DraftReplacement(session, row.plainText, original = row)) },
-            onDismiss = { rewindSheetOpen = false },
+            onBranchInstead = { chosen -> withReviewedHistory { onBranch(chosen.message) } },
+            onPrefillOnly = { row -> withReviewedHistory { requestReplacement(DraftReplacement(session, row.plainText, original = row)) } },
+            onDismiss = { pendingRewind = null },
         )
     }
-
 }
 
 // ============================================================================
@@ -1958,10 +2190,13 @@ private fun MinimalMessageContainer(
     references: ConversationReferences? = null,
     sent: SentReferences? = null,
     messageAttachments: (ChatMsg) -> List<UserBubbleAttachment>,
-    toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
+    toolFullOutputs: Map<ToolOutputKey, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
     onEditResendRequest: (() -> Unit)? = null,
-    onOpenInlineEditModal: (() -> Unit)? = null,
+    onForkQuestion: (() -> Unit)? = null,
+    onKeep: ((ChatMsg, String, UserBubbleAttachment?) -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onQuoteMessage: ((String) -> Unit)? = null,
     onWorkgroupProposal: ((WorkgroupProposal) -> Unit)? = null,
     listeningSession: String? = null,
     listeningProfile: String? = null,
@@ -1977,11 +2212,35 @@ private fun MinimalMessageContainer(
     onToggleReaction: ((String) -> Unit)? = null,
     moaReferences: List<MoaReferenceOutput> = emptyList(),
     onOpenMoaReferences: (() -> Unit)? = null,
-    externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
+    externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+
+    fun quoteMessage(text: String): (() -> Unit)? =
+        if (onQuoteMessage != null && m.selectedReply(text) != null) ({ onQuoteMessage(text) }) else null
+
+    fun retainText(text: String): (() -> Unit)? =
+        if (onKeep != null && text.isNotBlank() && m.plainText.isNotBlank()) ({ onKeep(m, text, null) }) else null
+
+    val myReaction = reactions.singleOrNull { it.author == "user" }?.emoji
+    val react = onToggleReaction?.takeIf { allowReactions && pendingReaction == null }
+
+    @Composable
+    fun Marks() {
+        if (pendingReaction != null) {
+            Text("正在保存回应…", style = typography.labelSmall, color = scheme.onSurfaceVariant)
+        }
+        if (reactions.isNotEmpty()) {
+            MessageReactionBar(
+                reactions = reactions,
+                pendingEmoji = pendingReaction,
+                enabled = react != null,
+                onToggleReaction = { emoji -> react?.invoke(emoji) },
+            )
+        }
+    }
 
     if (m.role == "user") {
         val body = sent?.question ?: remember(m.parts) { m.plainText }
@@ -1991,36 +2250,33 @@ private fun MinimalMessageContainer(
             return
         }
         val interject = m.interjectionLabel
-        val v2Style = LocalThemePackV2Style.current
-        val corner = v2Style.bubbleShape.cornerRadius
-        val tail = v2Style.bubbleShape.tailCornerRadius
-        val bubbleShape =
-            if (interject == INTERJECT_LABEL) {
-                RoundedCornerShape(topStart = corner, topEnd = tail, bottomEnd = corner, bottomStart = corner)
-            } else {
-                RoundedCornerShape(topStart = corner, topEnd = corner, bottomEnd = tail, bottomStart = corner)
-            }
+        val spacing = HermesDesign.dimens.spacing
+        val bubbleShape = userMessageShape(interject == INTERJECT_LABEL)
         // Resolve in the row, retaining the lookup's live account, access and local-file reads.
         val attachments = if (m.attachmentNames.isEmpty()) emptyList() else messageAttachments(m)
         val hasVisualAttachments = attachments.isNotEmpty()
         val copyText = (m.structuredSearchText ?: body).trim()
         val editCallback = onEditResendRequest?.takeIf { sent == null && copyText.isNotBlank() }
-        val modalEditCallback = onOpenInlineEditModal?.takeIf { sent == null && copyText.isNotBlank() }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Column(
                 Modifier
-                    .widthIn(max = 300.dp)
+                    .widthIn(max = if (LocalDensity.current.fontScale >= 1.3f) 600.dp else 480.dp)
                     .then(if (interject == INTERJECT_LABEL) Modifier.semantics { stateDescription = INTERJECT_LABEL } else Modifier)
                     .clip(bubbleShape)
                     .background(scheme.primaryContainer)
                     .padding(
-                        horizontal = if (hasVisualAttachments) 12.dp else v2Style.density.horizontalPadding,
-                        vertical = if (hasVisualAttachments) 10.dp else v2Style.density.bubbleVerticalPadding,
+                        horizontal = if (hasVisualAttachments) spacing.md else spacing.bubbleHorizontal,
+                        vertical = if (hasVisualAttachments) 10.dp else spacing.bubbleVertical,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (hasVisualAttachments) 8.dp else 4.dp),
             ) {
                 if (hasVisualAttachments) {
-                    UserMessagePhotoGrid(p = p, attachments = attachments)
+                    UserMessagePhotoGrid(
+                        p = p,
+                        attachments = attachments,
+                        onKeep = onKeep?.let { keep -> { photo -> keep(m, "", photo) } },
+                        onShare = onShare,
+                    )
                 } else {
                     m.attachmentNames.forEach { name ->
                         Text(name, color = scheme.onPrimaryContainer.copy(alpha = 0.78f), style = typography.labelMedium)
@@ -2043,19 +2299,21 @@ private fun MinimalMessageContainer(
                     Text(interject, style = typography.labelMedium, color = scheme.error)
                 }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 OwnMessageActions(copyText, editCallback)
-                if (modalEditCallback != null) {
+                if (onForkQuestion != null) {
                     HermesIconButton(
                         AppIconName.Branch,
-                        "原地编辑或创建分支",
+                        "从这次提问创建分支",
                         compact = true,
-                        onClick = modalEditCallback,
+                        onClick = onForkQuestion,
                     )
                 }
+                TranscriptItemActions(m, retainText(copyText), onShare, quoteMessage(copyText), myReaction = myReaction, onReact = react)
+                Marks()
             }
         }
         return
@@ -2121,7 +2379,7 @@ private fun MinimalMessageContainer(
     ) {
         ReadableMessage(speakableBody, onTapMessage) {
             Column(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().assistantReadingSurface(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TimelineParts(
@@ -2136,7 +2394,7 @@ private fun MinimalMessageContainer(
                         partIndex = i,
                         onRetry = onRetry,
                         onToggleTool = { onTogglePart(i) },
-                        toolFullOutput = if (part is Part.Tool) toolFullOutputs[part.callId] else null,
+                        toolFullOutput = if (part is Part.Tool) toolFullOutputs[part.outputKey] else null,
                         onLoadToolFullOutput = if (part is Part.Tool) onLoadToolFullOutput?.let { fn -> { fn(part) } } else null,
                         externalPreviews = externalPreviews,
                         onRequestExternalPreview = onRequestExternalPreview,
@@ -2163,58 +2421,55 @@ private fun MinimalMessageContainer(
                         reply = true,
                         modifier = Modifier.testTag("reply-copy-${m.serverId ?: "local"}"),
                     )
-                        ListeningAction(
-                            body = speakableBody,
-                            title = previewHead,
-                            profile = listeningSession?.sessionProfile() ?: listeningProfile,
-                            session = listeningSession,
-                            messageKey = listeningMessageKey,
-                            modifier = Modifier.testTag("reply-speak-${m.serverId ?: "local"}"),
-                            onSpeak = onSpeakReply,
+                    ListeningAction(
+                        body = speakableBody,
+                        title = previewHead,
+                        profile = listeningSession?.sessionProfile() ?: listeningProfile,
+                        session = listeningSession,
+                        messageKey = listeningMessageKey,
+                        modifier = Modifier.testTag("reply-speak-${m.serverId ?: "local"}"),
+                        onSpeak = onSpeakReply,
+                    )
+
+                    if (fillAction != null) {
+                        HermesIconButton(AppIconName.FillApp, "填入其他应用", fillAction, compact = true)
+                    }
+                    if (onBranch != null && (m.serverId ?: 0L) > 0L) {
+                        HermesIconButton(
+                            icon = AppIconName.Branch,
+                            contentDescription = if (forkBusy) "正在创建分支" else "从此回复创建分支",
+                            compact = true,
+                            enabled = !forkBusy,
+                            selected = forkBusy,
+                            onClick = onBranch,
+                            modifier = Modifier.testTag("reply-fork-${m.serverId}"),
                         )
+                    }
 
-                        if (fillAction != null) {
-                            HermesIconButton(AppIconName.FillApp, "填入其他应用", fillAction, compact = true)
-                        }
-                        if (onBranch != null && (m.serverId ?: 0L) > 0L) {
-                            HermesIconButton(
-                                icon = AppIconName.Branch,
-                                contentDescription = if (forkBusy) "正在创建分支" else "从此回复创建分支",
-                                compact = true,
-                                enabled = !forkBusy,
-                                selected = forkBusy,
-                                onClick = onBranch,
-                                modifier = Modifier.testTag("reply-fork-${m.serverId}"),
-                            )
-                        }
+                    TranscriptItemActions(
+                        m, retainText(speakableBody), onShare, quoteMessage(speakableBody),
+                        onRegenerate, onOpenBranches, myReaction = myReaction, onReact = react,
+                    )
+                    Marks()
 
-                        if (reactions.isNotEmpty()) {
-                            MessageReactionBar(
-                                reactions = reactions,
-                                pendingEmoji = pendingReaction,
-                                enabled = allowReactions && onToggleReaction != null,
-                                onToggleReaction = { emoji -> onToggleReaction?.invoke(emoji) },
-                            )
-                        }
-
-                        val moaLabel = formatMoaLinkLabel(moaReferences)
-                        if (moaLabel.isNotEmpty() && onOpenMoaReferences != null) {
-                            Text(
-                                text = moaLabel,
-                                color = scheme.onSurfaceVariant,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier =
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            role = Role.Button,
-                                            onClickLabel = "查看多模型参考稿",
-                                            onClick = onOpenMoaReferences,
-                                        ).padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
+                    val moaLabel = formatMoaLinkLabel(moaReferences)
+                    if (moaLabel.isNotEmpty() && onOpenMoaReferences != null) {
+                        Text(
+                            text = moaLabel,
+                            color = scheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier =
+                                Modifier
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "查看多模型参考稿",
+                                        onClick = onOpenMoaReferences,
+                                    ).padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -2244,7 +2499,7 @@ private fun HistoryPart(
     onToggleTool: () -> Unit,
     toolFullOutput: ToolFullOutputUiState? = null,
     onLoadToolFullOutput: (() -> Unit)? = null,
-    externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
+    externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
     when (part) {
@@ -2272,8 +2527,10 @@ private fun HistoryPart(
                 fullOutputTooLarge = toolFullOutput?.tooLarge == true,
                 onLoadFullOutput = onLoadToolFullOutput,
             )
-        is Part.Approval -> ApprovalCard(p, part, busy = false, onSubmit = {})
-        is Part.Clarify -> ClarificationCard(p, part, emptyMap(), false, null, { _, _ -> }, onSubmit = {})
+        is Part.Approval ->
+            ApprovalCard(p, part, busy = false, available = false, feedback = "历史记录。请在原任务中查看请求。", onSubmit = {})
+        is Part.Clarify ->
+            ClarificationCard(p, part, emptyMap(), false, "历史记录。请在原任务中查看问题。", { _, _ -> }, onSubmit = {})
         is Part.Error ->
             if (part.retryable) {
                 ErrorRetryRow(p, part.text, onRetry)
@@ -2294,20 +2551,38 @@ private fun LiveItem(
     projected: State<LivePartProjection>,
     fold: FoldedProcessRow?,
     moaProgress: MoaTurnProgress,
+    onReviewRunning: ((LiveTurn) -> Unit)?,
+    onTakeOver: ((LiveTurn) -> Unit)?,
+    onStop: ((LiveTurn) -> Unit)?,
+    onDeviceEngine: Boolean,
+    pendingStop: String?,
+    hasRecoveryActions: Boolean,
     onRetry: () -> Unit,
-    toolFullOutputs: Map<String, ToolFullOutputUiState> = emptyMap(),
+    toolFullOutputs: Map<ToolOutputKey, ToolFullOutputUiState> = emptyMap(),
     onLoadToolFullOutput: ((Part.Tool) -> Unit)? = null,
-    externalPreviews: Map<String, ExternalIssuePreviewData> = emptyMap(),
+    externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
     val projection = projected.value
     val parts = projection.parts
-    Column(Modifier.fillMaxWidth().hermesEnter(!live.finished), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxWidth().assistantReadingSurface().hermesEnter(!live.finished),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         if (moaProgress.active) {
             MoaProgressStrip(progress = moaProgress)
         }
         if (live.isWaitingForReply(fold)) {
-            ResponseWaitingDots(p)
+            var prolonged by remember(live) { mutableStateOf(false) }
+            LaunchedEffect(live) {
+                kotlinx.coroutines.delay((live.startedAt + 15_000L - System.currentTimeMillis()).coerceIn(0L, 15_000L))
+                prolonged = true
+            }
+            if (!prolonged || live.native == null) {
+                ResponseWaitingDots(p)
+            } else {
+                WaitingForTask(live, onDeviceEngine, onReviewRunning, onStop, pendingStop)
+            }
             return@Column
         }
         val display = LocalTranscriptDisplay.current
@@ -2335,8 +2610,14 @@ private fun LiveItem(
                     }
                 }
                 is Part.Tool ->
-                    Box(Modifier.fillMaxWidth().hermesEnter(!live.finished, HermesMotion.REVEAL_MS, HermesMotion.revealRise)) {
-                        val toolState = toolFullOutputs[part.callId]
+                    Box(
+                        Modifier.fillMaxWidth().hermesEnter(
+                            !live.finished,
+                            HermesMotionTokens.Durations.RevealMs,
+                            HermesMotionTokens.Displacements.RevealRise,
+                        ),
+                    ) {
+                        val toolState = toolFullOutputs[part.outputKey]
                         ToolBlock(
                             p = p,
                             part = part,
@@ -2353,8 +2634,8 @@ private fun LiveItem(
                 is Part.Clarify -> ClarificationCard(p, part, emptyMap(), false, null, { _, _ -> }, onSubmit = {})
                 is Part.Approval -> ApprovalCard(p, part, busy = false, available = false, onSubmit = {})
                 is Part.Error ->
-                    if (part.retryable) {
-                        ErrorRetryRow(p, part.text, onRetry)
+                    if (part.retryable && live.native?.recoveryAction == NativeRecoveryAction.Reconnect) {
+                        ErrorRetryRow(p, part.text, onRetry, actionLabel = "核对结果")
                     } else {
                         ErrorLine(part.text)
                     }
@@ -2368,10 +2649,78 @@ private fun LiveItem(
         live.native?.let { native ->
             native.notice?.let { notice ->
                 when (native.recoveryAction) {
-                    NativeRecoveryAction.RetryMessage -> ErrorRetryRow(p, notice, onRetry, actionLabel = "重试此消息")
+                    NativeRecoveryAction.RetryMessage -> {
+                        var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
+                        ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
+                        if (confirm) {
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { confirm = false },
+                                title = { Text("再次提交原消息？") },
+                                text = { Text("Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。") },
+                                confirmButton = {
+                                    androidx.compose.material3.TextButton(onClick = {
+                                        confirm = false
+                                        onRetry()
+                                    }) { Text("重试原消息") }
+                                },
+                                dismissButton = {
+                                    androidx.compose.material3.TextButton(onClick = { confirm = false }) { Text("返回核对") }
+                                },
+                            )
+                        }
+                    }
+                    NativeRecoveryAction.BeforeAdmission -> if (!hasRecoveryActions) {
+                        ErrorRetryRow(p, notice, onRetry, actionLabel = "重试原消息")
+                    }
                     NativeRecoveryAction.Reconnect -> ErrorRetryRow(p, notice, onRetry, actionLabel = "核对结果")
                     null -> NoteLine(notice)
                 }
+                if (onTakeOver != null) {
+                    androidx.compose.material3.TextButton(onClick = { onTakeOver(live) }) { Text("接管会话") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WaitingForTask(
+    live: LiveTurn,
+    onDeviceEngine: Boolean,
+    onReviewRunning: ((LiveTurn) -> Unit)?,
+    onStop: ((LiveTurn) -> Unit)?,
+    pendingStop: String? = null,
+) {
+    val stream = live.native ?: return
+    val accepted = stream.admissionId.isNotBlank()
+    val engine = if (onDeviceEngine) "本机 Hermes" else "远程 Hermes"
+    Column(Modifier.fillMaxWidth().testTag("task.wait")) {
+        Text(
+            when {
+                pendingStop != null -> pendingStop
+                stream.stopping -> "正在核对停止结果…"
+                stream.inputQueued -> "$engine 已接收。正在排队。"
+                !accepted && stream.confirmedInputRow == null -> "等待${engine}确认收件。请勿重复发送。"
+                else -> "$engine 已接收。尚未收到模型回复。"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        stream.receiptHint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (accepted && onReviewRunning != null) {
+                androidx.compose.material3.TextButton(
+                    onClick = { onReviewRunning(live) },
+                    modifier = Modifier.testTag("task.wait.review"),
+                    enabled = !stream.stopping,
+                ) { Text("核对记录") }
+            }
+            if (onStop != null) {
+                androidx.compose.material3.TextButton(
+                    onClick = { onStop(live) },
+                    modifier = Modifier.testTag("task.wait.stop"),
+                    enabled = !stream.stopping,
+                ) { Text("停止当前轮") }
             }
         }
     }

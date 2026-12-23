@@ -49,7 +49,8 @@ internal fun AutoArchiveSettingsSection(
 ) {
     val scheme = MaterialTheme.colorScheme
     val policy = uiState.policy
-    val editable = !uiState.saving && !uiState.readOnly && !uiState.unsupported
+    val editable = !uiState.saving && !uiState.loading && !uiState.readOnly && !uiState.unsupported &&
+        uiState.error == null && policy.source == AutoArchiveConfigSource.ServerShared
     val options = remember(policy) { policy.selectableDaysOptions() }
     val preview =
         remember(policy, previewSessions, nowEpochSec) {
@@ -61,9 +62,8 @@ internal fun AutoArchiveSettingsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SettingsSectionHeader("自动归档")
@@ -71,8 +71,10 @@ internal fun AutoArchiveSettingsSection(
                 when {
                     uiState.saving -> "正在同步…"
                     uiState.loading -> "核对中…"
-                    uiState.unsupported -> "仅本地"
-                    uiState.readOnly -> "只读托管"
+                    uiState.unsupported -> "服务未提供"
+                    uiState.readOnly -> "只读"
+                    uiState.error != null -> "尚未核对"
+                    policy.source == AutoArchiveConfigSource.Default -> "等待读取"
                     policy.source == AutoArchiveConfigSource.ServerShared -> "与桌面端共用"
                     else -> "本地缓存"
                 }
@@ -80,7 +82,7 @@ internal fun AutoArchiveSettingsSection(
                 text = badgeText,
                 tone =
                     when {
-                        uiState.readOnly || uiState.unsupported -> HermesBadgeTone.Warning
+                        uiState.readOnly || uiState.unsupported || uiState.error != null -> HermesBadgeTone.Warning
                         policy.source == AutoArchiveConfigSource.ServerShared -> HermesBadgeTone.Success
                         else -> HermesBadgeTone.Neutral
                     },
@@ -98,7 +100,7 @@ internal fun AutoArchiveSettingsSection(
         ) {
             ProfileSettingSwitch(
                 title = "按不活跃时间自动归档",
-                supporting = "仅移入「已归档」列表，不会删除记录；已置顶会话始终豁免。",
+                supporting = "服务器会将不活跃的对话移入「已归档」。不会删除记录。",
                 checked = policy.enabled,
                 enabled = editable,
                 onCheckedChange = { checked -> onUpdate(checked, policy.inactiveDays) },
@@ -139,7 +141,7 @@ internal fun AutoArchiveSettingsSection(
             ) {
                 AppIcon(AppIconName.Pin, size = 16.dp, tint = scheme.primary)
                 Text(
-                    text = "已置顶的会话和正在运行中的任务不会自动归档。",
+                    text = "已置顶的对话不归档。以下估算只计入已载入的对话，实际范围由服务器决定。",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
@@ -154,10 +156,10 @@ internal fun AutoArchiveSettingsSection(
                             append("当前没有超过 ${policy.inactiveDays} 天未活动的普通会话")
                         }
                         if (preview.pinnedExemptCount > 0) {
-                            append(" · ${preview.pinnedExemptCount} 个置顶会话已豁免")
+                            append(" · ${preview.pinnedExemptCount} 个已置顶")
                         }
                         if (preview.runningExemptCount > 0) {
-                            append(" · ${preview.runningExemptCount} 个运行中已跳过")
+                            append(" · ${preview.runningExemptCount} 个运行中未计入估算")
                         }
                     }
                 SettingsNoticeCard(
@@ -170,14 +172,14 @@ internal fun AutoArchiveSettingsSection(
                 SettingsNoticeCard(text = uiState.error, tone = HermesBadgeTone.Danger)
                 if (onRetryRefresh != null && !uiState.loading && !uiState.saving) {
                     TextButton(onClick = onRetryRefresh) {
-                        Text("重新同步配置")
+                        Text("重新读取")
                     }
                 }
             }
         }
     }
 
-    if (customDialogOpen) {
+    if (customDialogOpen && editable) {
         CustomAutoArchiveDaysDialog(
             initialDays = policy.inactiveDays,
             onConfirm = { customDays ->
@@ -193,6 +195,7 @@ internal fun AutoArchiveSettingsSection(
 @Composable
 internal fun AutoArchiveSettingsSheet(
     uiState: AutoArchiveUiState,
+    targetLabel: String,
     onUpdate: (enabled: Boolean, inactiveDays: Int) -> Unit,
     onDismiss: () -> Unit,
     previewSessions: List<DirectorySession> = emptyList(),
@@ -220,6 +223,7 @@ internal fun AutoArchiveSettingsSheet(
                     .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text(targetLabel, style = MaterialTheme.typography.titleMedium)
             AutoArchiveSettingsSection(
                 uiState = uiState,
                 onUpdate = onUpdate,
@@ -228,7 +232,7 @@ internal fun AutoArchiveSettingsSheet(
                 onRetryRefresh = onRetryRefresh,
             )
             HermesButton(
-                text = "完成",
+                text = if (uiState.saving) "关闭并稍后核对" else "完成",
                 style = HermesButtonStyle.Tonal,
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
@@ -263,7 +267,7 @@ private fun CustomAutoArchiveDaysDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "输入 1 到 $MAX_CUSTOM_AUTO_ARCHIVE_DAYS 之间的整数天数，将与桌面端和 CLI 共用。",
+                    text = "输入 1 到 $MAX_CUSTOM_AUTO_ARCHIVE_DAYS 之间的整数。其他客户端也会使用这个设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )

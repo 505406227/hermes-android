@@ -324,6 +324,8 @@ internal class RoutinesInboxClient(
         profile: String,
         sessionId: String,
         read: Boolean = true,
+        reviewed: RoutinesInboxItem? = null,
+        retained: () -> Boolean = { true },
     ): RoutinesInboxItem {
         checkProfileAllowed(profile)
         val startAuth = gateway.authenticationGeneration
@@ -337,7 +339,9 @@ internal class RoutinesInboxClient(
                     gen to item
                 }
             }
-        if (expectedGen == null || existing == null || existing.profile != profile) {
+        if (expectedGen == null || existing == null || existing.profile != profile ||
+            reviewed != null && reviewed != existing || !retained()
+        ) {
             throw NativeGatewayRpcException(4003, "permission_denied")
         }
         var abortedBeforeSend = false
@@ -358,8 +362,8 @@ internal class RoutinesInboxClient(
                             val currentItem = verifiedByProfile[profile]?.get(sessionId)
                             if (!isProfileAllowedLocked(profile) ||
                                 currentGen != expectedGen ||
-                                currentItem == null ||
-                                currentItem.profile != profile
+                                currentItem != existing ||
+                                !retained()
                             ) {
                                 abortedBeforeSend = true
                                 throw NativeGatewayRpcException(4003, "permission_denied")
@@ -383,12 +387,8 @@ internal class RoutinesInboxClient(
                 throw error
             }
         if (gateway.authenticationGeneration != startAuth) throw nativeAuthenticationChanged()
-        val returnedId = (reply.opt("session_id") as? String)?.trim()
-        val returnedUnread = reply.opt("unread") as? Boolean
-        if (returnedId != sessionId || returnedUnread == null) {
-            throw ApiException("定时收件箱已读回执格式无效", retryable = true, maybeAccepted = true)
-        }
-        val updated = existing.copy(unread = returnedUnread)
+        val returnedUnread = checkInboxReadReceipt(reply, existing, read).unread
+        if (!retained()) throw NativeTurnUnconfirmed()
         synchronized(lock) {
             if (gateway.authenticationGeneration == startAuth &&
                 isProfileAllowedLocked(profile) &&
@@ -396,7 +396,7 @@ internal class RoutinesInboxClient(
             ) {
                 val verified = verifiedByProfile[profile]
                 val currentItem = verified?.get(sessionId)
-                if (currentItem != null && currentItem.profile == profile) {
+                if (currentItem != null && currentItem == existing && retained()) {
                     val refreshedItem = currentItem.copy(unread = returnedUnread)
                     verified[sessionId] = refreshedItem
                     snapshotsByProfile[profile]?.let { current ->
@@ -415,7 +415,7 @@ internal class RoutinesInboxClient(
                 }
             }
         }
-        return updated
+        throw NativeTurnUnconfirmed()
     }
 
     fun canContinue(
@@ -492,4 +492,16 @@ internal class RoutinesInboxClient(
             error = null,
         )
     }
+}
+
+internal fun checkInboxReadReceipt(reply: JSONObject, reviewed: RoutinesInboxItem, read: Boolean): RoutinesInboxItem {
+    if (!reply.actionSignalsAgree() || !reply.matchesActionOwner(reviewed.profile, reviewed.sessionId) ||
+        reply.opt("session_id") != reviewed.sessionId || reply.opt("unread") != !read ||
+        listOfNotNull(reply, reply.optJSONObject("ref")).any { row ->
+            row.has("unread") && row.opt("unread") != !read ||
+                row.has("job_id") && row.opt("job_id") != reviewed.jobId ||
+                row.has("delivered_at") && sanitizeInboxEpochSec(row.opt("delivered_at")) != reviewed.deliveredAtEpochSec
+        }
+    ) throw ApiException("未确认已读状态。请刷新收件箱。", maybeAccepted = true)
+    return reviewed.copy(unread = !read)
 }

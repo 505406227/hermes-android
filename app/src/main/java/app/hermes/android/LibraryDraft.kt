@@ -12,7 +12,14 @@ import java.util.UUID
 internal class LibraryDraft(
     val source: SafeLibraryArtifact,
     val content: LibraryTransferContent,
+    actions: LibraryActions,
 ) {
+    private val owner = actions.accessId
+    private val authorized = actions.captureItem(source, transfer = true)
+
+    fun available(actions: LibraryActions) =
+        owner == actions.accessId && authorized() && actions.canRead(source)
+
     val batch = SharedContentBatch(UUID.randomUUID().toString(), emptyList(), content.draftText ?: content.name)
     var notice by mutableStateOf<String?>(null)
         private set
@@ -36,13 +43,15 @@ internal class LibraryDraft(
         val slot = target.composerSlot
         val profile = target.botProfile
         val room = target.hostedRoomKey
+        val revision = target.accessRevision
 
         fun current(): Boolean =
             allowed() &&
-                actions.canRead(source) &&
+                available(actions) &&
                 target.composerSlot == slot &&
                 target.botProfile == profile &&
                 target.hostedRoomKey == room &&
+                target.accessRevision == revision &&
                 !target.directoryViewOnly
         val stale = "来源或目标已变化，请重新选择"
         if (!current() || source.transferContent() != content) return reject(stale)
@@ -55,7 +64,7 @@ internal class LibraryDraft(
                 if (!target.appendToDraft(text)) return reject("草稿未保存，请重试")
             } else {
                 if (!actions.downloadable(source)) return reject("暂时无法读取原件")
-                val reference = "library:" + phoneTextDigest(actions.owner + "\u0000" + source.id)
+                val reference = "library:" + phoneTextDigest(actions.owner + "\u0000" + source.inIndexScope(source.id))
 
                 fun duplicate() = target.draftAttachments.any { it.sourceUri == reference }
 
@@ -66,7 +75,7 @@ internal class LibraryDraft(
                 val bytes = actions.download(source)
                 if (!current() || !actions.downloadable(source)) return reject(stale)
                 withContext(Dispatchers.IO) {
-                    temporary = store.importFile(content.name, content.mime, content.size, bytes, reference)
+                    temporary = store.importFile(content.name, content.mime, content.verifiedSize(bytes), bytes, reference)
                 }
                 if (!current() || duplicate() || !actions.downloadable(source)) return reject(stale)
                 if (full()) return reject(limit)

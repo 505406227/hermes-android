@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 internal fun MobileSharingPanel(profile: String?) {
@@ -137,6 +138,11 @@ private class MobileConsent(
     val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
 )
 
+private class ResultDeliveryPrompt(
+    val capability: MobileCapability,
+    val choice: CompletableDeferred<ResultDeliveryChoice> = CompletableDeferred(),
+)
+
 private class ForegroundActionConsent(
     val request: MobileClaimedRequest,
     val requireConfirmation: MobileGrantDecision.RequireConfirmation,
@@ -199,7 +205,7 @@ internal fun MobileSharingControls(
     val legacy = remember(account, profile) { MobileRegistration(context, account.storage, profile, true) }
     var showPrevious by remember { mutableStateOf(false) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
-    val unconfirmed = "上次共享结果未知，核对时不会重新读取手机数据。"
+    val unconfirmed = "共享结果尚未确认。手机未保留结果内容，现在只能核对回执。不会重做操作。"
 
     fun idleStatus(): String? =
         when {
@@ -216,6 +222,8 @@ internal fun MobileSharingControls(
     var attempt by remember { mutableStateOf(0) }
     var pending by remember { mutableStateOf<MobileConsent?>(null) }
     var pendingForegroundAction by remember { mutableStateOf<ForegroundActionConsent?>(null) }
+    var pendingDelivery by remember(account, profile) { mutableStateOf<ResultDeliveryPrompt?>(null) }
+    val deliveryWindow = remember(account, profile) { AtomicLong() }
     var job by remember { mutableStateOf<Job?>(null) }
     var userStopped by remember(account, profile) { mutableStateOf(false) }
     var pairRevision by remember(account, profile) { mutableStateOf(0) }
@@ -230,11 +238,17 @@ internal fun MobileSharingControls(
         )
     }
 
+    fun closeDelivery() {
+        deliveryWindow.incrementAndGet()
+        pendingDelivery?.choice?.complete(ResultDeliveryChoice.CANCEL)
+        pendingDelivery = null
+    }
+
     fun stop(explicitUserStop: Boolean = false) {
+        closeDelivery()
         if (explicitUserStop) {
             userStopped = true
-            MobileConnectorBackgroundRegistry.clearBinding(currentSubject(), context = context)
-            MobileConnectorBackgroundService.stop(context)
+            context.stopMobileProfile(account, profile)
         }
         job?.cancel()
         pending = null
@@ -263,9 +277,14 @@ internal fun MobileSharingControls(
         }
     }
 
+    var folderAttempt by remember(account, profile) { mutableStateOf<DeliveryPermission?>(null) }
     val folderPicker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) {
+            val valid = folderAttempt
+            folderAttempt = null
+            if (uri != null && (valid == null || !valid())) {
+                folderStatus = "原 Bot 的授权已变化，请重新选择。"
+            } else if (uri != null && valid != null) {
                 val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "授权文件夹" } ?: "授权文件夹"
                 runCatching {
                     folderManager.grantFolder(
@@ -275,6 +294,7 @@ internal fun MobileSharingControls(
                         label = label,
                         writable = true,
                         siteKey = folderSiteKey,
+                        valid = valid,
                     )
                 }.onSuccess {
                     grantedFolders = folderManager.listFolders(folderOwner, profile)
@@ -285,13 +305,14 @@ internal fun MobileSharingControls(
             }
         }
 
-    DisposableEffect(lifecycle, account) {
+    DisposableEffect(lifecycle, account, profile) {
         val detach =
             account.attachView {
                 stop(explicitUserStop = true)
             }
         val lock =
             phoneLock.observe {
+                if (!phoneLock.unlocked()) closeDelivery()
                 val subject = currentSubject()
                 if (shouldTeardownConnectorOnScreenLock(
                         windowAllowScreenLocked = false,
@@ -305,6 +326,7 @@ internal fun MobileSharingControls(
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_PAUSE) {
+                    closeDelivery()
                     availability = null
                     verifiedProfile = null
                     val handoff =
@@ -325,6 +347,7 @@ internal fun MobileSharingControls(
             }
         lifecycle.addObserver(observer)
         onDispose {
+            closeDelivery()
             detach()
             lock.close()
             lifecycle.removeObserver(observer)
@@ -414,6 +437,7 @@ internal fun MobileSharingControls(
     ) {
         if (job != null || lifecycle.currentState != Lifecycle.State.RESUMED) return
         require((action == SharingOperation.Listen) == (selection != null))
+        val activeWindow = deliveryWindow.get()
         val selected = selection?.calendar
         val flow =
             if (selection?.location == true) {
@@ -454,6 +478,26 @@ internal fun MobileSharingControls(
                             allowBackground = livePolicy.allowBackground,
                             allowScreenLocked = livePolicy.allowScreenLocked,
                             grantDrivenListening = action == SharingOperation.ListenGrants,
+                            deliveryInForeground = { deliveryWindow.get() == activeWindow && phoneLock.unlocked() },
+                            reviewDelivery = { capability ->
+                                if (lifecycle.currentState != Lifecycle.State.RESUMED || deliveryWindow.get() != activeWindow) {
+                                    ResultDeliveryChoice.CANCEL
+                                } else {
+                                    val prompt = ResultDeliveryPrompt(capability)
+                                    val subject = currentSubject()
+                                    val revoke =
+                                        grantStore.addListener { changed ->
+                                            if (changed == null || changed == subject) prompt.choice.complete(ResultDeliveryChoice.CANCEL)
+                                        }
+                                    pendingDelivery = prompt
+                                    try {
+                                        prompt.choice.await()
+                                    } finally {
+                                        revoke.close()
+                                        if (pendingDelivery === prompt) pendingDelivery = null
+                                    }
+                                }
+                            },
                             confirmForegroundAction = { req, requireConfirm ->
                                 val consentRequest = ForegroundActionConsent(req, requireConfirm)
                                 pendingForegroundAction = consentRequest
@@ -624,7 +668,23 @@ internal fun MobileSharingControls(
         Text(guidance.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         folderStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Row {
-            OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("添加授权文件夹") }
+            OutlinedButton(
+                enabled = folderAttempt == null && verifiedProfile?.current == true,
+                onClick = {
+                    val access = verifiedProfile ?: return@OutlinedButton
+                    val original = MobileProfileSessions.capture(folderSiteKey, folderOwner, profile)
+                    folderAttempt = {
+                        access.current && original.current && account.storage.identity == folderOwner &&
+                            account.api.reminderOwner(account.storage.key) == account.reminderOwner
+                    }
+                    try {
+                        folderPicker.launch(null)
+                    } catch (_: RuntimeException) {
+                        folderAttempt = null
+                        folderStatus = "无法打开系统文件选择器。"
+                    }
+                },
+            ) { Text("添加授权文件夹") }
             TextButton(onClick = {
                 val launcher = AndroidSystemPermissionLauncher(context)
                 val plan =
@@ -795,6 +855,28 @@ internal fun MobileSharingControls(
             },
             confirmButton = { TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) { Text("仅允许这次") } },
             dismissButton = { TextButton(onClick = { request.decision.complete(false) }) { Text("拒绝") } },
+        )
+    }
+    pendingDelivery?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
+            title = { Text("服务器还没有确认结果") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("${account.api.origin.host} · $profile · ${prompt.capability.label}")
+                    Text("手机操作已完成。再次发送原结果不会重做操作，可能触发后续通知。")
+                    Text("关闭后只能核对回执。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) }) { Text("发送原结果") }
+            },
+            dismissButton = {
+                Column {
+                    TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CHECK) }) { Text("仅核对") }
+                    TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) }) { Text("关闭") }
+                }
+            },
         )
     }
     pendingForegroundAction?.let { fg ->

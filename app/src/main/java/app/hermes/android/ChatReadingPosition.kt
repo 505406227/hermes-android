@@ -308,7 +308,15 @@ internal class ChatReadingLayout {
 
     fun source(row: ReadingRow): Int? {
         refreshAttachedMarks()
+        if (row.local != null && row.server == null) {
+            return marks.values.singleOrNull { it.part == null && it.row.local === row.local }?.top
+        }
         return marks.values.firstOrNull { it.part == null && it.row.matches(row) }?.top
+    }
+
+    fun exactLocal(message: ChatMsg): Int? {
+        refreshAttachedMarks()
+        return marks.values.singleOrNull { it.part == null && it.row.local === message }?.top
     }
 
     fun previewTop(turn: Long): Int? {
@@ -656,12 +664,14 @@ internal fun rememberTranscriptRenderSlice(
     scrollState: ScrollState,
     following: Boolean = true,
     ensureAnchorBeforePrepend: () -> Boolean = { true },
+    revealLocal: ChatMsg? = null,
 ): TranscriptRenderSlice {
     val rows = remember(timeline) { timeline.map { it.readingRow() } }
     val rowKeys = remember(rows) { transcriptRowKeys(rows) }
     val anchorIndex =
-        remember(rows, readingPosition, revealRowId, reopenedReplyRowId) {
-            findTranscriptAnchorIndex(rows, readingPosition, revealRowId, reopenedReplyRowId)
+        remember(rows, readingPosition, revealRowId, reopenedReplyRowId, revealLocal) {
+            revealLocal?.let { message -> rows.indexOfFirst { it.local === message }.takeIf { it >= 0 } }
+                ?: findTranscriptAnchorIndex(rows, readingPosition, revealRowId, reopenedReplyRowId)
         }
     val controller = remember(sessionKey) { TranscriptWindowController() }
     val active = controller.computeWindow(rowKeys, anchorIndex)

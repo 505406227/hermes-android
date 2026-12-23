@@ -37,7 +37,7 @@ internal fun ImageSteerDialog(
                     "发给 " + session.attachmentRecipient,
                     style = MaterialTheme.typography.titleSmall,
                 )
-                if (request.input.isNotBlank()) Text(request.input)
+                if (request.caption.isNotBlank()) Text(request.caption)
                 for (item in request.files) {
                     Text("图片 · ${item.name}")
                     if (item.processedCopy) {

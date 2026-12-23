@@ -65,6 +65,8 @@ class AgentAndSubagentWiringTest {
         assertTrue(overlong.endsWith(".tar.gz"))
     }
 
+    private fun agent(profile: String) = TaskOwner("https://local.invalid", "scope", 4, 7L, profile, 1L, 2L to 3L)
+
     @Test
     fun resolveBotManagementCallbacksRespectsPrecedenceAndPreservesAllQuickPanelHooks() {
         val log = mutableListOf<String>()
@@ -72,36 +74,36 @@ class AgentAndSubagentWiringTest {
 
         val quickActions =
             AgentQuickPanelNavigationActions(
-                onNewChat = { log.add("quick:chat:$it") },
-                onSwitchModel = { log.add("quick:model:$it") },
-                onOpenTasks = { log.add("quick:tasks:$it") },
-                onOpenMemory = { log.add("quick:memory:$it") },
-                onOpenCapabilities = { log.add("quick:caps:$it") },
-                onOpenStats = { log.add("quick:stats:$it") },
+                onNewChat = { log.add("quick:chat:${it.profile}"); null },
+                onSwitchModel = { log.add("quick:model:${it.profile}"); null },
+                onOpenTasks = { log.add("quick:tasks:${it.profile}"); null },
+                onOpenMemory = { log.add("quick:memory:${it.profile}"); null },
+                onOpenCapabilities = { log.add("quick:caps:${it.profile}"); null },
+                onOpenStats = { log.add("quick:stats:${it.profile}"); null },
             )
         val resolved =
             resolveBotManagementCallbacks(
                 quickActions = quickActions,
-                explicitOnOpenTasks = { log.add("explicit:tasks:$it") },
-                explicitOnOpenMemory = { log.add("explicit:memory:$it") },
-                explicitOnOpenStats = { log.add("explicit:stats:$it") },
+                explicitOnOpenTasks = { log.add("explicit:tasks:${it.profile}"); null },
+                explicitOnOpenMemory = { log.add("explicit:memory:${it.profile}"); null },
+                explicitOnOpenStats = { log.add("explicit:stats:${it.profile}"); null },
                 explicitOnSaveExportedArchive = { name, mime, bytes ->
                     savedPayload = Triple(name, mime, bytes)
                 },
-                defaultOnNewChat = { log.add("default:chat:$it") },
-                defaultOnSwitchModel = { log.add("default:model:$it") },
-                defaultOnOpenMemory = { log.add("default:memory:$it") },
-                defaultOnOpenCapabilities = { log.add("default:caps:$it") },
-                defaultOnOpenStats = { log.add("default:stats:$it") },
+                defaultOnNewChat = { log.add("default:chat:${it.profile}"); null },
+                defaultOnSwitchModel = { log.add("default:model:${it.profile}"); null },
+                defaultOnOpenMemory = { log.add("default:memory:${it.profile}"); null },
+                defaultOnOpenCapabilities = { log.add("default:caps:${it.profile}"); null },
+                defaultOnOpenStats = { log.add("default:stats:${it.profile}"); null },
                 defaultOnSaveExportedArchive = { _, _, _ -> log.add("default:save") },
             )
 
-        resolved.onNewChat!!.invoke("coder")
-        resolved.onSwitchModel!!.invoke("coder")
-        resolved.onOpenTasks!!.invoke("coder")
-        resolved.onOpenMemory!!.invoke("coder")
-        resolved.onOpenCapabilities!!.invoke("coder")
-        resolved.onOpenStats!!.invoke("coder")
+        resolved.actions.onNewChat!!.invoke(agent("coder"))
+        resolved.actions.onSwitchModel!!.invoke(agent("coder"))
+        resolved.actions.onOpenTasks!!.invoke(agent("coder"))
+        resolved.actions.onOpenMemory!!.invoke(agent("coder"))
+        resolved.actions.onOpenCapabilities!!.invoke(agent("coder"))
+        resolved.actions.onOpenStats!!.invoke(agent("coder"))
         val archiveBytes = byteArrayOf(0x1f, 0x8b.toByte(), 0x08)
         resolved.onSaveExportedArchive!!.invoke("coder.tar.gz", "application/gzip", archiveBytes)
 
@@ -128,20 +130,20 @@ class AgentAndSubagentWiringTest {
         val resolved =
             resolveBotManagementCallbacks(
                 quickActions = null,
-                defaultOnNewChat = { log.add("default:chat:$it") },
-                defaultOnSwitchModel = { log.add("default:model:$it") },
-                defaultOnOpenMemory = { log.add("default:memory:$it") },
-                defaultOnOpenCapabilities = { log.add("default:caps:$it") },
-                defaultOnOpenStats = { log.add("default:stats:$it") },
+                defaultOnNewChat = { log.add("default:chat:${it.profile}"); null },
+                defaultOnSwitchModel = { log.add("default:model:${it.profile}"); null },
+                defaultOnOpenMemory = { log.add("default:memory:${it.profile}"); null },
+                defaultOnOpenCapabilities = { log.add("default:caps:${it.profile}"); null },
+                defaultOnOpenStats = { log.add("default:stats:${it.profile}"); null },
                 defaultOnSaveExportedArchive = { name, _, _ -> log.add("default:save:$name") },
             )
 
-        assertNull(resolved.onOpenTasks)
-        resolved.onNewChat!!.invoke("writer")
-        resolved.onSwitchModel!!.invoke("writer")
-        resolved.onOpenMemory!!.invoke("writer")
-        resolved.onOpenCapabilities!!.invoke("writer")
-        resolved.onOpenStats!!.invoke("writer")
+        assertNull(resolved.actions.onOpenTasks)
+        resolved.actions.onNewChat!!.invoke(agent("writer"))
+        resolved.actions.onSwitchModel!!.invoke(agent("writer"))
+        resolved.actions.onOpenMemory!!.invoke(agent("writer"))
+        resolved.actions.onOpenCapabilities!!.invoke(agent("writer"))
+        resolved.actions.onOpenStats!!.invoke(agent("writer"))
         resolved.onSaveExportedArchive!!.invoke("writer.tar.gz", "application/gzip", byteArrayOf(1))
 
         assertEquals(
@@ -155,6 +157,109 @@ class AgentAndSubagentWiringTest {
             ),
             log,
         )
+    }
+
+    @Test
+    fun botActionsKeepTheSelectedOwnerAcrossEveryRouteAndRefuseStaleMenus() {
+        val selected = agent("b")
+        val conversation = agent("a")
+        var current: TaskOwner? = selected
+        val opened = mutableListOf<Triple<TaskOwner, ParityRoute, RouteFocus?>>()
+        val edits = mutableListOf<Pair<TaskOwner, BotProfileField?>>()
+        val direct = mutableListOf<TaskOwner>()
+        val actions = agentPanelActions(
+            ownerForBot = { if (it == "a") conversation else current },
+            modelFor = { agentPanelModel(it, null, null, emptyList(), false, "a") },
+            avatarFor = { null },
+            openPage = { page, owner, focus -> opened.add(Triple(owner, page, focus)) },
+            openProfile = { owner, field -> edits.add(owner to field); null },
+            openSchedule = { direct.add(it); null },
+            openDraft = { direct.add(it); null },
+            review = { _, _ -> error("Unexpected task") },
+        )
+        val menu = requireNotNull(actions.ownerForBot("b"))
+        assertEquals("b", actions.model(menu)?.profileId)
+        val choices = listOf(
+            actions.onOpenMemory, actions.onOpenCapabilities, actions.onOpenStats, actions.onOpenTasks,
+            actions.onModelPreferences, actions.onImport, actions.onExport, actions.onOpenSettings,
+            actions.onSwitchModel, actions.onOpenPersona, actions.onOpenSchedule, actions.onNewChat,
+        ).map { requireNotNull(it) }
+        choices.forEach { assertNull(actions.open(menu, it)) }
+        assertEquals(
+            listOf(
+                ParityRoute.MemoryEditor, ParityRoute.Plugins, ParityRoute.Analytics, ParityRoute.CommandCenter,
+                ParityRoute.ModelAdvanced, ParityRoute.BotDistribution(importing = true), ParityRoute.BotDistribution(importing = false),
+            ),
+            opened.map { it.second },
+        )
+        assertTrue(opened.all { it.first === selected })
+        assertEquals(RouteFocus.Skills, opened[1].third)
+        assertEquals(RouteFocus.BotTasks(selected), opened[3].third)
+        assertEquals(listOf(null, BotProfileField.Model, BotProfileField.Soul), edits.map { it.second })
+        assertTrue(edits.all { it.first === selected })
+        assertEquals(listOf(selected, selected), direct)
+        val refused = listOf(
+            null,
+            selected.copy(server = "https://remote.invalid"),
+            selected.copy(account = "other"),
+            selected.copy(login = 5),
+            selected.copy(authentication = 8L),
+            selected.copy(profileEpoch = 2L to 4L),
+            selected.copy(grant = 2L),
+            selected.copy(peerRevision = 2),
+        )
+        for (other in refused) {
+            current = other
+            assertNull(actions.model(menu))
+            choices.forEach { assertEquals(CHANGED_ROUTE_OWNER, actions.open(menu, it)) }
+        }
+        assertEquals(7, opened.size)
+        assertEquals(3, edits.size)
+        assertEquals(2, direct.size)
+    }
+
+    @Test
+    fun matchingNamesCannotBringAnotherBotsStatusIntoThePanelOrItsTaskBoard() {
+        val target = agent("b")
+        fun item(id: String, actor: TaskOwner, category: CommandCenterCategory) = CommandCenterItem(
+            id, id,
+            CommandCenterSource(actor.server, "same", actor.profile, "same", owner = actor),
+            category, CommandCenterStage.RUNNING, id,
+        )
+        val items = listOf(
+            item("other", agent("a"), CommandCenterCategory.APPROVAL),
+            item("old", target.copy(grant = 0L), CommandCenterCategory.APPROVAL),
+            item("peer", target.copy(server = "https://other.invalid"), CommandCenterCategory.ACTIVE_RUN),
+            item("child", target, CommandCenterCategory.SUBAGENT),
+            item("question", target, CommandCenterCategory.CLARIFICATION),
+        )
+        val a = BotProfileSummary("a", "same", "", false, null, null)
+        val b = a.copy(name = "b")
+        val panel = agentPanelModel(target, b, BotProfileDetails(a, "sensitive", "sensitive", "sensitive", "sensitive"), items, false, "a")
+        assertEquals("", panel.model)
+        assertEquals("", panel.description)
+        assertEquals("b", panel.profileId)
+        assertEquals(1, panel.activeTaskCount)
+        assertEquals(1, panel.activeSubagentCount)
+        assertEquals(1, panel.pendingAttentionCount)
+        assertEquals(listOf("question", "child"), panel.activeTasks.map { it.id })
+        assertEquals(AgentQuickStatus.WAITING_ATTENTION, panel.status)
+        val snapshot = CommandCenterSnapshot(items, CommandCenterAggregator.countsFor(items))
+        val mine = snapshot.forAgent(target)
+        assertEquals(listOf("child", "question"), mine.items.map { it.id })
+        assertEquals(1, mine.counts.totalActive)
+        assertEquals(1, mine.counts.totalAttention)
+        assertEquals(3, snapshot.counts.totalAttention)
+        assertEquals(5, snapshot.items.size)
+    }
+
+    @Test
+    fun capabilityErrorsNeverExposePrivateConfigurationOrProviderText() {
+        val sensitive = "/srv/sensitive/config.yaml"
+        assertEquals("读取失败", capabilityActionNotice(IllegalArgumentException(sensitive), "读取失败"))
+        assertEquals(LOGIN_EXPIRED_MESSAGE, capabilityActionNotice(ApiException(sensitive, 401), "读取失败"))
+        assertFalse(capabilityActionNotice(ApiException(sensitive, 403), "读取失败").contains(sensitive))
+        assertTrue(capabilityActionNotice(ApiException(sensitive, 503, maybeAccepted = true), "失败").contains("未确认"))
     }
 
     @Test
@@ -249,6 +354,11 @@ class AgentAndSubagentWiringTest {
         assertFalse(isSubagentControlUnsupportedError(IllegalStateException("network reset")))
     }
 
+    private fun activeChild(id: String): JSONObject = JSONObject().put(
+        "subagents",
+        JSONArray().put(JSONObject().put("started_at", 42.3).put("status", "running").put("subagent_id", id)),
+    )
+
     @Test
     fun controllerExecutesSubagentSteerInterruptTailAndProcessLifecycleRpcs() =
         runTest {
@@ -258,12 +368,14 @@ class AgentAndSubagentWiringTest {
                     JSONObject()
                         .put("session_id", "sess-1")
                         .put("process_id", "proc-1")
+                        .put("started_epoch", 1234.25)
                         .put("command", "pytest -q")
                         .put("status", "running")
                         .put("uptime_seconds", 14),
                     JSONObject()
                         .put("session_id", "sess-1")
                         .put("process_id", "proc-2")
+                        .put("started_epoch", 1235.5)
                         .put("command", "npm run build")
                         .put("status", "running")
                         .put("uptime_seconds", 30),
@@ -273,6 +385,11 @@ class AgentAndSubagentWiringTest {
                     assertEquals("coder", profile)
                     recorded.add(method to JSONObject(params.toString()))
                     when (method) {
+                        "subagent.list" -> {
+                            assertEquals("coder", params.getString("profile"))
+                            assertEquals("sess-1", params.getString("session_id"))
+                            activeChild("sub-9")
+                        }
                         "subagent.steer" ->
                             JSONObject()
                                 .put("status", "queued")
@@ -309,19 +426,22 @@ class AgentAndSubagentWiringTest {
 
             val ctrl = SubagentPaneControlController(client, profile = "coder", sessionId = "sess-1")
 
-            val tail = ctrl.refreshTail("sub-9")
+            val reviewed = ctrl.refreshChildren().single()
+            val tail = ctrl.refreshTail(reviewed)
             assertNotNull(tail)
-            assertEquals("running unit checks...", ctrl.tails["sub-9"]?.text)
+            assertEquals("running unit checks...", reviewed.tail?.text)
 
-            val steer = ctrl.steer("sub-9", "  优先修复单测  ")
+            reviewed.draft = "  优先修复单测  "
+            val steer = ctrl.steer(reviewed, reviewed.draft)
+            assertEquals("", reviewed.draft)
             assertEquals(SubagentSteerStatus.QUEUED, steer?.status)
-            assertEquals(SubagentSteerStatus.QUEUED.label, ctrl.interventionFeedbackBySubagent["sub-9"])
-            assertNull(ctrl.interventionBusyBySubagent["sub-9"])
+            assertEquals(SubagentSteerStatus.QUEUED.label, reviewed.feedback)
+            assertFalse(reviewed.busy)
 
-            val interrupt = ctrl.interrupt("sub-9")
+            val interrupt = ctrl.interrupt(reviewed)
             assertEquals(true, interrupt?.found)
-            assertEquals("已请求中断子代理", ctrl.interventionFeedbackBySubagent["sub-9"])
-            assertNull(ctrl.interventionBusyBySubagent["sub-9"])
+            assertEquals("已请求中断子代理", reviewed.feedback)
+            assertFalse(reviewed.busy)
 
             val initialProcs = ctrl.refreshProcesses()
             assertEquals(listOf("proc-1", "proc-2"), initialProcs.map { it.processId })
@@ -332,7 +452,7 @@ class AgentAndSubagentWiringTest {
             assertEquals(ProcessKillStatus.KILLED.label, ctrl.processFeedback)
             assertFalse(ctrl.processBusy)
 
-            val stopOutcome = ctrl.stopAllProcesses()
+            val stopOutcome = ctrl.stopAllProcesses(ctrl.processes.toList())
             assertEquals(1, stopOutcome?.killed)
             assertTrue(ctrl.processes.isEmpty())
             assertEquals("已停止 1 个后台进程", ctrl.processFeedback)
@@ -341,20 +461,26 @@ class AgentAndSubagentWiringTest {
             val methods = recorded.map { it.first }
             assertEquals(
                 listOf(
+                    "subagent.list",
+                    "subagent.list",
                     "subagent.tail",
+                    "subagent.list",
                     "subagent.steer",
+                    "subagent.list",
                     "subagent.interrupt",
+                    "process.list",
                     "process.list",
                     "process.kill",
                     "process.list",
-                    "process.stop",
+                    "process.list",
+                    "process.kill",
                     "process.list",
                 ),
                 methods,
             )
             // Strict read-only teammate wait invariant: zero bot_relay.* write RPCs ever issued.
             assertTrue(methods.none { it.startsWith("bot_relay.") || it.contains("cancel") })
-            val steerParams = recorded[1].second
+            val steerParams = recorded.single { it.first == "subagent.steer" }.second
             assertEquals("sess-1", steerParams.getString("session_id"))
             assertEquals("sub-9", steerParams.getString("subagent_id"))
             assertEquals("优先修复单测", steerParams.getString("text"))
@@ -366,6 +492,7 @@ class AgentAndSubagentWiringTest {
             var processListCalls = 0
             val client =
                 SubagentControlClient { _, method, _ ->
+                    if (method == "subagent.list") return@SubagentControlClient activeChild("sub-1")
                     if (method == "process.list") processListCalls++
                     throw NativeGatewayRpcException(-32601, "method_not_found")
                 }
@@ -378,13 +505,16 @@ class AgentAndSubagentWiringTest {
             assertTrue(ctrl.refreshProcesses().isEmpty())
             assertEquals(1, processListCalls)
 
-            assertNull(ctrl.steer("sub-1", "hi"))
-            assertEquals("当前服务器暂不支持引导运行中的子代理", ctrl.interventionFeedbackBySubagent["sub-1"])
-            assertNull(ctrl.interventionBusyBySubagent["sub-1"])
+            val reviewed = ctrl.refreshChildren().single()
+            reviewed.draft = "hi"
+            assertNull(ctrl.steer(reviewed, "hi"))
+            assertEquals("hi", reviewed.draft)
+            assertEquals("当前服务器暂不支持引导运行中的子代理", reviewed.feedback)
+            assertFalse(reviewed.busy)
 
-            assertNull(ctrl.interrupt("sub-1"))
-            assertEquals("当前服务器暂不支持中断子代理", ctrl.interventionFeedbackBySubagent["sub-1"])
-            assertNull(ctrl.interventionBusyBySubagent["sub-1"])
+            assertNull(ctrl.interrupt(reviewed))
+            assertEquals("当前服务器暂不支持中断子代理", reviewed.feedback)
+            assertFalse(reviewed.busy)
         }
 
     @Test
@@ -394,6 +524,7 @@ class AgentAndSubagentWiringTest {
             val stillCurrent = AtomicBoolean(true)
             val client =
                 SubagentControlClient { _, method, params ->
+                    if (method == "subagent.list") return@SubagentControlClient activeChild("sub-stale")
                     gate.await()
                     when (method) {
                         "subagent.steer" ->
@@ -424,17 +555,22 @@ class AgentAndSubagentWiringTest {
                     isCurrent = { stillCurrent.get() },
                 )
 
-            val steerJob = async { ctrl.steer("sub-stale", "continue") }
-            val listJob = async { ctrl.refreshProcesses() }
+            val reviewed = ctrl.refreshChildren().single()
+            reviewed.draft = "continue"
+            val steerJob = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { ctrl.steer(reviewed, "continue") }
+            val listJob = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { ctrl.refreshProcesses() }
+            assertTrue(reviewed.busy)
+            assertTrue(ctrl.processesLoading)
 
             // User switches session before RPC completes.
             stillCurrent.set(false)
             gate.complete(Unit)
 
             assertNull(steerJob.await())
+            assertEquals("continue", reviewed.draft)
             assertTrue(listJob.await().isEmpty())
-            assertNull(ctrl.interventionFeedbackBySubagent["sub-stale"])
-            assertNull(ctrl.interventionBusyBySubagent["sub-stale"])
+            assertNull(reviewed.feedback)
+            assertFalse(reviewed.busy)
             assertTrue(ctrl.processes.isEmpty())
             assertFalse(ctrl.processesLoading)
         }

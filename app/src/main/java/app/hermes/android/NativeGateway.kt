@@ -51,6 +51,7 @@ private class GatewayFamily(
     transport: OkHttpClient,
     val accountIdentity: () -> String?,
     val phone: PhoneAccess?,
+    val services: (() -> ServiceAvailability)?,
 ) {
     // Preserve the host's TLS/DNS configuration, without inheriting HTTP credentials or header loggers.
     val upgradeClient =
@@ -80,9 +81,16 @@ private class GatewayFamily(
 
     // A roster can revoke access independently of the subsequent active-profile lookup.
     var observedProfiles: Set<String>? = null
+    // Updated only after the full local teardown succeeds, so a storage failure remains retryable.
+    var cleanedRoster: Pair<String, Set<String>>? = null
     val restrictions = mutableSetOf<(Set<String>) -> Unit>()
     val phoneGrants = PhoneProfileGrants()
     val discovery = Mutex()
+    // Issued and published under discovery. Slow management reads run outside the
+    // mutex and must not narrow a newer, already verified directory.
+    var rosterSerial = 0L
+    var publishedRoster = 0L
+    val foregroundReads = SharedReads<NativeProfileDirectory>(limitsRequests = false)
     lateinit var primary: NativeGateway
     val routes = mutableMapOf<String, NativeGateway>()
 }
@@ -103,8 +111,9 @@ internal class NativeGateway private constructor(
         rpcTimeoutMillis: Long = 45_000L,
         socketTransport: OkHttpClient = client,
         phone: PhoneAccess? = null,
+        services: (() -> ServiceAvailability)? = null,
         accountIdentity: () -> String?,
-    ) : this(base, client, openTimeoutMillis, rpcTimeoutMillis, GatewayFamily(socketTransport, accountIdentity, phone), null)
+    ) : this(base, client, openTimeoutMillis, rpcTimeoutMillis, GatewayFamily(socketTransport, accountIdentity, phone, services), null)
 
     init {
         require(base.isHttps && base.encodedPath == "/" && base.query == null && base.fragment == null)
@@ -158,6 +167,13 @@ internal class NativeGateway private constructor(
     internal val origin: HttpUrl get() = base
     internal val currentConnectionGeneration: Long
         get() = synchronized(poolLock) { pooled?.connection?.connectionGeneration ?: 0L }
+
+    /** Only an already attached chat can prove execution. Never open or attach to poll activity. */
+    internal fun observesExecution(sessionId: String, authentication: Long): Boolean {
+        val active = synchronized(poolLock) { if (family.generation == authentication) pooled?.connection else null }
+        return active?.executionScope(sessionId) != null
+    }
+
     private val http =
         client
             .newBuilder()
@@ -221,6 +237,7 @@ internal class NativeGateway private constructor(
                 family.phoneGrants.reset()
                 family.directory = null
                 family.observedProfiles = null
+                family.cleanedRoster = null
                 family.restrictions.clear()
                 family.storage = null
                 family.activeChatConnections.value = emptyMap()
@@ -398,13 +415,32 @@ internal class NativeGateway private constructor(
         }
     }
 
-    suspend fun profileDirectory(): NativeProfileDirectory {
+    suspend fun profileDirectory(): NativeProfileDirectory = readDirectory(automatic = false)
+
+    internal suspend fun foregroundDirectory(): NativeProfileDirectory {
+        val services = family.services?.invoke() ?: return readDirectory(automatic = true)
         val generation = authenticationGeneration
+        val directory = services.checks.foregroundDirectory(family.foregroundReads) {
+            if (family.services?.invoke() !== services || generation != authenticationGeneration) throw nativeAuthenticationChanged()
+            readDirectory(automatic = true)
+        }
+        if (family.services?.invoke() !== services || generation != authenticationGeneration) throw nativeAuthenticationChanged()
+        return directory
+    }
+
+    internal fun mayRefreshProfile(profile: String, method: String): Boolean {
+        val services = family.services?.invoke() ?: return true
+        return services.gatewayReads(profile).all { services.mayRead(it) } && services.mayRead(services.rpc(method, profile))
+    }
+
+    private suspend fun readDirectory(automatic: Boolean): NativeProfileDirectory {
+        val generation = authenticationGeneration
+        val services = family.services?.invoke()
         return family.discovery.withLock {
             synchronized(poolLock) { requireAuthentication(generation) }
             val owner = family.accountIdentity()
             try {
-                fetchDirectory(generation, owner)
+                fetchDirectory(generation, owner, services, automatic)
             } catch (failure: ApiException) {
                 // Only a denial from the directory itself revokes every Bot. A session
                 // denial or a temporary transport failure has a narrower scope.
@@ -425,14 +461,176 @@ internal class NativeGateway private constructor(
         }
     }
 
+    private fun checkRosterSlot(generation: Long, owner: String, account: String) {
+        if (family.accountIdentity() != owner) throw nativeAuthenticationChanged()
+        synchronized(poolLock) {
+            requireAuthentication(generation)
+            val storage = family.storage
+            if (storage?.key != account || storage.identity != owner) throw nativeAuthenticationChanged()
+        }
+    }
+
+    /** Bind all management reads, including distribution maintenance, to this login.
+     * A management snapshot cannot add grants. That takes /profiles/active as well. */
+    internal fun agentDistributionClient(): AgentDistributionClient {
+        val generation = authenticationGeneration
+        val source = synchronized(poolLock) { family.storage } ?: throw nativeAuthenticationChanged()
+        fun verify() = checkRosterSlot(generation, source.identity, source.key)
+        verify()
+        val reader = managementRoster(generation, source.identity, source.key)
+        return AgentDistributionClient(base, client, reader, ::verify)
+    }
+
+    private fun managementRoster(
+        generation: Long,
+        owner: String,
+        account: String,
+        alreadyLocked: Boolean = false,
+    ) = AgentRosterReader { fetch, verifyCaller ->
+        fun verifySlot() = checkRosterSlot(generation, owner, account)
+        fun issue(): Long {
+            verifySlot()
+            return ++family.rosterSerial
+        }
+        val serial = if (alreadyLocked) issue() else family.discovery.withLock { issue() }
+        val roster = fetch()
+        suspend fun publish() {
+            verifySlot()
+            if (serial <= family.publishedRoster) throw BotProfileProblem("Bot 名单已变化，请重新核对。")
+            val previous = synchronized(poolLock) { family.observedProfiles }
+            val names = roster.profiles.map { it.name }.filter { previous == null || it in previous }
+            // Check the page before applying its own removal. If the page grant
+            // expired independently, the account still needs the valid restriction.
+            try {
+                verifyCaller()
+            } finally {
+                verifySlot()
+                family.primary.restrictRoutes(generation, names, owner, serial)
+            }
+        }
+        // Identity commits hold discovery around the compare, write and read-back.
+        // Never acquire that non-reentrant mutex again from inside the transaction.
+        if (alreadyLocked) publish() else family.discovery.withLock { publish() }
+        currentCoroutineContext().ensureActive()
+        verifySlot()
+        roster
+    }
+
+    /** Serialize a reviewed identity change with roster observations. A second reader must
+     * not restore a removed grant between the final comparison and our receipt. */
+    internal suspend fun commitBotIdentityChange(
+        client: AgentDistributionClient,
+        plan: ReviewedBotChange,
+        allowed: DeliveryPermission,
+    ): BotChangeReceipt = family.discovery.withLock {
+        val generation = plan.owner.authentication
+        val site = base.toString().trimEnd('/')
+        val owner = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+        val app = family.deviceContext ?: throw BotProfileProblem("无法核对手机授权，请重新打开此账号")
+        fun verifySlot() = checkRosterSlot(generation, owner, plan.owner.account)
+        fun requireOriginal() {
+            verifySlot()
+            if (plan.owner.peerRevision != null || site != plan.owner.server.trimEnd('/') || site != client.serverLabel ||
+                plan.id !in knownDirectory?.profiles.orEmpty() || !allowed()
+            ) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
+        }
+        check(plan.retiresIdentity)
+        requireOriginal()
+        val artifacts = ProfileArtifacts(app, plan.owner.account, site)
+        val submission = BotIdentitySubmission(plan)
+        var stopping = false
+        var held: ArtifactReview? = null
+        var refused = false
+        var stillHeld = false
+        val receipt = try {
+            val reader = managementRoster(generation, owner, plan.owner.account, alreadyLocked = true)
+            val guarded = client.guarded {
+                verifySlot()
+                allowed()
+            }.observing(reader)
+            guarded.applyReviewedBotChange(plan, submission) {
+                if (artifacts.pending(plan.id)) throw BotProfileProblem("上次更改待核，请先核对服务器和 Bot 名单。")
+                currentCoroutineContext().ensureActive()
+                requireOriginal()
+                stopping = true
+                family.phoneGrants.restrict(knownDirectory?.profiles.orEmpty() - plan.id)
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try {
+                        app.retireMobileProfiles(MobileProfileExit(site, owner) { it == plan.id })
+                    } finally {
+                        PhoneFolders(app).revokeProfile(owner, plan.id)
+                    }
+                }
+                currentCoroutineContext().ensureActive()
+                requireOriginal()
+                withContext(NonCancellable + Dispatchers.IO) {
+                    held = artifacts.beginReview(plan.id) ?: throw BotProfileProblem("请检查手机存储，再核对 Bot 名单。")
+                }
+                currentCoroutineContext().ensureActive()
+                requireOriginal()
+            }.let { it.copy(message = "${it.message} 原 ID 的本机授权已停用，请另行核对远端设备登记。") }
+        } catch (failure: Exception) {
+            if (failure is CancellationException || !stopping) throw failure
+            // Neither a guard exception after a response nor a generic HTTP failure
+            // proves the old identity survived. Never infer that from a name match.
+            refused = submission.outcome == BotIdentityOutcome.Rejected && runCatching { requireOriginal() }.isSuccess
+            when {
+                submission.outcome == BotIdentityOutcome.NotSent ->
+                    BotChangeReceipt("未提交。请核对本机权限和文件夹共享。", pending = true)
+                refused -> BotChangeReceipt("更改未执行。原成果保留。本机手机权限已停用，请重新授权。", pending = true)
+                else -> BotChangeReceipt("本机手机权限已停用。更改结果待核，请刷新名单并核对服务器。", pending = true)
+            }
+        } finally {
+            if (submission.outcome == BotIdentityOutcome.Accepted) {
+                withContext(NonCancellable) {
+                    verifySlot()
+                    val current = synchronized(poolLock) {
+                        family.observedProfiles?.toList() ?: family.directory?.profiles.orEmpty()
+                    }
+                    if (plan.id in current) family.primary.restrictRoutes(generation, current - plan.id, owner)
+                }
+            } else if (submission.outcome == BotIdentityOutcome.NotSent || refused) {
+                held?.let { original ->
+                    stillHeld = withContext(NonCancellable + Dispatchers.IO) {
+                        !artifacts.releaseRejected(plan.id, original) && artifacts.pending(plan.id)
+                    }
+                }
+            }
+            // No receipt: retain the original bytes and review marker. A later authoritative
+            // omission can retire this owner. Neither a timeout nor a name match can do so.
+        }
+        if (stillHeld) receipt.copy(message = "${receipt.message} 原成果仍待核。请检查手机存储并核对名单。") else receipt
+    }
+
     private suspend fun fetchDirectory(
         generation: Long,
         owner: String?,
+        services: ServiceAvailability?,
+        automatic: Boolean,
     ): NativeProfileDirectory {
-        val roster = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles"))).build(), 2_097_152)
+        suspend fun read(path: String, limit: Long): JSONObject {
+            val request = Request.Builder().url(requireNotNull(base.resolve(path))).build()
+            if (services == null) return dashboardJson(request, limit)
+            if (family.services?.invoke() !== services) throw nativeAuthenticationChanged()
+            val target = services.rest(path)
+            val epoch = services.epochFor(target)
+            val result =
+                if (automatic) {
+                    services.checks.shareDirectory(target) { dashboardJson(request, limit) }
+                } else {
+                    // An authorization check preceding a write must not join an earlier snapshot.
+                    services.requireRead(target, manual = true)
+                    dashboardJson(request, limit)
+                }
+            if (family.services?.invoke() !== services) throw nativeAuthenticationChanged()
+            if (services.epochFor(target) != epoch) throw ServiceReadDeferred(ServiceIssue.INTERRUPTED, null)
+            return result
+        }
+
+        val roster = read("/api/profiles", 2_097_152)
         val names = roster.profileNames()
         restrictRoutes(generation, names, owner)
-        val active = dashboardJson(Request.Builder().url(requireNotNull(base.resolve("/api/profiles/active"))).build(), 4096)
+        val active = read("/api/profiles/active", 4096)
         val directory = roster.profileDirectory(active, names)
         synchronized(poolLock) {
             requireAuthentication(generation)
@@ -457,14 +655,18 @@ internal class NativeGateway private constructor(
         generation: Long,
         names: List<String>,
         owner: String?,
+        serial: Long? = null,
     ) {
         val allowed = names.toSet()
         val audio = mutableListOf<NativeVoiceSocket>()
         val lookups = mutableListOf<NativeGatewaySocket>()
         val refresh = mutableListOf<NativeGatewaySocket>()
+        val previous: Set<String>
+        val source: AccountStorageScope?
         val revoked =
             synchronized(poolLock) {
                 requireAuthentication(generation)
+                family.publishedRoster = serial ?: ++family.rosterSerial
                 if (family.observedProfiles?.size == 1 && allowed.size != 1) {
                     refresh.addAll(
                         family.routes
@@ -473,7 +675,10 @@ internal class NativeGateway private constructor(
                             .mapNotNull { it.pooled?.connection },
                     )
                 }
+                previous = family.observedProfiles ?: family.directory?.profiles.orEmpty().toSet()
+                source = family.storage?.takeIf { it.identity == owner }
                 family.observedProfiles = allowed
+                family.services?.invoke()?.restrictProfiles(allowed)
                 family.phoneGrants.restrict(names)
                 family.directory = family.directory?.restrictedTo(allowed)
                 family.activeChatConnections.value =
@@ -510,7 +715,26 @@ internal class NativeGateway private constructor(
                 // removal, even if the caller leaves the page or switches accounts now.
                 withContext(NonCancellable + Dispatchers.IO) {
                     try {
-                        PhoneFolders(app).retainProfiles(owner, names)
+                        val roster = owner to allowed
+                        if (synchronized(poolLock) { family.cleanedRoster != roster }) {
+                            // The original storage key may be a recovered account. Never
+                            // resolve it again against a later login or a replacement Bot.
+                            try {
+                                if (source != null) {
+                                    val cached = BotProfileCache(app, source.key).directory()?.profiles.orEmpty()
+                                    ProfileArtifacts(app, source.key, base.toString()).restrict(allowed, previous + cached)
+                                }
+                            } finally {
+                                try {
+                                    app.retireMobileProfiles(MobileProfileExit(base.toString(), owner) { it !in allowed })
+                                } finally {
+                                    PhoneFolders(app).retainProfiles(owner, names)
+                                }
+                            }
+                            synchronized(poolLock) {
+                                if (family.generation == generation) family.cleanedRoster = roster
+                            }
+                        }
                     } finally {
                         MobileReminderRoster(app, owner).record(names, complete = names.isEmpty())
                         // A reminder service can discover the removal while no Activity or
@@ -522,6 +746,7 @@ internal class NativeGateway private constructor(
                         if (storage != null) {
                             BotProfileCache(app, storage.key).restrictDirectory(allowed)
                             ComposerDraftStore(app, storage).pauseUnauthorizedQueues(allowed)
+                            TaskTemplateStore(app, storage.key).retainProfiles(allowed)
                         }
                     }
                 }
@@ -549,13 +774,22 @@ internal class NativeGateway private constructor(
         profile: String,
         method: String,
         params: JSONObject = JSONObject(),
+    ): JSONObject = callProfileGuarded(profile, method, params) {}
+
+    internal suspend fun callProfileGuarded(
+        profile: String,
+        method: String,
+        params: JSONObject,
+        beforeSend: () -> Unit,
     ): JSONObject {
+        beforeSend()
         val copy = boundRpcInput(method, params, profile)
         val access = NativeWorkspaceAccess.Profile(profile)
         if (!access.allows(method, copy)) throw NativeGatewayRpcException(4003, "permission_denied")
         val handle = withProfile(profile).openScoped(authenticationGeneration, false, false, access)
         return try {
-            val result = handle.call(method, copy)
+            val result = handle.call(method, copy, beforeSend)
+            beforeSend()
             if (method == "profiles.list") result.onlyProfile(profile) else result
         } finally {
             handle.close()
@@ -669,8 +903,20 @@ internal class NativeGateway private constructor(
         expectedAuthentication: Long,
         viewer: List<String>?,
         beforeSend: () -> Unit,
-    ): List<String>? {
-        val access = NativeWorkspaceAccess.RequestLookup(profile, event.session)
+    ): List<String>? = withReadOnlySessionProbe(profile, event.session, expectedAuthentication, beforeSend) { read ->
+        lookupRequestSections(profile, event, viewer, read)
+    }
+
+    /** events.since affects the physical connection's next open. This isolated, read-only lease
+     * must never attach, acquire prompt ownership, send user input or share a chat's cursor. */
+    internal suspend fun <T> withReadOnlySessionProbe(
+        profile: String,
+        sessionId: String,
+        expectedAuthentication: Long,
+        beforeSend: () -> Unit,
+        block: suspend (suspend (String, JSONObject) -> JSONObject) -> T,
+    ): T {
+        val access = NativeWorkspaceAccess.RequestLookup(profile, sessionId)
         check(access.allows("session.active_list", JSONObject()))
         val route = withProfile(profile)
         val account = family.accountIdentity() ?: throw nativeAuthenticationChanged()
@@ -681,7 +927,13 @@ internal class NativeGateway private constructor(
             synchronized(poolLock) { route.requireAuthentication(expectedAuthentication) }
         }
         guard()
-        val socket = NativeGatewaySocket(rpcTimeoutMillis, profile = profile, accountIdentity = account)
+        val socket =
+            NativeGatewaySocket(
+                rpcTimeoutMillis,
+                profile = profile,
+                accountIdentity = account,
+                services = family.services?.invoke(),
+            )
         synchronized(poolLock) {
             route.requireAuthentication(expectedAuthentication)
             route.requestLookups.add(socket)
@@ -692,7 +944,7 @@ internal class NativeGateway private constructor(
             val handle = socket.acquire(receivePrompts = false, workspace = access)
             try {
                 check(handle.contract == NativeChatContract.SessionAuthority)
-                return lookupRequestSections(profile, event, viewer) { method, params ->
+                return block { method, params ->
                     guard()
                     handle.call(method, params, ::guard).also { guard() }
                 }
@@ -702,6 +954,31 @@ internal class NativeGateway private constructor(
         } finally {
             socket.close()
             synchronized(poolLock) { route.requestLookups.remove(socket) }
+        }
+    }
+
+    /** Query a single admission without binding, resuming or otherwise opening its conversation. */
+    internal suspend fun readStoredReceipt(
+        profile: String,
+        sessionId: String,
+        admissionId: String,
+        expectedAuthentication: Long,
+        beforeSend: () -> Unit,
+    ): JSONObject {
+        val access = NativeWorkspaceAccess.StoredReceipt(profile, sessionId, admissionId)
+        val params =
+            JSONObject()
+                .put("session_id", sessionId)
+                .put("admission_id", admissionId)
+                .put("include_result", true)
+        if (!access.allows("prompt.receipt", params)) throw NativeGatewayRpcException(4003, "permission_denied")
+        beforeSend()
+        val handle = withProfile(profile).openScoped(expectedAuthentication, false, false, access)
+        return try {
+            if (handle.contract != NativeChatContract.SessionAuthority) throw NativeGatewayRpcException(-32601, "method_not_found")
+            handle.call("prompt.receipt", params, beforeSend = beforeSend).also { beforeSend() }
+        } finally {
+            handle.close()
         }
     }
 
@@ -747,6 +1024,31 @@ internal class NativeGateway private constructor(
         params: JSONObject = JSONObject(),
     ): JSONObject = withGroupConnection { call -> call(method, params) }
 
+    /** An explicitly selected room attachment. Never queue or reopen it when connectivity changes. */
+    internal suspend fun readGroupFile(profile: String, params: JSONObject, allowed: () -> Boolean): JSONObject {
+        require(profile == routeProfile)
+        val method = "groups.attachment.download"
+        val login = authenticationGeneration
+        val grant = phoneProfileAccess(profile)
+        val services = family.services?.invoke()
+        val target = services?.groupTarget(method, profile, params)
+        val epoch = if (services != null && target != null) services.epochFor(target) else null
+        fun verify() {
+            check(authenticationGeneration == login && grant.current && allowed()) { "群聊或附件权限已变化" }
+            if (services != null && target != null) {
+                if (!services.isCurrent(target) || epoch != services.epochFor(target)) {
+                    throw ServiceReadDeferred(ServiceIssue.INTERRUPTED, null)
+                }
+                services.gatewayReads(profile).forEach { services.requireRead(it, manual = true) }
+                services.requireRead(target, manual = true)
+            }
+        }
+        verify()
+        return withGroupConnection(beforeSend = ::verify) { read ->
+            read(method, params).also { verify() }
+        }
+    }
+
     internal suspend fun <T> withGroupLookup(
         profile: String,
         expectedAuthentication: Long,
@@ -761,6 +1063,20 @@ internal class NativeGateway private constructor(
         } finally {
             handle.close()
         }
+    }
+
+    /** Read-only room snapshots. Mutating RPCs and their confirmation reads keep the original path. */
+    internal suspend fun <T> withRoomReads(
+        profile: String,
+        manual: Boolean,
+        rooms: Set<String>? = null,
+        block: suspend (GroupRpc) -> T,
+    ): T {
+        require(profile == routeProfile)
+        val services = family.services?.invoke() ?: return withGroupConnection(block)
+        val access = RoomReadAccess(services, profile, phoneProfileAccess(profile), manual)
+        access.beforeOpen(rooms)
+        return withGroupConnection { call -> block(access.restrict(call)) }
     }
 
     suspend fun <T> withGroupConnection(block: suspend (suspend (String, JSONObject) -> JSONObject) -> T): T =
@@ -806,6 +1122,7 @@ internal class NativeGateway private constructor(
                 ::notifyReactionEvent,
                 ::notifyModelCatalogChanged,
                 onDevice = family.phone != null,
+                services = family.services?.invoke(),
                 stoppedPhoneWork = family.stoppedPhoneWork,
                 deviceEndpoint =
                     family.deviceContext?.let { app ->
@@ -923,6 +1240,9 @@ internal class NativeGateway private constructor(
 
     private suspend fun ticketedRequest(endpoint: HttpUrl): Request {
         family.phone?.let { return it.socket(endpoint) }
+        // No ticket or socket is ever queued for replay. A direct action can start only after a
+        // previous server-specified wait has elapsed.
+        family.services?.invoke()?.let { it.requireRead(it.rest("/api/auth/ws-ticket", "POST"), manual = true) }
         val mint =
             Request
                 .Builder()
@@ -969,14 +1289,18 @@ internal class NativeGateway private constructor(
         val url = requireNotNull(base.resolve(stream.path)).newBuilder().addQueryParameter("profile", profile).build()
         val request = ticketedRequest(url)
         checkScope()
-        val channel = NativeVoiceSocket(stream, ::checkScope)
+        val channel =
+            NativeVoiceSocket(stream, ::checkScope, family.services?.invoke()?.let { it.begin(it.socket(profile, stream)) })
         try {
             synchronized(poolLock) {
                 requireAuthentication(generation)
                 liveAudio.add(channel)
                 channel.dial(family.upgradeClient, request)
             }
-            withTimeoutOrNull(openTimeoutMillis) { channel.awaitReady() } ?: throw ApiException("语音连接超时")
+            if (withTimeoutOrNull(openTimeoutMillis) { channel.awaitReady() } == null) {
+                channel.openTimedOut()
+                throw ApiException("语音连接超时")
+            }
             checkScope()
             return block(channel)
         } finally {
@@ -989,9 +1313,12 @@ internal class NativeGateway private constructor(
         var socket: WebSocket? = null
         try {
             val request = ticketedRequest(socketUrl)
+            connection.connecting()
             socket = family.upgradeClient.newWebSocket(request, connection)
-            withTimeoutOrNull(openTimeoutMillis) { connection.awaitReady() }
-                ?: throw ApiException("暂时连不上服务", retryable = true)
+            if (withTimeoutOrNull(openTimeoutMillis) { connection.awaitReady() } == null) {
+                connection.openTimedOut()
+                throw ApiException("暂时连不上服务", retryable = true)
+            }
             connection.sendHello()
         } catch (failure: Exception) {
             connection.close()
@@ -1050,7 +1377,7 @@ internal class NativeGateway private constructor(
         response: Response,
         limit: Long,
     ): JSONObject {
-        if (!response.isSuccessful) throw gatewayHttpError(response.code)
+        if (!response.isSuccessful) throw gatewayHttpError(response.code, retryAfterHeader = response.header("Retry-After"))
         val body = response.body.source()
         if (body.request(limit + 1)) throw ApiException("暂时连不上服务")
         return JSONObject(body.readUtf8())
@@ -1067,10 +1394,12 @@ internal class NativeGatewayRpcException(
 internal fun gatewayHttpError(
     code: Int,
     upgrading: Boolean = false,
+    retryAfterHeader: String? = null,
 ) = ApiException(
     if (code == 401) "请重新登录" else "暂时连不上服务",
     httpCode = code,
     retryable = code >= 500 || code in setOf(408, 429) || (upgrading && code == 403),
+    retryAfterHeader = retryAfterHeader?.trim()?.takeIf { code == 429 && it.length in 1..64 },
 )
 
 internal fun nativeAuthenticationChanged() = ApiException("请重新登录")

@@ -3,6 +3,7 @@ package app.hermes.android
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -21,8 +22,8 @@ internal class MobileReader(
     ): Boolean =
         this.account == account &&
             this.profile == profile &&
-            session.isNotBlank() &&
-            session.length <= 256
+            session.isNotBlank() && this.profile.isNotBlank() && this.account.isNotBlank() &&
+            session.length <= 256 && session.none(Char::isISOControl)
 
     fun report(
         now: Long,
@@ -46,6 +47,21 @@ internal class MobileReader(
     }
 }
 
+/** A reported page is one authorized transcript, not a directory preview or a covered pane. */
+internal class ReadingPage(private val session: SessionState) {
+    private val profile = session.botProfile
+    private val id = session.sessionId
+    private val stored = session.storedSessionId
+    private val access = session.accessRevision
+
+    fun matches(current: SessionState, visible: Boolean): Boolean =
+        visible && current === session && current.accessRevision == access &&
+            !profile.isNullOrBlank() && profile == current.botProfile && !id.isNullOrBlank() && id == current.sessionId &&
+            stored == current.storedSessionId && current.hostedRoomKey == null && !current.placeholderSid &&
+            !current.directoryLegacy && !current.directoryViewOnly && !current.stale && !current.previewUnavailable &&
+            !current.showingPreview && current.forkPreview.isEmpty() && !isExternalChannelSource(current.sourceChannel)
+}
+
 @Composable
 internal fun ReadingPresence(
     activity: MainActivity,
@@ -54,42 +70,37 @@ internal fun ReadingPresence(
     store: ResultInboxStore,
     session: SessionState,
     visible: Boolean,
+    permitted: () -> Boolean,
 ) {
     val profile = session.botProfile ?: return
-    val sid = session.sessionId?.takeIf { it.isNotBlank() && it.length <= 256 } ?: return
-    if (!visible ||
-        session.hostedRoomKey != null ||
-        session.placeholderSid ||
-        session.directoryLegacy ||
-        session.previewUnavailable ||
-        isExternalChannelSource(session.sourceChannel)
-    ) {
-        return
-    }
+    val sid = session.sessionId ?: return
+    val stored = session.storedSessionId
+    val page = remember(session, profile, sid, stored, session.accessRevision) { ReadingPage(session) }
+    if (!page.matches(session, visible)) return
+    val access = rememberUpdatedState(permitted)
     val lock = remember(activity) { AndroidPhoneLock(activity) }
-    WhileReaderFocused(gateway, account, session, profile, sid, session.accessRevision) {
+    val auth = gateway.authenticationGeneration
+    WhileReaderFocused(gateway, account, page, auth, store) {
+        fun live() = page.matches(session, access.value()) && gateway.authenticationGeneration == auth && lock.unlocked()
         val reader = MobileReader(account, profile, sid)
-        val endFocus = RelayReading.focus(account, profile, setOfNotNull(sid, session.storedSessionId))
-        val auth = gateway.authenticationGeneration
+        if (!live() || !reader.matches(account, profile)) return@WhileReaderFocused
+        val endFocus = RelayReading.focus(account, profile, setOfNotNull(sid, stored))
         var current: NativeGatewaySocket? = null
         var locked = false
-        val listener =
+        val listener = runCatching {
             lock.observe {
                 locked = true
                 endFocus()
                 current?.withdrawReading(reader)
             }
+        }.getOrElse {
+            endFocus()
+            return@WhileReaderFocused
+        }
         try {
             var lastInput = -1L
             var lastAlert: Boolean? = null
-            while (currentCoroutineContext().isActive &&
-                !locked &&
-                lock.unlocked() &&
-                session.botProfile == profile &&
-                session.sessionId == sid &&
-                !session.previewUnavailable &&
-                gateway.authenticationGeneration == auth
-            ) {
+            while (currentCoroutineContext().isActive && !locked && live()) {
                 val online = gateway.readingSocket(reader, auth)
                 val input = activity.lastInteractionAt
                 val alerts =
@@ -102,7 +113,10 @@ internal fun ReadingPresence(
                     current = online
                     lastAlert = null
                 }
-                if (online != null && (lastInput != input || lastAlert != alerts)) {
+                // Without any observed input, elapsedRealtime would expose device uptime as fictitious idle time.
+                if (online != null && input > 0L && (lastInput != input || lastAlert != alerts) &&
+                    !locked && live() && gateway.readingSocket(reader, auth) === online
+                ) {
                     if (online.showReading(reader, SystemClock.elapsedRealtime(), input, alerts)) {
                         lastInput = input
                         lastAlert = alerts

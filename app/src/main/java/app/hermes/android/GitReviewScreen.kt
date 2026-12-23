@@ -48,6 +48,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 
 internal fun gitReviewRowKey(
     scope: GitReviewScope,
@@ -247,7 +251,7 @@ internal fun GitReviewScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            EmptyStateArt(size = 96.dp)
+                            HermesEmptyStateArt(size = 96.dp)
                             Text(
                                 text =
                                     when (state.scope) {

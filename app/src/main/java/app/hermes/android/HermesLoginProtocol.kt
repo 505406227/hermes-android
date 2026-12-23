@@ -79,11 +79,23 @@ private class EphemeralOriginCookieJar(
 internal class NativeSignInException(
     message: String,
     val httpCode: Int = 0,
+    val issue: ServiceIssue? = httpCode.takeIf { it > 0 }?.let(::httpIssue),
+    val retryAfterMs: Long? = null,
+    val retryAtMs: Long? = null,
 ) : IOException(message)
 
 private class AuthHttpFailure(
     val status: Int,
+    val retryAfterMs: Long? = null,
 ) : IOException()
+
+private fun Response.loginFailure() =
+    AuthHttpFailure(code, if (code == 429 || code == 503) retryAfterMillis(header("Retry-After"), header("Date")) else null)
+
+private fun IOException.loginTransportFailure(): NativeSignInException {
+    val issue = transportIssue(this) ?: ServiceIssue.CONNECTION
+    return NativeSignInException(connectionProblem(issue), issue = issue)
+}
 
 internal fun JSONObject.matchesNativeAccount(
     expectedUserId: String,
@@ -149,12 +161,12 @@ internal class HermesLoginProtocol(
                 }
             }.distinctBy { it.name }
         } catch (error: AuthHttpFailure) {
-            if (error.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", error.status)
+            if (error.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", error.status, retryAfterMs = error.retryAfterMs)
             val announced =
                 try {
                     supportsNativeLogin()
                 } catch (statusError: AuthHttpFailure) {
-                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", statusError.status)
+                    if (statusError.status !in listOf(404, 405)) throw NativeSignInException("暂时无法获取登录方式", statusError.status, retryAfterMs = statusError.retryAfterMs)
                     false
                 }
             if (!announced) throw NativeSignInException("此服务器不支持手机登录", 404)
@@ -219,10 +231,7 @@ internal class HermesLoginProtocol(
                     .header("Cache-Control", "no-store")
                     .get()
                     .build()
-            val authorizeStatus = ephemeralHttp.newCall(authorizeReq).awaitStatusOnly()
-            if (authorizeStatus !in 200..399) {
-                throw AuthHttpFailure(authorizeStatus)
-            }
+            ephemeralHttp.newCall(authorizeReq).awaitStatusOnly()
 
             // Step 2: submit username + password with ephemeral broker cookie, verify returned loopback `next` URL & `state`.
             val loginBody =
@@ -282,6 +291,8 @@ internal class HermesLoginProtocol(
                     404, 405 -> "服务器暂不支持账号密码登录"
                     else -> "Hermes 登录服务暂时不可用"
                 },
+                httpCode = error.status,
+                retryAfterMs = error.retryAfterMs,
             )
         } finally {
             ephemeralCookies.clear()
@@ -314,7 +325,7 @@ internal class HermesLoginProtocol(
                         var window: LoginWindow? = null
                         try {
                             withContext(caller) { window = browser.open(authorize, callback::dismiss) }
-                            withTimeoutOrNull(loginTimeoutMillis) { callback.receive(state, window?.inApp == true) }
+                            withTimeoutOrNull(loginTimeoutMillis) { callback.receive(state) }
                                 ?: throw NativeSignInException("本次登录已超时，请重新登录")
                         } finally {
                             withContext(caller + NonCancellable) { window?.close() }
@@ -337,6 +348,8 @@ internal class HermesLoginProtocol(
                     404 -> "此服务器未启用 Nous 登录"
                     else -> "Hermes 登录服务暂时不可用"
                 },
+                httpCode = error.status,
+                retryAfterMs = error.retryAfterMs,
             )
         }
     }
@@ -442,7 +455,7 @@ internal class HermesLoginProtocol(
     private fun JSONArray?.containsValue(value: String): Boolean = this != null && (0 until length()).any { opt(it) == value }
 
     private fun Response.readJson(): JSONObject {
-        if (!isSuccessful) throw AuthHttpFailure(code)
+        if (!isSuccessful) throw loginFailure()
         val source = body.source()
         if (source.request(256 * 1024L + 1)) throw NativeSignInException("登录未完成，请核对服务器地址")
         return try {
@@ -460,7 +473,7 @@ internal class HermesLoginProtocol(
                     override fun onFailure(
                         call: Call,
                         e: IOException,
-                    ) = continuation.resumeWith(Result.failure(IOException("无法连接 Hermes 登录服务")))
+                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
 
                     override fun onResponse(
                         call: Call,
@@ -469,7 +482,7 @@ internal class HermesLoginProtocol(
                         continuation.resumeWith(
                             runCatching {
                                 response.use {
-                                    if (!it.isSuccessful) throw AuthHttpFailure(it.code)
+                                    if (!it.isSuccessful) throw it.loginFailure()
                                     val source = it.body.source()
                                     if (source.request(256 * 1024L + 1)) throw NativeSignInException("登录未完成，请核对服务器地址")
                                     StrictJsonReader(source.readUtf8()).read()
@@ -496,13 +509,20 @@ internal class HermesLoginProtocol(
                     override fun onFailure(
                         call: Call,
                         e: IOException,
-                    ) = continuation.resumeWith(Result.failure(IOException("无法连接 Hermes 登录服务")))
+                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
 
                     override fun onResponse(
                         call: Call,
                         response: Response,
                     ) {
-                        continuation.resumeWith(Result.success(response.use { it.code }))
+                        continuation.resumeWith(
+                            runCatching {
+                                response.use {
+                                    if (it.code !in 200..399) throw it.loginFailure()
+                                    it.code
+                                }
+                            },
+                        )
                     }
                 },
             )
@@ -516,7 +536,7 @@ internal class HermesLoginProtocol(
                     override fun onFailure(
                         call: Call,
                         e: IOException,
-                    ) = continuation.resumeWith(Result.failure(IOException("无法连接 Hermes 登录服务")))
+                    ) = continuation.resumeWith(Result.failure(e.loginTransportFailure()))
 
                     override fun onResponse(
                         call: Call,

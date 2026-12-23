@@ -36,7 +36,9 @@ class AutoArchivePolicyTest {
         val policy = AutoArchivePolicy(enabled = true, inactiveDays = 7, exemptPinned = true)
 
         assertFalse(policy.isStale(lastActiveAtSec = now - 7L * 86_400L + 1L, nowEpochSec = now, pinned = false, alreadyArchived = false))
-        assertTrue(policy.isStale(lastActiveAtSec = now - 7L * 86_400L, nowEpochSec = now, pinned = false, alreadyArchived = false))
+        // persistence/sqlite/housekeeping/maintenance.py selects last_active < cutoff.
+        assertFalse(policy.isStale(lastActiveAtSec = now - 7L * 86_400L, nowEpochSec = now, pinned = false, alreadyArchived = false))
+        assertTrue(policy.isStale(lastActiveAtSec = now - 7L * 86_400L - 1L, nowEpochSec = now, pinned = false, alreadyArchived = false))
         // Pinned sessions are ALWAYS exempt.
         assertFalse(policy.isStale(lastActiveAtSec = now - 365L * 86_400L, nowEpochSec = now, pinned = true, alreadyArchived = false))
         // Running or already-archived sessions are never re-archived.
@@ -48,8 +50,8 @@ class AutoArchivePolicyTest {
     @Test
     fun previewCountsEligiblePinnedExemptAndRunningSessions() {
         val now = 1_750_000_000L
-        val oldTime = now - 10L * 86_400L
-        val recentTime = now - 2L * 86_400L
+        val oldTime = (now - 10L * 86_400L) * 1000L
+        val recentTime = (now - 2L * 86_400L) * 1000L
         val sessions =
             listOf(
                 DirectorySession("alpha:s1", setOf("alpha:s1"), "旧会话1", oldTime, running = false, lastActiveAt = oldTime, pinned = false, archived = false),
@@ -149,6 +151,67 @@ class AutoArchivePolicyTest {
         }
 
     @Test
+    fun rejectsNegativeAcknowledgementWrongProfileOrFailedReadback() = runBlocking {
+        MockWebServer().use { server ->
+            fun body(json: String) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(json))
+            }
+            body("""{"ok":false}""")
+            body("""{}""")
+            body("""{"ok":true,"profile":"beta"}""")
+            body("""{"ok":true}""")
+            body("""{"sessions":{"auto_archive":true,"auto_archive_days":22}}""")
+            body("""{"sessions":{"auto_archive":true,"auto_archive_days":1.5}}""")
+            server.start()
+            val client = AutoArchiveConfigClient(server.url("/"), OkHttpClient(), { NativeAccountIdentity(userId = "u1", provider = "local") })
+            repeat(4) {
+                try {
+                    client.save(AutoArchivePolicy(true, 14), "alpha")
+                    fail("negative or mismatched receipt")
+                } catch (failure: ApiException) {
+                    assertTrue(failure.maybeAccepted)
+                }
+            }
+            try {
+                client.read("alpha")
+                fail("rounded someone else's setting")
+            } catch (failure: ApiException) {
+                assertEquals(502, failure.httpCode)
+            }
+            assertEquals(6, server.requestCount)
+        }
+    }
+
+    @Test
+    fun validatesReviewedSettingsAndKeepsOtherBotsOutOfPreview() = runBlocking {
+        fun row(profile: String, id: String) = DirectorySession(profileSessionKey(profile, id), emptySet(), "sample", 1L, false)
+        val rows = listOf(row("alpha", "same"), row("beta", "same"), row("alpha", "forbidden"))
+        assertEquals(listOf(rows.first()), rows.autoArchiveFor("alpha") { it != "forbidden" })
+        var original = AutoArchivePolicy(false, 14, source = AutoArchiveConfigSource.ServerShared)
+        var saves = 0
+        val controller = AutoArchivePolicyController(
+            AutoArchivePolicyStore(InMemoryAutoArchiveStorage()),
+            object : AutoArchiveConfigGateway {
+                override suspend fun read(profile: String?) = original
+                override suspend fun save(policy: AutoArchivePolicy, profile: String?): AutoArchivePolicy {
+                    saves++
+                    return policy
+                }
+            },
+            "alpha",
+        )
+        assertFalse(controller.update(true, 14))
+        controller.refresh()
+        original = original.copy(inactiveDays = 20)
+        assertFalse(controller.update(true, 14))
+        assertEquals(0, saves)
+        assertFalse(controller.state.saving)
+        assertEquals(14, controller.state.policy.inactiveDays)
+        controller.refresh()
+        assertEquals(20, controller.state.policy.inactiveDays)
+    }
+
+    @Test
     fun configClientReadsAndWritesSparseUpstreamConfigPatch() =
         runBlocking {
             MockWebServer().use { server ->
@@ -167,6 +230,10 @@ class AutoArchivePolicyTest {
                         .setResponseCode(200)
                         .addHeader("Content-Type", "application/json")
                         .setBody("""{"ok":true}"""),
+                )
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "application/json")
+                        .setBody("""{"sessions":{"auto_archive":true,"auto_archive_days":45}}"""),
                 )
                 server.enqueue(
                     MockResponse()
@@ -203,7 +270,10 @@ class AutoArchivePolicyTest {
                 assertEquals(AutoArchiveConfigSource.ServerShared, saved.source)
                 val req2 = server.takeRequest()
                 assertEquals("PUT", req2.method)
-                assertEquals("/api/config?profile=alpha", req2.path)
+                assertEquals("/api/config?preserve_language=true&profile=alpha", req2.path)
+                val verify = server.takeRequest()
+                assertEquals("GET", verify.method)
+                assertEquals("/api/config?include_defaults=true&profile=alpha", verify.path)
                 val sentJson = JSONObject(req2.body.readUtf8())
                 assertEquals("alpha", sentJson.getString("profile"))
                 assertEquals(1, sentJson.getJSONObject("config").length())

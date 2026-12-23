@@ -210,7 +210,12 @@ internal suspend fun prewarmScheduledTasks(
 ) {
     val jobs = client.jobs(cache, false)
     val next = jobs.maxByOrNull { it.last } ?: return
-    client.jobDetail(next.id, cache, false)
+    try {
+        client.jobDetail(next.id, cache, false)
+    } catch (failure: ApiException) {
+        // A server delay for detail is not a denial of history. History still verifies the list.
+        if (failure !is ServiceReadDeferred && failure.httpCode !in setOf(429, 503)) throw failure
+    }
     try {
         client.jobRuns(next.id, 20, cache, false)
     } catch (e: ApiException) {

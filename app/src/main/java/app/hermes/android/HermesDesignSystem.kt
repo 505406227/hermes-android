@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,12 +30,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
@@ -44,10 +45,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
+import app.hermes.android.designsystem.tabular
 
 /** Separate adjacent hit areas even when the artwork itself is compact. */
 internal val HandTarget = 48.dp
@@ -94,7 +99,10 @@ internal fun HermesButton(
     enabled: Boolean = true,
     destructive: Boolean = false,
     leadingIcon: AppIconName? = null,
+    maxLines: Int = 1,
+    centerWrappedLabel: Boolean = false,
 ) {
+    val shape = if (maxLines == 1) CircleShape else RoundedCornerShape(20.dp)
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -123,7 +131,7 @@ internal fun HermesButton(
             HermesButtonStyle.Text -> if (destructive) semantic.danger else scheme.primary
         }
 
-    val horizontalPadding = if (style == HermesButtonStyle.Text) 10.dp else 18.dp
+    val horizontalPadding = if (style == HermesButtonStyle.Text || maxLines > 1) 10.dp else 18.dp
     Row(
         modifier =
             modifier
@@ -131,9 +139,10 @@ internal fun HermesButton(
                     scaleX = scale
                     scaleY = scale
                     this.alpha = alpha
-                }.widthIn(min = HandTarget).heightIn(min = HandTarget)
-                .clip(CircleShape)
-                .background(containerColor, CircleShape)
+                }.widthIn(min = HandTarget)
+                .heightIn(min = HandTarget)
+                .clip(shape)
+                .background(containerColor, shape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -157,8 +166,18 @@ internal fun HermesButton(
             fontSize = 13.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = maxLines,
+            // Measure a stacked action at its natural width, capped by the space left after
+            // the icon. The paragraph and its bounds then agree, even at double text size.
+            modifier =
+                when {
+                    centerWrappedLabel -> Modifier.width(IntrinsicSize.Max)
+                    maxLines > 1 -> Modifier.weight(1f, fill = false)
+                    else -> Modifier
+                },
+            textAlign = if (centerWrappedLabel) TextAlign.Center else null,
+            softWrap = true,
+            overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
         )
     }
 }
@@ -191,7 +210,8 @@ internal fun HermesIconButton(
         }
     Box(
         modifier =
-            modifier.size(HandTarget)
+            modifier
+                .size(HandTarget)
                 .semantics {
                     this.contentDescription = contentDescription
                     this.role = Role.Button
@@ -209,9 +229,12 @@ internal fun HermesIconButton(
         contentAlignment = Alignment.Center,
     ) {
         ActionGlyph(
-            icon, glyphSize,
+            icon,
+            glyphSize,
             if (enabled || selected) resolvedTint else resolvedTint.copy(alpha = .38f),
-            pressed && enabled, selected, feedback ?: clicks,
+            pressed && enabled,
+            selected,
+            feedback ?: clicks,
         )
         if (badgeDot) {
             Box(
@@ -240,9 +263,16 @@ internal fun HermesSendFab(
     var launches by remember { mutableIntStateOf(0) }
     Box(
         modifier =
-            modifier.size(HandTarget)
-                .drawBehind { drawCircle(scheme.primary.copy(alpha = if (enabled) 1f else .38f), 20.dp.toPx().coerceAtMost(size.minDimension / 2)) }
-                .semantics {
+            modifier
+                .size(HandTarget)
+                .drawBehind {
+                    drawCircle(
+                        scheme.primary.copy(alpha = if (enabled) 1f else .38f),
+                        20.dp.toPx().coerceAtMost(
+                            size.minDimension / 2,
+                        ),
+                    )
+                }.semantics {
                     this.contentDescription = contentDescription
                     this.role = Role.Button
                 }.clickable(
@@ -297,7 +327,8 @@ internal fun HermesFilterChip(
                     scaleX = scale
                     scaleY = scale
                     this.alpha = alpha
-                }.widthIn(min = HandTarget).heightIn(min = HandTarget)
+                }.widthIn(min = HandTarget)
+                .heightIn(min = HandTarget)
                 .clip(CircleShape)
                 .background(bgColor, CircleShape)
                 .border(width = 1.dp, color = borderColor, shape = CircleShape)
@@ -333,18 +364,6 @@ internal fun HermesFilterChip(
             )
         }
     }
-}
-
-@Composable
-internal fun HermesSegmentedControl(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    large: Boolean = false,
-) {
-    SlidingChoices(options, selectedIndex, onSelect, modifier, enabled, large)
 }
 
 @Composable
@@ -474,42 +493,6 @@ internal fun HermesBottomSheetHandle(modifier: Modifier = Modifier) {
                     .size(width = 36.dp, height = 4.dp)
                     .clip(CircleShape)
                     .background(scheme.onSurface.copy(alpha = 0.30f), CircleShape),
-        )
-    }
-}
-
-@Composable
-internal fun EmptyStateArt(
-    modifier: Modifier = Modifier,
-    size: Dp = 148.dp,
-    contentDescription: String? = null,
-) {
-    val semanticsModifier =
-        if (contentDescription != null) {
-            Modifier.semantics {
-                this.contentDescription = contentDescription
-                this.role = Role.Image
-            }
-        } else {
-            Modifier
-        }
-    val colors = MaterialTheme.colorScheme
-    val diameter = size.coerceAtMost(112.dp)
-    Box(
-        modifier.size(diameter).then(semanticsModifier)
-            .background(
-                androidx.compose.ui.graphics.Brush.radialGradient(
-                    listOf(colors.primaryContainer.copy(.70f), colors.tertiaryContainer.copy(.08f), androidx.compose.ui.graphics.Color.Transparent),
-                ),
-                CircleShape,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        androidx.compose.material3.Icon(
-            painter = androidx.compose.ui.res.painterResource(R.drawable.hermes_foreground),
-            contentDescription = null,
-            modifier = Modifier.size(diameter * .66f),
-            tint = colors.primary.copy(.78f),
         )
     }
 }

@@ -82,17 +82,17 @@ internal class AccountSignIn(
         }
     }
 
-    private fun request(provider: AccountProvider, action: String): JSONObject {
+    private fun request(provider: AccountProvider, action: String, read: CatalogRead? = null): JSONObject {
         val task = synchronized(this) {
             check(!disposed && !busy())
-            io.submit<JSONObject> { run(provider, action) }
+            io.submit<JSONObject> { run(provider, action, read = read) }
         }
         return task.get()
     }
 
-    fun models(provider: AccountProvider): List<String> {
+    fun models(provider: AccountProvider, read: CatalogRead? = null): List<String> {
         synchronized(this) { catalogs.remove(provider)?.let { return it } }
-        val reply = request(provider, "models")
+        val reply = request(provider, "models", read)
         check(reply.optString("status") == "models")
         return accountCatalog(reply)
     }
@@ -102,10 +102,16 @@ internal class AccountSignIn(
         synchronized(this) { catalogs.remove(provider) }
     }
 
-    private fun run(provider: AccountProvider, action: String, attempt: Attempt? = null): JSONObject {
+    private fun run(
+        provider: AccountProvider,
+        action: String,
+        attempt: Attempt? = null,
+        read: CatalogRead? = null,
+    ): JSONObject {
         synchronized(this) { check(!disposed && (attempt == null || current === attempt)) }
         val child = launch(provider)
         try {
+            read?.attach { if (child.isAlive) child.destroy() }
             synchronized(this) {
                 check(!disposed && (attempt == null || current === attempt))
                 attempt?.child = child

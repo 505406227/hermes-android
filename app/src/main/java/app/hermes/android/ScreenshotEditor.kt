@@ -70,6 +70,7 @@ internal fun ScreenshotEditor(
         onDismissRequest = { if (!saving) cancel() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        DialogSystemBars(p.bg)
         Column(Modifier.fillMaxSize().background(p.bg).safeDrawingPadding()) {
             Row(
                 Modifier.fillMaxWidth(),

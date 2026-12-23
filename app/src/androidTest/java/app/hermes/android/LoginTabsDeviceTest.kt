@@ -124,13 +124,11 @@ class LoginTabsDeviceTest {
             socket.soTimeout = 4000
             val request = "GET /cb?state=$state&code=lab HTTP/1.1\r\nHost: ${callback.host}:${callback.port}\r\n\r\n"
             socket.getOutputStream().write(request.encodeToByteArray())
-            assertTrue(
-                socket
-                    .getInputStream()
-                    .bufferedReader()
-                    .readText()
-                    .startsWith("HTTP/1.1 200"),
-            )
+            val reply = socket.getInputStream().bufferedReader().readText()
+            assertTrue(reply.startsWith("HTTP/1.1 200"))
+            assertTrue("Hermes 正在核对账号。页面未自动关闭时，请返回 Hermes 查看结果。" in reply)
+            assertTrue("Cache-Control: no-store" in reply && "Referrer-Policy: no-referrer" in reply)
+            assertTrue(state !in reply && "code=lab" !in reply)
         }
     }
 

@@ -55,6 +55,7 @@ internal data class ConversationTimelineNode(
     val bookmarked: Boolean = false,
     val loadedInTranscript: Boolean = localMessageIndex != null,
     val canBranch: Boolean = serverRowId != null || localMessageIndex != null,
+    val original: ChatMsg? = null,
 ) {
     val timeLabel: String
         get() = formatTimelineTime(sentAtMs)
@@ -367,7 +368,8 @@ internal fun deriveLoadedTimelineNodes(
             hasReply = hasReply,
             bookmarked = id in bookmarks,
             loadedInTranscript = true,
-            canBranch = message.serverId != null || hasReply,
+            canBranch = message.serverId != null,
+            original = message,
         )
     }
 }
@@ -417,10 +419,10 @@ internal fun mergeTimelineWithServerIndex(
                     preview = cleanedPreview.ifBlank { "（历史提问 #${entry.rowId}）" },
                     fullText = imageCaption(entry.preview).trim().ifBlank { "（历史提问 #${entry.rowId}）" },
                     attachmentCount = 0,
-                    hasReply = true,
+                    hasReply = false,
                     bookmarked = id in bookmarks,
                     loadedInTranscript = false,
-                    canBranch = true,
+                    canBranch = false,
                 ),
             )
         }
@@ -490,6 +492,24 @@ internal fun timelineDateGroups(
  * Resolves the active timeline node index corresponding to the currently visible transcript rows.
  * Chooses the last question at or above the viewport top; falls back to the first visible or last node.
  */
+internal fun SessionState.activeQuestion(nodes: List<ConversationTimelineNode>): Int {
+    val position = readingPosition ?: return nodes.lastIndex.coerceAtLeast(0)
+    val rows = displayHistory
+    val first = position.candidates.firstNotNullOfOrNull { candidate ->
+        val row = candidate.row
+        rows.indexOfFirst { message ->
+            message.role == row.role &&
+                when {
+                    row.server != null -> message.serverId == row.server
+                    row.local != null -> message === row.local
+                    !row.admission.isNullOrBlank() -> message.nativeAdmissionId == row.admission
+                    else -> row.time > 0 && message.sentAt == row.time
+                }
+        }.takeIf { it >= 0 }
+    }
+    return activeTimelineNodeIndex(nodes, emptySet(), first)
+}
+
 internal fun activeTimelineNodeIndex(
     nodes: List<ConversationTimelineNode>,
     visibleRowIds: Set<Long>,
@@ -555,7 +575,34 @@ internal class ConversationTimelineNavigator {
     var questionsOnlyReadingMode by mutableStateOf(false)
 
     val canReturnToPreviousPosition: Boolean
-        get() = returnReadingPosition != null
+        get() = lastJumpedNodeId != null
+
+    fun destination(
+        session: SessionState,
+        node: ConversationTimelineNode,
+        entries: List<RemoteTimelineEntry> = emptyList(),
+    ): TimelineLocation? {
+        val location =
+            if (node.original != null) {
+                session.locateHistoryMessage(node.original) ?: return null
+            } else {
+                // A server index contains questions only. Never infer an address from a turn number or preview.
+                val id = node.serverRowId?.takeIf { rid -> entries.count { it.rowId == rid } == 1 } ?: return null
+                session.locateHistoryRow(id) ?: return null
+            }
+        val plan = planJump(session.key, node, entries, !session.noMore, session.readingPosition)
+        return location.copy(
+            expectQuestion = true,
+            prefetchEarlier = plan is TimelineJumpPlan.RevealLoaded && plan.shouldLoadEarlierHistory,
+        )
+    }
+
+    fun returnDestination(session: SessionState): TimelineLocation? {
+        if (!canReturnToPreviousPosition || session.previewUnavailable) return null
+        val previous = consumeReturnPosition()
+        return TimelineLocation(session.key, null, returnTo = previous, followLatest = previous == null).boundTo(session)
+    }
+
 
     fun planJump(
         sessionKey: String,
@@ -566,7 +613,7 @@ internal class ConversationTimelineNavigator {
         prefetchHeadMargin: Int = TIMELINE_PREFETCH_HEAD_MARGIN,
     ): TimelineJumpPlan {
         // Preserve the user's pre-jump reading position (keep original anchor across chained jumps).
-        if (returnReadingPosition == null && currentReadingPosition != null) {
+        if (!canReturnToPreviousPosition && currentReadingPosition != null) {
             returnReadingPosition = currentReadingPosition
         }
         lastJumpedNodeId = node.id
@@ -633,11 +680,13 @@ internal fun parseRemoteTimelinePage(
     expectedProfile: String?,
 ): RemoteTimelinePage {
     val returnedSid = (json.opt("session_id") as? String)?.trim().orEmpty()
-    if (returnedSid.isNotEmpty() && returnedSid != expectedSessionId) {
+    if (returnedSid != expectedSessionId || json.has("ok") && json.opt("ok") != true ||
+        json.has("error") && !json.isNull("error")
+    ) {
         throw ApiException("返回的时间轴与当前会话不一致", 502)
     }
     val returnedProfile = (json.opt("profile") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-    if (expectedProfile != null && returnedProfile != null && returnedProfile != expectedProfile) {
+    if (expectedProfile != null && returnedProfile != expectedProfile) {
         throw ApiException("返回的时间轴与当前 Bot 不一致", 502)
     }
     val rows = json.optJSONArray("entries") ?: throw ApiException("时间轴数据格式无效", 502)
@@ -658,22 +707,26 @@ internal fun parseRemoteTimelinePage(
                 add(RemoteTimelineEntry(rowId = rowId, preview = preview, timestampMs = timestampMs))
             }
         }
-    val pagination = json.optJSONObject("pagination")
-    val hasMore = pagination?.opt("has_more") == true
+    val pagination = json.optJSONObject("pagination") ?: throw ApiException("时间轴缺少分页信息", 502)
+    val hasMore = pagination.opt("has_more") as? Boolean ?: throw ApiException("时间轴分页信息无效", 502)
     val nextCursor =
-        when (val rawCursor = pagination?.opt("next_cursor")) {
+        when (val rawCursor = pagination.opt("next_cursor")) {
             is Long -> rawCursor.takeIf { it > 0L }
             is Int -> rawCursor.toLong().takeIf { it > 0L }
             else -> null
         }
     val total =
-        when (val rawTotal = pagination?.opt("total")) {
+        when (val rawTotal = pagination.opt("total")) {
             is Int -> rawTotal.takeIf { it >= 0 }
             is Long -> rawTotal.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
             else -> null
         }
+    if (hasMore && (nextCursor == null || entries.isEmpty()) ||
+        entries.size != rows.length() ||
+        pagination.has("returned") && pagination.nativeInteger("returned") != entries.size.toLong()
+    ) throw ApiException("时间轴数据不完整。请重试。", 502)
     return RemoteTimelinePage(
-        sessionId = returnedSid.ifEmpty { expectedSessionId },
+        sessionId = returnedSid,
         profile = returnedProfile ?: expectedProfile,
         entries = entries,
         hasMore = hasMore,
@@ -753,10 +806,12 @@ internal class ConversationTimelineClient(
         afterRowId: Long? = null,
         limit: Int = TIMELINE_PAGE_LIMIT,
         forceRefresh: Boolean = false,
+        guard: () -> Unit = {},
     ): RemoteTimelineIndex {
+        guard()
         val owner = identity() ?: throw ApiException("请重新登录", 401)
         val cleanSid = sessionId.trim()
-        require(cleanSid.isNotEmpty() && '/' !in cleanSid && ".." !in cleanSid) { "会话编号无效" }
+        require(validatePhysicalSessionIdForMutation(cleanSid) == null && cleanSid == sessionId) { "会话编号无效" }
         val cleanProfile =
             profile?.trim()?.takeIf { it.isNotEmpty() }?.also {
                 require(nativeProfileName.matches(it) && it != "current" && it != "all") { "Bot 名称格式无效" }
@@ -767,7 +822,7 @@ internal class ConversationTimelineClient(
                 if (forceRefresh) {
                     null
                 } else {
-                    cache[key]?.takeIf { it.expiresAtMs > clockMs() }
+                    cache[key]?.takeIf { it.expiresAtMs > clockMs() || afterRowId != null && it.cursor == afterRowId }
                 }
             }
         if (previous != null && previous.complete && afterRowId == null) {
@@ -790,10 +845,12 @@ internal class ConversationTimelineClient(
                 .url(urlBuilder.build())
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
+                .tag(NativeWriteGuard::class.java, NativeWriteGuard(guard))
                 .build()
 
         val page =
             suspendCancellableCoroutine { continuation ->
+                guard()
                 val call = readHttp.newCall(request)
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(
@@ -820,6 +877,10 @@ internal class ConversationTimelineClient(
                                         }
                                         val parsed = it.readCapabilityJson() as? JSONObject ?: throw ApiException("时间轴数据格式无效", 502)
                                         if (identity() != owner) throw ApiException("登录状态已更改", 401)
+                                        val pagination = parsed.optJSONObject("pagination")
+                                        if (pagination?.has("after_row_id") == true &&
+                                            pagination.nativeInteger("after_row_id") != (cursor ?: 0L)
+                                        ) throw ApiException("时间轴位置已变化。请重新打开。", 502)
                                         parseRemoteTimelinePage(parsed, cleanSid, cleanProfile)
                                     }
                                 }.recoverCatching { error ->
@@ -839,6 +900,9 @@ internal class ConversationTimelineClient(
                 )
             }
 
+        guard()
+        if (identity() != owner) throw ApiException("登录状态已更改", 401)
+        if (page.hasMore && (page.nextCursor ?: 0L) <= (cursor ?: 0L)) throw ApiException("时间轴没有推进。请重试。", 502)
         val coversFromHead = afterRowId == null || (previous != null && afterRowId == previous.cursor)
         if (!coversFromHead) {
             return RemoteTimelineIndex(

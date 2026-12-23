@@ -4,6 +4,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -17,8 +19,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -55,7 +57,7 @@ internal fun ServerNoteDialog(
         onDismissRequest = close,
         title = { Text("本机备注") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(server.address)
                 OutlinedTextField(
                     value = name,
@@ -111,10 +113,10 @@ internal fun AddHttpsServerDialog(
     onAdd: suspend (DashboardServer) -> Result<Unit>,
     onDismiss: () -> Unit,
     onUse: (DashboardServer) -> Unit,
+    initialAddress: String = "",
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var raw by remember { mutableStateOf("") }
+    var raw by remember(initialAddress) { mutableStateOf(initialAddress) }
     var confirmedPrivateHttpRaw by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -131,7 +133,7 @@ internal fun AddHttpsServerDialog(
     val enabled = valid != null && !submitting
 
     fun add(use: Boolean) {
-        if (valid == null || submitting) return
+        if (valid == null || submitting || (use && valid.isCleartextHttp)) return
         submitting = true
         error = null
         scope.launch {
@@ -151,7 +153,7 @@ internal fun AddHttpsServerDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text("添加服务器") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = raw,
                     onValueChange = {
@@ -162,11 +164,18 @@ internal fun AddHttpsServerDialog(
                     singleLine = true,
                     label = { Text("服务器地址") },
                     placeholder = { Text("https://hermes.example.com") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-new-address"),
                 )
                 if (valid != null) {
                     Text(valid.display)
                     if (valid.isCleartextHttp) {
+                        Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodyMedium)
+                        TextButton(
+                            onClick = {
+                                raw = valid.display.replaceFirst("http://", "https://")
+                                confirmedPrivateHttpRaw = null
+                            },
+                        ) { Text("改用 HTTPS") }
                         SettingsNoticeCard(
                             text = valid.transportSecurityNotice ?: "私有网络明文 HTTP 连接（未加密）",
                             tone = HermesBadgeTone.Warning,
@@ -179,7 +188,6 @@ internal fun AddHttpsServerDialog(
                         if (parsed.requiresHttpConfirmation) {
                             TextButton(
                                 onClick = {
-                                    DashboardServerStore(context).add(site, confirmPrivateHttp = true)
                                     confirmedPrivateHttpRaw = site.display
                                     raw = site.display
                                     error = null
@@ -195,7 +203,7 @@ internal fun AddHttpsServerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { add(true) }, enabled = enabled) { Text("登录并使用") }
+            TextButton(onClick = { add(true) }, enabled = enabled && valid?.isCleartextHttp == false) { Text("登录并使用") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") }

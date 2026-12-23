@@ -1,14 +1,9 @@
 package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.selects.onTimeout
-import kotlinx.coroutines.selects.select
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.time.TimeSource
 
 internal data class NativeSubagentCursor(
     val epoch: String = "",
@@ -19,12 +14,20 @@ internal data class NativeSubagentTarget(
     val subagentId: String,
     val delegationId: String = "",
     val taskIndex: Int? = null,
+    val childSessionId: String? = null,
 ) {
     val trackable: Boolean
         get() = subagentId.isNotBlank() || (delegationId.isNotBlank() && taskIndex != null)
 
     fun matches(other: NativeSubagentTarget): Boolean {
-        if (subagentId.isNotBlank() && other.subagentId.isNotBlank()) return subagentId == other.subagentId
+        if (!childSessionId.isNullOrBlank() && !other.childSessionId.isNullOrBlank() && childSessionId != other.childSessionId) {
+            return false
+        }
+        if (subagentId.isNotBlank() && other.subagentId.isNotBlank()) {
+            return subagentId == other.subagentId &&
+                (delegationId.isBlank() || other.delegationId.isBlank() || delegationId == other.delegationId) &&
+                (taskIndex == null || other.taskIndex == null || taskIndex == other.taskIndex)
+        }
         return delegationId.isNotBlank() && delegationId == other.delegationId && taskIndex != null && taskIndex == other.taskIndex
     }
 }
@@ -47,7 +50,8 @@ private val subagentEventTypes =
 internal fun NativeEvent.isNativeSubagentEvent(): Boolean = type in subagentEventTypes
 
 internal fun JSONObject.nativeSubagentTarget(): NativeSubagentTarget =
-    NativeSubagentTarget(clean("subagent_id"), clean("delegation_id"), optInt("task_index", -1).takeIf { it >= 0 })
+    NativeSubagentTarget(clean("subagent_id"), clean("delegation_id"), optInt("task_index", -1).takeIf { it >= 0 },
+        clean("child_session_id").takeIf(String::isNotBlank))
 
 /** A confirmed background dispatch may reach the viewer before the child registers or emits a start. */
 internal fun NativeEvent.nativeSubagentDispatch(): List<NativeSubagentDispatch> {
@@ -194,9 +198,15 @@ internal suspend fun NativeGateway.followSubagents(
     onStatus: (NativeSubagentWatchStatus) -> Unit = {},
     onSnapshot: (NativeSubagentSnapshot) -> Unit = {},
     expectedAuthentication: Long = authenticationGeneration,
+    mayRead: (String) -> Boolean = { true },
 ) {
     require(sessionId.isNotBlank())
+    val profile = requireNotNull(routeProfile)
     val feed = NativeSubagentFeed(sessionId, cursor, tracked, onEvent, onCursor, onSnapshot)
+    fun guard() {
+        if (expectedAuthentication != authenticationGeneration || !feed.hasTargets()) throw NativeTurnUnconfirmed()
+        if (!mayRead("session.events.since") || !mayRead("subagent.list")) throw NativeReconnectNeeded()
+    }
     var lastStatus: NativeSubagentWatchStatus? = null
     var retryDelay = 1_000L
 
@@ -211,13 +221,21 @@ internal suspend fun NativeGateway.followSubagents(
         report(NativeSubagentWatchStatus.Connecting)
         val nextDelay =
             try {
-                val connection = open(expectedAuthentication, receivePrompts = false)
-                try {
-                    val attached = attachNative(connection, sessionId, "")
-                    check(attached.sessionId == sessionId)
-                    connection.followRoster(attached, feed, ::report)
-                } finally {
-                    connection.close()
+                if (mayRead("session.events.since") && mayRead("subagent.list")) {
+                    withReadOnlySessionProbe(profile, sessionId, expectedAuthentication, ::guard) { read ->
+                        var quiet = 0
+                        while (feed.hasTargets() && mayRead("session.events.since") && mayRead("subagent.list")) {
+                            val matched = feed.pollChildren(profile, read) {
+                                guard()
+                                callParityTool(profile, "subagent.list", JSONObject().put("session_id", sessionId), ::guard)
+                            }
+                            if (!feed.hasTargets()) return@withReadOnlySessionProbe
+                            quiet = if (matched) 0 else quiet + 1
+                            if (quiet >= QUIET_ROSTER_LIMIT) break
+                            report(if (matched) NativeSubagentWatchStatus.Following else NativeSubagentWatchStatus.AwaitingConfirmation)
+                            delay(ROSTER_REFRESH_MILLIS)
+                        }
+                    }
                 }
                 UNCONFIRMED_REFRESH_MILLIS
             } catch (error: CancellationException) {
@@ -240,63 +258,47 @@ internal suspend fun NativeGateway.followSubagents(
     }
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
-internal suspend fun NativeGatewayConnection.followRoster(
-    attached: NativeAttachment,
-    feed: NativeSubagentFeed,
-    report: (NativeSubagentWatchStatus) -> Unit,
-) {
-    fun sessionParams() = JSONObject().put("session_id", attached.sessionId)
-
-    suspend fun readRoster(): Boolean = feed.snapshot(call("subagent.list", sessionParams()))
-
-    val watermark = NativeSubagentCursor(attached.snapshot.clean("replay_epoch"), attached.snapshot.optLong("last_sequence"))
-    val replayFrom = feed.cursor.takeIf { it.epoch == watermark.epoch } ?: NativeSubagentCursor(watermark.epoch)
-    val replay =
-        call(
-            "session.events.since",
-            sessionParams().put("last_sequence", replayFrom.sequence).put("replay_epoch", replayFrom.epoch),
-        )
-    if (replay.clean("replay_epoch") != watermark.epoch) throw NativeReconnectNeeded()
-    val replayedChild =
-        if (replay.optBoolean("snapshot_required") || replay.optBoolean("truncated")) {
-            // The attach registered the socket and captured its watermark atomically. Later live frames remain buffered.
-            feed.align(watermark)
-            false
-        } else {
-            feed.align(replayFrom)
-            feed.replay(replay.optJSONArray("events"))
-        }
-    if (!feed.hasTargets()) return
-
-    var matched = readRoster() || replayedChild
-    report(if (matched) NativeSubagentWatchStatus.Following else NativeSubagentWatchStatus.AwaitingConfirmation)
-    var quietReads = if (matched) 0 else 1
-    var polledAt = TimeSource.Monotonic.markNow()
-    while (feed.hasTargets()) {
-        val remaining = ROSTER_REFRESH_MILLIS - polledAt.elapsedNow().inWholeMilliseconds
-        val next =
-            if (remaining <= 0L) {
-                null
-            } else {
-                select<ChannelResult<JSONObject>?> {
-                    events.onReceiveCatching { it }
-                    onTimeout(remaining) { null }
-                }
-            }
-        if (next == null) {
-            matched = readRoster() || matched
-            quietReads = if (matched) 0 else quietReads + 1
-            polledAt = TimeSource.Monotonic.markNow()
-            if (quietReads >= QUIET_ROSTER_LIMIT) return
-            report(if (matched) NativeSubagentWatchStatus.Following else NativeSubagentWatchStatus.AwaitingConfirmation)
-            matched = false
-        } else {
-            val frame = next.getOrNull() ?: throw NativeReconnectNeeded()
-            if (feed.accept(NativeEvent.read(frame))) {
-                matched = true
-                report(NativeSubagentWatchStatus.Following)
-            }
-        }
+/**
+ * Poll only the replay of the original execution. A missing or replaced epoch has no safe
+ * position in the new event history. Reconcile against the current roster without adopting
+ * unrelated events, then advance from its high-water mark. No session.resume is needed.
+ */
+internal suspend fun NativeSubagentFeed.pollChildren(
+    profile: String,
+    read: suspend (String, JSONObject) -> JSONObject,
+    roster: suspend () -> JSONObject,
+): Boolean {
+    if (!hasTargets()) return false
+    val from = cursor
+    val exact = from.sequence >= 0 && from.epoch.matches(Regex("[a-f0-9]{32}"))
+    val params = JSONObject().put("session_id", sessionId).put("last_sequence", if (exact) from.sequence else 0L)
+    if (exact) params.put("replay_epoch", from.epoch)
+    val reply = read("session.events.since", params)
+    if (!hasTargets()) return false
+    val epoch = reply.requireReplayIdentity(profile, sessionId)
+    val next = requireNotNull(reply.nativeInteger("latest_seq"))
+    if (next < 0 || reply.has("last_sequence") && reply.nativeInteger("last_sequence") != next) throw NativeTurnUnconfirmed()
+    val replayed = if (!exact || from.epoch != epoch || reply.optBoolean("snapshot_required") || reply.optBoolean("truncated")) {
+        align(NativeSubagentCursor(epoch, next))
+        false
+    } else {
+        if (next < from.sequence) throw NativeTurnUnconfirmed()
+        val entries = reply.optJSONArray("events") ?: throw NativeTurnUnconfirmed()
+        val delivered = replay(entries)
+        if (hasTargets() && cursor.sequence != next) throw NativeReconnectNeeded()
+        delivered
     }
+    if (!hasTargets()) return replayed
+    val rows = roster()
+    if (!hasTargets()) return false
+    rows.ownedChildren(profile, sessionId)
+    return snapshot(rows) || replayed
+}
+
+internal fun JSONObject.requireReplayIdentity(profile: String, sessionId: String): String {
+    val epoch = nativeText("replay_epoch")
+    if (!matchesActionOwner(profile, sessionId) || !actionSignalsAgree() ||
+        !epoch.matches(Regex("[a-f0-9]{32}")) || has("epoch") && opt("epoch") != epoch
+    ) throw NativeTurnUnconfirmed()
+    return epoch
 }

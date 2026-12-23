@@ -51,13 +51,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -70,19 +68,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import java.io.File
-import java.util.UUID
 
 private val webShape = RoundedCornerShape(20.dp)
 private val svgViewport = Regex("""(?i)\bviewBox\s*=\s*['"]\s*[-+.\deE]+[\s,]+[-+.\deE]+[\s,]+([-+.\deE]+)[\s,]+([-+.\deE]+)""")
@@ -297,14 +293,7 @@ private fun PreviewFrame(
             onDismissRequest = onDismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            val root = LocalView.current
-            SideEffect {
-                (root.parent as? DialogWindowProvider)?.window?.let { window ->
-                    val controller = WindowCompat.getInsetsController(window, root)
-                    controller.isAppearanceLightStatusBars = p.bg.luminance() > 0.5f
-                    controller.isAppearanceLightNavigationBars = p.bg.luminance() > 0.5f
-                }
-            }
+            DialogSystemBars(p.bg)
             val size = LocalWindowInfo.current.containerSize
             val surface =
                 Modifier
@@ -419,9 +408,10 @@ private fun DocumentCard(
     val host = LocalWebPreviewHost.current
     val fallbackStore = remember { WebCommentSessionStore() }
     val commentStore = host?.commentStore ?: fallbackStore
+    val recipient = LocalWebDraft.current
     val provenance =
-        remember(book.owner, message?.id, title) {
-            host?.tabManager?.currentProvenance?.copy(sourceLabel = title)
+        remember(book.owner, message?.id, title, recipient) {
+            (recipient?.provenance ?: host?.tabManager?.currentProvenance)?.copy(sourceLabel = title)
                 ?: WebPreviewProvenance(
                     serverId = "local",
                     accountKey = book.owner,
@@ -430,7 +420,10 @@ private fun DocumentCard(
                     sourceLabel = title,
                 )
         }
-    val commentScope = remember(provenance, id) { provenance.scopeForTab("doc:$id") }
+    val commentScope = remember(provenance, id, recipient) {
+        recipient?.scopeFor(provenance, "doc:$id") ?: provenance.scopeForTab("doc:$id")
+    }
+    val submit = rememberCommentSubmit(commentStore, commentScope, recipient, host?.composerPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showCommentReview by remember { mutableStateOf(false) }
     val actionsScope = rememberCoroutineScope()
@@ -639,8 +632,7 @@ private fun DocumentCard(
                 showReview = showCommentReview,
                 onShowReviewChange = { showCommentReview = it },
                 onHandoff = {
-                    val payload = host?.handoffCommentsToComposer(commentScope, tab.currentPageContext())
-                    if (payload != null) {
+                    submit(tab.currentPageContext()) {
                         showCommentReview = false
                         closePlayer()
                     }
@@ -662,7 +654,7 @@ internal fun WebsitePreview(
     val tab =
         rememberBrowserTab(
             address = url,
-            provenance = host?.tabManager?.currentProvenance,
+            provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
             sitePermissions = host?.sitePermissions,
         )
     BrowserFrame(
@@ -672,7 +664,7 @@ internal fun WebsitePreview(
         onExpand = { enlarged = true },
         onClose = { if (enlarged) enlarged = false else onClose() },
         tabId = "web:${phoneTextDigest(url)}",
-        provenance = host?.tabManager?.currentProvenance,
+        provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
         host = host,
     )
 }
@@ -687,7 +679,7 @@ internal fun BrowserDialog(
     val tab =
         rememberBrowserTab(
             address = address,
-            provenance = host?.tabManager?.currentProvenance,
+            provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
             sitePermissions = host?.sitePermissions,
         )
     BrowserFrame(
@@ -698,7 +690,7 @@ internal fun BrowserDialog(
         onClose = onClose,
         standalone = true,
         tabId = "dialog:${phoneTextDigest(address)}",
-        provenance = host?.tabManager?.currentProvenance,
+        provenance = LocalWebDraft.current?.provenance ?: host?.tabManager?.currentProvenance,
         host = host,
         composerPorts = composerPorts,
     )
@@ -727,14 +719,7 @@ internal fun WebPreviewWorkspaceDialog(
         onDismissRequest = { controller.hidePanel() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        val root = LocalView.current
-        SideEffect {
-            (root.parent as? DialogWindowProvider)?.window?.let { window ->
-                val insetsController = WindowCompat.getInsetsController(window, root)
-                insetsController.isAppearanceLightStatusBars = p.bg.luminance() > 0.5f
-                insetsController.isAppearanceLightNavigationBars = p.bg.luminance() > 0.5f
-            }
-        }
+        DialogSystemBars(p.bg)
         Column(
             modifier =
                 Modifier
@@ -881,7 +866,11 @@ private fun BrowserFrame(
                     sessionId = "standalone",
                 )
         }
-    val commentScope = remember(resolvedProvenance, tabId) { resolvedProvenance.scopeForTab(tabId) }
+    val recipient = LocalWebDraft.current
+    val commentScope = remember(resolvedProvenance, tabId, recipient) {
+        recipient?.scopeFor(resolvedProvenance, tabId) ?: resolvedProvenance.scopeForTab(tabId)
+    }
+    val submit = rememberCommentSubmit(commentStore, commentScope, recipient, composerPorts ?: host?.composerPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showReview by remember { mutableStateOf(false) }
 
@@ -937,11 +926,7 @@ private fun BrowserFrame(
             showReview = showReview,
             onShowReviewChange = { showReview = it },
             onHandoff = {
-                val payload =
-                    composerPorts?.let { ports ->
-                        commentStore.handoffToComposer(commentScope, ports, tab.currentPageContext())
-                    } ?: host?.handoffCommentsToComposer(commentScope, tab.currentPageContext())
-                if (payload != null) {
+                submit(tab.currentPageContext()) {
                     showReview = false
                     onClose()
                 }
@@ -965,7 +950,11 @@ private fun BrowserSurfaceWithChrome(
     modifier: Modifier = Modifier,
 ) {
     val commentStore = host.commentStore
-    val commentScope = remember(provenance, tabId) { provenance.scopeForTab(tabId) }
+    val recipient = LocalWebDraft.current
+    val commentScope = remember(provenance, tabId, recipient) {
+        recipient?.scopeFor(provenance, tabId) ?: provenance.scopeForTab(tabId)
+    }
+    val submit = rememberCommentSubmit(commentStore, commentScope, recipient, host.composerPorts)
     val commentState = commentStore.stateFor(commentScope)
     var showReview by remember { mutableStateOf(false) }
 
@@ -1008,8 +997,7 @@ private fun BrowserSurfaceWithChrome(
                 showReview = showReview,
                 onShowReviewChange = { showReview = it },
                 onHandoff = {
-                    val payload = host.handoffCommentsToComposer(commentScope, tab.currentPageContext())
-                    if (payload != null) {
+                    submit(tab.currentPageContext()) { payload ->
                         showReview = false
                         onHandoffAccepted(payload)
                     }

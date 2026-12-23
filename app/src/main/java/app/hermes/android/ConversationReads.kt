@@ -58,9 +58,122 @@ internal fun inboxUnread(
     return UnreadSnapshot(items, notices, marks, count)
 }
 
+/** A drag is a one-shot request. An old batch cannot be split across a change of grant. */
+internal class PendingRead(
+    private val snapshot: UnreadSnapshot,
+    private val commit: () -> Boolean,
+) {
+    private var finished = false
+
+    fun finish(visible: UnreadSnapshot): Boolean {
+        if (finished) return false
+        finished = true
+        return visible.includes(snapshot) && commit()
+    }
+}
+
+internal fun UnreadSnapshot.includes(other: UnreadSnapshot): Boolean =
+    results.containsAll(other.results) && notices.containsAll(other.notices) && marks.containsAll(other.marks)
+
+/** Capture only on DOWN (or an explicit accessibility/menu action), not on every recomposition. */
+internal class UnreadAccess(
+    private val profiles: BotProfileStore,
+    private val groups: HostedGroups,
+    private val sprint: SprintWorkspaceController,
+    private val markers: MessageReadState,
+) {
+    private var rows: List<MessageFeedRow> = emptyList()
+    private var visible = UnreadSnapshot()
+
+    fun update(rows: List<MessageFeedRow>, visible: UnreadSnapshot) {
+        this.rows = rows
+        this.visible = visible
+    }
+
+    fun capture(snapshot: UnreadSnapshot, results: List<TaskResult>): DeliveryPermission? {
+        if (!visible.includes(snapshot)) return null
+        val sessions = mutableMapOf<String, MutableSet<String>>()
+        val guards = mutableListOf<DeliveryPermission>()
+        val relevant = mutableSetOf<String>()
+        val matchedNotices = mutableSetOf<String>()
+        val matchedMarks = mutableSetOf<String>()
+
+        fun room(profile: String, key: String): Boolean {
+            val current = groups.rooms.singleOrNull { it.key == key && it.profile == profile && it.members.isNotEmpty() } ?: return false
+            relevant += profile
+            val retained = groups.captureRoomRead(current)
+            guards.add {
+                retained() && groups.rooms.any { it.key == key && it.profile == profile && it.members.isNotEmpty() }
+            }
+            return true
+        }
+
+        for (row in rows) {
+            val rowUnread = row.unreadSnapshot(markers.marked(row.key))
+            val notices = rowUnread.notices.intersect(snapshot.notices)
+            val marks = rowUnread.marks.intersect(snapshot.marks)
+            if (notices.isEmpty() && marks.isEmpty() && rowUnread.results.none(snapshot.results::contains)) continue
+            matchedNotices += notices
+            matchedMarks += marks
+            val local = row.local
+            if (local != null) {
+                val access = local.accessRevision
+                val bot = local.botProfile
+                val slot = local.composerSlot
+                guards.add {
+                    local.accessRevision == access && local.botProfile == bot && local.composerSlot == slot &&
+                        !local.previewUnavailable && !local.stale
+                }
+            }
+            val group = row.room
+            if (group != null) {
+                if (!room(group.profile, group.key)) return null
+            } else {
+                val profile = row.profile
+                if (profile == null) {
+                    // An unbound local draft can only own its own manual marker.
+                    if (local == null || notices.isNotEmpty() || row.item.sessionIds.isNotEmpty()) return null
+                    continue
+                }
+                val ids = row.item.sessionIds + local?.knownSessionKeys().orEmpty()
+                if (ids.any { it.sessionProfile() != profile }) return null
+                sessions.getOrPut(profile) { mutableSetOf() }.addAll(ids.map { it.rawSessionId() })
+            }
+        }
+        if (matchedNotices != snapshot.notices || matchedMarks != snapshot.marks) return null
+        for (item in results) {
+            val source = item.source
+            when (source.kind) {
+                ResultKind.Native -> {
+                    val profile = source.profile ?: return null
+                    if (source.owner.isBlank() || source.storedId.isBlank()) return null
+                    sessions.getOrPut(profile) { mutableSetOf() }.addAll(listOf(source.owner, source.storedId))
+                }
+                ResultKind.Group -> if (!room(source.profile ?: return null, source.owner)) return null
+                ResultKind.Legacy -> source.profile?.let { relevant += it }
+                ResultKind.Schedule -> return null
+            }
+        }
+        for ((profile, keys) in sessions) {
+            relevant += profile
+            val retained = sprint.captureSessionRecheck(profile, keys)
+            guards.add {
+                retained() && !sprint.isDirectoryDenied(profile) && keys.none { sprint.isPhysicalSessionDenied(profile, it) }
+            }
+        }
+        for (profile in relevant) {
+            val grant = profiles.avatarGrant(profile) ?: return null
+            guards.add { profiles.avatarGrant(profile) == grant }
+        }
+        return { visible.includes(snapshot) && !profiles.directoryDenied && guards.all { it() } }
+    }
+}
+
 internal class ConversationReads(
     private val store: ResultInboxStore,
     private val markers: MessageReadState,
+    private val onMarked: () -> Unit = {},
+    private val authorize: (UnreadSnapshot, List<TaskResult>) -> DeliveryPermission? = { _, _ -> { true } },
     private val active: () -> Boolean,
 ) {
     var total by mutableStateOf(UnreadSnapshot())
@@ -163,10 +276,32 @@ internal class ConversationReads(
         }
     }
 
-    fun mark(snapshot: UnreadSnapshot) {
-        if (!active()) return
-        store.readAll(snapshot.results)
-        markNotes(snapshot)
+    fun mark(snapshot: UnreadSnapshot): Boolean = prepareMark(snapshot)?.finish(snapshot) == true
+
+    fun prepareMark(snapshot: UnreadSnapshot): PendingRead? {
+        if (!active()) return null
+        val generation = store.generation
+        val results = store.state.value.entries.filter { it.unread && it.key in snapshot.results }
+        if (results.size != snapshot.results.size) return null
+        val grant = authorize(snapshot, results) ?: return null
+        if (!grant()) return null
+        return PendingRead(snapshot) {
+            val changed =
+                snapshot.notices.any { !markers.hasRead(it) } ||
+                    snapshot.marks.any(markers::marked) ||
+                    results.isNotEmpty()
+            if (!changed) return@PendingRead false
+            val applied = store.readVisibleBatch(generation, results, { active() && grant() }) { markNotes(snapshot) }
+            if (!applied) return@PendingRead false
+            val confirmed =
+                active() &&
+                    generation == store.generation &&
+                    snapshot.notices.all(markers::hasRead) &&
+                    snapshot.marks.none(markers::marked) &&
+                    store.state.value.entries.none { it.unread && it.key in snapshot.results }
+            if (confirmed) onMarked()
+            confirmed
+        }
     }
 
     private fun markNotes(snapshot: UnreadSnapshot) {

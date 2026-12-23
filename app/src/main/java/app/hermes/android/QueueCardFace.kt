@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
 
 @Composable
@@ -69,7 +71,7 @@ internal fun QueueCardFace(
     val typography = MaterialTheme.typography
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val bounceSpec = HermesMotion.spatialFastSpec<Float>()
+    val bounceSpec = HermesMotionTokens.spatialFastSpec<Float>()
     val reducedMotion = rememberReducedMotion()
     val scale by animateFloatAsState(
         if (pressed) 0.975f else 1f,

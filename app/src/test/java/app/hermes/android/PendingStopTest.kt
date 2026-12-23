@@ -221,6 +221,20 @@ class PendingStopTest {
             }
         }
 
+    @Test fun desktopNeedsAnExplicitPositiveResponseAndCannotFollowAnotherOwner() {
+        fun JSONObject.accepted() = acknowledgesInterrupt(NativeChatContract.PlainDesktop, "default", "a", null)
+        fun confirmed() = JSONObject().put("status", "interrupted")
+        assertTrue(confirmed().accepted())
+        assertFalse(JSONObject().accepted())
+        assertFalse(JSONObject().put("status", "not_interrupted").accepted())
+        assertFalse(confirmed().put("interrupted", false).accepted())
+        assertFalse(confirmed().put("ok", false).accepted())
+        assertFalse(confirmed().put("profile", "other").accepted())
+        assertFalse(confirmed().put("session_id", "other").accepted())
+        assertFalse(receipt().put("ref", JSONObject().put("session_id", "a").put("profile", "other"))
+            .acknowledgesInterrupt(NativeChatContract.SessionAuthority, "default", "a", 4))
+    }
+
     @Test fun anotherGenerationIsNeverAStopAcknowledgement() =
         runBlocking {
             val wire = AuthoritySocketFixture { _, _ -> receipt().put("execution_generation", 8) }

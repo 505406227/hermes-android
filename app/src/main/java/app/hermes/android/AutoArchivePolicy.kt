@@ -31,6 +31,12 @@ internal const val DEFAULT_AUTO_ARCHIVE_DAYS: Int = 3
 internal const val MAX_CUSTOM_AUTO_ARCHIVE_DAYS: Int = 3650
 private const val SECONDS_PER_DAY: Long = 86_400L
 
+internal fun List<DirectorySession>.autoArchiveFor(profile: String, allowed: (String) -> Boolean): List<DirectorySession> =
+    filter { session ->
+        session.sessionId.sessionProfile() == profile && session.storedSessionId.sessionProfile() == profile &&
+            allowed(session.sessionId.rawSessionId()) && allowed(session.storedSessionId.rawSessionId())
+    }
+
 internal enum class AutoArchiveConfigSource {
     Default,
     Cached,
@@ -61,8 +67,8 @@ internal data class AutoArchivePolicy(
         }
 
     /**
-     * Evaluates whether a single session qualifies for soft auto-archiving.
-     * Pinned, running, already-archived, or unknown-timestamp sessions are never auto-archived.
+     * Estimate only. Hermes uses a strict last-activity cutoff, then applies lineage rules.
+     * Running rows are counted separately in the phone estimate.
      */
     fun isStale(
         lastActiveAtSec: Long,
@@ -74,7 +80,7 @@ internal data class AutoArchivePolicy(
         if (!enabled || alreadyArchived || running) return false
         if (exemptPinned && pinned) return false
         if (lastActiveAtSec <= 0L || nowEpochSec < lastActiveAtSec) return false
-        return (nowEpochSec - lastActiveAtSec) >= inactiveDays.toLong() * SECONDS_PER_DAY
+        return (nowEpochSec - lastActiveAtSec) > inactiveDays.toLong() * SECONDS_PER_DAY
     }
 
     fun previewEligibleSessions(
@@ -84,11 +90,11 @@ internal data class AutoArchivePolicy(
         val eligibleIds = mutableListOf<String>()
         var pinnedExemptCount = 0
         var runningExemptCount = 0
-        val cutoffDelta = inactiveDays.toLong() * SECONDS_PER_DAY
+        val preview = if (enabled) this else copy(enabled = true)
         for (session in sessions) {
             if (session.archived) continue
-            val lastActive = session.lastActiveAt
-            val overThreshold = lastActive > 0L && nowEpochSec >= lastActive && (nowEpochSec - lastActive) >= cutoffDelta
+            val lastActive = session.lastActiveAt / 1000L // Directory times are epoch milliseconds.
+            val overThreshold = preview.isStale(lastActive, nowEpochSec, pinned = false, alreadyArchived = session.archived)
             if (!overThreshold) continue
             // Preview shows all non-archived sessions over threshold (except pinned/running)
             // so users can inspect impact before toggling auto-archive on.
@@ -260,6 +266,8 @@ internal class AutoArchiveConfigClient(
     client: OkHttpClient,
     private val identity: () -> NativeAccountIdentity?,
     private val generation: () -> Long = { 0L },
+    private val authorize: (String?, Boolean) -> Unit = { _, _ -> },
+    private val epoch: () -> Long = { 0L },
 ) : AutoArchiveConfigGateway {
     private val readHttp =
         client
@@ -281,10 +289,21 @@ internal class AutoArchiveConfigClient(
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
+    private fun guard(profile: String?, owner: NativeAccountIdentity, gen: Long, writing: Boolean): NativeWriteGuard {
+        val route = epoch()
+        return NativeWriteGuard {
+            if (identity() != owner || generation() != gen) throw ApiException("登录状态已更改", 401)
+            if (epoch() != route) throw ApiException("网络已变化。请重新读取设置。", 412)
+            authorize(profile, writing)
+        }
+    }
+
     override suspend fun read(profile: String?): AutoArchivePolicy {
         val owner = identity() ?: throw ApiException("请重新登录", 401)
         val gen = generation()
         val cleanProfile = validateProfile(profile)
+        val check = guard(cleanProfile, owner, gen, writing = false)
+        check.verify()
         val urlBuilder =
             requireNotNull(base.resolve("/api/config"))
                 .newBuilder()
@@ -296,8 +315,17 @@ internal class AutoArchiveConfigClient(
                 .url(urlBuilder.build())
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
+                .tag(NativeWriteGuard::class.java, check)
                 .build()
         val json = executeJson(request, owner, gen, isWrite = false)
+        check.verify()
+        val sessions = json.optJSONObject("sessions") ?: json.optJSONObject("config")?.optJSONObject("sessions")
+        val days = sessions?.opt("auto_archive_days")
+        val positiveDays = parsePositiveDays(days)
+        if (sessions?.opt("auto_archive") !is Boolean || positiveDays == null ||
+            positiveDays.toDouble() != days?.toString()?.toDoubleOrNull() ||
+            json.has("profile") && json.opt("profile") != cleanProfile
+        ) throw ApiException("尚未核对这个 Bot 的自动归档设置。请重新读取。", 502)
         return parseAutoArchiveFromConfig(json)
     }
 
@@ -309,15 +337,11 @@ internal class AutoArchiveConfigClient(
         val gen = generation()
         val cleanProfile = validateProfile(profile)
         val urlBuilder = requireNotNull(base.resolve("/api/config")).newBuilder()
+            .addQueryParameter("preserve_language", "true")
         if (cleanProfile != null) urlBuilder.addQueryParameter("profile", cleanProfile)
         val payloadBytes = buildAutoArchivePatchBody(policy, cleanProfile).toString().toByteArray(Charsets.UTF_8)
         val body = OneShotRequestBody(payloadBytes, "application/json; charset=utf-8".toMediaType())
-        val guard =
-            NativeWriteGuard {
-                if (identity() != owner || generation() != gen) {
-                    throw ApiException("登录状态已更改", 401)
-                }
-            }
+        val guard = guard(cleanProfile, owner, gen, writing = true)
         val request =
             Request
                 .Builder()
@@ -328,13 +352,25 @@ internal class AutoArchiveConfigClient(
                 .tag(NativeWriteGuard::class.java, guard)
                 .build()
         guard.verify()
-        val reply = executeJson(request, owner, gen, isWrite = true)
-        // PUT /api/config returns either the merged config or `{ok: true}`; prefer echoed values if present.
-        val hasSessionsEcho = reply.has("sessions") || reply.optJSONObject("config")?.has("sessions") == true
-        return if (hasSessionsEcho) {
-            parseAutoArchiveFromConfig(reply)
-        } else {
-            policy.copy(source = AutoArchiveConfigSource.ServerShared)
+        var sent = false
+        try {
+            val reply = executeJson(request, owner, gen, isWrite = true)
+            sent = true
+            guard.verify()
+            if (reply.opt("ok") != true || reply.has("profile") && reply.opt("profile") != cleanProfile) {
+                throw ApiException("未收到有效的保存回执。", 502, maybeAccepted = true)
+            }
+            val saved = read(cleanProfile)
+            guard.verify()
+            if (saved.enabled != policy.enabled || saved.inactiveDays != policy.inactiveDays) {
+                throw ApiException("服务器设置与此次修改不一致。请重新读取。", 412, maybeAccepted = true)
+            }
+            return saved
+        } catch (failure: ApiException) {
+            if (sent || failure.maybeAccepted || failure.httpCode >= 500) {
+                throw ApiException("未确认自动归档设置。请重新读取后核对。", failure.httpCode, maybeAccepted = true)
+            }
+            throw failure
         }
     }
 
@@ -431,8 +467,11 @@ internal data class AutoArchiveUiState(
  */
 internal class AutoArchivePolicyController(
     private val store: AutoArchivePolicyStore,
-    private val gateway: AutoArchiveConfigGateway?,
+    private val gateway: AutoArchiveConfigGateway,
     private val profile: String? = null,
+    private val current: () -> Boolean = { true },
+    private val epoch: () -> Long = { 0L },
+    private val unauthorized: () -> Unit = {},
 ) {
     var state by mutableStateOf(
         AutoArchiveUiState(
@@ -445,12 +484,14 @@ internal class AutoArchivePolicyController(
     private var sequence: Long = 0L
 
     suspend fun refresh(): AutoArchiveUiState {
-        val remote = gateway ?: return state
+        if (state.saving || !current()) return state
+        val remote = gateway
+        val route = epoch()
         val reqSeq = ++sequence
         state = state.copy(loading = true, error = null)
         return try {
             val fresh = remote.read(profile)
-            if (reqSeq == sequence) {
+            if (reqSeq == sequence && current() && route == epoch()) {
                 lastConfirmedPolicy = fresh
                 store.save(fresh, profile)
                 state =
@@ -462,12 +503,16 @@ internal class AutoArchivePolicyController(
                         unsupported = false,
                         error = null,
                     )
+            } else if (reqSeq == sequence) {
+                state = state.copy(loading = false, error = "连接已变化。请重新读取。")
             }
             state
         } catch (cancel: CancellationException) {
+            if (reqSeq == sequence) state = state.copy(loading = false, error = "读取已停止。请重试。")
             throw cancel
         } catch (error: ApiException) {
-            if (reqSeq == sequence) {
+            if (reqSeq == sequence && current()) {
+                if (error.httpCode == 401) unauthorized()
                 state =
                     state.copy(
                         loading = false,
@@ -489,6 +534,9 @@ internal class AutoArchivePolicyController(
         enabled: Boolean,
         inactiveDays: Int,
     ): Boolean {
+        if (state.saving || !current() || lastConfirmedPolicy.source != AutoArchiveConfigSource.ServerShared) return false
+        val route = epoch()
+        val reviewed = lastConfirmedPolicy
         if (inactiveDays <= 0) {
             state = state.copy(error = "不活跃天数必须为正整数")
             return false
@@ -500,28 +548,29 @@ internal class AutoArchivePolicyController(
                 exemptPinned = true,
             )
         val reqSeq = ++sequence
-        val remote = gateway
-        if (remote == null) {
-            val saved = candidate.copy(source = AutoArchiveConfigSource.Cached)
-            lastConfirmedPolicy = saved
-            store.save(saved, profile)
-            state = state.copy(policy = saved, error = null)
-            return true
-        }
-        // Optimistic update; rolled back to lastConfirmedPolicy if server rejects or fails.
-        state = state.copy(policy = candidate, saving = true, error = null)
+        state = state.copy(policy = candidate, loading = false, saving = true, error = null)
         return try {
-            val confirmed = remote.save(candidate, profile)
-            if (reqSeq == sequence) {
+            // Original Hermes has no conditional PUT. Refuse a known concurrent change before writing.
+            val latest = gateway.read(profile)
+            if (reqSeq != sequence || !current() || epoch() != route || latest != reviewed) {
+                throw ApiException("归档设置或连接已变化。请重新读取后再修改。", 412)
+            }
+            val confirmed = gateway.save(candidate, profile)
+            if (reqSeq == sequence && current() && epoch() == route) {
                 lastConfirmedPolicy = confirmed
                 store.save(confirmed, profile)
                 state = state.copy(policy = confirmed, saving = false, readOnly = false, error = null)
+                true
+            } else {
+                state = state.copy(policy = reviewed, saving = false, error = "未确认修改。请重新读取后核对。")
+                false
             }
-            true
         } catch (cancel: CancellationException) {
+            if (reqSeq == sequence) state = state.copy(policy = reviewed, saving = false, error = "未确认修改。请重新读取后核对。")
             throw cancel
         } catch (error: ApiException) {
-            if (reqSeq == sequence) {
+            if (reqSeq == sequence && current()) {
+                if (error.httpCode == 401) unauthorized()
                 state =
                     state.copy(
                         policy = lastConfirmedPolicy,
@@ -534,7 +583,7 @@ internal class AutoArchivePolicyController(
             false
         } catch (_: Exception) {
             if (reqSeq == sequence) {
-                state = state.copy(policy = lastConfirmedPolicy, saving = false, error = "自动归档设置未能保存，已恢复原值")
+                state = state.copy(policy = lastConfirmedPolicy, saving = false, error = "未确认自动归档设置。请重新读取后核对。")
             }
             false
         }

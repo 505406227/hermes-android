@@ -46,7 +46,7 @@ internal suspend fun NativeGatewayConnection.sendSideText(
         if (subscription != binding) throw NativeAttachmentInvalid("会话已变化，未提交")
         verifyUploadOwner(owner)
         beforeSend()
-    }.also { it.requireSideOwner(sessionId, owner) }
+    }.also { it.requireSideOwner(sessionId, owner, binding.replayEpoch) }
 }
 
 internal fun NativeComposerActions.permits(

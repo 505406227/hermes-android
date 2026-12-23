@@ -134,6 +134,10 @@ internal data class SubagentRosterItem(
     val model: String? = null,
     val elapsedMs: Long? = null,
     val worktreeBranch: String? = null,
+    val ownerProfile: String? = null,
+    val startedAtEpochMs: Long? = null,
+    val execution: SubagentExecution? = null,
+    val acceptingSteer: Boolean? = null,
 )
 
 @Immutable
@@ -157,6 +161,15 @@ internal data class RemoteSessionSearchHit(
     val source: String,
     val archived: Boolean = false,
     val lastActiveAt: Long = 0L,
+    val owner: TaskOwner? = null,
+) {
+    fun current(access: TaskAccess): Boolean =
+        owner != null && profile == owner.profile && access.retains(owner, sessionId) && access.retains(owner, lineageRootId)
+}
+
+internal data class RemoteSessionResults(
+    val hits: List<RemoteSessionSearchHit>,
+    val unavailable: Int = 0,
 )
 
 @Immutable
@@ -169,6 +182,9 @@ internal data class PendingRewindRecovery(
     val reason: String,
     val requiresLocalAttachments: Boolean = true,
     val canCheckProgressOnly: Boolean = false,
+    val canCopyUnverifiedDraft: Boolean = false,
+    val transcriptId: String = sessionId,
+    val rewindRequestId: String = "",
     val rewoundNewHeadId: Long? = null,
     val submitSubmissionId: String = "",
     val confirmedAdmissionId: String = "",

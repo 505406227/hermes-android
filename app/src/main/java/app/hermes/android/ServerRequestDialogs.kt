@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,11 +72,118 @@ internal fun ServerRequestDialogHost(
                 pending.filter { it.accountIdentity == cleanAccount }
             }
         }
-    val current = visible.firstOrNull() ?: return
-    ServerRequestPromptDialog(
-        prompt = current,
-        queueCount = visible.size,
-        onReply = { reply -> router.respond(current, reply) },
+    val current = visible.priorityPrompt() ?: return
+    key(current.accountIdentity, current.profile, current.connectionGeneration, current.requestIdKey, current.receivedAtMs) {
+        ServerRequestPromptDialog(
+            prompt = current,
+            queueCount = visible.size,
+            onReply = { reply -> router.respond(current, reply) },
+        )
+    }
+}
+
+internal fun List<ServerRequestPrompt>.priorityPrompt(): ServerRequestPrompt? =
+    firstOrNull {
+        it !is ServerRequestPrompt.SetupBeat &&
+            it !is ServerRequestPrompt.Tour &&
+            it !is ServerRequestPrompt.ThemePick &&
+            it !is ServerRequestPrompt.TipShow
+    } ?: firstOrNull()
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SetupRequest(
+    prompt: ServerRequestPrompt.SetupBeat,
+    queueTag: String,
+    onReply: (ServerRequestReply) -> Unit,
+) {
+    var selected by remember(prompt) { mutableStateOf(emptySet<String>()) }
+    var name by remember(prompt) { mutableStateOf("") }
+    var mode by remember(prompt) { mutableStateOf<String?>(null) }
+    var none by remember(prompt) { mutableStateOf(false) }
+    val multiple = prompt.beat == "connectors" || prompt.beat == "plugins"
+    val response = prompt.answer(selected, name, mode, none)
+    val skip = { onReply(ServerRequestReply.closeSetupCard()) }
+    AlertDialog(
+        onDismissRequest = skip,
+        title = { Text("Hermes 设置 · ${prompt.profile}$queueTag") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(prompt.question)
+                if (prompt.beat == "name") {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text("发送给 Agent 的称呼") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    prompt.suggestedName?.let { suggestion ->
+                        TextButton(onClick = { name = suggestion }) { Text("使用建议称呼") }
+                    }
+                }
+                if (prompt.beat == "theme" || prompt.beat == "layout") {
+                    Text("这项偏好将发送给 Agent。手机外观保持不变。")
+                }
+                if (multiple) {
+                    Text(if (prompt.beat == "connectors") "只报告已连接的服务。不会发起授权。" else "只报告已安装的插件。不会安装插件。")
+                }
+                if (prompt.options.isNotEmpty() || multiple) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        prompt.options.forEach { option ->
+                            HermesFilterChip(
+                                label = option.label,
+                                selected = option.id in selected,
+                                onClick = {
+                                    none = false
+                                    selected =
+                                        when {
+                                            option.id in selected -> selected - option.id
+                                            multiple -> selected + option.id
+                                            else -> setOf(option.id)
+                                        }
+                                },
+                            )
+                        }
+                        if (multiple) {
+                            HermesFilterChip(
+                                label = if (prompt.beat == "plugins") "都未安装" else "都未连接",
+                                selected = none,
+                                onClick = {
+                                    selected = emptySet()
+                                    none = !none
+                                },
+                            )
+                        }
+                    }
+                } else if (prompt.beat != "name") {
+                    Text("没有可选项。可以跳过这一步。")
+                }
+                if (prompt.beat == "theme") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        desktopModes.forEach { choice ->
+                            HermesFilterChip(
+                                label = choice.label,
+                                selected = mode == choice.id,
+                                onClick = { mode = choice.id.takeUnless { it == mode } },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = skip) { Text("跳过") } },
+        confirmButton = {
+            TextButton(enabled = response != null, onClick = { response?.let(onReply) }) {
+                Text(if (prompt.beat == "name") "发送称呼" else "提交选择")
+            }
+        },
     )
 }
 
@@ -352,30 +461,29 @@ internal fun ServerRequestPromptDialog(
             )
         }
         is ServerRequestPrompt.ConnectionRequest -> {
-            var denialReason by remember(prompt.requestIdKey) { mutableStateOf("") }
+            var denialReason by remember(prompt) { mutableStateOf("") }
+            val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
             AlertDialog(
                 onDismissRequest = { onReply(ServerRequestReply.connectionDecision(approved = false)) },
                 containerColor = scheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(24.dp),
                 title = { Text("外部连接授权请求$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text("${prompt.connectorName}（${prompt.provider}）", fontWeight = FontWeight.Medium)
                         Text(prompt.reason, color = scheme.onSurfaceVariant)
                         if (prompt.scopes.isNotEmpty()) {
                             Text("请求权限：${prompt.scopes.joinToString("、")}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
                         }
-                        OutlinedTextField(
-                            value = denialReason,
-                            onValueChange = { denialReason = it.take(500) },
-                            singleLine = true,
-                            label = { Text("拒绝原因（可选）") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        DenialReasonInput(denialReason, denialIssue) { denialReason = it }
                     }
                 },
                 dismissButton = {
                     TextButton(
+                        enabled = denialIssue == null,
                         onClick = { onReply(ServerRequestReply.connectionDecision(approved = false, reason = denialReason)) },
                     ) { Text("拒绝") }
                 },
@@ -386,120 +494,34 @@ internal fun ServerRequestPromptDialog(
                 },
             )
         }
-        is ServerRequestPrompt.SetupBeat -> {
-            var selectedId by remember(prompt.requestIdKey) { mutableStateOf(prompt.options.firstOrNull()?.id) }
-            var freeText by remember(prompt.requestIdKey) { mutableStateOf("") }
+        is ServerRequestPrompt.SetupBeat -> SetupRequest(prompt, queueTag, onReply)
+        is ServerRequestPrompt.ThemePick -> {
+            var preference by remember(prompt) { mutableStateOf("") }
+            val cancel = { onReply(ServerRequestReply.desktopPreference(null)) }
             AlertDialog(
-                onDismissRequest = { onReply(ServerRequestReply.setupBeatAnswer(skipped = true)) },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("初始化设置$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+                onDismissRequest = cancel,
+                title = { Text("桌面端外观 · ${prompt.profile}$queueTag") },
                 text = {
                     Column(
-                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(prompt.question, color = scheme.onSurface)
-                        if (prompt.options.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                prompt.options.forEach { opt ->
-                                    HermesFilterChip(
-                                        label = opt.label,
-                                        selected = selectedId == opt.id && freeText.isBlank(),
-                                        onClick = {
-                                            selectedId = opt.id
-                                            freeText = ""
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        if (prompt.allowFreeText) {
-                            OutlinedTextField(
-                                value = freeText,
-                                onValueChange = { nextText ->
-                                    freeText = nextText
-                                    if (nextText.isNotBlank()) selectedId = null
-                                },
-                                singleLine = true,
-                                label = { Text("输入回复") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        Text("将偏好发给 Agent。请在桌面端查看结果，手机外观保持不变。")
+                        OutlinedTextField(
+                            value = preference,
+                            onValueChange = { preference = it },
+                            singleLine = true,
+                            label = { Text(if (prompt.picker == "accent") "偏好的强调色" else "偏好的桌面布局") },
+                            modifier = Modifier.fillMaxWidth().testTag("desktop-preference-input"),
+                        )
                     }
                 },
-                dismissButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.setupBeatAnswer(skipped = true)) }) { Text("跳过") }
-                },
+                dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
                 confirmButton = {
                     TextButton(
-                        onClick = {
-                            onReply(
-                                ServerRequestReply.setupBeatAnswer(
-                                    selectedId = selectedId,
-                                    said = freeText.trim().takeIf(String::isNotEmpty),
-                                ),
-                            )
-                        },
-                    ) { Text("继续") }
-                },
-            )
-        }
-        is ServerRequestPrompt.ThemePick -> {
-            var selectedTheme by remember(prompt.requestIdKey) {
-                mutableStateOf(prompt.currentTheme ?: prompt.options.firstOrNull()?.id)
-            }
-            var selectedAccent by remember(prompt.requestIdKey) {
-                mutableStateOf(prompt.currentAccent ?: prompt.accents.firstOrNull())
-            }
-            AlertDialog(
-                onDismissRequest = { onReply(ServerRequestReply.themePick(null, null, cancelled = true)) },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("选择外观主题$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(
-                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("预设主题", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            prompt.options.forEach { opt ->
-                                HermesFilterChip(
-                                    label = opt.label,
-                                    selected = selectedTheme == opt.id,
-                                    onClick = { selectedTheme = opt.id },
-                                )
-                            }
-                        }
-                        if (prompt.accents.isNotEmpty()) {
-                            Text("强调色", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                prompt.accents.forEach { accent ->
-                                    HermesFilterChip(
-                                        label = accent,
-                                        selected = selectedAccent == accent,
-                                        onClick = { selectedAccent = accent },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.themePick(null, null, cancelled = true)) }) { Text("取消") }
-                },
-                confirmButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.themePick(selectedTheme, selectedAccent)) }) { Text("应用") }
+                        enabled = preference.isNotBlank(),
+                        onClick = { onReply(ServerRequestReply.desktopPreference(preference)) },
+                    ) { Text("转达偏好") }
                 },
             )
         }
@@ -510,7 +532,7 @@ internal fun ServerRequestPromptDialog(
             val currentStep = prompt.steps.getOrNull(index)
             val isLast = prompt.steps.isEmpty() || index >= prompt.steps.lastIndex
             AlertDialog(
-                onDismissRequest = { onReply(ServerRequestReply.value("skipped")) },
+                onDismissRequest = { onReply(prompt.readingResult(read = false)) },
                 containerColor = scheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(24.dp),
                 title = {
@@ -518,10 +540,16 @@ internal fun ServerRequestPromptDialog(
                     Text("${currentStep?.title ?: prompt.title}$stepHeader$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 },
                 text = {
-                    Text(currentStep?.text?.ifBlank { prompt.text } ?: prompt.text, color = scheme.onSurfaceVariant)
+                    Column(
+                        Modifier.heightIn(max = 360.dp).verticalScroll(key(index) { rememberScrollState() }),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (prompt.hasDesktopTarget) Text("手机只显示说明。请在桌面端查看对应控件。")
+                        Text(currentStep?.text?.ifBlank { prompt.text } ?: prompt.text, color = scheme.onSurfaceVariant)
+                    }
                 },
                 dismissButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.value("skipped")) }) { Text("跳过") }
+                    TextButton(onClick = { onReply(prompt.readingResult(read = false)) }) { Text("跳过") }
                 },
                 confirmButton = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -531,12 +559,12 @@ internal fun ServerRequestPromptDialog(
                         TextButton(
                             onClick = {
                                 if (isLast) {
-                                    onReply(ServerRequestReply.value("completed"))
+                                    onReply(prompt.readingResult(read = true))
                                 } else {
                                     index++
                                 }
                             },
-                        ) { Text(if (isLast) "完成" else "下一步") }
+                        ) { Text(if (isLast) "已阅读" else "下一步") }
                     }
                 },
             )

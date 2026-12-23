@@ -1,23 +1,11 @@
 package app.hermes.android
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.isActive
 import java.util.UUID
 
@@ -25,86 +13,13 @@ import java.util.UUID
 internal fun rememberNetworkRevision(
     context: Context,
     lifecycle: Lifecycle,
-): Int {
-    var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(context, lifecycle) {
-        val network = context.getSystemService(ConnectivityManager::class.java) ?: return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            callbackFlow {
-                var previous = network.activeNetwork
-                val listener =
-                    object : ConnectivityManager.NetworkCallback() {
-                        override fun onAvailable(current: Network) {
-                            if (previous != current) trySend(Unit)
-                            previous = current
-                        }
-
-                        override fun onLost(current: Network) {
-                            if (previous == current) previous = null
-                        }
-                    }
-                try {
-                    network.registerDefaultNetworkCallback(listener)
-                } catch (_: RuntimeException) {
-                    close()
-                    return@callbackFlow
-                }
-                awaitClose { network.unregisterNetworkCallback(listener) }
-            }.collect { revision++ }
-        }
-    }
-    return revision
-}
+): Int = rememberDeviceNetwork(context, lifecycle).revision
 
 @Composable
 internal fun rememberNetworkOnline(
     context: Context,
     lifecycle: Lifecycle,
-): Boolean {
-    fun currentOnline(manager: ConnectivityManager?): Boolean {
-        val active = manager?.activeNetwork ?: return false
-        val caps = manager.getNetworkCapabilities(active) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-    var online by remember(context) {
-        mutableStateOf(
-            runCatching { currentOnline(context.getSystemService(ConnectivityManager::class.java)) }.getOrDefault(true),
-        )
-    }
-    LaunchedEffect(context, lifecycle) {
-        val network = context.getSystemService(ConnectivityManager::class.java) ?: return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            online = currentOnline(network)
-            callbackFlow {
-                val listener =
-                    object : ConnectivityManager.NetworkCallback() {
-                        override fun onAvailable(current: Network) {
-                            trySend(currentOnline(network))
-                        }
-
-                        override fun onLost(current: Network) {
-                            trySend(currentOnline(network))
-                        }
-
-                        override fun onCapabilitiesChanged(
-                            current: Network,
-                            capabilities: NetworkCapabilities,
-                        ) {
-                            trySend(capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
-                        }
-                    }
-                try {
-                    network.registerDefaultNetworkCallback(listener)
-                } catch (_: RuntimeException) {
-                    close()
-                    return@callbackFlow
-                }
-                awaitClose { network.unregisterNetworkCallback(listener) }
-            }.collect { online = it }
-        }
-    }
-    return online
-}
+): Boolean = rememberDeviceNetwork(context, lifecycle).mayHaveInternet
 
 /** The default route and named Bot routes can have different access to the same session ID. */
 internal class WorkspaceReadStores(
@@ -140,16 +55,45 @@ internal class WorkspaceReadStores(
     }
 }
 
+/** One read pass for a nested list/detail or transcript request, never a mutable write intent. */
+internal class WorkspaceReadAccess(
+    api: Api,
+    private val profile: String,
+) {
+    private val services = api.services
+    private val access = api.nativeGateway.phoneProfileAccess(profile)
+    private val route = services.rest("/api/profiles", profile = profile)
+    private val epoch = services.epochFor(route)
+
+    fun verify() {
+        if (!access.current || !services.isCurrent(route)) throw CancellationException("读取范围已变化")
+        if (services.epochFor(route) != epoch) throw ServiceReadDeferred(ServiceIssue.INTERRUPTED, null)
+    }
+
+    fun admit(path: String, manual: Boolean = false) {
+        verify()
+        services.requireRead(services.rest(path, profile = profile), manual)
+    }
+}
+
 /** Each independent source has one foreground reader. Re-entering STARTED starts a fresh pass. */
 internal suspend fun pollWorkspaceReads(
     startAfterMs: Long,
     intervalMs: Long,
     onUnauthorized: () -> Unit,
+    services: ServiceAvailability,
+    targets: () -> List<ServiceTarget>,
     read: suspend () -> Unit,
 ) {
     delay(startAfterMs)
     var retryMs = 3_000L
     while (currentCoroutineContext().isActive) {
+        // Resuming a screen or switching routes must not reset an outstanding server deadline.
+        // Wait for one dependency at a time, then recheck all of them before starting the pass.
+        while (true) {
+            val blocked = targets().firstOrNull { !services.mayRead(it) } ?: break
+            services.awaitRead(blocked)
+        }
         val next =
             try {
                 read()

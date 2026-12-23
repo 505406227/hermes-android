@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesWallpaperKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -40,7 +41,10 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 /** Resume an approved export after the system picker recreates the activity without saving private text. */
-internal fun exportProof(owner: String, contents: String) = phoneTextDigest("${owner.length}:$owner$contents")
+internal fun exportProof(
+    owner: String,
+    contents: String,
+) = phoneTextDigest("${owner.length}:$owner$contents")
 
 internal class StorageAccess(
     val owner: String,
@@ -190,17 +194,20 @@ internal fun DataAndStorage(
         if (!access.current()) return@LaunchedEffect
         checking = true
         try {
-            val next = coroutineScope {
-                val chat = async { access.search.offlineContent() }
-                val count = async(Dispatchers.IO) {
-                    runCatching { access.workbench.savedPreviews().sumOf { it.offlineCount() } }.getOrNull()
+            val next =
+                coroutineScope {
+                    val chat = async { access.search.offlineContent() }
+                    val count =
+                        async(Dispatchers.IO) {
+                            runCatching { access.workbench.savedPreviews().sumOf { it.offlineCount() } }.getOrNull()
+                        }
+                    val local =
+                        async(Dispatchers.IO) {
+                            runCatching { access.temporary.inspect() }.getOrElse { TemporaryReview(emptyList(), incomplete = true) }
+                        }
+                    val photos = async(Dispatchers.IO) { runCatching { access.photos?.review() }.getOrNull() }
+                    OfflineSummary(chat.await(), count.await(), local.await(), photos.await())
                 }
-                val local = async(Dispatchers.IO) {
-                    runCatching { access.temporary.inspect() }.getOrElse { TemporaryReview(emptyList(), incomplete = true) }
-                }
-                val photos = async(Dispatchers.IO) { runCatching { access.photos?.review() }.getOrNull() }
-                OfflineSummary(chat.await(), count.await(), local.await(), photos.await())
-            }
             if (access.current()) summary = next
         } finally {
             checking = false
@@ -219,9 +226,10 @@ internal fun DataAndStorage(
         }
         val proof = inspectedProof ?: return@LaunchedEffect
         if (inspecting != null || !access.current()) return@LaunchedEffect
-        val restored = withContext(Dispatchers.IO) {
-            runCatching { access.personal.snapshot().takeIf { exportProof(access.owner, it.export()) == proof } }.getOrNull()
-        }
+        val restored =
+            withContext(Dispatchers.IO) {
+                runCatching { access.personal.snapshot().takeIf { exportProof(access.owner, it.export()) == proof } }.getOrNull()
+            }
         if (access.current() && inspectedProof == proof) {
             inspecting = restored
             if (restored == null) {
@@ -237,10 +245,11 @@ internal fun DataAndStorage(
             fileOwner = null
             if (authorized && uri != null) {
                 execute("无法读取个人配置，请检查文件类型、版本和内容。") {
-                    val (source, parsed) = withContext(Dispatchers.IO) {
-                        val raw = resolver.readSettingsDocument(uri)
-                        raw to access.personal.preview(raw)
-                    }
+                    val (source, parsed) =
+                        withContext(Dispatchers.IO) {
+                            val raw = resolver.readSettingsDocument(uri)
+                            raw to access.personal.preview(raw)
+                        }
                     if (access.current()) {
                         importSource = source
                         review = parsed
@@ -257,14 +266,17 @@ internal fun DataAndStorage(
             fileOwner = null
             if (authorized && uri != null && proof != null) {
                 execute("未确认保存，请重新检查所选文件。") {
-                    val saved = withContext(Dispatchers.IO) {
-                        val text = (selected ?: access.personal.snapshot()).export()
-                        currentCoroutineContext().ensureActive()
-                        if (access.current() && exportProof(access.owner, text) == proof) {
-                            resolver.writeSettingsDocument(uri, text)
-                            true
-                        } else false
-                    }
+                    val saved =
+                        withContext(Dispatchers.IO) {
+                            val text = (selected ?: access.personal.snapshot()).export()
+                            currentCoroutineContext().ensureActive()
+                            if (access.current() && exportProof(access.owner, text) == proof) {
+                                resolver.writeSettingsDocument(uri, text)
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     if (access.current()) {
                         inspecting = null
                         inspectedProof = null
@@ -326,7 +338,10 @@ internal fun DataAndStorage(
         return
     }
     ProfileSettingsLayout(
-        "数据与存储", onBack, backEnabled = !busy, scrollState = scroll,
+        "数据与存储",
+        onBack,
+        backEnabled = !busy,
+        scrollState = scroll,
         refreshing = checking && summary != null,
         onRefresh = { if (!busy && !checking && deleting == null) revision++ },
     ) {
@@ -372,10 +387,11 @@ internal fun DataAndStorage(
         SettingsSegmentedGroup {
             ProfileSettingsRow("导出个人配置", enabled = !busy, index = 0, count = 2) {
                 execute("无法读取当前模板，请先检查提示词库。") {
-                    val (content, proof) = withContext(Dispatchers.IO) {
-                        val snapshot = access.personal.snapshot()
-                        snapshot to exportProof(access.owner, snapshot.export())
-                    }
+                    val (content, proof) =
+                        withContext(Dispatchers.IO) {
+                            val snapshot = access.personal.snapshot()
+                            snapshot to exportProof(access.owner, snapshot.export())
+                        }
                     if (access.current()) {
                         inspectedProof = proof
                         inspecting = content
@@ -468,8 +484,8 @@ internal fun PersonalSettingsReview(
                     "${before.appearance.summary()} → ${now.summary()}"
                 }
             Text(values)
-            Text(now.reading.summary())
-            if (before == null && now.reading.wall == WallKind.Photo) Text("个人配置不含壁纸原图。")
+            Text(now.readingSummary())
+            if (before == null && now.wallpaperKind == HermesWallpaperKind.Photo) Text("个人配置不含壁纸原图。")
         }
         if (before == null || before.runningInput != contents.runningInput || before.transcript != contents.transcript) {
             SettingsSectionHeader("当前账号的会话")

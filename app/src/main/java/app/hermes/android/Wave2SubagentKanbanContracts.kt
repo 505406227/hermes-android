@@ -84,6 +84,8 @@ internal data class SubagentBottomRoundEntry(
     val status: String,
     val toolCount: Int = 0,
     val model: String? = null,
+    val delegationId: String = "",
+    val taskIndex: Int = 0,
 )
 
 @Immutable
@@ -101,6 +103,7 @@ internal data class ForeignSessionItem(
     val label: String,
     val title: String,
     val mtimeEpochSec: Long,
+    val modifiedAt: Double = mtimeEpochSec.toDouble(),
     val turnCount: Int = 0,
     val excerpt: String = "",
     val alreadyImported: Boolean = false,
@@ -113,4 +116,5 @@ internal data class ForeignSessionPreviewData(
     val truncated: Boolean,
     val alreadyImported: Boolean,
     val messages: List<Pair<String, String>>,
+    val existingSessionId: String? = null,
 )

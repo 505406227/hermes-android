@@ -32,6 +32,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesDesign
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 
 /** M3 5-tier tonal surface hierarchy mapped directly to `MaterialTheme.colorScheme`. */
 internal enum class HermesSurfaceLevel {
@@ -101,8 +105,8 @@ internal fun Modifier.hermesAttention(
     shape: Shape = RoundedCornerShape(20.dp),
 ): Modifier {
     val scheme = MaterialTheme.colorScheme
-    val colorSpec = HermesMotion.effectsDefaultSpec<Color>()
-    val elevationSpec = HermesMotion.spatialFastSpec<Dp>()
+    val colorSpec = HermesMotionTokens.effectsDefaultSpec<Color>()
+    val elevationSpec = HermesMotionTokens.spatialFastSpec<Dp>()
     val borderColor by animateColorAsState(
         targetValue = if (active) p.accent.copy(alpha = 0.55f) else Color.Transparent,
         animationSpec = colorSpec,
@@ -147,23 +151,32 @@ internal fun Modifier.hermesCard(p: Palette): Modifier {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal val HermesSegmentedGap: Dp = ListItemDefaults.SegmentedGap
 
-/** Deterministic corner shape for segmented grouped list items (20dp outer, 4dp inner). */
+/** Keep custom rows and grouped settings on the same corner scale. */
+@Composable
 internal fun hermesSegmentedShape(
     index: Int,
     count: Int,
-    outerRadius: Dp = 20.dp,
-    innerRadius: Dp = 4.dp,
-): RoundedCornerShape {
-    val safeCount = count.coerceAtLeast(1)
-    val safeIndex = index.coerceIn(0, safeCount - 1)
-    val top = if (safeIndex == 0) outerRadius else innerRadius
-    val bottom = if (safeIndex == safeCount - 1) outerRadius else innerRadius
-    return RoundedCornerShape(
-        topStart = top,
-        topEnd = top,
-        bottomEnd = bottom,
-        bottomStart = bottom,
-    )
+    outerRadius: Dp = HermesDesign.dimens.radii.segmentedOuter,
+    innerRadius: Dp = HermesDesign.dimens.radii.segmentedInner,
+): RoundedCornerShape =
+    HermesDesign.dimens.radii
+        .copy(segmentedOuter = outerRadius, segmentedInner = innerRadius)
+        .segmentedRowShape(index, count)
+
+@Composable
+internal fun userMessageShape(interject: Boolean = false): RoundedCornerShape {
+    val shape = HermesDesign.dimens.radii.userBubbleShape
+    return if (interject) shape.copy(topEnd = shape.bottomEnd, bottomEnd = shape.topEnd) else shape
+}
+
+/** Only the reading surface changes. Selection, approval and reply actions stay in their existing scopes. */
+@Composable
+internal fun Modifier.assistantReadingSurface(): Modifier {
+    if (!LocalHermesAppearance.current.botBubbleEnabled) return this
+    val dimens = HermesDesign.dimens
+    return clip(dimens.radii.botBubbleShape)
+        .background(HermesDesign.colors.surfaceContainer)
+        .padding(horizontal = dimens.spacing.bubbleHorizontal, vertical = dimens.spacing.bubbleVertical)
 }
 
 /** M3 Expressive `ListItemShapes` for grouped Settings / Sheet lists with press-corner morphing. */

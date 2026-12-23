@@ -131,10 +131,7 @@ private fun SideTaskHistoryItem(
             text = null
             scope.launch {
                 try {
-                    val result =
-                        owner.attached { connection, attached ->
-                            entry.refresh(connection, attached, actions.uploadOwner, owner::verify)
-                        }
+                    val result = actions.readSideResult(entry)
                     if (!owner.allowed() ||
                         actions.sideRecords()?.none { it.token == entry.token } != false
                     ) {

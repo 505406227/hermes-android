@@ -59,7 +59,7 @@ private suspend fun SessionActionOwner.goalSnapshot(
             "session.control.read",
             JSONObject().put("session_id", id),
             ::verify,
-        ).sessionGoal(epoch)
+        ).checkedGoal(profile, id, epoch)
 
 internal fun NativeComposerActions.executeShortcut(request: WorkflowReview) {
     val ui = session.workflow

@@ -43,15 +43,20 @@ internal class ServerDiscoveryReads(
     private val readHealth: suspend (DashboardServer) -> ServerHealthSnapshot,
     private val readCloud: suspend (Boolean, () -> Unit) -> CloudMachinesSnapshot,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val services: (() -> ServiceAvailability)? = null,
 ) {
     private enum class Source { Health, Login, Cloud }
     private data class Key(val origin: String, val source: Source)
     private data class Owner(val auth: Int, val generation: Long)
 
     private var owner: Owner? = null
+    private var healthEpoch: Long? = null
+    private val healthTargets = mutableMapOf<String, ServiceTarget>()
     private val inFlight = mutableMapOf<Key, Job>()
     private val finished = mutableMapOf<Key, Long>()
     val health = mutableStateMapOf<String, ServerHealthSnapshot>()
+    val healthChecks = mutableStateMapOf<String, ServerCheck>()
+    val loginChecks = mutableStateMapOf<String, ServerCheck>()
     val providers = mutableStateMapOf<String, List<DashboardAuthProviderOption>>()
     val loginErrors = mutableStateMapOf<String, String>()
     var cloud by mutableStateOf(CloudMachinesSnapshot())
@@ -76,6 +81,8 @@ internal class ServerDiscoveryReads(
         }
         if (!valid() || key in inFlight) return
         if (!force && finished[key]?.let { now() - it in 0L until 60_000L } == true) return
+        val observer = if (key.source == Source.Health) services?.invoke() else null
+        val epoch = observer?.routeEpoch
         val task = scope.launch(start = CoroutineStart.LAZY) {
             val job = currentCoroutineContext().job
             fun current() = job.isActive && authorized(auth) && captured.generation == nativeGeneration()
@@ -100,6 +107,9 @@ internal class ServerDiscoveryReads(
                 if (inFlight[key] !== job) return@launch
                 if (!current()) {
                     clear()
+                } else if (observer != null && (observer !== services?.invoke() || epoch != observer.routeEpoch)) {
+                    if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
+                    healthChecks.remove(key.origin)
                 } else if (!valid()) {
                     forget(key.origin)
                 } else {
@@ -107,7 +117,17 @@ internal class ServerDiscoveryReads(
                     publish(result)
                 }
             } finally {
-                if (inFlight[key] === job) inFlight.remove(key)
+                if (inFlight[key] === job) {
+                    inFlight.remove(key)
+                    when (key.source) {
+                        Source.Health -> if (healthChecks[key.origin]?.checking == true) {
+                            healthChecks.remove(key.origin)
+                            if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
+                        }
+                        Source.Login -> if (loginChecks[key.origin]?.checking == true) loginChecks.remove(key.origin)
+                        Source.Cloud -> Unit
+                    }
+                }
             }
         }
         if (task.isCancelled) return
@@ -126,19 +146,62 @@ internal class ServerDiscoveryReads(
         val key = Key(id, Source.Health)
         inFlight.remove(key)?.cancel()
         finished.remove(key)
-        health[id] = ServerHealthSnapshot(id, ServerHealthState.CHECKING)
+        val observer = services?.invoke()
+        val target = ServiceTarget.health(server)
+        // The old version cannot authorize features on a new connection, even during backoff.
+        health.remove(id)
+        healthChecks.remove(id)
+        if (observer != null && observer.shouldCheck(target, manual = true)) observer.forget(target)
         health(listOf(server), auth, force = true)
     }
 
     fun health(servers: List<DashboardServer>, auth: Int, force: Boolean) {
+        if (!authorized(auth)) return
+        val captured = Owner(auth, nativeGeneration())
+        if (owner != captured) {
+            clear()
+            owner = captured
+        }
+        val observer = services?.invoke()
+        if (observer != null && healthEpoch != observer.routeEpoch) {
+            healthEpoch = observer.routeEpoch
+            healthChecks.clear()
+            inFlight.keys.filter { it.source == Source.Health }.forEach { inFlight.remove(it)?.cancel() }
+            finished.keys.removeAll { it.source == Source.Health }
+            health.keys.filter { health[it]?.state == ServerHealthState.CHECKING }.forEach { health.remove(it) }
+        }
         for (server in servers.distinctBy { it.originKey }) {
             val id = server.originKey
+            if (Key(id, Source.Health) in inFlight) continue
+            val target = ServiceTarget.health(server)
+            if (observer != null) {
+                val previous = observer.state(target)
+                val missing = id !in health && previous.status == ServiceStatus.AVAILABLE
+                healthTargets[id] = target
+                if (!observer.shouldCheck(target, manual = force || missing)) {
+                    if (health[id]?.state == ServerHealthState.CHECKING) health.remove(id)
+                    healthChecks[id] = ServerCheck(issue = previous.issue, retryAtMs = previous.retryAtMs)
+                    continue
+                }
+            }
             read(
                 Key(id, Source.Health), auth, force,
-                start = { if (id !in health) health[id] = ServerHealthSnapshot(id, ServerHealthState.CHECKING) },
+                start = {
+                    healthChecks[id] = ServerCheck(checking = true)
+                    if (id !in health) health[id] = ServerHealthSnapshot(id, ServerHealthState.CHECKING)
+                },
                 fetch = { readHealth(server) },
             ) { result ->
                 val sample = result.getOrNull()?.takeIf { it.originKey == id }
+                val state = observer?.state(target)
+                healthChecks[id] = if (sample != null) {
+                    ServerCheck()
+                } else {
+                    ServerCheck(
+                        issue = state?.issue ?: result.exceptionOrNull()?.let { transportIssue(it) } ?: ServiceIssue.INVALID_RESPONSE,
+                        retryAtMs = state?.retryAtMs,
+                    )
+                }
                 if (sample != null) {
                     health[id] = sample.copy(checkedAt = System.currentTimeMillis())
                 } else if (result.httpCode() in revokedCodes) {
@@ -161,21 +224,30 @@ internal class ServerDiscoveryReads(
         read(
             Key(id, Source.Login), auth, force, valid,
             start = {
+                loginChecks[id] = ServerCheck(checking = true)
                 if (loginErrors.remove(id) != null && providers[id].isNullOrEmpty()) providers.remove(id)
             },
             fetch = { fetch() },
         ) { result ->
             val rows = result.getOrNull()
             if (rows != null) {
+                loginChecks[id] = ServerCheck()
                 providers[id] = rows
             } else {
                 val code = result.httpCode()
+                val failure = result.exceptionOrNull()
+                val issue = when {
+                    failure is NativeSignInException && failure.issue != null -> failure.issue
+                    code in 400..599 -> httpIssue(code)
+                    else -> failure?.let { transportIssue(it) } ?: ServiceIssue.INVALID_RESPONSE
+                }
+                loginChecks[id] = ServerCheck(issue = issue, retryAtMs = (failure as? NativeSignInException)?.retryAtMs)
                 if (code in revokedCodes || providers[id].isNullOrEmpty()) {
                     providers[id] = emptyList()
                     loginErrors[id] = when (code) {
                         401, 403 -> "当前服务器不允许登录"
                         404, 405, 501 -> "此服务器不支持手机登录"
-                        else -> "暂时无法获取登录方式"
+                        else -> connectionProblem(issue)
                     }
                 }
             }
@@ -200,12 +272,15 @@ internal class ServerDiscoveryReads(
     }
 
     fun forget(origin: String) {
+        healthTargets.remove(origin)?.let { services?.invoke()?.forget(it) }
         for (source in Source.entries) {
             val key = Key(origin, source)
             finished.remove(key)
             inFlight.remove(key)?.cancel()
         }
         health.remove(origin)
+        healthChecks.remove(origin)
+        loginChecks.remove(origin)
         providers.remove(origin)
         loginErrors.remove(origin)
         if (origin == home) {
@@ -219,8 +294,11 @@ internal class ServerDiscoveryReads(
         inFlight.clear()
         old.forEach { it.cancel() }
         finished.clear()
+        healthTargets.clear()
         owner = null
         health.clear()
+        healthChecks.clear()
+        loginChecks.clear()
         providers.clear()
         loginErrors.clear()
         cloud = CloudMachinesSnapshot()
@@ -272,6 +350,7 @@ private val statusSkippedResponseKeys: Set<String> =
 internal suspend fun probeServerHealth(
     server: DashboardServer,
     transport: OkHttpClient,
+    observation: ServiceObservation? = null,
 ): ServerHealthSnapshot {
     val probeClient =
         transport
@@ -306,6 +385,7 @@ internal suspend fun probeServerHealth(
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
                 continuation.resumeWith(Result.failure(e))
             }
 
@@ -322,12 +402,29 @@ internal suspend fun probeServerHealth(
                             ?: throw ApiException("暂时无法检查连接", 502)
                     }
                 }
+                if (continuation.isActive && parsed.isFailure) {
+                    if (response.code != 200) {
+                        observation?.httpFailure(response)
+                    } else {
+                        val error = parsed.exceptionOrNull()
+                        val issue = if (error is IOException) transportIssue(error, opened = true) else null
+                        observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
+                    }
+                }
                 continuation.resumeWith(parsed)
             }
         })
     }
     val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
-    return projectServerHealth(server.originKey, statusJson, latencyMs)
+    val sample = projectServerHealth(server.originKey, statusJson, latencyMs)
+    when (sample.state) {
+        ServerHealthState.HEALTHY -> observation?.success()
+        ServerHealthState.GATEWAY_STOPPED -> observation?.partial(ServiceIssue.GATEWAY_STOPPED)
+        ServerHealthState.DEGRADED -> observation?.partial(ServiceIssue.SERVER)
+        ServerHealthState.UNREACHABLE -> observation?.failure(ServiceIssue.SERVER)
+        else -> observation?.unknown()
+    }
+    return sample
 }
 
 internal fun projectServerHealth(
@@ -340,11 +437,13 @@ internal fun projectServerHealth(
     val gatewayRunning = json.opt("gateway_running") as? Boolean
     val gatewayState = (json.opt("gateway_state") as? String)?.trim()?.lowercase().orEmpty()
     val overall = (json.opt("overall") as? String)?.trim()?.lowercase().orEmpty()
+    val stopped = gatewayState in setOf("stopped", "offline", "down", "inactive") || overall == "gateway_stopped"
     val state =
         when {
             gatewayRunning == false -> ServerHealthState.GATEWAY_STOPPED
-            gatewayState in setOf("stopped", "offline", "down", "error", "inactive") -> ServerHealthState.GATEWAY_STOPPED
-            overall in setOf("degraded", "gateway_stopped") -> ServerHealthState.GATEWAY_STOPPED
+            stopped && gatewayRunning == true -> ServerHealthState.DEGRADED
+            stopped -> ServerHealthState.GATEWAY_STOPPED
+            overall == "degraded" || gatewayState in setOf("degraded", "error") -> ServerHealthState.DEGRADED
             ok == false -> ServerHealthState.UNREACHABLE
             ok == true || gatewayRunning == true || overall in setOf("ok", "healthy") -> ServerHealthState.HEALTHY
             else -> ServerHealthState.UNKNOWN

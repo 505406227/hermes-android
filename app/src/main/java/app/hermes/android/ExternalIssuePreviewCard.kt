@@ -3,7 +3,6 @@ package app.hermes.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -43,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import java.net.URI
 
 internal const val EXTERNAL_PREVIEW_MAX_PER_MESSAGE = 6
@@ -101,10 +101,10 @@ internal sealed interface ExternalIssuePreviewData {
 }
 
 private val GITHUB_PR_PATH_REGEX =
-    Regex("""^/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]{0,8})(?:/(?:files|commits|checks)?)?/?$""")
+    Regex("""^/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]{0,9})(?:/(?:files|commits|checks)?)?/?$""")
 
 private val LINEAR_ISSUE_PATH_REGEX =
-    Regex("""^/([A-Za-z0-9][A-Za-z0-9-]{0,63})/issue/([A-Za-z][A-Za-z0-9]{0,15}-[1-9][0-9]{0,7})(?:/[A-Za-z0-9._-]{1,120})?/?$""")
+    Regex("""^/([A-Za-z0-9][A-Za-z0-9_-]{0,63})/issue/([A-Za-z][A-Za-z0-9]{0,9}-[1-9][0-9]{0,9})(?:/[A-Za-z0-9._-]{1,120})?/?$""")
 
 private val BARE_EXTERNAL_PREVIEW_URL_REGEX =
     Regex("""https://(?:github\.com|linear\.app)/[^\s<>()\[\]"']+""", RegexOption.IGNORE_CASE)
@@ -133,6 +133,7 @@ internal fun parseExternalPreviewUrl(rawUrl: String): ExternalPreviewRef? {
             val repo = match.groupValues[2]
             if (repo == "." || repo == ".." || ".." in repo) return null
             val number = match.groupValues[3].toIntOrNull()?.takeIf { it > 0 } ?: return null
+            if (!isValidGitHubPrParams(owner, repo, number)) return null
             ExternalPreviewRef.GitHubPr(
                 owner = owner,
                 repo = repo,
@@ -144,6 +145,7 @@ internal fun parseExternalPreviewUrl(rawUrl: String): ExternalPreviewRef? {
             val match = LINEAR_ISSUE_PATH_REGEX.matchEntire(path) ?: return null
             val workspace = match.groupValues[1].lowercase()
             val identifier = match.groupValues[2].uppercase()
+            if (!isValidLinearIssueParams(workspace, identifier)) return null
             ExternalPreviewRef.LinearIssue(
                 workspace = workspace,
                 identifier = identifier,
@@ -189,11 +191,6 @@ internal fun extractExternalPreviewRefs(
     return result
 }
 
-internal fun lookupExternalPreview(
-    ref: ExternalPreviewRef,
-    previews: Map<String, ExternalIssuePreviewData>,
-): ExternalIssuePreviewData? = previews[ref.cacheKey] ?: previews[ref.canonicalUrl]
-
 internal fun formatGitHubPrStatusLabel(
     state: String,
     draft: Boolean,
@@ -226,22 +223,19 @@ internal fun safeExternalPreviewOpenUrl(rawUrl: String): String? {
     return ref.canonicalUrl
 }
 
-private val GitHubMergedLight = Color(0xFF7B52AB)
-private val GitHubMergedDark = Color(0xFFC29FF2)
-
 @Composable
 private fun resolvePreviewDotColor(data: ExternalIssuePreviewData): Color {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
-    val isDark = scheme.surface.luminance() < 0.5f
     return when (data) {
         is ExternalIssuePreviewData.GitHub -> {
             val pr = data.preview
             when {
-                pr.state.equals("merged", ignoreCase = true) -> if (isDark) GitHubMergedDark else GitHubMergedLight
+                pr.state.equals("merged", ignoreCase = true) -> scheme.tertiary
                 pr.draft -> scheme.outline
                 pr.state.equals("open", ignoreCase = true) -> semantic.success
-                else -> semantic.danger
+                pr.state.equals("closed", ignoreCase = true) -> semantic.danger
+                else -> scheme.outline
             }
         }
         is ExternalIssuePreviewData.Linear -> {
@@ -257,10 +251,7 @@ private fun resolvePreviewDotColor(data: ExternalIssuePreviewData): Color {
     }
 }
 
-/**
- * Compact single-line inline status capsule for a lazily resolved GitHub PR or Linear Issue.
- * Tapping opens a minimalist read-only detail bottom sheet (handle only, no title bar or close icon).
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ExternalIssuePreviewPill(
     data: ExternalIssuePreviewData,
@@ -268,7 +259,6 @@ internal fun ExternalIssuePreviewPill(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val semantic = LocalHermesSemanticColors.current
     val dotColor = resolvePreviewDotColor(data)
     var sheetOpen by remember(data.cacheKey) { mutableStateOf(false) }
 
@@ -288,94 +278,38 @@ internal fun ExternalIssuePreviewPill(
             is ExternalIssuePreviewData.Linear -> data.preview.stateName
         }
 
-    Row(
+    val shape = MaterialTheme.shapes.medium
+    Column(
         modifier =
             modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
-                .clip(CircleShape)
-                .background(scheme.surfaceContainerLow, CircleShape)
-                .border(0.5.dp, scheme.outlineVariant, CircleShape)
+                .heightIn(min = 48.dp)
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .border(0.5.dp, scheme.outlineVariant, shape)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "$badgeId，$statusDesc，$title，点击查看详情"
-                }.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
-                ) {
+                    contentDescription = "$badgeId，$statusDesc，$title"
+                }.clickable(role = Role.Button, onClickLabel = "查看详情") {
                     sheetOpen = true
-                }.padding(horizontal = 12.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                }.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor, CircleShape),
-        )
-        Text(
-            text = badgeId,
-            color = scheme.onSurface,
-            style = MaterialTheme.typography.labelSmall.tabular(),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f),
-            color = scheme.onSurfaceVariant,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        when (data) {
-            is ExternalIssuePreviewData.GitHub -> {
-                val (addText, delText) = formatGitHubDiffSummary(data.preview.additions, data.preview.deletions)
-                if (addText != null || delText != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (addText != null) {
-                            Text(
-                                text = addText,
-                                color = semantic.success,
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                        }
-                        if (delText != null) {
-                            Text(
-                                text = delText,
-                                color = semantic.danger,
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                } else {
-                    Text(
-                        text = statusDesc,
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                    )
-                }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                Text(badgeId, style = MaterialTheme.typography.labelMedium.tabular(), fontWeight = FontWeight.SemiBold)
             }
-            is ExternalIssuePreviewData.Linear -> {
-                if (data.preview.stateName.isNotBlank()) {
-                    Text(
-                        text = data.preview.stateName,
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                    )
-                }
+            Text(statusDesc, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            if (data is ExternalIssuePreviewData.GitHub) {
+                val (add, del) = formatGitHubDiffSummary(data.preview.additions, data.preview.deletions)
+                val colors = LocalHermesSemanticColors.current
+                if (add != null) Text(add, color = colors.success, style = MaterialTheme.typography.labelMedium.tabular())
+                if (del != null) Text(del, color = colors.danger, style = MaterialTheme.typography.labelMedium.tabular())
             }
         }
+        Text(title, color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 
     if (sheetOpen) {
@@ -444,7 +378,8 @@ internal fun ExternalIssueDetailSheet(
                                     pr.state.equals("merged", ignoreCase = true) -> HermesBadgeTone.Tertiary
                                     pr.draft -> HermesBadgeTone.Neutral
                                     pr.state.equals("open", ignoreCase = true) -> HermesBadgeTone.Success
-                                    else -> HermesBadgeTone.Danger
+                                    pr.state.equals("closed", ignoreCase = true) -> HermesBadgeTone.Danger
+                                    else -> HermesBadgeTone.Neutral
                                 },
                             tabular = false,
                         )

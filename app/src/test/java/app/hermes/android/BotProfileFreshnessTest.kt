@@ -24,6 +24,7 @@ class BotProfileFreshnessTest {
         var provider = "test"
         var mode = "manual"
         var approvalError: ApiException? = null
+        var profileError: ApiException? = null
         var start: CompletableDeferred<Unit>? = null
         var resume: CompletableDeferred<Unit>? = null
         val calls = mutableListOf<Pair<String, String>>()
@@ -32,7 +33,10 @@ class BotProfileFreshnessTest {
             client = BotProfileClient { profile, operation, params ->
                 calls += profile to operation
                 when (operation) {
-                    "profiles.list" -> JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", profile)))
+                    "profiles.list" -> {
+                        profileError?.let { throw it }
+                        JSONObject().put("profiles", JSONArray().put(JSONObject().put("name", profile)))
+                    }
                     "profiles.describe" -> {
                         start?.complete(Unit)
                         resume?.await()
@@ -163,6 +167,32 @@ class BotProfileFreshnessTest {
             source.now = 31_000L
             assertTrue(runCatching { store.readApprovalIfStale("one") }.isFailure)
             assertNull(store.cachedApproval("one"))
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun aSingleBotDenialRetiresItsTemplateBindingButANetworkFailureDoesNot() = runTest {
+        val source = Source()
+        val store = source.store(StandardTestDispatcher(testScheduler))
+        val templates = TaskTemplateStore(SectionGhFakeSharedPreferences())
+        store.onProfileDenied = templates::retireProfile
+        val first = TaskTemplate("a", "第一", "私人任务", "one", null)
+        val second = first.copy(id = "b", profile = "two")
+        try {
+            assertTrue(templates.save(first))
+            assertTrue(templates.save(second))
+            source.profileError = ApiException("unavailable", 503)
+            assertTrue(runCatching { store.reload("one") }.isFailure)
+            assertTrue(templates.current(first))
+            source.profileError = ApiException("denied", 403)
+            assertTrue(runCatching { store.reload("one") }.isFailure)
+            assertFalse(templates.current(first))
+            source.profileError = null
+            store.reload("one")
+            assertTrue(templates.entries.single { it.id == first.id }.ownerRetired)
+            assertTrue(templates.current(second))
         } finally {
             store.close()
         }

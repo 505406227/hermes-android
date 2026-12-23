@@ -7,7 +7,6 @@ import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
@@ -217,13 +216,29 @@ internal class MobileConnectorClient(
         v2.unpairDevice(binding, deviceName)
     }
 
-    suspend fun claimV2(binding: MobileBinding): List<MobileClaimedRequest> = v2.claimPending(binding)
+    /** A claim spends a lease. Never join an in-flight POST or retry it from a connectivity callback. */
+    private fun checkPoll(binding: MobileBinding) {
+        val services = api.services
+        val target = services.rest(base.encodedPath + "devices/${binding.id}/pending", "POST", profile)
+        val state = services.state(target)
+        // The protocol already handles device-token rejection by renewing the registration once.
+        if ((state.issue == ServiceIssue.PERMISSION || state.issue == ServiceIssue.AUTHENTICATION) &&
+            (services.instancePath == ServicePath.LOOPBACK || !services.network.disconnected)
+        ) return
+        if (!services.mayRead(target)) throw MobileConnectorBusyException(connectionProblem(state.issue))
+    }
+
+    suspend fun claimV2(binding: MobileBinding): List<MobileClaimedRequest> {
+        checkPoll(binding)
+        return v2.claimPending(binding)
+    }
 
     suspend fun completeV2(
         binding: MobileBinding,
         request: MobileClaimedRequest,
         result: MobileDeviceResultPayload,
-    ): MobileRequestRecord = v2.submitResult(binding, request, result)
+        recovery: ForegroundResultDelivery? = null,
+    ): MobileRequestRecord = v2.submitResult(binding, request, result, recovery)
 
     fun clearSyncedFingerprint(deviceId: String) {
         lastSyncedFingerprints.remove(deviceId)
@@ -274,6 +289,7 @@ internal class MobileConnectorClient(
     }
 
     suspend fun claim(binding: MobileBinding): List<MobileTask> {
+        checkPoll(binding)
         val rows = send("devices/${binding.id}/pending", token = binding.token).getJSONArray("requests")
         require(rows.length() <= 4)
         val seen = mutableSetOf<String>()
@@ -335,9 +351,9 @@ internal class MobileConnectorClient(
             val url = base.newBuilder().addPathSegments(path)
             if (path != "setup") url.addQueryParameter("profile", profile)
             val request = Request.Builder().url(url.build()).tag(NativeWriteGuard::class.java, check)
-            val payload = body?.toString()?.toRequestBody("application/json".toMediaType())
+            val payload = body?.let { OneShotRequestBody(it.toString().encodeToByteArray(), "application/json".toMediaType()) }
             if (token != null) {
-                request.header(DEVICE_HEADER, token).post(payload ?: ByteArray(0).toRequestBody())
+                request.header(DEVICE_HEADER, token).post(payload ?: OneShotRequestBody())
             } else if (payload != null) {
                 request.put(payload)
             }

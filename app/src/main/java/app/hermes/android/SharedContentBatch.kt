@@ -11,6 +11,21 @@ internal data class SharedContentBatch(
     val importNotice: String? = null,
 ) {
     val itemCount: Int get() = attachments.size + if (text.isBlank()) 0 else 1
+
+    fun versionNotice(
+        draft: List<ComposerAttachment>,
+        readable: (ComposerAttachment) -> Boolean = { true },
+    ): String? {
+        var repeated = false
+        for (file in attachments) {
+            if (draft.any { it.sameImport(file, readable) }) {
+                repeated = true
+            } else if (draft.any { it.name == file.name || file.sourceUri != null && it.sourceUri == file.sourceUri }) {
+                return "将保留新旧附件。可在草稿中逐份预览或移除。"
+            }
+        }
+        return if (repeated) "草稿中已有的相同附件不会重复加入。" else null
+    }
 }
 
 internal const val SHARED_INBOX = "mo_shared_image_inbox_v1"

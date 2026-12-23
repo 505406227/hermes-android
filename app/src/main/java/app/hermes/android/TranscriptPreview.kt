@@ -3,6 +3,10 @@ package app.hermes.android
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,9 +46,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesSegmentedControl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 private class PictureOption(
@@ -75,7 +82,8 @@ private fun PictureChoice(
     close: () -> Unit,
 ) {
     var draft by remember { mutableStateOf(checked) }
-    val ready = options.none { it.slot in draft && !it.source.available() }
+    val ready = draft.all { slot -> options.singleOrNull { it.slot == slot }?.source?.available() == true }
+    val groupFiles = options.count { it.source.fromGroup && it.slot in draft }
     AlertDialog(
         onDismissRequest = close,
         title = { Text("选择图片") },
@@ -116,17 +124,22 @@ private fun PictureChoice(
                         Column(Modifier.weight(1f)) {
                             Text(option.name, fontSize = 14.sp)
                             val slot = "所选第 ${option.round} 轮 · 附件 ${option.slot.index + 1}"
-                            Text(if (available) slot else "已不可用 · $slot", color = LocalPalette.current.ink2, fontSize = 12.sp)
+                            Text(if (!available) "已不可用 · $slot" else if (option.source.fromGroup) "从群聊读取 · $slot" else slot, color = LocalPalette.current.ink2, fontSize = 12.sp)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(enabled = ready, onClick = { onPick(draft) }) { Text("确定") } },
+        confirmButton = {
+            TextButton(enabled = ready, onClick = { onPick(draft) }) {
+                Text(if (groupFiles > 0) "读取 $groupFiles 张群图片" else "确定")
+            }
+        },
         dismissButton = { TextButton(onClick = close) { Text("取消") } },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ColumnScope.TranscriptPreview(
     selection: ExcerptSelection,
@@ -145,12 +158,18 @@ internal fun ColumnScope.TranscriptPreview(
     var selected by remember(selection) { mutableStateOf(emptySet<TranscriptSlot>()) }
     var picking by remember { mutableStateOf(false) }
     val images = remember(options, selected) { options.filter { it.slot in selected }.associate { it.slot to it.source } }
-    // Keep the preview above the thumb controls, even while changing format or preparing a new image.
+    val groupFiles = images.values.count { it.fromGroup }
+    var readRequested by remember(selection, pictures, hide) { mutableStateOf(false) }
+    // A format or privacy change must not silently repeat a remote attachment read.
     val controls: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             TextButton(onClick = flow::back) { Text("返回勾选") }
             Row(
-                Modifier.weight(1f, fill = false).heightIn(min = HandTarget)
+                Modifier.heightIn(min = HandTarget)
                     .clip(CircleShape)
                     .toggleable(hide, role = Role.Checkbox) { flow.hideNames = it }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -185,17 +204,28 @@ internal fun ColumnScope.TranscriptPreview(
     if (pictures && picking) {
         PictureChoice(options, selected, onPick = {
             selected = it
+            readRequested = true
             picking = false
         }, close = { picking = false })
     }
     if (pictures && (selected.size != images.size || images.values.any { !it.available() })) {
-        controls()
-        Text("图片已不可用，请重新选择", color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = { selected = emptySet() }) { Text("只保留文件名") }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("图片已不可用，请重新选择", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = { selected = emptySet() }) { Text("只保留文件名") }
+            controls()
+        }
+        return
+    }
+    if (groupFiles > 0 && !readRequested) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            TextButton(onClick = { readRequested = true }) { Text("重新读取 $groupFiles 张群图片") }
+            TextButton(onClick = { selected = emptySet() }) { Text("只保留文件名") }
+            controls()
+        }
         return
     }
     key(excerpt, format, images) {
-        PreparePreview(excerpt, format, images, allowed, controls)
+        PreparePreview(excerpt, format, images, allowed, controls) { selected = emptySet() }
     }
 }
 
@@ -211,25 +241,31 @@ private fun ColumnScope.PreparePreview(
     images: Map<TranscriptSlot, TranscriptImage>,
     allowed: () -> Boolean,
     controls: @Composable () -> Unit,
+    withoutImages: () -> Unit,
 ) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf<PreparedTranscript?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    var issue by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val permission by rememberUpdatedState(allowed)
     LaunchedEffect(retry) {
-        failed = false
+        issue = null
         var owner: PreparedTranscript? = null
         try {
             check(permission())
-            withContext(Dispatchers.IO) { owner = prepareTranscript(context, excerpt, format, images) }
+            withContext(Dispatchers.IO) { owner = prepareTranscript(context, excerpt, format, images) { permission() } }
             check(permission())
             ready = checkNotNull(owner)
             awaitCancellation()
         } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failed = true
+            currentCoroutineContext().ensureActive()
+            issue = "读取中断。请核对所选图片后重试。"
+        } catch (failure: Exception) {
+            issue = when {
+                failure is ServiceReadDeferred -> connectionProblem(failure.issue)
+                images.isEmpty() -> "无法生成预览。请检查可用空间。"
+                else -> "图片无法读取。可重新选择或只保留文件名。"
+            }
         } finally {
             owner?.close()
         }
@@ -237,16 +273,21 @@ private fun ColumnScope.PreparePreview(
     val result = ready
     if (result == null) {
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-            if (failed) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (images.isEmpty()) "无法生成预览，请检查可用空间" else "图片无法读取，可重新选择或只保留文件名", color = LocalPalette.current.ink2)
-                    TextButton(onClick = { retry++ }) { Text("重试") }
+            val message = issue
+            if (message != null) {
+                Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(message, color = LocalPalette.current.ink2)
+                    TextButton(onClick = { if (permission()) retry++ }) { Text("重试") }
+                    if (images.isNotEmpty()) TextButton(onClick = flowBack@{
+                        if (!permission()) return@flowBack
+                        withoutImages()
+                    }) { Text("只保留文件名") }
                 }
             } else {
                 CircularProgressIndicator()
             }
         }
-        controls()
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { controls() }
         return
     }
     if (result.text != null) {
@@ -255,17 +296,19 @@ private fun ColumnScope.PreparePreview(
             Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)
                 .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface.copy(.88f)).padding(14.dp),
         )
-        if (result.asFile) Hint("内容超过 64 KiB，将分享 .${format.extension} 文件")
     } else {
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(result.pages) { index, page ->
                 SheetPreview(page, index, result.pages.size)
             }
         }
-        if (result.pages.size > 1) Hint("共 ${result.pages.size} 张长图，分享多张图片，保存为 ZIP")
     }
-    controls()
-    TranscriptExportActions(result, allowed)
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+        if (result.text != null && result.asFile) Hint("内容较长，将分享 .${format.extension} 文件")
+        if (result.pages.size > 1) Hint("共 ${result.pages.size} 张长图。分享时分开发送，保存时打包为 ZIP。")
+        controls()
+        TranscriptExportActions(result, allowed)
+    }
 }
 
 @Composable

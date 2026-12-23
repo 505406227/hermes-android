@@ -27,6 +27,9 @@ internal class SprintWorkspaceController(
     private val isProfileAllowed: (String) -> Boolean = { true },
     private val sessionAliases: (String, String?) -> Set<String> = { _, _ -> emptySet() },
     private val chatDraftPrefs: android.content.SharedPreferences? = null,
+    private val modelProfilePreferences: BotProfilePreferences? = null,
+    private val modelProfiles: BotProfileStore? = null,
+    private val revokeDiscoveries: (String, String?) -> Unit = { _, _ -> },
     private val onContractObserved: (String, NativeChatContract) -> Unit = { _, _ -> },
 ) {
     val capabilityCache = GatewayCapabilityCache()
@@ -52,11 +55,21 @@ internal class SprintWorkspaceController(
     val contextSummaries = mutableStateMapOf<String, SessionContextSummary>()
     val btwExchanges = mutableStateMapOf<String, List<BtwExchange>>()
     val subagentThreads = mutableStateMapOf<String, SubagentThreadUiState>()
-    val toolExpanded = mutableStateMapOf<String, Map<String, ToolFullOutputUiState>>()
+    private val toolExpanded = mutableStateMapOf<String, ToolOutputPage>()
+
+    fun visibleToolOutput(session: SessionState): Map<ToolOutputKey, ToolFullOutputUiState> =
+        toolExpanded[session.key]?.visible(session).orEmpty()
+
     val subagentRosters = mutableStateMapOf<String, List<SubagentRosterItem>>()
     val worktrees = mutableStateMapOf<String, List<SafeWorktreeItem>>()
     val teammateWaits = mutableStateMapOf<String, List<TeammateDeliveryWait>>()
-    val modelCatalogs = mutableStateMapOf<String, ModelCatalogSnapshot>()
+    private val modelPreferenceContext = context.applicationContext
+    private val modelAccount = api.identity
+    private val modelOwnsStorage = modelAccount != null && AccountStorageScope.forAccount(api.origin, modelAccount).owns(accountKey)
+    private val modelDefaults = mutableMapOf<String, ModelPreferencesStore>()
+    private val modelSettings = java.util.WeakHashMap<SessionState, SessionModelPreferences>()
+    private val modelLibraries = mutableMapOf<String, ModelLibrary>()
+    private val modelCatalogs = mutableStateMapOf<String, AdmittedModelCatalog>()
     val modelCatalogLoading = mutableStateMapOf<String, Boolean>()
     val modelCatalogErrors = mutableStateMapOf<String, String>()
     val modelCatalogIssues = mutableStateMapOf<String, ControlIssue>()
@@ -233,6 +246,7 @@ internal class SprintWorkspaceController(
         val canonical = profileSessionKey(profile, raw)
         val bodyKey = routineDraftKey(profile, raw)
         deliveryRevocations.revoke(profile, raw)
+        revokeDiscoveries(profile, raw)
         deniedPhysicalSessions[canonical] = true
         chatDraftPrefs?.dropSideSelections { it == canonical }
         deniedPhysicalPrefs.edit { putBoolean(canonical, true) }
@@ -482,9 +496,11 @@ internal class SprintWorkspaceController(
 
     fun clearPrivateAuthorityCachesForProfile(profile: String) {
         deliveryRevocations.revoke(profile)
+        revokeDiscoveries(profile, null)
         chatDraftPrefs?.dropSideSelections { it.sessionProfile() == profile }
         profileEpochs[profile] = (profileEpochs[profile] ?: 0L) + 1L
         writeCoordinator.invalidateProfile(accountKey, profile)
+        modelLibraries.remove(profile)
         modelCatalogs.remove(profile)
         modelCatalogLoading.remove(profile)
         modelCatalogErrors.remove(profile)
@@ -529,6 +545,96 @@ internal class SprintWorkspaceController(
         val connectionGeneration: Long,
     )
 
+    private fun promptReadGuard(
+        profile: String,
+        sessionId: String,
+        method: String,
+        manual: Boolean,
+        authentication: Long,
+        current: () -> Boolean,
+    ): () -> Unit {
+        val target = api.services.rpc(method, profile, sessionId)
+        val route = api.services.epochFor(target)
+        val account = api.identity ?: throw NativeTurnUnconfirmed()
+        val required = api.services.gatewayReads(profile) + target
+        return {
+            if (!current() || account != api.identity || authentication != api.nativeGateway.authenticationGeneration ||
+                api.services.epochFor(target) != route || isDirectoryDenied(profile) ||
+                isPhysicalSessionDenied(profile, sessionId)
+            ) throw NativeTurnUnconfirmed()
+            required.forEach { api.services.requireRead(it, manual = manual) }
+        }
+    }
+
+    internal suspend fun readStoredReceipt(
+        profile: String,
+        sessionId: String,
+        admissionId: String,
+        current: () -> Boolean,
+        manual: Boolean = true,
+    ): JSONObject {
+        val auth = api.nativeGateway.authenticationGeneration
+        val guard = promptReadGuard(profile, sessionId, "prompt.receipt", manual, auth, current)
+        guard()
+        return api.nativeGateway.readStoredReceipt(profile, sessionId, admissionId, auth, guard)
+    }
+
+    internal fun ownsUpload(owner: NativeUploadOwner): Boolean =
+        api.identity?.let { AccountStorageScope.forAccount(api.origin, it).identity } == owner.accountKey
+
+    internal suspend fun readStoredEvents(
+        profile: String,
+        sessionId: String,
+        params: JSONObject,
+        manual: Boolean,
+        current: () -> Boolean,
+    ): JSONObject {
+        val auth = api.nativeGateway.authenticationGeneration
+        val guard = promptReadGuard(profile, sessionId, "session.events.since", manual, auth, current)
+        guard()
+        return api.nativeGateway.withReadOnlySessionProbe(profile, sessionId, auth, guard) { read ->
+            read("session.events.since", params)
+        }
+    }
+
+    internal val controlRoute: Long get() = api.services.routeEpoch
+
+    internal fun checkUserOpening(profile: String, id: String) {
+        val service = api.services.rpc("session.resume", profile, id)
+        for (target in api.services.gatewayReads(profile) + service) api.services.requireRead(target, manual = true)
+    }
+
+    internal suspend fun readStoredGoal(
+        profile: String,
+        id: String,
+        knownEpoch: String?,
+        manual: Boolean,
+        current: () -> Boolean,
+    ): SessionGoalSnapshot? {
+        val auth = api.nativeGateway.authenticationGeneration
+        val guard = promptReadGuard(profile, id, "session.control.read", manual, auth, current)
+        guard()
+        val epoch = knownEpoch?.takeIf(String::isNotBlank) ?: readStoredEvents(
+            profile, id, JSONObject().put("session_id", id).put("last_sequence", 0), manual, current,
+        ).requireReplayIdentity(profile, id)
+        guard()
+        val reply = api.nativeGateway.callParityTool(
+            profile, "session.control.read", JSONObject().put("session_id", id), guard,
+        )
+        guard()
+        return reply.checkedGoal(profile, id, epoch)
+    }
+
+    internal suspend fun inspectDetachedPrompt(
+        saved: DetachedPrompt,
+        manual: Boolean,
+        current: () -> Boolean,
+    ): DetachedReceipt =
+        saved.inspect(
+            events = { params -> readStoredEvents(saved.profile, saved.session, params, manual, current) },
+            receipt = { id -> readStoredReceipt(saved.profile, saved.session, id, current, manual) },
+        )
+
     internal suspend fun <T> withAttachedAuthoritySession(
         session: SessionState,
         profile: String,
@@ -538,6 +644,7 @@ internal class SprintWorkspaceController(
         sessionEpoch: Long? = null,
         aliases: Set<String> = sessionAliases(profile, session.sessionId),
         onPlainDesktop: () -> Unit = {},
+        beforeAttach: () -> Unit = {},
         block: suspend (AttachedSessionHandle) -> T,
     ): T? {
         val resolvedSessionEpoch = sessionEpoch ?: captureSessionEpoch(session.key)
@@ -573,7 +680,7 @@ internal class SprintWorkspaceController(
                 onPlainDesktop()
                 return null
             }
-            val attached = attachNative(connection, sid, requestId = "", aliases = aliases)
+            val attached = attachNative(connection, sid, requestId = "", aliases = aliases, beforeSend = beforeAttach)
             if (!isSessionAllowed(authGen, profile, epoch, session.key, resolvedSessionEpoch) ||
                 session.previewUnavailable ||
                 isPhysicalSessionDenied(profile, sid) ||
@@ -623,6 +730,9 @@ internal class SprintWorkspaceController(
         subagentRosters.clear()
         worktrees.clear()
         teammateWaits.clear()
+        modelSettings.clear()
+        modelDefaults.clear()
+        modelLibraries.clear()
         modelCatalogs.clear()
         modelCatalogLoading.clear()
         modelCatalogErrors.clear()
@@ -952,8 +1062,16 @@ internal class SprintWorkspaceController(
     ) {
         trackSessionOwner(sessionKey, profile, attached.sessionId)
         serverQueueSupportsHold[sessionKey] = attached.supportsHoldQueue
-        serverQueueHeld[sessionKey] = attached.queueHeld
-        if (!attached.queueHeld) serverQueueError.remove(sessionKey)
+        if (serverQueueResuming[sessionKey] == true) return
+        val pending = attached.snapshot.optJSONArray("pending")
+        val unconfirmed = pending != null && (0 until pending.length()).any { i ->
+            pending.optJSONObject(i)?.opt("status") == "unknown"
+        }
+        val held = attached.queueHeld || unconfirmed
+        if (!held && !attached.supportsHoldQueue && serverQueueHeld[sessionKey] == true) return
+        serverQueueHeld[sessionKey] = held
+        if (!held) serverQueueError.remove(sessionKey)
+        else if (unconfirmed) serverQueueError[sessionKey] = "有任务的结果尚未确认。请先查看队列。"
     }
 
     fun rememberSentAttachments(
@@ -1122,7 +1240,11 @@ internal class SprintWorkspaceController(
     fun dismissPendingRecovery(session: SessionState) {
         val profile = session.botProfile ?: return
         val recovery = pendingRecoveryFor(session) ?: return
-        writeCoordinator.dismissPendingRecovery(SessionWriteKey(accountKey, profile, recovery.sessionId))
+        if (!writeCoordinator.dismissPendingRecovery(SessionWriteKey(accountKey, profile, recovery.sessionId), recovery)) {
+            session.queueNotice = REWIND_RECOVERY_REMOVE_FAILED
+            rewindRecoveryRevision++
+            return
+        }
         session.feedback.resolve(SessionIssue.Rewrite)
         rewindRecoveryRevision++
     }
@@ -1147,7 +1269,9 @@ internal class SprintWorkspaceController(
         val profile = session.botProfile?.takeIf { it.isNotBlank() } ?: return
         if (submissionId.isBlank()) return
         candidateSessionIds(session).forEach { sid ->
-            writeCoordinator.completeSubmittedRecovery(SessionWriteKey(accountKey, profile, sid), submissionId)
+            if (!writeCoordinator.completeSubmittedRecovery(SessionWriteKey(accountKey, profile, sid), submissionId)) {
+                session.queueNotice = REWIND_RECOVERY_REMOVE_FAILED
+            }
         }
         rewindRecoveryRevision++
     }
@@ -1159,7 +1283,9 @@ internal class SprintWorkspaceController(
         onHint: ((String) -> Unit)? = null,
     ): Boolean {
         val rec = pendingRecoveryFor(session) ?: return false
-        if (rec.canCheckProgressOnly || !isLogged() || !isProfileAllowed(session.botProfile ?: return false)) return false
+        if (rec.canCheckProgressOnly && !rec.canCopyUnverifiedDraft ||
+            !isLogged() || !isProfileAllowed(session.botProfile ?: return false)
+        ) return false
         val expected = DraftReplacement(session, rec.draftText, rec)
         if (approved != expected && (approved != null || expected.needsConfirmation)) {
             onHint?.invoke("当前草稿已保留，请先确认替换")
@@ -1181,7 +1307,7 @@ internal class SprintWorkspaceController(
             } else {
                 emptyList()
             }
-        if (!session.replaceDraft(expected, restoredAttachments)) {
+        if (pendingRecoveryFor(session) != rec || !session.replaceDraft(expected, restoredAttachments)) {
             onHint?.invoke("恢复草稿未能写入输入框，恢复记录已保留")
             return false
         }
@@ -1351,7 +1477,7 @@ internal class SprintWorkspaceController(
                             promptCacheHitPercent = computePromptCacheHitPercent(contextSummary),
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
-                        ).forCatalog(modelCatalogs[profile])
+                        ).forCatalog(modelCatalogFor(profile, authGen))
                     if (pending != null) {
                         // Never treat the Bot default or a cached route as a successful switch.
                         val (actualProvider, actualModel) = extractSessionModelAndProvider(attached.snapshot)
@@ -1364,7 +1490,12 @@ internal class SprintWorkspaceController(
                                 readback,
                                 running = session.live?.finished == false || attached.snapshot.opt("running") == true,
                             )
-                        if (remaining == null) deferredHints.remove(sessionKey) else deferredHints[sessionKey] = remaining
+                        if (remaining == null) {
+                            modelSettings(session, profile).selected(actualProvider, actualModel, pending.effort)
+                            deferredHints.remove(sessionKey)
+                        } else {
+                            deferredHints[sessionKey] = remaining
+                        }
                     }
                 }
             }
@@ -1503,6 +1634,84 @@ internal class SprintWorkspaceController(
         }
     }
 
+    /** A roster or a server URL cannot identify an account by itself. Never reuse a
+     * model response after a new login, even if both accounts use the same Bot name. */
+    private fun modelOwner(profile: String, auth: Int, catalog: Boolean = false): () -> Boolean {
+        val epoch = captureProfileEpoch(profile)
+        val services = api.services
+        val gateway = api.nativeGateway
+        val generation = gateway.authenticationGeneration
+        val grant = modelProfiles?.avatarGrant(profile)
+        val target = services.rest("/api/model/options", profile = profile)
+        return {
+            (!catalog || modelProfiles == null || (grant != null && modelProfiles.avatarGrant(profile) == grant)) &&
+                modelOwnsStorage && api.identity == modelAccount && services === api.services &&
+                gateway.authenticationGeneration == generation && services.isCurrent(target) &&
+                isAllowedFor(auth, profile, epoch)
+        }
+    }
+
+    fun modelCatalogFor(profile: String?, auth: Int = currentAuthGeneration()): ModelCatalogSnapshot? {
+        if (profile == null || !isCurrentAuth(auth)) return null
+        return modelCatalogs[profile]?.visible(modelCatalogIssues[profile])
+    }
+
+    /** A previously admitted catalog is useful for search, never an authorization
+     * to mutate a session. Guard delayed clicks and the actual write separately. */
+    fun canChangeModel(profile: String, auth: Int): Boolean =
+        (modelProfiles == null || modelProfiles.canStartChat(profile)) &&
+            (api.services.instancePath == ServicePath.LOOPBACK || !api.services.network.disconnected) &&
+            modelCatalogIssues[profile] == null && modelCatalogFor(profile, auth) != null
+
+    private fun checkModelChange(profile: String, auth: Int) {
+        if (!canChangeModel(profile, auth)) throw ApiException("暂时无法切换。请核对当前模型。", 409)
+    }
+
+    fun modelAccess(
+        profile: String,
+        auth: Int,
+        profiles: BotProfileStore,
+        grant: Long?,
+        onUnauthorized: (Int) -> Unit,
+    ): ModelWorkspaceAccess {
+        val current = modelOwner(profile, auth)
+        return ModelWorkspaceAccess(
+            api.services, profile, if (api.phone != null) "本机 Hermes" else api.origin.host,
+            current = { (modelProfiles == null || modelProfiles === profiles) && current() },
+            onUnauthorized = { onUnauthorized(auth) },
+            profiles = profiles,
+            grant = grant,
+            catalogAdmitted = { modelCatalogFor(profile, auth) != null },
+            catalogDenied = { modelCatalogIssues[profile] == ControlIssue.Denied },
+        )
+    }
+
+    fun modelDefaults(profile: String): ModelPreferencesStore =
+        modelDefaults.getOrPut(profile) { ModelPreferencesStore(modelPreferenceContext, accountKey, profile) }
+
+    fun modelSettings(session: SessionState, profile: String): SessionModelPreferences {
+        val epoch = captureProfileEpoch(profile)
+        val sessionEpoch = captureSessionEpoch(session.key)
+        val current = modelSettings[session]
+        if (current != null && current.profile == profile && current.sid == session.sessionId &&
+            current.slot == session.composerSlot && current.epoch == epoch && current.sessionEpoch == sessionEpoch
+        ) return current
+        return SessionModelPreferences(
+            modelDefaults(profile), profile, session.sessionId, session.composerSlot, epoch, sessionEpoch,
+        ).also { modelSettings[session] = it }
+    }
+
+    fun modelLibrary(profile: String, authGen: Int): ModelLibrary? {
+        val preferences = modelProfilePreferences ?: return null
+        if (!isAllowedFor(authGen, profile) || !nativeProfileName.matches(profile)) return null
+        modelLibraries[profile]?.takeIf { it.current() }?.let { return it }
+        val ownsModels = modelOwner(profile, authGen, catalog = true)
+        fun permitted() = ownsModels() && modelCatalogIssues[profile] != ControlIssue.Denied &&
+            (modelProfiles?.directoryVerified != false || modelCatalogFor(profile, authGen) != null)
+        if (!permitted()) return null
+        return ModelLibrary(preferences, profile, ::permitted).also { modelLibraries[profile] = it }
+    }
+
     fun modelCatalogWatch(
         profile: String,
         authGen: Int,
@@ -1510,6 +1719,10 @@ internal class SprintWorkspaceController(
         onUnauthorized: (Int) -> Unit,
     ): ModelCatalogWatch? {
         if (!isAllowedFor(authGen, profile) || !nativeProfileName.matches(profile)) return null
+        val ownsModels = modelOwner(profile, authGen, catalog = true)
+        fun permitted() = ownsModels() && modelProfiles?.directoryVerified != false &&
+            modelCatalogIssues[profile] != ControlIssue.Denied
+        if (!permitted()) return null
         val route = api.nativeGateway.withProfile(profile)
         val epoch = captureProfileEpoch(profile)
         return ModelCatalogWatch(
@@ -1522,15 +1735,18 @@ internal class SprintWorkspaceController(
                         api.nativeGateway,
                         profile,
                         epoch,
-                        permitted = { isAllowedFor(authGen, profile, epoch) },
+                        services = api.services,
+                        permitted = ::permitted,
                         onUnauthorized = { onUnauthorized(authGen) },
                     )
                 } else {
                     null
                 },
             quotaUnavailable = features.unavailable.takeUnless { features.providerUsage },
+            library = modelLibrary(profile, authGen),
+            signals = api.phone?.relay?.let { RelaySignals(it, profile, api.services, route.phoneProfileAccess(profile)) },
             isCurrent = { generation ->
-                isAllowedFor(authGen, profile) && generation == route.currentConnectionGeneration
+                permitted() && generation == route.currentConnectionGeneration
             },
         )
     }
@@ -1540,7 +1756,7 @@ internal class SprintWorkspaceController(
         catalogRequests.remove(profile)
         modelCatalogLoading.remove(profile)
         modelCatalogErrors.remove(profile)
-        modelCatalogIssues[profile] = ControlIssue.Checking
+        if (modelCatalogIssues[profile] != ControlIssue.Denied) modelCatalogIssues[profile] = ControlIssue.Checking
         if (pendingModelConfirmScope?.profile == profile) clearPendingModelConfirm()
     }
 
@@ -1552,15 +1768,18 @@ internal class SprintWorkspaceController(
         onUnauthorized: (Int) -> Unit,
     ) {
         // Bypass only the in-memory snapshot. Normal opens keep the server's provider cache.
-        if (!isAllowedFor(authGen, profile)) return
-        if (!force && modelCatalogs[profile] != null && modelCatalogIssues[profile] == null) return
+        if (modelProfiles != null && !modelProfiles.directoryVerified) return
+        val ownsModels = modelOwner(profile, authGen, catalog = true)
+        if (!ownsModels()) return
+        if (!force && modelCatalogFor(profile, authGen) != null && modelCatalogIssues[profile] == null) return
         if (modelCatalogLoading[profile] == true) return
-        val epoch = captureProfileEpoch(profile)
         val token = Any()
         catalogRequests[profile] = token
 
-        fun current() = catalogRequests[profile] === token && isAllowedFor(authGen, profile, epoch)
-        if (modelCatalogs[profile] == null || modelCatalogIssues[profile] != null) modelCatalogIssues[profile] = ControlIssue.Checking
+        fun current() = catalogRequests[profile] === token && ownsModels()
+        if (modelCatalogIssues[profile] != ControlIssue.Denied &&
+            (modelCatalogFor(profile, authGen) == null || modelCatalogIssues[profile] != null)
+        ) modelCatalogIssues[profile] = ControlIssue.Checking
         modelCatalogLoading[profile] = true
         modelCatalogErrors.remove(profile)
         scope.launch {
@@ -1569,34 +1788,44 @@ internal class SprintWorkspaceController(
                     if (readFirstTurnDefault) {
                         { fresh ->
                             if (!current()) throw CancellationException()
-                            val previous = modelCatalogs[profile]
+                            val previous = modelCatalogFor(profile, authGen)
                             val cached = previous?.takeIf {
                                 it.currentProvider.equals(fresh.currentProvider, true) && it.currentModel == fresh.currentModel
                             }?.defaultReasoningEffort
-                            modelCatalogs[profile] = fresh.copy(defaultReasoningEffort = cached)
+                            modelCatalogs[profile] = AdmittedModelCatalog(fresh.copy(defaultReasoningEffort = cached), ownsModels)
                             modelCatalogIssues.remove(profile)
                         }
                     } else {
                         null
                     }
-                val snapshot = sessionControl.fetchModelCatalog(profile, onFirstTurnModels = publishModels)
+                val snapshot = sessionControl.fetchModelCatalog(
+                    profile, services = api.services, current = ::current, onFirstTurnModels = publishModels,
+                )
                 if (!current()) return@launch
-                modelCatalogs[profile] = snapshot
+                modelCatalogs[profile] = AdmittedModelCatalog(snapshot, ownsModels)
                 modelCatalogErrors.remove(profile)
                 modelCatalogIssues.remove(profile)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (!current()) return@launch
-                val issue = error.controlIssue()
-                modelCatalogIssues[profile] = issue
+                val deferred = error as? ServiceReadDeferred
+                val issue = when (deferred?.issue) {
+                    ServiceIssue.APP_RESTRICTED -> ControlIssue.Restricted
+                    ServiceIssue.PERMISSION, ServiceIssue.AUTHENTICATION -> ControlIssue.Denied
+                    ServiceIssue.OFFLINE -> ControlIssue.Offline
+                    else -> error.controlIssue()
+                }
+                // A timeout while checking a previously denied catalog is not a new grant.
+                if (modelCatalogIssues[profile] != ControlIssue.Denied) modelCatalogIssues[profile] = issue
                 if (error is ApiException && error.httpCode == 401) {
                     onUnauthorized(authGen)
                 } else if (issue == ControlIssue.Denied) {
+                    modelLibraries.remove(profile)
                     modelCatalogs.remove(profile)
                     modelCatalogErrors[profile] = "当前账号无权读取该 Bot 的模型目录"
                 } else {
-                    modelCatalogErrors[profile] = issue.reason
+                    modelCatalogErrors[profile] = deferred?.message ?: issue.reason
                 }
             } finally {
                 if (catalogRequests[profile] === token) {
@@ -1622,7 +1851,8 @@ internal class SprintWorkspaceController(
         ) {
             return
         }
-        val catalog = modelCatalogs[profile] ?: return
+        if (!canChangeModel(profile, authGen)) return
+        val catalog = modelCatalogFor(profile, authGen) ?: return
         val sessionKey = session.key
         val current = sessionParameters[sessionKey] ?: return
         if (!current.canSwitchModel ||
@@ -1635,6 +1865,10 @@ internal class SprintWorkspaceController(
         ) {
             return
         }
+        val requested = modelSettings(session, profile).restore(
+            providerSlug, model, catalog.effortsFor(providerSlug, model), allowedServiceTiers,
+        )
+        val network = api.services.epochFor(api.services.socket(profile))
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(sessionKey)
         controlReads.invalidate(sessionKey)
@@ -1688,10 +1922,11 @@ internal class SprintWorkspaceController(
                                         .put("operation", "model")
                                         .put("payload", payload),
                                     beforeSend = {
+                                        checkModelChange(profile, authGen)
                                         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                             !session.choiceAvailable(profile) ||
                                             modelCatalogIssues[profile] != null ||
-                                            modelCatalogs[profile]?.offers(providerSlug, model) != true ||
+                                            modelCatalogFor(profile, authGen)?.offers(providerSlug, model) != true ||
                                             isPhysicalSessionDenied(profile, canonicalSid)
                                         ) {
                                             throw ApiException("当前会话已不可访问", 403)
@@ -1704,6 +1939,10 @@ internal class SprintWorkspaceController(
                         return@withAttachedAuthoritySession
                     }
                     applyModelMutationOutcome(
+                        session = session,
+                        handle = handle,
+                        network = network,
+                        requested = requested,
                         outcome = outcome,
                         attempt = attempt,
                         sessionKey = sessionKey,
@@ -1748,13 +1987,13 @@ internal class SprintWorkspaceController(
         val confirmScope = pendingModelConfirmScope
         val sessionKey = session.key
         val validMetaTarget =
-            activeConfirm === confirmation &&
+            canChangeModel(profile, authGen) && activeConfirm === confirmation &&
                 confirmScope != null &&
                 confirmScope.profile == profile &&
                 confirmScope.sessionKey == session.key &&
                 modelCatalogIssues[profile] == null &&
                 sessionParameters[sessionKey]?.canSwitchModel == true &&
-                modelCatalogs[profile]?.offers(confirmation.targetProvider, confirmation.targetModel) == true &&
+                modelCatalogFor(profile, authGen)?.offers(confirmation.targetProvider, confirmation.targetModel) == true &&
                 (
                     confirmScope.physicalSessionId == sid ||
                         confirmScope.physicalSessionId == session.storedSessionId ||
@@ -1766,6 +2005,12 @@ internal class SprintWorkspaceController(
             return
         }
         val expectedSid = confirmScope.physicalSessionId
+        val requested = modelSettings(session, profile).restore(
+            confirmation.targetProvider, confirmation.targetModel,
+            modelCatalogFor(profile, authGen)?.effortsFor(confirmation.targetProvider, confirmation.targetModel).orEmpty(),
+            allowedServiceTiers,
+        )
+        val network = api.services.epochFor(api.services.socket(profile))
         val rev = confirmScope.revision
         val gen = confirmScope.generation
         val current = sessionParameters[sessionKey] ?: return
@@ -1820,10 +2065,11 @@ internal class SprintWorkspaceController(
                                         .put("operation", "model")
                                         .put("payload", payload),
                                     beforeSend = {
+                                        checkModelChange(profile, authGen)
                                         if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                             !session.choiceAvailable(profile) ||
                                             modelCatalogIssues[profile] != null ||
-                                            modelCatalogs[profile]?.offers(confirmation.targetProvider, confirmation.targetModel) != true ||
+                                            modelCatalogFor(profile, authGen)?.offers(confirmation.targetProvider, confirmation.targetModel) != true ||
                                             isPhysicalSessionDenied(profile, canonicalSid)
                                         ) {
                                             throw ApiException("当前会话已不可访问", 403)
@@ -1836,6 +2082,10 @@ internal class SprintWorkspaceController(
                         return@withAttachedAuthoritySession
                     }
                     applyModelMutationOutcome(
+                        session = session,
+                        handle = handle,
+                        network = network,
+                        requested = requested,
                         outcome = outcome,
                         attempt = attempt,
                         sessionKey = sessionKey,
@@ -1868,7 +2118,11 @@ internal class SprintWorkspaceController(
         }
     }
 
-    private fun applyModelMutationOutcome(
+    private suspend fun applyModelMutationOutcome(
+        session: SessionState,
+        handle: AttachedSessionHandle,
+        network: Long,
+        requested: RestoredModelSelection,
         outcome: SessionMutationOutcome<SessionModelApplied>,
         attempt: SessionChoiceReviews.Attempt,
         sessionKey: String,
@@ -1901,6 +2155,44 @@ internal class SprintWorkspaceController(
                 if (contextSessionKey == sessionKey) contextSessionKey = null
                 sessionParameters[sessionKey] = previous.awaitingModelReadback()
                 parameterErrors.remove(sessionKey)
+                if (requested.fastMode == null && requested.reasoningEffort == null) return
+                val selected = attempt.target
+                val route = api.services.socket(profile)
+                val attachment = handle.attached
+                if (outcome.value.model != selected.model ||
+                    !outcome.value.provider.equals(selected.provider, true)
+                ) return
+
+                fun guard() {
+                    checkModelChange(profile, authGen)
+                    val catalog = modelCatalogFor(profile, authGen)
+                    if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
+                        !session.controlsAvailable(profile) || session.key != sessionKey ||
+                        session.sessionId !in setOf(sid, attachment.storedSessionId) ||
+                        compactingSessionKey == sessionKey || modelCatalogIssues[profile] != null ||
+                        catalog?.offers(selected.provider, selected.model) != true ||
+                        requested.reasoningEffort?.let { it !in catalog.effortsFor(selected.provider, selected.model) } == true ||
+                        isAttachedSessionDenied(profile, attachment) ||
+                        deferredHints[sessionKey]?.selectionId != selected.selectionId ||
+                        api.services.epochFor(route) != network || !api.services.mayRead(route)
+                    ) throw ApiException("操作条件已变。请核对当前模型。", 409)
+                }
+                val complete = try {
+                    sessionControl.restoreSelectedModelSettings(
+                        handle.connection, handle.connectionGeneration, profile, sid,
+                        outcome.value, requested, ::guard,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (failure is ApiException && failure.httpCode == 401) throw failure
+                    false
+                }
+                if (!complete && isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                    !isAttachedSessionDenied(profile, attachment)
+                ) {
+                    session.queueNotice = "模型切换已提交。部分偏好未确认，请核对思考和速度。"
+                }
             }
 
             is SessionMutationOutcome.ConfirmationRequired -> {
@@ -1943,12 +2235,12 @@ internal class SprintWorkspaceController(
         }
         val sessionKey = session.key
         val current = sessionParameters[sessionKey] ?: return
-        if (current.applying ||
+        if (!canChangeModel(profile, authGen) || current.applying ||
             !session.choiceAvailable(profile) ||
             modelCatalogIssues[profile] != null ||
             deferredHints[sessionKey]?.let { it.review == ChoiceReview.Waiting && it.effort == null } == true ||
             compactingSessionKey == sessionKey ||
-            !current.forCatalog(modelCatalogs[profile]).allowsEffort(effort)
+            !current.forCatalog(modelCatalogFor(profile, authGen)).allowsEffort(effort)
         ) {
             return
         }
@@ -1969,6 +2261,11 @@ internal class SprintWorkspaceController(
                     onPlainDesktop = { parameterErrors[sessionKey] = "当前会话暂不支持切换推理档位" },
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
+                    val (actualProvider, actualModel) = extractSessionModelAndProvider(handle.attached.snapshot)
+                    if (!actualProvider.equals(current.provider, true) || actualModel != current.model) {
+                        parameterErrors[sessionKey] = "当前模型已变化。请核对后再选思考等级。"
+                        return@withAttachedAuthoritySession
+                    }
                     val attempt = choiceReviews.start(profile, canonicalSid, DeferredChoice(current.provider, current.model, effort))
                     val outcome =
                         sessionControl.mutateReasoningEffort(
@@ -1983,10 +2280,11 @@ internal class SprintWorkspaceController(
                                 }
                             },
                             beforeSend = {
+                                checkModelChange(profile, authGen)
                                 if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
                                     !session.choiceAvailable(profile) ||
                                     modelCatalogIssues[profile] != null ||
-                                    !current.forCatalog(modelCatalogs[profile]).allowsEffort(effort) ||
+                                    !current.forCatalog(modelCatalogFor(profile, authGen)).allowsEffort(effort) ||
                                     isPhysicalSessionDenied(profile, canonicalSid)
                                 ) {
                                     throw ApiException("当前会话已不可访问", 403)
@@ -2072,6 +2370,11 @@ internal class SprintWorkspaceController(
                     onPlainDesktop = { parameterErrors[sessionKey] = "当前模型不支持极速模式" },
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
+                    val (actualProvider, actualModel) = extractSessionModelAndProvider(handle.attached.snapshot)
+                    if (!actualProvider.equals(current.provider, true) || actualModel != current.model) {
+                        parameterErrors[sessionKey] = "当前模型已变化。请核对后再选速度。"
+                        return@withAttachedAuthoritySession
+                    }
                     val outcome =
                         sessionControl.setServiceTier(
                             connection = handle.connection,
@@ -2099,6 +2402,11 @@ internal class SprintWorkspaceController(
                     when (outcome) {
                         is SessionMutationOutcome.Applied -> {
                             val normalized = normalizeServiceTierForUi(outcome.value.value)
+                            if (normalized == targetTier) {
+                                modelSettings(session, profile).selected(current.provider, current.model, tier = normalized)
+                            } else {
+                                parameterErrors[sessionKey] = "未能确认速度档位。请核对本次设置。"
+                            }
                             sessionParameters[sessionKey]?.let { prev ->
                                 sessionParameters[sessionKey] =
                                     prev.copy(
@@ -2337,106 +2645,6 @@ internal class SprintWorkspaceController(
         }
     }
 
-    fun resumeServerQueue(
-        session: SessionState,
-        profile: String,
-        authGen: Int,
-        onHint: (String) -> Unit,
-        onUnauthorized: (Int) -> Unit,
-    ) {
-        if (session.sessionId.isNullOrBlank() ||
-            session.previewUnavailable ||
-            isPhysicalSessionDenied(profile, session.sessionId) ||
-            isPhysicalSessionDenied(profile, session.storedSessionId)
-        ) {
-            return
-        }
-        val sessionKey = session.key
-        if (serverQueueResuming[sessionKey] == true) return
-        val held = serverQueueHeld[sessionKey] == true
-        if (!held) return
-        val epoch = captureProfileEpoch(profile)
-        val sessionEpoch = captureSessionEpoch(sessionKey)
-        serverQueueResuming[sessionKey] = true
-        serverQueueError.remove(sessionKey)
-        scope.launch {
-            try {
-                withAttachedAuthoritySession(
-                    session = session,
-                    profile = profile,
-                    allowSessionControl = true,
-                    authGen = authGen,
-                    epoch = epoch,
-                    sessionEpoch = sessionEpoch,
-                    onPlainDesktop = {
-                        if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                            serverQueueHeld[sessionKey] = false
-                            onHint("暂时无法恢复队列")
-                        }
-                    },
-                ) { handle ->
-                    if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@withAttachedAuthoritySession
-                    if (!handle.attached.queueHeld) {
-                        serverQueueHeld[sessionKey] = false
-                        serverQueueError.remove(sessionKey)
-                        return@withAttachedAuthoritySession
-                    }
-                    val canonicalSid = handle.attached.sessionId
-                    val outcome =
-                        sessionControl.resumeHeldQueue(
-                            handle.connection,
-                            canonicalSid,
-                            snapshotQueueHeld = true,
-                            beforeSend = {
-                                if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                                    session.previewUnavailable ||
-                                    isPhysicalSessionDenied(profile, canonicalSid)
-                                ) {
-                                    throw ApiException("当前会话已不可访问", 403)
-                                }
-                            },
-                        )
-                    if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) ||
-                        session.previewUnavailable ||
-                        isPhysicalSessionDenied(profile, canonicalSid)
-                    ) {
-                        return@withAttachedAuthoritySession
-                    }
-                    when (outcome) {
-                        is SessionMutationOutcome.Applied -> {
-                            serverQueueHeld[sessionKey] = false
-                            serverQueueError.remove(sessionKey)
-                        }
-                        is SessionMutationOutcome.Conflict -> serverQueueError[sessionKey] = outcome.reason
-                        is SessionMutationOutcome.Rejected -> serverQueueError[sessionKey] = outcome.reason
-                        is SessionMutationOutcome.UnknownOutcome -> serverQueueError[sessionKey] = outcome.reason
-                        is SessionMutationOutcome.ConfirmationRequired -> serverQueueError[sessionKey] = outcome.summary
-                        SessionMutationOutcome.Unavailable -> {
-                            serverQueueHeld[sessionKey] = false
-                            onHint("暂时无法恢复队列")
-                        }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: ApiException) {
-                if (error.httpCode == 401) {
-                    onUnauthorized(authGen)
-                } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    serverQueueError[sessionKey] = "恢复队列失败，请重试"
-                }
-            } catch (error: Exception) {
-                if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    serverQueueError[sessionKey] = "恢复队列失败，请重试"
-                }
-            } finally {
-                if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    serverQueueResuming[sessionKey] = false
-                }
-            }
-        }
-    }
-
     fun loadToolFullOutput(
         session: SessionState,
         profile: String,
@@ -2445,111 +2653,76 @@ internal class SprintWorkspaceController(
         onUnauthorized: (Int) -> Unit,
     ) {
         val sid = session.historySessionId ?: session.sessionId ?: return
-        val callId = part.callId.takeIf { it.isNotBlank() } ?: return
-        val messageId = findToolServerMessageId(session.displayHistory, part) ?: return
-        if (!isProfileAllowed(profile) ||
-            session.previewUnavailable ||
-            isPhysicalSessionDenied(profile, sid) ||
-            isPhysicalSessionDenied(profile, session.sessionId)
-        ) {
+        if (!part.truncated || session.botProfile != profile || session.stale || session.hostedRoomKey != null) return
+        val messageId = findToolServerMessageId(session.displayHistory, part)
+        if (messageId == null) {
+            session.queueNotice = "还不能核对原工具记录，请刷新对话。"
             return
         }
+        val key = part.outputKey
+        val owner = TimelineLocation(session.key, null).boundTo(session)
         val sessionKey = session.key
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(sessionKey)
+        val services = api.services
+        val target = services.rest("/api/sessions/$sid/messages/$messageId", profile = profile)
+        val route = services.epochFor(target)
+
+        fun current() =
+            owner.belongsTo(session) && !session.stale &&
+                isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch) &&
+                !isDirectoryDenied(profile) && !isPhysicalSessionDenied(profile, sid) &&
+                !isPhysicalSessionDenied(profile, session.sessionId) &&
+                findToolServerMessageId(session.displayHistory, part) == messageId
+
+        if (!current() || visibleToolOutput(session)[key]?.loading == true) return
         trackSessionOwner(sessionKey, profile, session.sessionId)
-        val existing = toolExpanded[sessionKey].orEmpty()
-        if (existing[callId]?.loading == true) return
-
-        fun putState(next: ToolFullOutputUiState) {
-            val map = toolExpanded[sessionKey].orEmpty().toMutableMap()
-            map[callId] = next
-            toolExpanded[sessionKey] = map
+        val loading = ToolFullOutputUiState(truncated = true, loading = true)
+        fun publish(value: ToolFullOutputUiState) {
+            toolExpanded[sessionKey] = ToolOutputPage(owner, visibleToolOutput(session) + (key to value))
         }
-
-        putState(ToolFullOutputUiState(truncated = true, loading = true))
+        fun retained() = current() && visibleToolOutput(session)[key] === loading
+        fun sameRoute() = api.services === services && services.epochFor(target) == route
+        fun guard() {
+            if (!retained() || !sameRoute()) throw ApiException("连接或原消息已变化，请重新读取。", 412)
+            services.requireRead(target, manual = true)
+        }
+        fun failed(reason: String, large: Boolean = false) =
+            ToolFullOutputUiState(truncated = true, error = reason, tooLarge = large)
+        publish(loading)
         scope.launch {
             try {
-                when (val result = sessionControl.expandMessage(profile, sid, messageId, inlineImages = false)) {
+                guard()
+                val response = sessionControl.expandMessage(profile, sid, messageId, inlineImages = false, beforeSend = ::guard)
+                if (!retained() || !sameRoute()) return@launch
+                val outcome = when (response) {
                     is ExpandedMessageResult.Loaded -> {
-                        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@launch
-                        putState(
-                            ToolFullOutputUiState(
-                                truncated = false,
-                                fullText = result.message.content,
-                                loading = false,
-                            ),
-                        )
+                        if (response.message.matchesToolResult(key)) {
+                            ToolFullOutputUiState(fullText = response.message.content)
+                        } else {
+                            failed("无法核对原工具记录，请刷新对话。")
+                        }
                     }
-                    ExpandedMessageResult.NotFound -> {
-                        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@launch
-                        putState(
-                            ToolFullOutputUiState(
-                                truncated = true,
-                                error = "该条完整输出在服务端已不可用",
-                            ),
-                        )
-                    }
-                    ExpandedMessageResult.Hidden -> {
-                        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@launch
-                        putState(ToolFullOutputUiState(truncated = true, error = "该消息内容受限，暂不展开"))
-                    }
-                    ExpandedMessageResult.Unsupported -> {
-                        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@launch
-                        putState(ToolFullOutputUiState(truncated = true, error = "当前服务端暂不支持展开完整输出"))
-                    }
-                    is ExpandedMessageResult.Denied -> {
-                        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@launch
-                        putState(ToolFullOutputUiState(truncated = true, error = result.reason.ifBlank { "无权读取该条完整输出" }))
-                    }
-                    is ExpandedMessageResult.Failure -> {
-                        if (!isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) return@launch
-                        putState(
-                            ToolFullOutputUiState(
-                                truncated = true,
-                                error = result.message,
-                                tooLarge = "1 MiB" in result.message,
-                            ),
-                        )
-                    }
+                    ExpandedMessageResult.NotFound -> failed("找不到原工具记录，请刷新对话。")
+                    ExpandedMessageResult.Hidden -> failed("该消息内容受限，暂不展开。")
+                    ExpandedMessageResult.Unsupported -> failed("当前服务不支持读取完整输出。")
+                    is ExpandedMessageResult.Denied -> failed("无权读取完整输出，请检查会话权限。")
+                    is ExpandedMessageResult.Failure -> failed("读取失败，请检查连接或刷新对话。", "1 MiB" in response.message)
                 }
+                publish(outcome)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
-                if (error.httpCode == 401) {
-                    onUnauthorized(authGen)
-                } else if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    putState(ToolFullOutputUiState(truncated = true, error = "加载失败"))
-                }
+                if (error.httpCode == 401 && retained() && sameRoute()) onUnauthorized(authGen)
+                else if (retained()) publish(failed("读取失败，请核对权限和连接。"))
             } catch (_: Exception) {
-                if (isSessionAllowed(authGen, profile, epoch, sessionKey, sessionEpoch)) {
-                    putState(ToolFullOutputUiState(truncated = true, error = "加载完整输出失败，请重试"))
+                if (retained()) publish(failed("加载完整输出失败，请重试。"))
+            } finally {
+                val page = toolExpanded[sessionKey]
+                if (page != null && page.rows[key] === loading) {
+                    toolExpanded[sessionKey] = page.copy(rows = page.rows - key)
                 }
             }
-        }
-    }
-
-    fun toggleSubagentThread(
-        profile: String,
-        parentSessionKey: String,
-        subagent: Part.Subagent,
-        authGen: Int,
-        onUnauthorized: (Int) -> Unit,
-    ) {
-        if (!isProfileAllowed(profile)) return
-        val childKey = subagent.childSessionId?.takeIf { it.isNotBlank() } ?: subagent.subagentId
-        val cacheKey = subagentThreadCacheKey(accountKey, profile, parentSessionKey, childKey)
-        val prev = subagentThreads[cacheKey] ?: SubagentThreadUiState()
-        val opening = !prev.open
-        subagentThreads[cacheKey] = prev.copy(open = opening)
-        if (opening && prev.messages == null && !prev.loading) {
-            loadSubagentThread(
-                profile = profile,
-                parentSessionKey = parentSessionKey,
-                subagent = subagent,
-                authGen = authGen,
-                onUnauthorized = onUnauthorized,
-            )
         }
     }
 
@@ -2563,7 +2736,7 @@ internal class SprintWorkspaceController(
         if (!isProfileAllowed(profile)) return
         val childId = subagent.childSessionId?.takeIf { it.isNotBlank() } ?: return
         val cacheKey = subagentThreadCacheKey(accountKey, profile, parentSessionKey, childId)
-        val prev = subagentThreads[cacheKey] ?: SubagentThreadUiState(open = true)
+        val prev = subagentThreads[cacheKey] ?: SubagentThreadUiState()
         if (prev.loading || prev.denied || isPhysicalSessionDenied(profile, childId)) return
         val epoch = captureProfileEpoch(profile)
         val threadEpoch = subagentThreadEpochs[cacheKey] ?: 0L
@@ -2584,11 +2757,11 @@ internal class SprintWorkspaceController(
                     messages = emptyList(), hasMore = false, loading = false, error = reason, denied = true,
                 )
             } else {
-                val error = if (latest.messages.isNullOrEmpty()) outcome.message.ifBlank { "暂时无法读取子任务记录" } else null
+                val error = if (latest.messages.isNullOrEmpty()) "暂时无法读取子任务记录" else "尚未读完全部记录。请刷新。"
                 subagentThreads[cacheKey] = latest.copy(loading = false, hasMore = true, error = error)
             }
         }
-        subagentThreads[cacheKey] = prev.copy(open = true, loading = true, error = null)
+        subagentThreads[cacheKey] = prev.copy(loading = true, error = null)
         scope.launch {
             try {
                 readSubagentHistory(
@@ -2623,6 +2796,9 @@ internal class SprintWorkspaceController(
         rewoundRevision: Long?,
         rewoundNewHeadId: Long?,
         expectedGeneration: Long?,
+        history: String,
+        target: Long,
+        current: () -> Boolean,
     ): Boolean =
         detectExternalActivitySinceRewind(
             api = api,
@@ -2633,6 +2809,9 @@ internal class SprintWorkspaceController(
             rewoundRevision = rewoundRevision,
             rewoundNewHeadId = rewoundNewHeadId,
             expectedGeneration = expectedGeneration,
+            history = history,
+            target = target,
+            current = current,
         )
 
     private suspend fun verifyRewriteReply(
@@ -2642,7 +2821,7 @@ internal class SprintWorkspaceController(
         reply: DraftReply?,
         current: () -> Boolean,
     ): Boolean {
-        if (reply == null) return true
+        if (reply == null) return current()
         return reply.verifyBeforeRewind(key, targetId, session.messages, current) { row ->
             val result =
                 sessionControl.expandMessage(
@@ -2653,6 +2832,69 @@ internal class SprintWorkspaceController(
                 )
             (result as? ExpandedMessageResult.Loaded)?.message
         }
+    }
+
+    private fun reviewRewrite(
+        session: SessionState,
+        profile: String,
+        target: ChatMsg,
+        authGen: Int,
+        epoch: Pair<Long, Long>,
+        sessionEpoch: Long,
+        history: TranscriptFingerprint?,
+        retained: () -> Boolean,
+    ): ReviewedRewrite {
+        val grant = api.nativeGateway.authenticationGeneration
+        val route = api.services.epochFor(api.services.rpc("session.mutate", profile, session.sessionId))
+        return ReviewedRewrite(session, profile, history, target) {
+            retained() && grant == api.nativeGateway.authenticationGeneration &&
+                route == api.services.epochFor(api.services.rpc("session.mutate", profile, session.sessionId)) &&
+                isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                !isDirectoryDenied(profile) && !isPhysicalSessionDenied(profile, session.sessionId) &&
+                !isPhysicalSessionDenied(profile, session.historySessionId) &&
+                api.services.canAttemptTask(profile, session.sessionId, "session.mutate")
+        }
+    }
+
+    /** A fresh version must never authorize cutting a newer turn that the user has not seen. */
+    private suspend fun reviewedSnapshot(
+        review: ReviewedRewrite,
+        profile: String,
+        attached: NativeAttachment,
+    ): SessionMutationSnapshot {
+        if (!review.matches(attached)) throw ApiException(REWIND_HISTORY_CHANGED)
+        val id = attached.sessionId
+        val history = attached.storedSessionId
+        api.services.requireRead(api.services.rest("/api/sessions/$id/mutation-snapshot", profile = profile), manual = true)
+        val snapshot = sessionControl.fetchMutationSnapshot(profile, id, review::requireCurrent)
+        review.requireCurrent()
+        if (!snapshot.exists) throw ApiException(REWIND_HISTORY_CHANGED)
+        api.services.requireRead(api.services.rest("/api/sessions/$history/messages", profile = profile), manual = true)
+        val result = api.getSessionMessagesOutcome(history, profile, inlineImages = false, beforeSend = review::requireCurrent)
+        review.requireCurrent()
+        when (result) {
+            SessionMessagesOutcome.Unauthorized -> throw ApiException("请重新登录。", 401)
+            is SessionMessagesOutcome.Failure -> throw ApiException("无法核对最新记录。请刷新对话。", result.httpCode)
+            is SessionMessagesOutcome.Success -> {
+                val tail = mapHistory(result.messages)
+                val rowId = review.target.serverId ?: throw ApiException(REWIND_HISTORY_CHANGED)
+                val latest = if (result.hasMore && tail.none { it.serverId == rowId } &&
+                    (tail.firstNotNullOfOrNull { it.serverId } ?: 0L) > rowId
+                ) {
+                    val detail = sessionControl.expandMessage(profile, history, rowId, beforeSend = {
+                        review.requireCurrent()
+                        api.services.requireRead(api.services.rest("/api/sessions/$history/messages/$rowId", profile = profile), manual = true)
+                    })
+                    review.requireCurrent()
+                    val message = (detail as? ExpandedMessageResult.Loaded)?.message ?: throw ApiException(REWIND_HISTORY_CHANGED)
+                    mapHistory(listOf(message)) + tail
+                } else {
+                    tail
+                }
+                if (!review.matchesLatest(latest)) throw ApiException(REWIND_HISTORY_CHANGED)
+            }
+        }
+        return snapshot
     }
 
     fun editResend(
@@ -2675,6 +2917,7 @@ internal class SprintWorkspaceController(
                 !targetMsg.hasHiddenOriginalAttachments,
         expectedHistoryFingerprint: TranscriptFingerprint? = null,
         resolveAttachments: ((ChatMsg) -> Pair<List<ComposerAttachment>, Boolean>)? = null,
+        retainSelection: () -> Boolean = { true },
         finishEdit: (Boolean) -> Unit = {},
     ) {
         val historyCurrent =
@@ -2683,7 +2926,8 @@ internal class SprintWorkspaceController(
                 session.historyRequest == null &&
                 !session.replaceHistoryOnNextFetch &&
                 (expectedHistoryFingerprint == null || session.appliedHistory == expectedHistoryFingerprint)
-        if (session.sessionId.isNullOrBlank() ||
+        if (session.sessionId.isNullOrBlank() || session.running || session.directoryViewOnly ||
+            session.directoryLegacy || session.botProfile != profile || !retainSelection() ||
             session.previewUnavailable ||
             !historyCurrent ||
             isPhysicalSessionDenied(profile, session.sessionId) ||
@@ -2694,7 +2938,7 @@ internal class SprintWorkspaceController(
         }
         val targetId = targetMsg.serverId?.takeIf { it > 0L } ?: return finishEdit(false)
         val verifiedTarget =
-            session.messages.lastOrNull { it.serverId == targetId && it.role == "user" }
+            session.messages.singleOrNull { it.serverId == targetId }?.takeIf { it.role == "user" }
                 ?: run {
                     onHint("请稍后再编辑这条消息")
                     finishEdit(false)
@@ -2719,25 +2963,19 @@ internal class SprintWorkspaceController(
             } else {
                 attachments to attachmentsReady
             }
-        val explicitIdsValid =
-            if (verifiedTarget.attachmentNames.isEmpty()) {
-                verifiedTarget.attachmentIds.none { it.isBlank() } &&
-                    resolvedFiles.map { it.id } == verifiedTarget.attachmentIds
-            } else {
-                verifiedTarget.attachmentIds.size == verifiedTarget.attachmentNames.size &&
-                    verifiedTarget.attachmentIds.none { it.isBlank() } &&
-                    resolvedFiles.map { it.id } == verifiedTarget.attachmentIds
-            }
         val effectiveAttachmentsReady =
-            resolvedReady &&
-                verifiedTarget.sameRewriteSource(targetMsg) &&
-                explicitIdsValid
+            verifiedTarget.sameRewriteSource(targetMsg) && verifiedTarget.recoverableForRewind(resolvedFiles, resolvedReady)
         if (!effectiveAttachmentsReady) {
             onHint("无法完整恢复原消息及附件，已取消回退")
             return finishEdit(false)
         }
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(session.key)
+        val review = reviewRewrite(session, profile, verifiedTarget, authGen, epoch, sessionEpoch, expectedHistoryFingerprint, retainSelection)
+        if (!review.current()) {
+            onHint(REWIND_HISTORY_CHANGED)
+            return finishEdit(false)
+        }
         if (isRegenerate) {
             if (regeneratingSessionKey != null) return finishEdit(false)
             regeneratingSessionKey = session.key
@@ -2760,27 +2998,20 @@ internal class SprintWorkspaceController(
                     authGen = authGen,
                     epoch = epoch,
                     sessionEpoch = sessionEpoch,
+                    beforeAttach = review::requireCurrent,
                     onPlainDesktop = { onHint("当前会话暂不支持编辑重发") },
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
                     val key = SessionWriteKey(accountKey, profile, canonicalSid)
 
                     fun replyCurrent() =
-                        originalReply == null ||
-                            supportsReply() &&
-                            originalReply.matches(session.botProfile, session.sessionId) &&
-                            originalReply.belongsToRewind(key, targetId) &&
-                            isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
-                            !isPhysicalSessionDenied(profile, canonicalSid) &&
-                            !session.previewUnavailable &&
-                            !session.directoryViewOnly
+                        review.matches(handle.attached) &&
+                            (originalReply == null ||
+                                supportsReply() && originalReply.matches(session.botProfile, session.sessionId) &&
+                                originalReply.belongsToRewind(key, targetId))
 
                     fun targetCurrent() =
-                        replyCurrent() &&
-                            session.messages
-                                .singleOrNull {
-                                    it.serverId == targetId && it.role == "user"
-                                }?.sameRewriteSource(verifiedTarget) == true
+                        replyCurrent() && (resolveAttachments == null || resolveAttachments(verifiedTarget) == (resolvedFiles to true))
                     if (!verifyRewriteReply(session, key, targetId, originalReply, ::targetCurrent)) {
                         onHint(REWIND_REPLY_UNAVAILABLE)
                         return@withAttachedAuthoritySession
@@ -2790,27 +3021,23 @@ internal class SprintWorkspaceController(
                         writeCoordinator.executeRewindAndResend(
                             key = key,
                             targetMessageId = targetId,
+                            transcriptId = handle.attached.storedSessionId,
+                            targetUid = verifiedTarget.messageUid,
                             targetIsVisibleUserRow = isRewindableUserRow(verifiedTarget),
-                            userVisibleDraft = newText.trim(),
+                            userVisibleDraft = newText,
                             attachmentIds = attachmentIds,
                             attachmentsReady = effectiveAttachmentsReady,
                             localFiles = resolvedFiles,
                             reply = originalReply,
                             fetchSnapshot = {
-                                val snap = sessionControl.fetchMutationSnapshot(profile, canonicalSid)
+                                val snap = reviewedSnapshot(review, profile, handle.attached)
                                 if (!snap.exists) null else snap.runtimeRevision to snap.runtimeGeneration
                             },
                             sendRewind = { reqId, rev, gen, msgId ->
                                 val reply =
                                     handle.connection.call(
                                         "session.mutate",
-                                        JSONObject()
-                                            .put("session_id", canonicalSid)
-                                            .put("request_id", reqId)
-                                            .put("expected_revision", rev)
-                                            .put("expected_generation", gen)
-                                            .put("operation", "rewind")
-                                            .put("payload", JSONObject().put("target_message_id", msgId)),
+                                        rewindRequest(canonicalSid, msgId, rev, gen, reqId),
                                         beforeSend = {
                                             val stillVerifiedHistory =
                                                 !session.showingPreview &&
@@ -2831,7 +3058,6 @@ internal class SprintWorkspaceController(
                                             }
                                         },
                                     )
-                                parseRewindReceipt(reply, key)?.let { confirmedNewHeadId = it.newHeadId }
                                 reply
                             },
                             checkExternalActivity = { rewoundRev, rewoundGen, rewoundHead ->
@@ -2843,10 +3069,13 @@ internal class SprintWorkspaceController(
                                     rewoundRevision = rewoundRev,
                                     rewoundNewHeadId = rewoundHead,
                                     expectedGeneration = rewoundGen,
+                                    history = handle.attached.storedSessionId,
+                                    target = targetId,
+                                    current = ::replyCurrent,
                                 )
                             },
                             sendSubmit = { submissionId, draft, _, savedReply ->
-                                if (savedReply != originalReply || !replyCurrent()) throw ApiException(REWIND_REPLY_UNAVAILABLE)
+                                if (savedReply != originalReply || !targetCurrent()) throw ApiException(REWIND_REPLY_UNAVAILABLE)
                                 if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                     session.previewUnavailable ||
                                     isPhysicalSessionDenied(profile, canonicalSid)
@@ -2866,8 +3095,12 @@ internal class SprintWorkspaceController(
                         return@withAttachedAuthoritySession
                     }
                     rewindRecoveryRevision++
-                    if (outcome !is SessionMutationOutcome.Applied && pendingRecoveryFor(session)?.rewoundConfirmed == true) {
-                        onRewindConfirmed(targetId, confirmedNewHeadId)
+                    if (!transferred && outcome !is SessionMutationOutcome.Applied &&
+                        pendingRecoveryFor(session)?.rewoundConfirmed == true
+                    ) {
+                        // A concurrent write can change the head between the receipt and the refresh.
+                        // Do not trim from a declined or indeterminate edit.
+                        onReloadHistory()
                     }
                     handleRewindOutcome(session, outcome, onReloadHistory, onHint)
                 }
@@ -2886,7 +3119,7 @@ internal class SprintWorkspaceController(
                 finishEdit(
                     transferred ||
                         saved?.let {
-                            it.targetMessageId == targetId && it.draftText == newText.trim() && it.reply == originalReply
+                            it.targetMessageId == targetId && it.draftText == newText && it.reply == originalReply
                         } == true,
                 )
                 if (isRegenerate && regeneratingSessionKey == session.key) {
@@ -2912,6 +3145,7 @@ internal class SprintWorkspaceController(
                 (msg.attachmentNames.isEmpty() && msg.attachmentIds.isEmpty() && !msg.hasHiddenOriginalAttachments)
         },
         expectedHistoryFingerprint: TranscriptFingerprint? = null,
+        retainSelection: () -> Boolean = { true },
     ) {
         val historyCurrent =
             !session.showingPreview &&
@@ -2951,6 +3185,7 @@ internal class SprintWorkspaceController(
             attachmentsReady = attachmentsReady,
             expectedHistoryFingerprint = expectedHistoryFingerprint,
             resolveAttachments = resolveAttachments,
+            retainSelection = retainSelection,
         )
     }
 
@@ -2958,34 +3193,41 @@ internal class SprintWorkspaceController(
         session: SessionState,
         profile: String,
         authGen: Int,
-        onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit = { _, _ -> },
+        onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit,
         onReloadHistory: () -> Unit,
         onHint: (String) -> Unit,
         onUnauthorized: (Int) -> Unit,
-        expectedHistoryFingerprint: TranscriptFingerprint? = null,
+        expectedHistoryFingerprint: TranscriptFingerprint?,
+        store: ComposerDraftStore?,
+        resolveAttachments: (ChatMsg) -> Pair<List<ComposerAttachment>, Boolean>,
+        supportsReply: () -> Boolean,
+        retainSelection: () -> Boolean,
     ) {
-        val historyCurrent =
-            !session.showingPreview &&
-                session.forkPreview.isEmpty() &&
-                session.historyRequest == null &&
-                !session.replaceHistoryOnNextFetch &&
-                (expectedHistoryFingerprint == null || session.appliedHistory == expectedHistoryFingerprint)
-        if (session.sessionId.isNullOrBlank() ||
-            session.previewUnavailable ||
-            !historyCurrent ||
-            isPhysicalSessionDenied(profile, session.sessionId) ||
-            isPhysicalSessionDenied(profile, session.storedSessionId)
-        ) {
-            return
-        }
         val target = findLastRewindableUserMessage(session.messages)
         val targetId = target?.serverId?.takeIf { it > 0L }
-        if (target == null || targetId == null) {
-            onHint("当前没有可撤销的上一轮消息")
+        if (target == null || targetId == null || expectedHistoryFingerprint == null) {
+            onHint("无法完整恢复上一轮提问。请先刷新对话。")
             return
         }
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(session.key)
+        val review = reviewRewrite(session, profile, target, authGen, epoch, sessionEpoch, expectedHistoryFingerprint, retainSelection)
+        val draft = ComposerCommandDraft(session, review::current)
+        if (!draft.current() || store == null || draft.input.isNotEmpty() || draft.files.isNotEmpty() ||
+            draft.queue.hasSources || draft.queue.entries.isNotEmpty() || draft.queue.steering != null ||
+            pendingRecoveryFor(session) != null
+        ) {
+            onHint("请先处理当前草稿或待发消息，再撤销。")
+            return
+        }
+        val originalReply = target.rewriteReply(session)
+        val (files, ready) = resolveAttachments(target)
+        if (!target.recoverableForRewind(files, ready)) {
+            onHint("无法恢复原附件。已保留原对话。")
+            return
+        }
+        if (originalReply != null && !supportsReply()) return onHint(REWIND_REPLY_UNAVAILABLE)
+
         scope.launch {
             try {
                 withAttachedAuthoritySession(
@@ -2995,91 +3237,78 @@ internal class SprintWorkspaceController(
                     authGen = authGen,
                     epoch = epoch,
                     sessionEpoch = sessionEpoch,
-                    onPlainDesktop = { onHint("当前会话暂不支持撤销") },
+                    beforeAttach = review::requireCurrent,
+                    onPlainDesktop = { onHint("当前服务不支持撤销。") },
                 ) { handle ->
-                    val canonicalSid = handle.attached.sessionId
-                    val key = SessionWriteKey(accountKey, profile, canonicalSid)
+                    val key = SessionWriteKey(accountKey, profile, handle.attached.sessionId)
+                    fun retained() =
+                        review.matches(handle.attached) && (originalReply == null || supportsReply()) &&
+                            resolveAttachments(target) == (files to true)
                     val outcome =
                         writeCoordinator.runSerializedMutation(
                             key = key,
                             allowIdempotentSatisfaction = false,
                             execute = {
-                                val snap = sessionControl.fetchMutationSnapshot(profile, canonicalSid)
-                                if (!snap.exists) {
-                                    throw IllegalStateException("当前会话暂不支持撤销")
+                                if (!draft.current() || !retained() || pendingRecoveryFor(session) != null) {
+                                    throw ApiException(REWIND_HISTORY_CHANGED)
                                 }
-                                val reply =
+                                val snapshot = reviewedSnapshot(review, profile, handle.attached)
+                                if (!verifyRewriteReply(session, key, targetId, originalReply, ::retained)) {
+                                    throw ApiException(REWIND_REPLY_UNAVAILABLE)
+                                }
+                                if (!draft.current() || !retained() || !session.stageUndoDraft(target, files, originalReply, store, profile)) {
+                                    throw ApiException("未能完整保存原稿。已保留原对话。")
+                                }
+                                val restored = ComposerCommandDraft(session, ::retained)
+                                val requestId = Api.newIdempotencyKey()
+                                val receipt =
                                     handle.connection.call(
                                         "session.mutate",
-                                        JSONObject()
-                                            .put("session_id", canonicalSid)
-                                            .put("request_id", Api.newIdempotencyKey())
-                                            .put("expected_revision", snap.runtimeRevision)
-                                            .put("expected_generation", snap.runtimeGeneration)
-                                            .put("operation", "rewind")
-                                            .put("payload", JSONObject().put("target_message_id", targetId)),
+                                        rewindRequest(key.physicalSessionId, targetId, snapshot.runtimeRevision, snapshot.runtimeGeneration, requestId),
                                         beforeSend = {
-                                            val stillVerifiedHistory =
-                                                !session.showingPreview &&
-                                                    session.forkPreview.isEmpty() &&
-                                                    session.historyRequest == null &&
-                                                    !session.replaceHistoryOnNextFetch &&
-                                                    (
-                                                        expectedHistoryFingerprint == null ||
-                                                            session.appliedHistory == expectedHistoryFingerprint
-                                                    )
-                                            if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
-                                                session.previewUnavailable ||
-                                                !stillVerifiedHistory ||
-                                                session.messages.singleOrNull { it.serverId == targetId }?.sameRewriteSource(
-                                                    target,
-                                                ) != true ||
-                                                isPhysicalSessionDenied(profile, canonicalSid)
-                                            ) {
-                                                throw ApiException("当前会话已不可访问", 403)
-                                            }
+                                            if (!restored.current()) throw ApiException("草稿或对话已变化，已取消撤销。")
                                         },
                                     )
-                                parseRewindReceipt(reply, key)
-                                    ?: throw ApiException("历史回退回执缺少确认字段，请刷新核对", 502, maybeAccepted = true)
+                                val result = parseRewindReceipt(
+                                    receipt, key, requestId, snapshot.runtimeRevision, snapshot.runtimeGeneration, targetId,
+                                    handle.attached.storedSessionId, target.messageUid,
+                                ) ?: throw ApiException("撤销结果未确认。请刷新对话。", 502, maybeAccepted = true)
+                                if (hasExternalActivitySinceRewind(
+                                        handle.connection, profile, key.physicalSessionId,
+                                        result.revision, result.newHeadId, result.executionGeneration,
+                                        handle.attached.storedSessionId, targetId, restored::current,
+                                    )
+                                ) throw ApiException("对话已变化。请刷新核对。", 502, maybeAccepted = true)
+                                result
                             },
-                            refreshOnce = {
-                                onReloadHistory()
-                                null
-                            },
+                            refreshOnce = { null },
                         )
                     if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
-                        session.previewUnavailable ||
-                        isPhysicalSessionDenied(profile, canonicalSid)
-                    ) {
-                        return@withAttachedAuthoritySession
-                    }
+                        session.previewUnavailable || isPhysicalSessionDenied(profile, key.physicalSessionId)
+                    ) return@withAttachedAuthoritySession
                     when (outcome) {
                         is SessionMutationOutcome.Applied -> {
-                            onRewindConfirmed(targetId, outcome.value.newHeadId)
-                            val restoredText = target.plainText.trim()
-                            if (restoredText.isNotEmpty() && session.input.isBlank()) {
-                                session.input = restoredText
+                            if (review.matches(handle.attached)) {
+                                onRewindConfirmed(targetId, outcome.value.newHeadId)
+                                onReloadHistory()
+                            } else {
+                                onHint("撤销已完成。请刷新对话。")
                             }
-                            onReloadHistory()
                         }
-                        is SessionMutationOutcome.Conflict -> onHint(outcome.reason)
+                        is SessionMutationOutcome.Conflict -> onHint(REWIND_HISTORY_CHANGED)
                         is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
-                        is SessionMutationOutcome.UnknownOutcome -> onHint(outcome.reason)
+                        is SessionMutationOutcome.UnknownOutcome -> onHint("撤销结果未确认。请刷新对话，核对后再操作。")
                         is SessionMutationOutcome.ConfirmationRequired -> onHint(outcome.summary)
-                        SessionMutationOutcome.Unavailable -> onHint("当前会话暂不支持撤销")
+                        SessionMutationOutcome.Unavailable -> onHint("当前服务不支持撤销。")
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
-                if (error.httpCode == 401) {
-                    onUnauthorized(authGen)
-                } else if (isAllowedFor(authGen, profile, epoch)) {
-                    onHint("撤销失败")
-                }
-            } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint("撤销失败")
+                if (!isAllowedFor(authGen, profile, epoch)) return@launch
+                if (error.httpCode == 401) onUnauthorized(authGen) else onHint("无法撤销。请刷新对话并核对权限。")
+            } catch (_: Exception) {
+                if (isAllowedFor(authGen, profile, epoch)) onHint("无法撤销。请刷新对话。")
             }
         }
     }
@@ -3088,6 +3317,7 @@ internal class SprintWorkspaceController(
         session: SessionState,
         profile: String,
         authGen: Int,
+        retained: () -> Boolean,
         onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit = { _, _ -> },
         onReloadHistory: () -> Unit,
         onSubmitRewound: suspend (String, String, List<ComposerAttachment>, DraftReply?) -> Unit,
@@ -3116,6 +3346,25 @@ internal class SprintWorkspaceController(
         }
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(session.key)
+        val access = session.accessRevision
+        val auth = api.nativeGateway.authenticationGeneration
+        val owner = api.identity ?: return
+        val history = session.historyEpoch
+        val mutation = api.services.rpc("session.mutate", profile, preflight.sessionId)
+        val route = api.services.epochFor(mutation)
+        fun allowed() =
+            retained() && api.identity == owner && api.nativeGateway.authenticationGeneration == auth &&
+                route == api.services.epochFor(mutation) && session.botProfile == profile &&
+                session.sessionId == preflight.sessionId && session.historySessionId == preflight.transcriptId &&
+                access == session.accessRevision && history == session.historyEpoch && session.live?.finished != false &&
+                !session.directoryViewOnly && !session.showingPreview && !session.previewUnavailable &&
+                !session.placeholderSid && isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                !isDirectoryDenied(profile) && !isPhysicalSessionDenied(profile, preflight.sessionId) &&
+                !isPhysicalSessionDenied(profile, preflight.transcriptId) && api.services.canAttemptTask(
+                    profile, preflight.sessionId, "session.mutate",
+                )
+
+        if (!allowed()) return onHint(REWIND_HISTORY_CHANGED)
         scope.launch {
             try {
                 withAttachedAuthoritySession(
@@ -3125,23 +3374,28 @@ internal class SprintWorkspaceController(
                     authGen = authGen,
                     epoch = epoch,
                     sessionEpoch = sessionEpoch,
+                    beforeAttach = {
+                        if (!allowed() || pendingRecoveryFor(session) != preflight) throw ApiException(REWIND_HISTORY_CHANGED)
+                    },
                     onPlainDesktop = { onHint("当前会话暂不支持恢复重发") },
                 ) { handle ->
                     val canonicalSid = handle.attached.sessionId
                     val key = SessionWriteKey(accountKey, profile, canonicalSid)
                     val initialRecovery = writeCoordinator.pendingRecovery(key)
-                    if (initialRecovery != preflight || pendingRecoveryFor(session) != preflight) return@withAttachedAuthoritySession
+                    if (!allowed() || initialRecovery != preflight || pendingRecoveryFor(session) != preflight ||
+                        handle.attached.storedSessionId != preflight.transcriptId
+                    ) return@withAttachedAuthoritySession
                     val initialTargetId = preflight.targetMessageId
 
                     fun replyCurrent() =
-                        preflight.reply == null ||
+                        allowed() && (preflight.reply == null ||
                             supportsReply() &&
                             preflight.reply.matches(session.botProfile, session.sessionId) &&
                             preflight.reply.belongsToRewind(key, initialTargetId) &&
                             isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
                             !isPhysicalSessionDenied(profile, canonicalSid) &&
                             !session.previewUnavailable &&
-                            !session.directoryViewOnly
+                            !session.directoryViewOnly)
                     if (!verifyRewriteReply(session, key, initialTargetId, preflight.reply, ::replyCurrent)) {
                         onHint(REWIND_REPLY_UNAVAILABLE)
                         return@withAttachedAuthoritySession
@@ -3155,15 +3409,9 @@ internal class SprintWorkspaceController(
                                 val reply =
                                     handle.connection.call(
                                         "session.mutate",
-                                        JSONObject()
-                                            .put("session_id", canonicalSid)
-                                            .put("request_id", reqId)
-                                            .put("expected_revision", rev)
-                                            .put("expected_generation", gen)
-                                            .put("operation", "rewind")
-                                            .put("payload", JSONObject().put("target_message_id", msgId)),
+                                        rewindRequest(canonicalSid, msgId, rev, gen, reqId),
                                         beforeSend = {
-                                            if (!replyCurrent() ||
+                                            if (!replyCurrent() || pendingRecoveryFor(session)?.rewindRequestId != preflight.rewindRequestId ||
                                                 !isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
                                                 session.previewUnavailable ||
                                                 isPhysicalSessionDenied(profile, canonicalSid)
@@ -3172,7 +3420,6 @@ internal class SprintWorkspaceController(
                                             }
                                         },
                                     )
-                                parseRewindReceipt(reply, key)?.let { confirmedNewHeadId = it.newHeadId }
                                 reply
                             },
                             checkExternalActivity = { rewoundRev, rewoundGen, rewoundHead ->
@@ -3184,6 +3431,9 @@ internal class SprintWorkspaceController(
                                     rewoundRevision = rewoundRev,
                                     rewoundNewHeadId = rewoundHead,
                                     expectedGeneration = rewoundGen,
+                                    history = preflight.transcriptId,
+                                    target = initialTargetId,
+                                    current = ::replyCurrent,
                                 )
                             },
                             sendSubmit = { submissionId, draft, savedAttachmentIds, savedReply ->
@@ -3195,7 +3445,7 @@ internal class SprintWorkspaceController(
                                     throw ApiException("当前会话已不可访问", 403)
                                 }
                                 val (files, ready) = resolveAttachmentsByIds(savedAttachmentIds)
-                                if (!ready) {
+                                if (!ready || files.map { it.id } != savedAttachmentIds) {
                                     throw IllegalStateException("部分原附件已不可读取，请重新选择后再发送")
                                 }
                                 if (initialTargetId > 0L) onRewindConfirmed(initialTargetId, confirmedNewHeadId)
@@ -3242,7 +3492,7 @@ internal class SprintWorkspaceController(
         session: SessionState,
         profile: String,
         authGen: Int,
-        onRewindConfirmed: (targetMessageId: Long, newHeadId: Long?) -> Unit = { _, _ -> },
+        retained: () -> Boolean,
         onReloadHistory: () -> Unit,
         onHint: (String) -> Unit,
         onUnauthorized: (Int) -> Unit,
@@ -3256,100 +3506,129 @@ internal class SprintWorkspaceController(
         }
         val epoch = captureProfileEpoch(profile)
         val sessionEpoch = captureSessionEpoch(session.key)
+        val access = session.accessRevision
+        val canonicalSid = session.sessionId ?: return
+        val history = session.historySessionId ?: return
+        val auth = api.nativeGateway.authenticationGeneration
+        val owner = api.identity ?: return
+        val key = SessionWriteKey(accountKey, profile, canonicalSid)
+        val initialRecovery = writeCoordinator.pendingRecovery(key) ?: return
+        if (initialRecovery.transcriptId != history) return onHint(REWIND_HISTORY_CHANGED)
+        fun allowed() =
+            retained() && api.identity == owner && api.nativeGateway.authenticationGeneration == auth &&
+                isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) &&
+                session.sessionId == canonicalSid && session.historySessionId == history &&
+                session.accessRevision == access && session.botProfile == profile &&
+                !session.previewUnavailable && !session.placeholderSid && !session.directoryViewOnly &&
+                !isDirectoryDenied(profile) && !isPhysicalSessionDenied(profile, canonicalSid) &&
+                !isPhysicalSessionDenied(profile, history)
+
         scope.launch {
             try {
-                withAttachedAuthoritySession(
-                    session = session,
-                    profile = profile,
-                    allowSessionControl = true,
-                    authGen = authGen,
-                    epoch = epoch,
-                    sessionEpoch = sessionEpoch,
-                    onPlainDesktop = { onHint("当前会话暂不支持核对回退进度") },
-                ) { handle ->
-                    val canonicalSid = handle.attached.sessionId
-                    val key = SessionWriteKey(accountKey, profile, canonicalSid)
-                    val initialRecovery = writeCoordinator.pendingRecovery(key)
-                    val initialTargetId = initialRecovery?.targetMessageId ?: 0L
-                    val outcome =
-                        writeCoordinator.inspectPendingRewindProgress(
-                            key = key,
-                            verifyRewindApplied = { recovery ->
-                                verifyRewindAppliedReadOnly(profile, canonicalSid, recovery.targetMessageId)
-                            },
-                            verifySubmittedTurn = { recovery ->
-                                verifySubmittedTurnOnAuthority(session, handle, canonicalSid, recovery)
-                            },
-                        )
-                    if (!isSessionAllowed(authGen, profile, epoch, session.key, sessionEpoch) ||
-                        session.previewUnavailable ||
-                        isPhysicalSessionDenied(profile, canonicalSid)
-                    ) {
-                        return@withAttachedAuthoritySession
-                    }
-                    rewindRecoveryRevision++
-                    val updated = pendingRecoveryFor(session)
-                    if (initialTargetId > 0L && initialRecovery?.rewoundConfirmed != true && updated?.rewoundConfirmed == true) {
-                        onRewindConfirmed(initialTargetId, updated.rewoundNewHeadId)
+                if (!allowed() || writeCoordinator.pendingRecovery(key) != initialRecovery) return@launch
+                val outcome =
+                    writeCoordinator.inspectPendingRewindProgress(
+                        key = key,
+                        expected = initialRecovery,
+                        verifyRewindApplied = { recovery ->
+                            verifyRewindAppliedReadOnly(profile, history, recovery.targetMessageId, ::allowed)
+                        },
+                        verifySubmittedTurn = { recovery ->
+                            verifySubmittedTurnReadOnly(session, profile, canonicalSid, recovery, ::allowed)
+                        },
+                    )
+                if (!allowed()) return@launch
+                rewindRecoveryRevision++
+                val updated = pendingRecoveryFor(session)
+                if (outcome is SessionMutationOutcome.UnknownOutcome && updated?.canCopyUnverifiedDraft == true &&
+                    updated.rewindRequestId == initialRecovery.rewindRequestId &&
+                    updated.submitSubmissionId == initialRecovery.submitSubmissionId &&
+                    updated.sessionId == initialRecovery.sessionId
+                ) {
+                    // Refresh from the authority. A missing row is not a receipt for our write.
+                    onReloadHistory()
+                }
+                when (outcome) {
+                    is SessionMutationOutcome.Applied -> {
                         onReloadHistory()
                     }
-                    when (outcome) {
-                        is SessionMutationOutcome.Applied -> {
-                            onReloadHistory()
-                        }
-                        is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
-                        is SessionMutationOutcome.UnknownOutcome -> onHint(outcome.reason)
-                        is SessionMutationOutcome.Conflict -> {
-                            onReloadHistory()
-                            onHint(outcome.reason)
-                        }
-                        is SessionMutationOutcome.ConfirmationRequired -> onHint(outcome.summary)
-                        SessionMutationOutcome.Unavailable -> onHint("当前会话暂不支持核对回退进度")
+                    is SessionMutationOutcome.Rejected -> onHint(outcome.reason)
+                    is SessionMutationOutcome.UnknownOutcome -> onHint(outcome.reason)
+                    is SessionMutationOutcome.Conflict -> {
+                        onReloadHistory()
+                        onHint(outcome.reason)
                     }
+                    is SessionMutationOutcome.ConfirmationRequired -> onHint(outcome.summary)
+                    SessionMutationOutcome.Unavailable -> onHint("当前会话暂不支持核对回退进度")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
                 if (error.httpCode == 401) {
                     onUnauthorized(authGen)
-                } else if (isAllowedFor(authGen, profile, epoch)) {
+                } else if (allowed()) {
                     onHint("核对进度失败，草稿已保留")
                 }
             } catch (error: Exception) {
-                if (isAllowedFor(authGen, profile, epoch)) onHint("核对进度失败，草稿已保留")
+                if (allowed()) onHint("核对进度失败，草稿已保留")
             }
         }
     }
 
     private suspend fun verifyRewindAppliedReadOnly(
         profile: String,
-        canonicalSid: String,
+        history: String,
         targetMessageId: Long,
+        current: () -> Boolean,
     ): Boolean? {
         if (targetMessageId <= 0L) return null
-        var offset = 0
-        repeat(10) {
-            when (val page = api.getSessionMessagesOutcome(canonicalSid, profile, limit = PAGE_SIZE, offset = offset)) {
-                is SessionMessagesOutcome.Unauthorized -> throw ApiException("登录已过期", 401)
-                is SessionMessagesOutcome.Failure -> {
-                    if (page.httpCode == 403 || page.httpCode == 404) {
-                        throw ApiException(page.message.ifBlank { "当前账号无权访问该会话" }, page.httpCode)
-                    }
-                    return null
-                }
-                is SessionMessagesOutcome.Success -> {
-                    if (page.messages.any { it.serverId == targetMessageId }) {
-                        return false
-                    }
-                    val oldestId = page.messages.mapNotNull { it.serverId }.minOrNull()
-                    if (page.messages.isEmpty() || !page.hasMore || (oldestId != null && oldestId < targetMessageId)) {
-                        return true
-                    }
-                    offset += page.messages.size
-                }
-            }
+        val target = api.services.rest("/api/sessions/$history/messages", profile = profile)
+        val route = api.services.epochFor(target)
+        fun guard() {
+            if (!current() || api.services.epochFor(target) != route) throw NativeTurnUnconfirmed()
+            api.services.requireRead(target, manual = true)
         }
-        return null
+        return checkRewindRowVisibility(targetMessageId) { offset ->
+            guard()
+            val page = api.getSessionMessagesOutcome(
+                history, profile, limit = PAGE_SIZE, offset = offset, inlineImages = false, beforeSend = ::guard,
+            )
+            guard()
+            page
+        }
+    }
+
+    private suspend fun verifySubmittedTurnReadOnly(
+        session: SessionState,
+        profile: String,
+        id: String,
+        recovery: PendingRewindRecovery,
+        current: () -> Boolean,
+    ): Boolean {
+        if (!current()) return false
+        if (recovery.confirmedAdmissionId.isNotBlank()) return true
+        val submission = recovery.submitSubmissionId.takeIf(String::isNotBlank) ?: return false
+        val pending = session.nativePending?.takeIf { session.lastCreateKey == submission }
+        if (pending?.admissionId?.isNotBlank() == true ||
+            session.live?.let { it.createKey == submission && it.native?.admissionId?.isNotBlank() == true } == true
+        ) return true
+        // A rewrite can outlive its live editor. Recover only from a matching durable pending
+        // event and an independently verified receipt. A missing witness is not a refusal.
+        val target = api.services.rpc("session.events.since", profile, id)
+        val route = api.services.epochFor(target)
+        fun sameTarget() = current() && route == api.services.epochFor(target)
+        val saved = if (pending?.hasSubmissionRisk == true && pending.epoch.isNotBlank()) {
+            DetachedPrompt(profile, id, submission, pending)
+        } else {
+            val params = JSONObject().put("session_id", id).put("last_sequence", 0L)
+            val page = readStoredEvents(profile, id, params, manual = true, current = ::sameTarget)
+            val checkpoint = NativeCheckpoint(epoch = page.requireReplayIdentity(profile, id), maybeAccepted = true)
+            val query = DetachedPrompt(profile, id, submission, checkpoint)
+            val admission = query.findAdmission(page) ?: return false
+            query.copy(checkpoint = checkpoint.copy(admissionId = admission))
+        }
+        inspectDetachedPrompt(saved, manual = true, current = ::sameTarget)
+        return sameTarget()
     }
 
     private suspend fun verifySubmittedTurnOnAuthority(
@@ -3535,10 +3814,10 @@ internal class SprintWorkspaceController(
         }
         val epoch = captureProfileEpoch(item.profile)
         return try {
-            routinesInbox.markRead(item.profile, item.sessionId, read = true)
-            if (isAllowedFor(authGen, item.profile, epoch)) {
-                routinesSnapshots[item.profile] = routinesInbox.cachedSnapshot(item.profile)
-            }
+            fun retained() = isAllowedFor(authGen, item.profile, epoch) && !isPhysicalSessionDenied(item.profile, item.sessionId)
+            routinesInbox.markRead(item.profile, item.sessionId, read = true, reviewed = item, retained = ::retained)
+            if (!retained()) throw NativeTurnUnconfirmed()
+            routinesSnapshots[item.profile] = routinesInbox.cachedSnapshot(item.profile)
             Result.success(Unit)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -3622,56 +3901,51 @@ internal class SprintWorkspaceController(
     suspend fun searchRemoteSessions(
         query: String,
         profileFilter: String?,
-        profiles: List<String>,
+        owners: List<TaskOwner>,
         includeExternal: Boolean,
-        authGen: Int,
+        access: TaskAccess,
         onUnauthorized: (Int) -> Unit,
-    ): Result<List<RemoteSessionSearchHit>> {
-        val authorized = profiles.toSet()
-        val targets =
-            if (profileFilter != null) {
-                if (profileFilter in authorized) listOf(profileFilter) else emptyList()
-            } else {
-                profiles
-            }
-        if (targets.isEmpty()) return Result.success(emptyList())
+        manual: Boolean,
+    ): Result<RemoteSessionResults> {
+        val targets = owners.distinctBy { it.profile }.filter { profileFilter == null || it.profile == profileFilter }
+        if (targets.isEmpty()) return Result.failure(ApiException("没有可搜索的 Bot。", 403))
         val allHits = mutableListOf<RemoteSessionSearchHit>()
+        val directory = api.services
+        val route = directory.epochFor(directory.rest("/api/sessions/search"))
         var firstError: Exception? = null
-        var anySucceeded = false
-        for (profile in targets) {
-            if (!isAllowedFor(authGen, profile)) return Result.failure(CancellationException("登录状态已变化"))
-            val epoch = captureProfileEpoch(profile)
+        var failures = 0
+        for (owner in targets) {
+            val profile = owner.profile
+            val service = directory.rest("/api/sessions/search", profile = profile)
+            fun current() = access.retains(owner) && api.services === directory && directory.epochFor(service) == route
+            fun guard() {
+                if (!current()) throw ApiException("搜索范围已变化。请重新搜索。", 412)
+                directory.requireRead(service, manual)
+            }
             try {
-                val hits =
-                    sessionControl.searchSessions(
-                        profile = profile,
-                        query = query,
-                        includeExternalSources = includeExternal,
-                        authorizedProfiles = authorized,
-                    )
-                if (!isAllowedFor(authGen, profile, epoch)) continue
-                allHits += hits
-                anySucceeded = true
+                val hits = sessionControl.searchSessions(
+                    profile = profile, query = query, includeExternalSources = includeExternal, guard = ::guard,
+                )
+                guard()
+                allHits += hits.map { it.copy(owner = owner) }.filter { it.current(access) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: ApiException) {
-                if (error.httpCode == 401) {
-                    onUnauthorized(authGen)
+            } catch (error: Exception) {
+                if (error is ApiException && error.httpCode == 401) {
+                    if (current()) onUnauthorized(owner.login)
                     return Result.failure(error)
                 }
-                if (firstError == null) firstError = error
-            } catch (error: Exception) {
+                failures++
                 if (firstError == null) firstError = error
             }
         }
-        return if (anySucceeded) {
-            Result.success(
-                allHits
-                    .distinctBy { "${it.profile}\u0000${it.sessionId}" }
-                    .sortedByDescending { it.lastActiveAt },
-            )
+        return if (failures < targets.size) {
+            val hits = allHits.filter { it.current(access) }
+                .distinctBy { it.profile to it.lineageRootId }
+                .sortedByDescending { it.lastActiveAt }
+            Result.success(RemoteSessionResults(hits, failures))
         } else {
-            Result.failure(firstError ?: ApiException("云端搜索暂不可用"))
+            Result.failure(firstError ?: ApiException("服务器搜索暂不可用。"))
         }
     }
 
@@ -3738,69 +4012,38 @@ internal class SprintWorkspaceController(
         }
     }
 
+    /** Preserve the single-dialog session fence for all paths, including compressed aliases. */
+    fun captureDeletionScope(profile: String, keys: Set<String>): () -> Boolean {
+        val retained = captureSessionRecheck(profile, keys)
+        val ids = keys.mapTo(mutableSetOf()) { it.rawSessionId() }
+        val epochs = sessionCanonicalIds.filter { (key, sid) -> sessionProfiles[key] == profile && sid in ids }
+            .keys.associateWith(::captureSessionEpoch)
+        return { retained() && epochs.all { (key, epoch) -> isSessionEpochCurrent(key, epoch) } }
+    }
+
+    /** The dialog already confirmed this single conversation. Use the same guards and receipts as a batch. */
     suspend fun deleteRemoteSession(
         item: SessionSidebarItem,
         authGen: Int,
-        onDeleted: (profile: String, deletedIds: Set<String>) -> Unit,
-        onUnauthorized: (Int) -> Unit,
+        access: SessionBatchAccess,
+        onHint: (String) -> Unit,
     ): Result<Unit> {
-        if (!assessSessionDelete(item, null).canDelete) return Result.failure(ApiException("所选会话暂不可删除"))
-        val (profile, physicalId) =
-            resolveSidebarPhysicalSessionId(item)
-                ?: return Result.failure(ApiException("此会话不支持删除"))
-        if (!isAllowedFor(authGen, profile) || isPhysicalSessionDenied(profile, physicalId)) {
-            return Result.failure(ApiException("当前账号无权操作该 Bot 会话", 403))
+        val profile = item.resolvedProfileName()
+        val owner = profile?.let(access.owner)
+        if (access.controller !== sessionControl || owner == null || owner.account != accountKey ||
+            owner.login != authGen || !isAllowedFor(authGen, owner.profile, owner.profileEpoch)
+        ) return Result.failure(ApiException("当前账号无权操作该 Bot 会话", 403))
+        val target = BatchTarget.from(item, owner)
+            ?: return Result.failure(ApiException("所选会话暂不可删除"))
+        val batch = SessionBatchController(access, listOf(target), setOf(target.key))
+        batch.review(SessionBatchAction.DELETE)
+        if (batch.prepared == listOf(target.key)) batch.confirm()
+        val row = batch.rows.getValue(target.key)
+        if (row.phase != BatchPhase.Deleted) {
+            return Result.failure(ApiException(row.status.ifBlank { "请重新核对这条对话。" }))
         }
-        val epoch = captureProfileEpoch(profile)
-        val matchingSessionEpochs =
-            sessionCanonicalIds
-                .filter { (key, sid) -> sessionProfiles[key] == profile && sid == physicalId }
-                .keys
-                .associateWith(::captureSessionEpoch)
-        val ensureCanWrite: () -> Unit = {
-            if (!isAllowedFor(authGen, profile, epoch) ||
-                isPhysicalSessionDenied(profile, physicalId) ||
-                matchingSessionEpochs.any { (key, expected) -> !isSessionEpochCurrent(key, expected) }
-            ) {
-                throw ApiException("当前会话已不可访问", 403)
-            }
-        }
-        return try {
-            val outcome =
-                sessionControl.deleteSession(
-                    profile = profile,
-                    physicalSessionId = physicalId,
-                    knownPinned = item.cloudPinned,
-                    pinnedDeleteConfirmed = true,
-                    beforeSend = ensureCanWrite,
-                )
-            when (outcome) {
-                is SessionMutationOutcome.Applied -> {
-                    if (!isAllowedFor(authGen, profile, epoch) ||
-                        isPhysicalSessionDenied(profile, physicalId) ||
-                        matchingSessionEpochs.any { (key, expected) -> !isSessionEpochCurrent(key, expected) }
-                    ) {
-                        return Result.failure(ApiException("登录状态已变化", 401))
-                    }
-                    val deletedIds = outcome.value.deletedIds.ifEmpty { setOf(physicalId) }
-                    forgetDeletedSessions(profile, deletedIds, authGen = authGen, onUnauthorized = onUnauthorized)
-                    onDeleted(profile, deletedIds)
-                    Result.success(Unit)
-                }
-                is SessionMutationOutcome.Conflict -> Result.failure(ApiException(outcome.reason, 409))
-                is SessionMutationOutcome.Rejected -> Result.failure(ApiException(outcome.reason))
-                is SessionMutationOutcome.UnknownOutcome -> Result.failure(ApiException(outcome.reason))
-                is SessionMutationOutcome.ConfirmationRequired -> Result.failure(ApiException(outcome.summary))
-                SessionMutationOutcome.Unavailable -> Result.failure(ApiException("当前服务端暂不支持删除会话"))
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            if (error.httpCode == 401) onUnauthorized(authGen)
-            Result.failure(error)
-        } catch (error: Exception) {
-            Result.failure(error)
-        }
+        if (row.status != "已删除" && isCurrentAuth(authGen)) onHint(row.status)
+        return Result.success(Unit)
     }
 
     fun patchRemoteShelf(
@@ -3895,19 +4138,38 @@ internal suspend fun detectExternalActivitySinceRewind(
     rewoundRevision: Long?,
     rewoundNewHeadId: Long?,
     expectedGeneration: Long?,
+    history: String,
+    target: Long,
+    current: () -> Boolean,
 ): Boolean {
     if (rewoundRevision == null || expectedGeneration == null || expectedGeneration < 0L) return true
-    val fresh = sessionControl.fetchMutationSnapshot(profile, canonicalSid)
-    if (!fresh.exists) return true
-    if (fresh.runtimeRevision > rewoundRevision) return true
-    if (fresh.runtimeGeneration != expectedGeneration) return true
-    val info = connection.call("session.info", JSONObject().put("session_id", canonicalSid))
-    if (info.optBoolean("running", false)) return true
+    val state = api.services.rpc("session.info", profile, canonicalSid)
+    val messages = api.services.rest("/api/sessions/$history/messages", profile = profile)
+    val snapshot = api.services.rest("/api/sessions/$canonicalSid/mutation-snapshot", profile = profile)
+    val route = api.services.epochFor(state)
+    fun guard(endpoint: ServiceTarget) {
+        if (!current() || api.services.epochFor(state) != route) throw ApiException(REWIND_HISTORY_CHANGED)
+        api.services.requireRead(endpoint, manual = true)
+    }
+    guard(state)
+    val info = connection.call(
+        "session.info", JSONObject().put("session_id", canonicalSid), beforeSend = { guard(state) },
+    )
+    guard(state)
+    if (!info.actionSignalsAgree() || !info.matchesActionOwner(profile, canonicalSid) ||
+        info.has("running") && info.opt("running") != false ||
+        info.has("pending") && info.optJSONArray("pending") == null
+    ) return true
     val pending = info.optJSONArray("pending")
     if (pending != null && pending.length() > 0) return true
     val liveGen = info.nativeInteger("execution_generation")
-    if (liveGen != null && liveGen != expectedGeneration) return true
-    when (val page = api.getSessionMessagesOutcome(canonicalSid, profile, limit = 1, offset = 0)) {
+    if (info.has("execution_generation") && liveGen != expectedGeneration) return true
+    guard(messages)
+    val page = api.getSessionMessagesOutcome(
+        history, profile, limit = 1, offset = 0, inlineImages = false, beforeSend = { guard(messages) },
+    )
+    guard(messages)
+    when (page) {
         is SessionMessagesOutcome.Unauthorized -> throw ApiException("登录已过期", 401)
         is SessionMessagesOutcome.Failure -> {
             if (page.httpCode == 403) {
@@ -3915,14 +4177,11 @@ internal suspend fun detectExternalActivitySinceRewind(
             }
             return true
         }
-        is SessionMessagesOutcome.Success -> {
-            val latestServerId = page.messages.mapNotNull { it.serverId }.maxOrNull()
-            if (rewoundNewHeadId != null) {
-                if (latestServerId != null && latestServerId > rewoundNewHeadId) return true
-            } else if (page.messages.isNotEmpty()) {
-                return true
-            }
-        }
+        is SessionMessagesOutcome.Success -> if (!page.provesRewindHead(history, target, rewoundNewHeadId)) return true
     }
-    return false
+    guard(snapshot)
+    val fresh = sessionControl.fetchMutationSnapshot(profile, canonicalSid) { guard(snapshot) }
+    guard(snapshot)
+    return !fresh.exists || fresh.sessionId != canonicalSid || fresh.key.profile != profile ||
+        fresh.runtimeRevision != rewoundRevision || fresh.runtimeGeneration != expectedGeneration
 }

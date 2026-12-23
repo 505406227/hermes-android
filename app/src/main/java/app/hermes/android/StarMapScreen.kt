@@ -53,6 +53,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -569,13 +572,14 @@ private fun StarMapNodeInspectorSheet(
     val neighbors =
         remember(graph, node.id) {
             val ids =
-                graph.edges.mapNotNull { e ->
-                    when {
-                        e.source == node.id -> e.target
-                        e.target == node.id -> e.source
-                        else -> null
-                    }
-                }.toSet()
+                graph.edges
+                    .mapNotNull { e ->
+                        when {
+                            e.source == node.id -> e.target
+                            e.target == node.id -> e.source
+                            else -> null
+                        }
+                    }.toSet()
             graph.nodes.filter { it.id in ids }
         }
 
@@ -924,7 +928,9 @@ private fun StarMapRawExportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsNoticeCard(
-                    text = "高敏感隐私提醒：原始 JSON 导出将包含你的个人 MEMORY.md 与 USER.md 完整正文（共 ${graph.memory.size} 条），请勿公开分享！如需分享星图结构，请改用“分享星图布局 (HML v3)”。",
+                    text =
+                        "高敏感隐私提醒：原始 JSON 导出将包含你的个人 MEMORY.md 与 USER.md 完整正文（共 ${graph.memory.size} 条），请勿公开分享！" +
+                            "如需分享星图结构，请改用“分享星图布局 (HML v3)”。",
                     tone = HermesBadgeTone.Danger,
                 )
                 Row(

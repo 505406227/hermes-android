@@ -25,7 +25,6 @@ private const val MAX_CONTROL_HTTP_BYTES = 1024L * 1024L
 private const val MAX_WORKTREE_GOAL_CHARS = 300
 private const val BTW_GENERIC_FAILURE = "暂时无法回答，稍后再试"
 private const val BACKGROUND_GENERIC_FAILURE = "后台任务执行失败，请稍后重试"
-private const val MAX_BULK_DELETE_IDS = 100
 
 internal val RESERVED_SESSION_ROUTE_SEGMENTS =
     setOf(
@@ -41,7 +40,7 @@ internal val RESERVED_SESSION_ROUTE_SEGMENTS =
     )
 
 private val allowedPatchBodyKeys =
-    setOf("profile", "request_id", "expected_revision", "expected_generation", "title", "archived", "pinned", "project_membership")
+    setOf("profile", "request_id", "expected_revision", "expected_generation", "title", "archived", "pinned", "unread", "project_membership")
 
 private val safeRepoShortNamePattern = Regex("[A-Za-z0-9._-]{1,80}")
 private val safeBranchNamePattern = Regex("[A-Za-z0-9._/@+-]{1,120}")
@@ -437,9 +436,14 @@ internal fun sanitizeBackgroundPayload(rawPayload: JSONObject): JSONObject {
     }
 }
 
-internal fun projectForeignSessionList(json: JSONObject): ForeignSessionListPage {
+internal fun projectForeignSessionList(json: JSONObject, offset: Int = 0, limit: Int = 50): ForeignSessionListPage {
     // Deliberately drop top-level `host` and per-row `cwd`/`host`/`path` to prevent host path leakage.
-    val rows = json.optJSONArray("sessions") ?: json.optJSONArray("items") ?: JSONArray()
+    val rows = json.optJSONArray("sessions") ?: json.optJSONArray("items") ?: throw ApiException("未收到外部会话列表。", 502)
+    val next = if (json.has("next_offset") && !json.isNull("next_offset")) {
+        json.nativeInteger("next_offset")?.takeIf { it > offset && it <= Int.MAX_VALUE && it - offset <= limit }?.toInt()
+            ?: throw ApiException("外部会话页码无效。请刷新。", 502)
+    } else null
+    if (rows.length() > limit) throw ApiException("外部会话返回过多。请刷新。", 502)
     val items =
         buildList {
             for (index in 0 until rows.length()) {
@@ -472,6 +476,7 @@ internal fun projectForeignSessionList(json: JSONObject): ForeignSessionListPage
                         label = label,
                         title = title,
                         mtimeEpochSec = mtime,
+                        modifiedAt = (row.opt("mtime") as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0 } ?: 0.0,
                         turnCount = turnCount,
                         excerpt = excerpt,
                         alreadyImported = alreadyImported,
@@ -479,9 +484,9 @@ internal fun projectForeignSessionList(json: JSONObject): ForeignSessionListPage
                 )
             }
         }
-    val total = json.nativeInteger("total")?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: items.size
-    val hasMore = json.opt("has_more") == true
-    return ForeignSessionListPage(items = items, total = total, hasMore = hasMore)
+    if (items.distinctBy { it.id }.size != items.size) throw ApiException("外部会话编号重复。请刷新。", 502)
+    val unreadable = json.nativeInteger("unreadable")?.coerceIn(0L, limit.toLong())?.toInt() ?: 0
+    return ForeignSessionListPage(items, next, unreadable + rows.length() - items.size)
 }
 
 internal fun projectForeignSessionPreview(
@@ -493,7 +498,9 @@ internal fun projectForeignSessionPreview(
     if (returnedId != expectedId) {
         throw ApiException("外部会话预览编号不匹配", 502)
     }
-    val rawMessages = json.optJSONArray("messages") ?: JSONArray()
+    val rawMessages = json.optJSONArray("messages") ?: throw ApiException("未收到外部会话预览。", 502)
+    if (rawMessages.length() > 40) throw ApiException("外部会话预览过长。", 502)
+    var shortened = false
     val messages =
         buildList {
             for (index in 0 until rawMessages.length()) {
@@ -503,22 +510,29 @@ internal fun projectForeignSessionPreview(
                         ?.trim()
                         ?.lowercase()
                         .orEmpty()
-                        .ifBlank { "assistant" }
+
                 if (role !in setOf("user", "assistant")) continue
                 val rawContent = (row.opt("content") as? String) ?: (row.opt("text") as? String) ?: ""
-                val safeContent = sanitizeFreeTextHostPaths(rawContent).take(4_000)
+                if (rawContent.length > 8000) shortened = true
+                val safeContent = sanitizeFreeTextHostPaths(rawContent).take(8000)
                 if (safeContent.isNotEmpty()) add(role to safeContent)
             }
         }
     val total = json.nativeInteger("total")?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: messages.size
-    val truncated = json.opt("truncated") == true
-    val alreadyImported = json.opt("already_imported") == true
+    if (total < rawMessages.length() || messages.isEmpty()) throw ApiException("没有可核对的预览消息。", 502)
+    val truncated = json.opt("truncated") == true || shortened || messages.size < total
+    val existing = if (json.isNull("already_imported")) null else {
+        (json.opt("already_imported") as? String)?.takeIf { validatePhysicalSessionIdForMutation(it) == null }
+            ?: throw ApiException("无法核对已有会话。", 502)
+    }
+    val alreadyImported = existing != null
     return ForeignSessionPreviewData(
         id = expectedId,
         total = total,
         truncated = truncated,
         alreadyImported = alreadyImported,
         messages = messages,
+        existingSessionId = existing,
     )
 }
 
@@ -722,7 +736,11 @@ internal fun projectSafeWorktrees(json: JSONObject): List<SafeWorktreeItem> {
 internal fun projectSubagentRoster(
     json: JSONObject,
     visibleSessionIds: Set<String>?,
+    expectedProfile: String? = null,
 ): List<SubagentRosterItem> {
+    if (expectedProfile != null &&
+        (!json.actionSignalsAgree() || json.has("profile") && json.opt("profile") != expectedProfile)
+    ) throw NativeTurnUnconfirmed()
     val seen = LinkedHashSet<Pair<String, String>>()
     return buildList {
         fun appendTask(
@@ -734,7 +752,13 @@ internal fun projectSubagentRoster(
             if (inheritedSessionId != null && explicitSessionId != null && explicitSessionId != inheritedSessionId) return
             val sessionId = explicitSessionId ?: inheritedSessionId ?: return
             if (visibleSessionIds != null && sessionId !in visibleSessionIds) return
-            if (!seen.add(sessionId to subagentId)) return
+            if (expectedProfile != null && (!row.consistentChildSelection(expectedProfile, sessionId, subagentId) ||
+                    subagentId.any(Char::isISOControl))
+            ) throw NativeTurnUnconfirmed()
+            if (!seen.add(sessionId to subagentId)) {
+                if (expectedProfile != null) throw NativeTurnUnconfirmed()
+                return
+            }
             val goal = sanitizeFreeTextHostPaths((row.opt("goal") as? String).orEmpty()).take(MAX_WORKTREE_GOAL_CHARS)
             val status = (row.opt("status") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown"
             val model = (row.opt("model") as? String)?.trim()?.takeIf { it.isNotEmpty() }
@@ -752,6 +776,9 @@ internal fun projectSubagentRoster(
                     model = model,
                     elapsedMs = elapsedMs,
                     worktreeBranch = branch,
+                    startedAtEpochMs = normalizeEpochMillis(row.opt("started_at")),
+                    execution = row.subagentExecution(),
+                    acceptingSteer = row.opt("accepting_steer") as? Boolean,
                 ),
             )
         }
@@ -763,6 +790,9 @@ internal fun projectSubagentRoster(
                 val sessionRow = sessions.optJSONObject(sIndex) ?: continue
                 val parentSessionId = (sessionRow.opt("session_id") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                 if (visibleSessionIds != null && parentSessionId !in visibleSessionIds) continue
+                if (expectedProfile != null && !sessionRow.matchesActionOwner(expectedProfile, parentSessionId)) {
+                    throw NativeTurnUnconfirmed()
+                }
                 val tasks = sessionRow.optJSONArray("tasks") ?: continue
                 for (tIndex in 0 until tasks.length()) {
                     val taskRow = tasks.optJSONObject(tIndex) ?: continue
@@ -826,55 +856,12 @@ internal fun projectTeammateDeliveries(
     }
 }
 
+/** Only ids within the pre-write review may be used to evict local state. */
 internal data class SessionDeleteResult(
     val deletedIds: Set<String>,
-)
-
-internal data class BulkDeleteSessionsResult(
-    val deletedCount: Int,
-    val deletedIds: Set<String>,
-    val skippedPinnedIds: Set<String> = emptySet(),
-    val skippedRunningIds: Set<String> = emptySet(),
-)
-
-private fun JSONObject.bulkDeleteReceipt(
-    eligible: Set<String>,
-    pinned: Set<String>,
-    running: Set<String>,
-): SessionMutationOutcome<BulkDeleteSessionsResult> {
-    fun invalid() = SessionMutationOutcome.UnknownOutcome("无法核对批量删除回执，请刷新列表")
-
-    fun ids(field: String): Set<String>? {
-        if (!has(field)) return emptySet()
-        val array = optJSONArray(field) ?: return null
-        if (array.length() > eligible.size) return null
-        val result = linkedSetOf<String>()
-        for (index in 0 until array.length()) {
-            val id = array.opt(index) as? String ?: return null
-            if (id !in eligible || !result.add(id)) return null
-        }
-        return result
-    }
-
-    val deleted = ids("deleted_ids") ?: return invalid()
-    val skipped = ids("skipped_active") ?: return invalid()
-    if (skipped.any { it in deleted }) return invalid()
-    val counts =
-        listOf("deleted", "deleted_count")
-            .filter(::has)
-            .map { nativeInteger(it) ?: return invalid() }
-            .distinct()
-    val count =
-        when {
-            counts.size == 1 -> counts.single()
-            counts.isEmpty() && has("deleted_ids") -> deleted.size.toLong()
-            else -> return invalid()
-        }
-    if (count !in 0L..(eligible.size - skipped.size).toLong()) return invalid()
-    if (has("deleted_ids") && deleted.size.toLong() != count) return invalid()
-
-    // A count, including the full requested count, cannot authorize deletion of any particular local draft.
-    return SessionMutationOutcome.Applied(BulkDeleteSessionsResult(count.toInt(), deleted, pinned, running + skipped))
+    val unreviewedIds: Set<String> = emptySet(),
+) {
+    override fun toString() = "SessionDeleteResult"
 }
 
 /** Only an unambiguous, non-negative count from the selected Bot can authorize or confirm cleanup. */
@@ -899,9 +886,21 @@ internal fun JSONObject.emptySessionReceipt(profile: String, deleting: Boolean):
 
 internal data class ForeignSessionListPage(
     val items: List<ForeignSessionItem>,
-    val total: Int,
-    val hasMore: Boolean,
+    val nextOffset: Int?,
+    val unreadable: Int,
 )
+
+internal fun projectForeignImport(reply: JSONObject): SessionMutationOutcome<ForeignSessionImportResult> {
+    val sessionId = reply.opt("session_id") as? String
+    val existing = reply.opt("already_imported") as? Boolean
+    if (sessionId == null || validatePhysicalSessionIdForMutation(sessionId) != null || existing == null ||
+        reply.opt("ok") == false || reply.opt("imported") == false && !existing
+    ) return SessionMutationOutcome.UnknownOutcome("导入结果未确认。请重新预览，检查是否已导入。")
+    return SessionMutationOutcome.Applied(
+        ForeignSessionImportResult(sessionId, imported = !existing, alreadyImported = existing,
+            title = sanitizeFreeTextHostPaths((reply.opt("title") as? String).orEmpty()).take(200)),
+    )
+}
 
 internal data class ForeignSessionImportResult(
     val sessionId: String,
@@ -1051,6 +1050,8 @@ internal data class SessionPatchResult(
     val title: String?,
     val archived: Boolean?,
     val pinned: Boolean?,
+    val unread: Boolean? = null,
+    val generation: Long? = null,
 )
 
 internal sealed interface ExpandedMessageResult {
@@ -1278,12 +1279,13 @@ internal class SessionControlClient(
         // Never repeat a mutation, an HTTP denial, or a malformed response.
         val json =
             try {
-                executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend)
+                executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend, guardRead = true)
             } catch (_: ControlReadDisconnected) {
                 currentCoroutineContext().ensureActive()
                 checkProfile(profile)
-                executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend)
+                executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend, guardRead = true)
             }
+        beforeSend()
         if (json.has("profile") && json.opt("profile") != profile) {
             throw ApiException("会话快照与所选 Bot 不一致", 502)
         }
@@ -1345,6 +1347,10 @@ internal class SessionControlClient(
             if (body.opt("pinned") !is Boolean) throw ApiException("置顶状态必须是布尔值", 400)
             changedCount++
         }
+        if (body.has("unread")) {
+            if (body.opt("unread") !is Boolean) throw ApiException("未读状态必须是布尔值", 400)
+            changedCount++
+        }
         if (body.has("project_membership")) {
             if (changedCount != 0 || ProjectMembership.parse(body.optJSONObject("project_membership")) == null) {
                 throw ApiException("会话归类必须单独提交并带有效的目标", 400)
@@ -1355,11 +1361,84 @@ internal class SessionControlClient(
         return JSONObject(body.toString())
     }
 
+    /** Read the actual flag and write fence. A directory page may have omitted unread or gone stale. */
+    suspend fun reviewSession(
+        target: BatchTarget,
+        guard: () -> Unit,
+    ): BatchSnapshot {
+        val (profile, id) = target
+        if (profile == "all" || target.owner.account != accountKey) throw ApiException("会话身份已变化", 403)
+        val snapshot = fetchMutationSnapshot(profile, id, guard)
+        if (!snapshot.exists) throw ApiException("会话已不存在。请刷新列表。", 404)
+        val url = sessionsEndpoint.newBuilder().addPathSegment(id).addQueryParameter("profile", profile).build()
+        val detail = executeStrictHttpJson(url, method = "GET", beforeSend = guard, guardRead = true)
+        guard()
+        val source = detail.nativeText("source")
+        if (detail.opt("id") != id || detail.opt("profile") != profile ||
+            detail.has("session_id") && detail.opt("session_id") != id ||
+            detail.has("ok") && detail.opt("ok") != true ||
+            detail.has("success") && detail.opt("success") != true ||
+            detail.has("error") && !detail.isNull("error") ||
+            detail.nativeInteger("runtime_revision") != snapshot.runtimeRevision ||
+            detail.nativeInteger("runtime_generation") != snapshot.runtimeGeneration ||
+            source.isBlank() || target.source != null && source != target.source ||
+            detail.directoryFlag("hidden") || detail.directoryFlag("is_internal_child")
+        ) throw ApiException("会话已变化。请重新核对。", 409)
+        val segments = mutableSetOf<String>()
+        if (detail.has("_lineage_ids")) {
+            val ids = detail.optJSONArray("_lineage_ids") ?: throw ApiException("会话范围不明确", 502)
+            for (index in 0 until ids.length()) {
+                val segment = ids.opt(index) as? String ?: throw ApiException("会话范围不明确", 502)
+                if (validatePhysicalSessionIdForMutation(segment) != null || !segments.add(segment)) {
+                    throw ApiException("会话范围不明确", 502)
+                }
+            }
+            // A lineage without the reviewed representative is not evidence of common ownership.
+            if (segments.isNotEmpty() && id !in segments) throw ApiException("会话范围不明确", 502)
+        }
+        segments.add(id)
+        if (!detail.isNull("_lineage_root_id") && (detail.opt("_lineage_root_id") as? String) !in segments) {
+            throw ApiException("会话范围不明确", 502)
+        }
+        return BatchSnapshot(
+            target, snapshot.runtimeRevision, snapshot.runtimeGeneration,
+            detail.sessionFlag("pinned") ?: throw ApiException("无法确认置顶状态", 502),
+            detail.sessionFlag("archived") ?: throw ApiException("无法确认归档状态", 502),
+            detail.sessionFlag("unread"), segments,
+            detail.nativeText("title").takeIf(String::isNotBlank) ?: target.title,
+        )
+    }
+
+    suspend fun updateReviewedFlag(
+        reviewed: BatchSnapshot,
+        action: SessionBatchAction,
+        guard: () -> Unit,
+    ): SessionMutationOutcome<SessionPatchResult> {
+        val (profile, id) = reviewed.target
+        val field = action.field ?: return SessionMutationOutcome.Rejected("请选择标记")
+        if (profile == "all" || reviewed.target.owner.account != accountKey ||
+            reviewed.flag(action) == null
+        ) return SessionMutationOutcome.Rejected("会话状态不明确。请重新核对。")
+        val payload = JSONObject()
+            .put("profile", profile)
+            .put("request_id", Api.newIdempotencyKey())
+            .put("expected_revision", reviewed.revision)
+            .put("expected_generation", reviewed.generation)
+            .put(field, action.value)
+        return writeCoordinator.runSerializedMutation(
+            key = SessionWriteKey(accountKey, profile, id),
+            allowIdempotentSatisfaction = false,
+            execute = { patchSessionRaw(profile, id, payload, guard, reviewedFlag = true) },
+            refreshOnce = { null },
+        )
+    }
+
     suspend fun patchSessionRaw(
         profile: String,
         physicalSessionId: String,
         body: JSONObject,
         beforeSend: () -> Unit = {},
+        reviewedFlag: Boolean = false,
     ): SessionPatchResult {
         checkProfile(profile)
         validatePhysicalSessionIdForMutation(physicalSessionId)?.let { throw ApiException(it, 400) }
@@ -1370,7 +1449,10 @@ internal class SessionControlClient(
                 .addPathSegment(physicalSessionId)
                 .build()
         val reply = executeStrictHttpJson(url, method = "PATCH", body = validated, beforeSend = beforeSend)
-        if (reply.has("ok") && reply.opt("ok") != true) {
+        if (reply.has("ok") && reply.opt("ok") != true ||
+            reply.has("success") && reply.opt("success") != true ||
+            reply.has("request_id") && reply.opt("request_id") != validated.opt("request_id")
+        ) {
             throw ApiException("会话修改回执未确认成功，请刷新核对", 502, maybeAccepted = true)
         }
         if (reply.has("error") && !reply.isNull("error")) {
@@ -1441,6 +1523,24 @@ internal class SessionControlClient(
                 echoedFieldCount++
             }
         }
+        if (validated.has("unread")) {
+            requestedFieldCount++
+            if (reply.opt("unread") != validated.opt("unread")) {
+                throw ApiException("回执未读状态不一致。请刷新核对。", 502, maybeAccepted = true)
+            }
+            echoedFieldCount++
+        }
+        if (reviewedFlag) {
+            val revision = reply.nativeInteger("revision")
+            val generation = reply.nativeInteger("execution_generation")
+            if (requestedFieldCount != 1 || echoedFieldCount != 1 ||
+                reply.opt("session_id") != physicalSessionId || reply.opt("operation") != "sidebar" ||
+                revision == null || revision <= validated.getLong("expected_revision") ||
+                generation != validated.nativeInteger("expected_generation") ||
+                reply.has("runtime_generation") && reply.nativeInteger("runtime_generation") != generation ||
+                reply.has("runtime_revision") && reply.nativeInteger("runtime_revision") != revision
+            ) throw ApiException("修改结果未确认。请重新核对。", 502, maybeAccepted = true)
+        }
         val membership = ProjectMembership.parse(validated.optJSONObject("project_membership"))
         if (membership != null) {
             val expected = validated.nativeInteger("expected_revision") ?: throw ApiException("缺少会话版本", 400)
@@ -1471,6 +1571,8 @@ internal class SessionControlClient(
             title = (reply.opt("title") as? String)?.takeIf { it.isNotBlank() },
             archived = reply.opt("archived") as? Boolean,
             pinned = reply.opt("pinned") as? Boolean,
+            unread = reply.opt("unread") as? Boolean,
+            generation = reply.nativeInteger("execution_generation"),
         )
     }
 
@@ -1575,6 +1677,8 @@ internal class SessionControlClient(
         requestId: String = Api.newIdempotencyKey(),
         expectedRevision: Long? = null,
         expectedGeneration: Long? = null,
+        keepPinned: Boolean = false,
+        reviewed: BatchSnapshot? = null,
         beforeSend: () -> Unit = {},
     ): SessionMutationOutcome<SessionDeleteResult> {
         // Hard pre-call intercept BEFORE constructing any HTTP Call (outbound count == 0).
@@ -1582,7 +1686,15 @@ internal class SessionControlClient(
         validatePhysicalSessionIdForMutation(physicalSessionId)?.let {
             return SessionMutationOutcome.Rejected(it)
         }
-        if (knownPinned && !pinnedDeleteConfirmed) {
+        if (reviewed != null && (!reviewed.target.accepts() || reviewed.target.owner.account != accountKey ||
+                reviewed.target.profile != profile || reviewed.target.id != physicalSessionId ||
+                reviewed.revision != expectedRevision || reviewed.generation != expectedGeneration ||
+                reviewed.pinned != knownPinned || physicalSessionId !in reviewed.segments ||
+                reviewed.segments.any { validatePhysicalSessionIdForMutation(it) != null })
+        ) return SessionMutationOutcome.Rejected("删除范围已变化。请重新核对。")
+        // Freeze before suspension. A launch without a review has authority over the exact id only.
+        val reviewedIds = reviewed?.deletionScope() ?: setOf(physicalSessionId)
+        if (knownPinned && (!pinnedDeleteConfirmed || keepPinned)) {
             return SessionMutationOutcome.Rejected("此会话已置顶，请二次确认后再删除")
         }
         if ((expectedRevision != null && expectedRevision < 0L) ||
@@ -1608,7 +1720,6 @@ internal class SessionControlClient(
                     rev = snapshot.runtimeRevision
                     gen = snapshot.runtimeGeneration
                 }
-                // Never pass keep_pinned.
                 val url =
                     sessionsEndpoint
                         .newBuilder()
@@ -1617,8 +1728,9 @@ internal class SessionControlClient(
                         .addQueryParameter("request_id", requestId)
                         .addQueryParameter("expected_revision", rev.toString())
                         .addQueryParameter("expected_generation", gen.toString())
+                        .apply { if (keepPinned) addQueryParameter("keep_pinned", "true") }
                         .build()
-                val outcome = executeStrictDelete(url, profile, physicalSessionId, beforeSend = beforeSend)
+                val outcome = executeStrictDelete(url, profile, physicalSessionId, reviewedIds, beforeSend = beforeSend)
                 if (outcome != null) {
                     outcome
                 } else {
@@ -1672,6 +1784,7 @@ internal class SessionControlClient(
         limit: Int = 30,
         includeExternalSources: Boolean = false,
         authorizedProfiles: Set<String> = setOf(profile),
+        guard: () -> Unit = {},
     ): List<RemoteSessionSearchHit> {
         checkProfile(profile)
         if (profile !in authorizedProfiles) throw ApiException("当前账号无权搜索该 Bot 会话", 403)
@@ -1691,30 +1804,32 @@ internal class SessionControlClient(
         if (!includeExternalSources) {
             builder.addQueryParameter("sources", directDirectorySources.joinToString(","))
         }
-        val json = executeStrictHttpJson(builder.build(), method = "GET")
+        val json = executeStrictHttpJson(builder.build(), method = "GET", beforeSend = guard, guardRead = true)
+        guard()
         if (gateway.authenticationGeneration != authGen) throw CancellationException("登录状态已变化")
         if (json.has("profile") && json.opt("profile") != profile) {
             throw ApiException("搜索结果与所选 Bot 不一致", 502)
         }
         val rows = json.optJSONArray("results") ?: throw ApiException("搜索结果格式无效", 502)
         return buildList {
-            for (index in 0 until rows.length()) {
+            for (index in 0 until minOf(rows.length(), boundedLimit)) {
                 val row = rows.optJSONObject(index) ?: continue
-                val rowProfile = (row.opt("profile") as? String)?.trim().orEmpty().ifBlank { profile }
+                val rowProfile = (row.opt("profile") as? String)?.trim() ?: continue
                 if (rowProfile != profile || rowProfile !in authorizedProfiles) continue
                 val source = (row.opt("source") as? String)?.trim().orEmpty()
-                if (!includeExternalSources && source.isNotEmpty() && source !in directDirectorySources) continue
+                if (source.isEmpty() || !includeExternalSources && !isVerifiedDirectSource(source)) continue
                 val sessionId =
                     (row.opt("session_id") as? String)?.trim()
                         ?: (row.opt("id") as? String)?.trim()
                         ?: continue
-                if (sessionId.isBlank()) continue
+                if (validatePhysicalSessionIdForMutation(sessionId) != null || row.has("id") && row.opt("id") != sessionId) continue
                 val lineage =
                     (row.opt("lineage_root") as? String)?.trim()?.takeIf { it.isNotEmpty() }
                         ?: (row.opt("_lineage_root_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
                         ?: sessionId
+                if (validatePhysicalSessionIdForMutation(lineage) != null) continue
                 val title = (row.opt("title") as? String)?.trim().orEmpty()
-                val snippet = (row.opt("snippet") as? String)?.trim().orEmpty()
+                val snippet = (row.opt("snippet") as? String)?.trim().orEmpty().take(1600)
                 val archived = row.optBoolean("archived") || row.optInt("archived", 0) == 1
                 val lastActiveAt =
                     (row.opt("last_active") as? Number)
@@ -1798,7 +1913,7 @@ internal class SessionControlClient(
         }
     }
 
-    suspend fun fetchModelCatalogHttp(profile: String): ModelCatalogSnapshot {
+    suspend fun fetchModelCatalogHttp(profile: String, beforeSend: () -> Unit = {}): ModelCatalogSnapshot {
         checkProfile(profile)
         val url =
             modelOptionsEndpoint
@@ -1806,81 +1921,9 @@ internal class SessionControlClient(
                 .addQueryParameter("profile", profile)
                 .addQueryParameter("include_unconfigured", "false")
                 .build()
-        val json = executeStrictHttpJson(url, method = "GET")
+        val json = executeStrictHttpJson(url, method = "GET", beforeSend = beforeSend)
+        beforeSend()
         return projectDesensitizedModelCatalog(json, expectedProfile = profile)
-    }
-
-    /**
-     * `POST /api/sessions/bulk-delete`:
-     * - Rejects `profile == "all"` and invalid / reserved session IDs with 0 outbound HTTP calls.
-     * - Excludes running and pinned sessions.
-     */
-    suspend fun bulkDeleteSessions(
-        profile: String,
-        sessionIds: List<String>,
-        pinnedSessionIds: Set<String> = emptySet(),
-        runningSessionIds: Set<String> = emptySet(),
-        beforeSend: () -> Unit = {},
-    ): SessionMutationOutcome<BulkDeleteSessionsResult> {
-        if (profile == "all") {
-            return SessionMutationOutcome.Rejected("不允许对全部 Bot 执行批量删除")
-        }
-        try {
-            checkProfile(profile)
-        } catch (error: ApiException) {
-            return SessionMutationOutcome.Rejected(error.message.orEmpty().ifBlank { "无效的 Bot 名称" })
-        }
-        val distinctIds = sessionIds.map(String::trim).distinct()
-        if (distinctIds.isEmpty()) {
-            return SessionMutationOutcome.Rejected("请选择要删除的会话")
-        }
-        if (distinctIds.size > MAX_BULK_DELETE_IDS) {
-            return SessionMutationOutcome.Rejected("单次最多批量删除 $MAX_BULK_DELETE_IDS 条会话")
-        }
-        for (id in distinctIds) {
-            validatePhysicalSessionIdForMutation(id)?.let { reason ->
-                return SessionMutationOutcome.Rejected(reason)
-            }
-        }
-        val skippedRunning = distinctIds.filterTo(LinkedHashSet()) { it in runningSessionIds }
-        val skippedPinned = distinctIds.filterTo(LinkedHashSet()) { it in pinnedSessionIds && it !in skippedRunning }
-        val eligibleIds = distinctIds.filter { it !in skippedRunning && it !in skippedPinned }
-        if (eligibleIds.isEmpty()) {
-            val reason =
-                when {
-                    skippedRunning.isNotEmpty() && skippedPinned.isEmpty() -> "所选会话正在运行中，无法删除"
-                    skippedPinned.isNotEmpty() && skippedRunning.isEmpty() -> "请先取消置顶"
-                    else -> "所选会话均处于运行中或置顶保护状态，未执行删除"
-                }
-            return SessionMutationOutcome.Rejected(reason)
-        }
-        val payload =
-            JSONObject()
-                .put("ids", JSONArray(eligibleIds))
-                .put("profile", profile)
-        val url = sessionsEndpoint.newBuilder().addPathSegment("bulk-delete").build()
-        return try {
-            val reply = executeStrictHttpJson(url, method = "POST", body = payload, beforeSend = beforeSend)
-            if (reply.has("profile") && reply.opt("profile") != profile) {
-                return SessionMutationOutcome.UnknownOutcome("批量删除回执属于其他 Bot，请刷新核对")
-            }
-            if (reply.has("ok") && reply.opt("ok") != true) {
-                return SessionMutationOutcome.UnknownOutcome("批量删除回执未确认成功，请刷新核对")
-            }
-            if (reply.has("error") && !reply.isNull("error")) {
-                return SessionMutationOutcome.UnknownOutcome("批量删除回执包含错误，请刷新核对")
-            }
-            reply.bulkDeleteReceipt(eligibleIds.toSet(), skippedPinned, skippedRunning)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            when {
-                error.httpCode == 401 || error.httpCode == 403 -> throw error
-                error.httpCode in setOf(404, 405, 501) && !error.maybeAccepted -> SessionMutationOutcome.Unavailable
-                error.maybeAccepted -> SessionMutationOutcome.UnknownOutcome(error.message.orEmpty().ifBlank { "批量删除结果未确认，请刷新核对" })
-                else -> SessionMutationOutcome.Rejected(error.message.orEmpty().ifBlank { "批量删除未能完成" })
-            }
-        }
     }
 
     /**
@@ -1971,12 +2014,25 @@ internal class SessionControlClient(
         connection: NativeGatewayConnection? = null,
         sessionId: String? = null,
         connectionGeneration: Long = gateway.withProfile(profile).currentConnectionGeneration,
+        services: ServiceAvailability? = null,
+        current: () -> Boolean = { true },
         onFirstTurnModels: ((ModelCatalogSnapshot) -> Unit)? = null,
     ): ModelCatalogSnapshot {
         checkProfile(profile)
         val startAuth = gateway.authenticationGeneration
+        val route = services?.socket(profile)
+        val network = services?.let { it.epochFor(it.socket(profile)) }
         fun checkAuth() {
-            if (gateway.authenticationGeneration != startAuth) throw CancellationException("登录状态已变化")
+            if (gateway.authenticationGeneration != startAuth || !current()) throw CancellationException("登录状态已变化")
+            if (services != null && route != null && services.epochFor(route) != network) {
+                throw ServiceReadDeferred(ServiceIssue.INTERRUPTED, null)
+            }
+        }
+
+        suspend fun http(): ModelCatalogSnapshot {
+            checkAuth()
+            services?.requireRead(services.rest("/api/model/options", profile = profile))
+            return fetchModelCatalogHttp(profile, ::checkAuth)
         }
 
         suspend fun read(handle: NativeGatewayConnection, generation: Long, sid: String?): CachedProbeResult<JSONObject> {
@@ -1984,7 +2040,9 @@ internal class SessionControlClient(
             return capabilityCache.probeWsOnce(key, handle.contract) {
                 val params = JSONObject().put("include_unconfigured", false)
                 if (!sid.isNullOrBlank()) params.put("session_id", sid)
-                handle.call("model.options", params)
+                checkAuth()
+                services?.requireRead(services.rpc("model.options", profile, sid))
+                handle.call("model.options", params, ::checkAuth)
             }
         }
 
@@ -1993,14 +2051,22 @@ internal class SessionControlClient(
             return when (result) {
                 is CachedProbeResult.Available -> projectDesensitizedModelCatalog(result.value, expectedProfile = profile)
                 is CachedProbeResult.Denied -> throw ApiException("当前账号无权读取该 Bot 的模型目录", 403)
-                CachedProbeResult.Unsupported,
-                is CachedProbeResult.ResourceUnavailable,
-                is CachedProbeResult.TransientFailure,
-                -> fetchModelCatalogHttp(profile).also { checkAuth() }
+                CachedProbeResult.Unsupported, is CachedProbeResult.ResourceUnavailable -> http()
+                is CachedProbeResult.TransientFailure -> {
+                    // A throttle, access refusal or network transition is not permission
+                    // to circumvent the server's limits via a second transport.
+                    val failure = result.error
+                    if (failure is ServiceReadDeferred && failure.issue != ServiceIssue.UNSUPPORTED ||
+                        failure is ApiException && failure.httpCode in setOf(401, 403, 429, 503)
+                    ) throw failure
+                    http()
+                }
             }
         }
 
+        checkAuth()
         if (connection != null) return resolve(read(connection, connectionGeneration, sessionId))
+        if (services != null) services.gatewayReads(profile).forEach { services.requireRead(it) }
         var opened = false
         return try {
             gateway.withProfileWorkspace(profile, expectedAuthentication = startAuth) { handle, generation ->
@@ -2012,7 +2078,8 @@ internal class SessionControlClient(
                     return@withProfileWorkspace catalog
                 }
                 onFirstTurnModels(catalog)
-                val result = withTimeoutOrNull(5_000L) { readReasoningEffort(handle, profile, null, generation) }
+                if (services?.mayRead(services.rpc("config.get", profile)) == false) return@withProfileWorkspace catalog
+                val result = withTimeoutOrNull(5_000L) { readReasoningEffort(handle, profile, null, generation, ::checkAuth) }
                 checkAuth()
                 val effort = (result as? CachedProbeResult.Available)?.value
                 catalog.copy(defaultReasoningEffort = effort)
@@ -2020,7 +2087,9 @@ internal class SessionControlClient(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (opened) throw error
+            if (opened || error is ServiceReadDeferred || error is ApiException && error.httpCode in setOf(401, 403, 429, 503)) {
+                throw error
+            }
             resolve(GatewayCapabilityCache.classifyWsException("model.options", error))
         }
     }
@@ -2030,13 +2099,16 @@ internal class SessionControlClient(
         profile: String,
         sessionId: String?,
         connectionGeneration: Long,
+        beforeSend: () -> Unit = {},
     ): CachedProbeResult<String?> {
+        beforeSend()
         // A server can support session-bound reads but reject profile defaults. Cache those separately.
         val key = capabilityKey(profile, connectionGeneration, "config.get", configKey = "reasoning", sessionId = sessionId)
         return capabilityCache.probeWsOnce(key, connection.contract) {
             val params = JSONObject().put("key", "reasoning")
             if (sessionId != null) params.put("session_id", sessionId)
-            val reply = connection.call("config.get", params)
+            val reply = connection.call("config.get", params, beforeSend)
+            beforeSend()
             // Only read `value`; never overwrite local `show_reasoning` using `display`.
             reply.checkControlOwner(profile, sessionId)
             (reply.opt("value") as? String)?.trim()?.takeIf { it in sessionReasoningEfforts }
@@ -2307,50 +2379,6 @@ internal class SessionControlClient(
         return CachedProbeResult.Available(projectContextBreakdownAndStats(breakdownJson, statsJson))
     }
 
-    suspend fun resumeHeldQueue(
-        connection: NativeGatewayConnection,
-        sessionId: String,
-        snapshotQueueHeld: Boolean,
-        beforeSend: () -> Unit = {},
-    ): SessionMutationOutcome<String> {
-        if (connection.contract != NativeChatContract.SessionAuthority) return SessionMutationOutcome.Unavailable
-        // Hard gate: only send prompt.resume_queue when snapshot explicitly reported queue_held == true.
-        if (!snapshotQueueHeld) return SessionMutationOutcome.Rejected("当前会话待发队列未处于暂停状态")
-        var beforeSendPassed = false
-        return try {
-            val reply =
-                connection.call(
-                    "prompt.resume_queue",
-                    JSONObject().put("session_id", sessionId),
-                    beforeSend = {
-                        beforeSend()
-                        beforeSendPassed = true
-                    },
-                )
-            SessionMutationOutcome.Applied(reply.nativeText("status").ifBlank { "resumed" })
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ApiException) {
-            if (error.httpCode == 401 || error.httpCode == 403) throw error
-            if (!beforeSendPassed) {
-                SessionMutationOutcome.Rejected(error.message.orEmpty().ifBlank { "无法恢复待发队列" })
-            } else {
-                SessionMutationOutcome.UnknownOutcome(error.message.orEmpty().ifBlank { "队列恢复结果未确认，请刷新核对" })
-            }
-        } catch (error: NativeGatewayRpcException) {
-            if (error.code == 4003 || error.reason in setOf("permission_denied", "profile_mismatch", "profile_not_found")) {
-                throw error
-            }
-            if (error.code == -32601) SessionMutationOutcome.Unavailable else SessionMutationOutcome.Rejected("无法恢复待发队列")
-        } catch (error: Exception) {
-            if (!beforeSendPassed) {
-                SessionMutationOutcome.Rejected(error.message.orEmpty().ifBlank { "无法恢复待发队列" })
-            } else {
-                SessionMutationOutcome.UnknownOutcome(error.message.orEmpty().ifBlank { "队列恢复结果未确认，请刷新核对" })
-            }
-        }
-    }
-
     suspend fun submitBtw(
         connection: NativeGatewayConnection,
         profile: String,
@@ -2368,6 +2396,7 @@ internal class SessionControlClient(
         val trimmed = text.trim()
         require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "临时提问限 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
+        val epoch = connection.subscription?.replayEpoch
         val ack =
             transfer?.submit(connection, SideDestination.Question, sessionId, trimmed, beforeSend) ?: connection.call(
                 "prompt.btw",
@@ -2375,7 +2404,7 @@ internal class SessionControlClient(
                 beforeSend = beforeSend,
             )
         val taskId =
-            ack.sideTaskId(SideDestination.Question)?.takeIf { ack.matchesActionOwner(profile, sessionId) }
+            ack.sideTaskId(SideDestination.Question)?.takeIf { ack.matchesCommandSource(profile, sessionId, epoch) }
                 ?: throw ApiException("暂时无法确认提问是否送达", maybeAccepted = true)
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
         return correlator.awaitResult(key, trimmed, timeoutMillis) { transfer?.completed(taskId, it) }
@@ -2398,6 +2427,7 @@ internal class SessionControlClient(
         val trimmed = text.trim()
         require(trimmed.isNotEmpty() && trimmed.codePointCount(0, trimmed.length) <= 4000) { "后台任务须为 1 至 4000 字" }
         val authGen = gateway.authenticationGeneration
+        val epoch = connection.subscription?.replayEpoch
         val ack =
             transfer?.submit(connection, SideDestination.Background, sessionId, trimmed, beforeSend) ?: connection.call(
                 "prompt.background",
@@ -2405,7 +2435,7 @@ internal class SessionControlClient(
                 beforeSend = beforeSend,
             )
         val taskId =
-            ack.sideTaskId(SideDestination.Background)?.takeIf { ack.matchesActionOwner(profile, sessionId) }
+            ack.sideTaskId(SideDestination.Background)?.takeIf { ack.matchesCommandSource(profile, sessionId, epoch) }
                 ?: throw ApiException("暂时无法确认后台任务", maybeAccepted = true)
         val key = BtwCorrelationKey(authGen, profile, sessionId, connectionGeneration, taskId)
         return correlator.awaitResult(key, trimmed, timeoutMillis) { transfer?.completed(taskId, it) }
@@ -2441,8 +2471,9 @@ internal class SessionControlClient(
                 .put("name", cleanName)
                 .apply { if (cleanArg.isNotEmpty()) put("arg", cleanArg) }
         return try {
+            val epoch = connection.subscription?.replayEpoch
             val reply = connection.call("command.dispatch", params, beforeSend = beforeSend)
-            val result = reply.workflowReceipt(profile, sessionId, cleanName)
+            val result = reply.workflowReceipt(profile, sessionId, cleanName, epoch)
             if (result != SafeWorkflowDispatchResult.Unconfirmed) capabilityCache.markSupported(capKey)
             result
         } catch (cancelled: CancellationException) {
@@ -2489,20 +2520,7 @@ internal class SessionControlClient(
                     beforeSend = beforeSend,
                 )
             capabilityCache.markSupported(capKey)
-            val queued = reply.opt("queued") == true
-            val state =
-                (reply.opt("state") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: if (queued) "pending" else "failed"
-            val returnedPlatform = (reply.opt("platform") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: cleanPlatform
-            val homeName = (reply.opt("home_name") as? String)?.let(::sanitizeFreeTextHostPaths)?.takeIf { it.isNotEmpty() }
-            SessionMutationOutcome.Applied(
-                SessionHandoffStatus(
-                    platform = returnedPlatform,
-                    state = state,
-                    homeName = homeName,
-                    error = null,
-                ),
-            )
+            reply.handoffReceipt(profile, sessionId, cleanPlatform)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: NativeGatewayRpcException) {
@@ -2648,11 +2666,9 @@ internal class SessionControlClient(
         return try {
             val reply = connection.call("message.react", params, beforeSend = beforeSend)
             capabilityCache.markSupported(capKey)
-            val returnedRow = reply.nativeInteger("row_id")
-            if (returnedRow != null && returnedRow != rowId) {
-                return SessionMutationOutcome.UnknownOutcome("消息回应回执编号不匹配，请刷新核对")
-            }
-            SessionMutationOutcome.Applied(parseMessageReactions(reply.optJSONArray("reactions")))
+            val items = reply.reactionsForMessage(profile, sessionId, rowId)
+                ?: return SessionMutationOutcome.UnknownOutcome("无法确认回应，请刷新对话。")
+            SessionMutationOutcome.Applied(items)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: NativeGatewayRpcException) {
@@ -2671,47 +2687,6 @@ internal class SessionControlClient(
     }
 
     /**
-     * Read-only `subagent.tail` bounded to `<= 16 KiB` with full host-path scrubbing.
-     * Note: `subagent.steer` is intentionally NOT exposed to UI or SessionControlClient per Wave 2 decision.
-     */
-    suspend fun readSubagentTail(
-        connection: NativeGatewayConnection,
-        profile: String,
-        sessionId: String,
-        subagentId: String,
-        tailBytes: Int = MAX_SUBAGENT_TAIL_BYTES,
-        connectionGeneration: Long = gateway.withProfile(profile).currentConnectionGeneration,
-    ): CachedProbeResult<SubagentTailSnapshot> {
-        if (connection.contract != NativeChatContract.SessionAuthority) return CachedProbeResult.Unsupported
-        val cleanId = subagentId.trim()
-        if (cleanId.isEmpty() || cleanId.codePointCount(0, cleanId.length) > 128) {
-            return CachedProbeResult.ResourceUnavailable("无效的子代理标识")
-        }
-        val boundedTail = tailBytes.coerceIn(1, MAX_SUBAGENT_TAIL_BYTES)
-        val capKey = capabilityKey(profile, connectionGeneration, "subagent.tail")
-        return capabilityCache.probeWsOnce(capKey, connection.contract) {
-            val reply =
-                connection.call(
-                    "subagent.tail",
-                    JSONObject()
-                        .put("session_id", sessionId)
-                        .put("subagent_id", cleanId)
-                        .put("tail_bytes", boundedTail),
-                )
-            val available = reply.opt("available") != false
-            val rawText = (reply.opt("text") as? String) ?: (reply.opt("output_tail") as? String) ?: ""
-            val scrubbed = sanitizeFreeTextHostPaths(rawText)
-            val truncated = reply.opt("truncated") == true || scrubbed.length > MAX_SUBAGENT_TAIL_BYTES
-            SubagentTailSnapshot(
-                subagentId = cleanId,
-                available = available,
-                text = scrubbed.take(MAX_SUBAGENT_TAIL_BYTES),
-                truncated = truncated,
-            )
-        }
-    }
-
-    /**
      * External session import (`session.foreign.list` / `preview` / `import`):
      * - Strips `cwd`, `host`, and all host paths at parse time.
      * - `preview` and `import` ONLY accept opaque IDs returned by a prior `listForeignSessions` call for the same `(authGen, profile)`.
@@ -2722,7 +2697,9 @@ internal class SessionControlClient(
         offset: Int = 0,
         limit: Int = 20,
         connection: NativeGatewayConnection? = null,
+        guard: () -> Unit = {},
     ): CachedProbeResult<ForeignSessionListPage> {
+        guard()
         checkProfile(profile)
         val cleanSource = source?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         if (cleanSource != null && cleanSource !in FOREIGN_SESSION_SOURCES) {
@@ -2742,7 +2719,7 @@ internal class SessionControlClient(
                 if (connection.contract != NativeChatContract.SessionAuthority) return CachedProbeResult.Unsupported
                 val capKey = capabilityKey(profile, gateway.withProfile(profile).currentConnectionGeneration, "session.foreign.list")
                 capabilityCache.probeWsOnce(capKey, connection.contract) {
-                    projectForeignSessionList(connection.call("session.foreign.list", params))
+                    projectForeignSessionList(connection.call("session.foreign.list", params, beforeSend = guard), offset, limit)
                 }
             } else {
                 try {
@@ -2752,7 +2729,7 @@ internal class SessionControlClient(
                         }
                         val capKey = capabilityKey(profile, connGen, "session.foreign.list")
                         capabilityCache.probeWsOnce(capKey, handle.contract) {
-                            projectForeignSessionList(handle.call("session.foreign.list", params))
+                            projectForeignSessionList(handle.call("session.foreign.list", params, beforeSend = guard), offset, limit)
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -2761,10 +2738,15 @@ internal class SessionControlClient(
                     GatewayCapabilityCache.classifyWsException("session.foreign.list", error)
                 }
             }
+        guard()
+        if (gateway.authenticationGeneration != authGen) throw CancellationException("账号已切换")
         if (result is CachedProbeResult.Available) {
+            if (cleanSource != null && result.value.items.any { it.source != cleanSource }) {
+                return CachedProbeResult.Denied("外部会话来源已变化。请刷新。")
+            }
             synchronized(foreignAllowlistLock) {
                 val allowed = listedForeignSessionIds.getOrPut(authGen to profile) { LinkedHashSet() }
-                if (offset == 0) allowed.clear()
+                allowed.clear()
                 result.value.items.forEach { allowed.add(it.id) }
             }
         }
@@ -2788,7 +2770,9 @@ internal class SessionControlClient(
         profile: String,
         foreignId: String,
         connection: NativeGatewayConnection? = null,
+        guard: () -> Unit = {},
     ): CachedProbeResult<ForeignSessionPreviewData> {
+        guard()
         checkProfile(profile)
         val cleanId = foreignId.trim()
         val authGen = gateway.authenticationGeneration
@@ -2796,11 +2780,17 @@ internal class SessionControlClient(
             return CachedProbeResult.Denied("仅可预览本次列表返回的外部会话")
         }
         val params = JSONObject().put("id", cleanId)
-        return if (connection != null) {
+        fun verify() {
+            guard()
+            if (gateway.authenticationGeneration != authGen || !isListedForeignSession(authGen, profile, cleanId)) {
+                throw CancellationException("外部会话列表已变化")
+            }
+        }
+        val preview = if (connection != null) {
             if (connection.contract != NativeChatContract.SessionAuthority) return CachedProbeResult.Unsupported
             val capKey = capabilityKey(profile, gateway.withProfile(profile).currentConnectionGeneration, "session.foreign.preview")
             capabilityCache.probeWsOnce(capKey, connection.contract) {
-                projectForeignSessionPreview(connection.call("session.foreign.preview", params), cleanId)
+                projectForeignSessionPreview(connection.call("session.foreign.preview", params, beforeSend = ::verify), cleanId)
             }
         } else {
             try {
@@ -2808,7 +2798,7 @@ internal class SessionControlClient(
                     if (handle.contract != NativeChatContract.SessionAuthority) return@withProfileWorkspace CachedProbeResult.Unsupported
                     val capKey = capabilityKey(profile, connGen, "session.foreign.preview")
                     capabilityCache.probeWsOnce(capKey, handle.contract) {
-                        projectForeignSessionPreview(handle.call("session.foreign.preview", params), cleanId)
+                        projectForeignSessionPreview(handle.call("session.foreign.preview", params, beforeSend = ::verify), cleanId)
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -2817,6 +2807,8 @@ internal class SessionControlClient(
                 GatewayCapabilityCache.classifyWsException("session.foreign.preview", error)
             }
         }
+        verify()
+        return preview
     }
 
     suspend fun importForeignSession(
@@ -2831,35 +2823,29 @@ internal class SessionControlClient(
         if (!isSafeOpaqueForeignSessionId(cleanId) || !isListedForeignSession(authGen, profile, cleanId)) {
             return SessionMutationOutcome.Rejected("仅可导入本次列表返回的外部会话")
         }
+        fun verify() {
+            beforeSend()
+            if (gateway.authenticationGeneration != authGen || !isListedForeignSession(authGen, profile, cleanId)) {
+                throw CancellationException("外部会话列表已变化")
+            }
+        }
+        verify()
         val params = JSONObject().put("id", cleanId)
         return try {
             val reply =
                 if (connection != null) {
                     if (connection.contract != NativeChatContract.SessionAuthority) return SessionMutationOutcome.Unavailable
-                    connection.call("session.foreign.import", params, beforeSend = beforeSend)
+                    connection.call("session.foreign.import", params, beforeSend = ::verify)
                 } else {
                     gateway.withProfileWorkspace(profile, expectedAuthentication = authGen) { handle, _ ->
                         if (handle.contract != NativeChatContract.SessionAuthority) {
                             throw NativeGatewayRpcException(-32601, "method_not_found")
                         }
-                        handle.call("session.foreign.import", params, beforeSend = beforeSend)
+                        handle.call("session.foreign.import", params, beforeSend = ::verify)
                     }
                 }
-            val importedSessionId =
-                (reply.opt("session_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: (reply.opt("id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: return SessionMutationOutcome.UnknownOutcome("外部会话导入回执缺少会话编号，请刷新核对")
-            val alreadyImported = reply.opt("already_imported") == true
-            val imported = reply.opt("imported") == true || !alreadyImported
-            val title = sanitizeFreeTextHostPaths((reply.opt("title") as? String).orEmpty()).take(200)
-            SessionMutationOutcome.Applied(
-                ForeignSessionImportResult(
-                    sessionId = importedSessionId,
-                    imported = imported,
-                    alreadyImported = alreadyImported,
-                    title = title,
-                ),
-            )
+            verify()
+            projectForeignImport(reply)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: NativeGatewayRpcException) {
@@ -2897,7 +2883,7 @@ internal class SessionControlClient(
                 val key = capabilityKey(profile, connGen, "subagent.roster")
                 capabilityCache.probeWsOnce(key, handle.contract) {
                     val reply = handle.call("subagent.roster", JSONObject())
-                    projectSubagentRoster(reply, visibleSessionIds)
+                    projectSubagentRoster(reply, visibleSessionIds, profile)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -3070,6 +3056,7 @@ internal class SessionControlClient(
         url: HttpUrl,
         profile: String,
         physicalSessionId: String,
+        reviewedIds: Set<String>,
         beforeSend: () -> Unit = {},
     ): SessionDeleteResult? {
         val request =
@@ -3078,7 +3065,7 @@ internal class SessionControlClient(
                 .url(url)
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-store")
-                .delete()
+                .delete(OneShotRequestBody(byteArrayOf(), "application/json".toMediaType()))
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeSend))
                 .build()
         beforeSend()
@@ -3123,20 +3110,36 @@ internal class SessionControlClient(
                                                 throw ApiException("删除回执属于其他 Bot，请刷新核对", 502, maybeAccepted = true)
                                             }
                                             if (json.has("session_id") &&
-                                                (json.opt("session_id") !is String || json.nativeText("session_id") != physicalSessionId)
+                                                json.opt("session_id") != physicalSessionId
                                             ) {
                                                 throw ApiException("删除回执会话不匹配，请刷新核对", 502, maybeAccepted = true)
                                             }
                                             val confirmed = json.opt("ok") == true || json.opt("deleted") == true
+                                        if (json.has("deleted") && json.opt("deleted") != true ||
+                                            json.has("ok") && json.opt("ok") != true ||
+                                            json.has("success") && json.opt("success") != true ||
+                                            json.has("id") && json.opt("id") != physicalSessionId ||
+                                            json.has("request_id") && json.opt("request_id") != url.queryParameter("request_id") ||
+                                            json.has("operation") && json.opt("operation") != "delete" ||
+                                            json.has("error") && !json.isNull("error") ||
+                                            json.has("status") &&
+                                            json.opt("status") !in setOf<Any>("ok", "success", "deleted", "replayed")
+                                        ) throw ApiException("删除回执不一致。请刷新核对。", 502, maybeAccepted = true)
+                                        if (json.opt("already_absent") == true && confirmed) return@use null
+                                        if (json.has("operation") &&
+                                            (json.opt("session_id") != physicalSessionId || !json.has("deleted_ids") ||
+                                                json.nativeInteger("execution_generation") != url.queryParameter("expected_generation")?.toLongOrNull() ||
+                                                (json.nativeInteger("revision") ?: -1) <= (url.queryParameter("expected_revision")?.toLongOrNull() ?: -1))
+                                        ) throw ApiException("删除结果未确认。请刷新核对。", 502, maybeAccepted = true)
                                             if (!confirmed) throw ApiException("删除回执未确认成功，请刷新核对", 502, maybeAccepted = true)
                                             val deletedIds =
-                                                if (json.has("deleted_ids") && !json.isNull("deleted_ids")) {
+                                                if (json.has("deleted_ids")) {
                                                     val rawDeleted =
                                                         json.optJSONArray("deleted_ids")
                                                             ?: throw ApiException("删除回执列表格式无效，请刷新核对", 502, maybeAccepted = true)
                                                     buildSet {
                                                         for (index in 0 until rawDeleted.length()) {
-                                                            val entry = (rawDeleted.opt(index) as? String)?.trim()
+                                                            val entry = rawDeleted.opt(index) as? String
                                                             if (entry == null || validatePhysicalSessionIdForMutation(entry) != null) {
                                                                 throw ApiException("删除回执包含无效会话标识，请刷新核对", 502, maybeAccepted = true)
                                                             }
@@ -3150,7 +3153,10 @@ internal class SessionControlClient(
                                                 } else {
                                                     setOf(physicalSessionId)
                                                 }
-                                            SessionDeleteResult(deletedIds)
+                                            SessionDeleteResult(
+                                                deletedIds.intersect(reviewedIds),
+                                                unreviewedIds = deletedIds - reviewedIds,
+                                            )
                                         }
                                     }
                                 }
@@ -3185,4 +3191,17 @@ internal class SessionControlClient(
         return StrictJsonReader(text).read() as? JSONObject
             ?: throw ApiException("服务器返回的数据格式无效", 502, retryable = true)
     }
+}
+
+/** v1.0.8 returns the whole author list even for a clear. A missing list is not evidence of a clear. */
+internal fun JSONObject.reactionsForMessage(profile: String, sessionId: String, rowId: Long): List<MessageReactionItem>? {
+    if (rowId <= 0 || !actionSignalsAgree() || !matchesActionOwner(profile, sessionId) ||
+        nativeInteger("row_id") != rowId || optJSONObject("ref")?.let {
+            it.has("row_id") && it.nativeInteger("row_id") != rowId
+        } == true
+    ) return null
+    val raw = optJSONArray("reactions") ?: return null
+    val items = parseMessageReactions(raw)
+    if (items.size != raw.length() || items.distinctBy { it.author }.size != items.size) return null
+    return items
 }

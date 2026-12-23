@@ -131,7 +131,12 @@ internal class ProviderVault(
                 config.getString("key").trim()
             }
         require(PhoneProtocol.validKey(secret) && (base.host != "ollama.com" || secret.isNotEmpty()))
-        return original?.edit(base, model, secret, name) ?: Provider(base, model, secret, label = name)
+        val mode = when {
+            config.has("apiMode") -> config.getString("apiMode").also { require(it in Provider.VALID_API_MODES) }
+            original != null && original.url == base -> original.apiMode
+            else -> Provider.detectApiMode(base)
+        }
+        return original?.edit(base, model, secret, name, mode) ?: Provider(base, model, secret, label = name, apiMode = mode)
     }
 
     @Synchronized

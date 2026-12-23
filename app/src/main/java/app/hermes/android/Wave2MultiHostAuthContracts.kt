@@ -8,9 +8,18 @@ internal enum class ServerHealthState(
     CHECKING("检查中"),
     UNKNOWN("状态未知"),
     HEALTHY("在线正常"),
-    GATEWAY_STOPPED("服务已停止"),
+    GATEWAY_STOPPED("网关服务已停止"),
+    DEGRADED("服务受限"),
     UNREACHABLE("无法连接"),
 }
+
+/** Only an observation for this authenticated owner. retryAtMs uses the elapsed clock, never storage. */
+@Immutable
+internal data class ServerCheck(
+    val checking: Boolean = false,
+    val issue: ServiceIssue? = null,
+    val retryAtMs: Long? = null,
+)
 
 @Immutable
 internal data class ServerHealthSnapshot(

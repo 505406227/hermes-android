@@ -7,10 +7,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
@@ -18,14 +17,25 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import app.hermes.android.designsystem.prefersDarkInk
 
 internal sealed interface HermesWorkspace {
     sealed interface SidebarPage : HermesWorkspace
+
+    data class Directory(val tab: HomeTab) : SidebarPage {
+        init {
+            require(tab == HomeTab.Activity || tab == HomeTab.Resources)
+        }
+    }
 
     data class Schedule(
         val prompt: String? = null,
         val sourceProfile: String? = null,
         val taskId: String? = null,
+        val blueprint: String? = null,
+        val requestedOwner: TaskOwner? = null,
     ) : SidebarPage
 
     data class Settings(
@@ -33,11 +43,15 @@ internal sealed interface HermesWorkspace {
         val initialSection: ConsolidatedSettingsSection? = null,
         val openBot: Boolean = false,
         val serverToLogin: String? = null,
+        val requestedOwner: TaskOwner? = null,
+        val requestedField: BotProfileField? = null,
     ) : SidebarPage
 
     data class Library(
         val profile: String? = null,
         val artifactId: String? = null,
+        val requestedOwner: TaskOwner? = null,
+        val requestedArtifact: SafeLibraryArtifact? = null,
     ) : SidebarPage
 
     data class Plans(
@@ -48,39 +62,45 @@ internal sealed interface HermesWorkspace {
 
 // Save destinations only. Never put a scheduled prompt, account credentials or pending
 // confirmation in Android's saved instance state.
-internal fun workspaceSaver(owner: String) = listSaver<MutableState<HermesWorkspace?>, String>(
-    save = { state ->
-        when (val page = state.value) {
-            is HermesWorkspace.Settings -> listOf(
-                owner, "settings", page.profile.orEmpty(), page.initialSection?.name.orEmpty(), page.openBot.toString(),
-            )
-            is HermesWorkspace.Library -> listOf(owner, "library", page.profile.orEmpty(), page.artifactId.orEmpty())
-            is HermesWorkspace.Schedule -> if (page.prompt == null) {
-                listOf(owner, "schedule", page.sourceProfile.orEmpty(), page.taskId.orEmpty())
-            } else emptyList()
-            else -> emptyList()
-        }
-    },
-    restore = { data ->
-        if (data.firstOrNull() != owner) return@listSaver null
-        val profile = data.getOrNull(2)?.ifBlank { null }
-        val source = data.getOrNull(3)?.ifBlank { null }
-        mutableStateOf(
-            when (data.getOrNull(1)) {
-                "settings" -> HermesWorkspace.Settings(
-                    profile, ConsolidatedSettingsSection.entries.firstOrNull { it.name == source }, data.getOrNull(4).toBoolean(),
-                )
-                "library" -> HermesWorkspace.Library(profile, source)
-                "schedule" -> HermesWorkspace.Schedule(sourceProfile = profile, taskId = source)
-                else -> null
-            },
-        )
-    },
-)
+internal fun directoryTab(name: String?): HomeTab? =
+    HomeTab.entries.firstOrNull { it.name == name && (it == HomeTab.Activity || it == HomeTab.Resources) }
 
-@Composable
-internal fun rememberWorkspace(owner: String, auth: Int) =
-    rememberSaveable(owner, auth, saver = workspaceSaver("$auth:$owner")) { mutableStateOf<HermesWorkspace?>(null) }
+internal fun workspaceFields(owner: String, page: HermesWorkspace?): List<String> =
+    when (page) {
+        is HermesWorkspace.Directory -> listOf(owner, "directory", page.tab.name)
+        // A live grant cannot be reconstructed from a saved profile name alone.
+        is HermesWorkspace.Settings ->
+            if (page.requestedOwner != null) emptyList()
+            else listOf(owner, "settings", page.profile.orEmpty(), page.initialSection?.name.orEmpty(), page.openBot.toString())
+        is HermesWorkspace.Library ->
+            if (page.requestedOwner != null || page.requestedArtifact != null) emptyList()
+            else listOf(owner, "library", page.profile.orEmpty(), page.artifactId.orEmpty())
+        is HermesWorkspace.Schedule ->
+            if (page.prompt == null && page.blueprint == null && page.requestedOwner == null) {
+                listOf(owner, "schedule", page.sourceProfile.orEmpty(), page.taskId.orEmpty())
+            } else {
+                emptyList()
+            }
+        else -> emptyList()
+    }
+
+internal fun restoreWorkspace(owner: String, data: List<String>): HermesWorkspace? {
+    if (data.firstOrNull() != owner) return null
+    val profile = data.getOrNull(2)?.ifBlank { null }
+    val source = data.getOrNull(3)?.ifBlank { null }
+    return when (data.getOrNull(1)) {
+        "directory" -> directoryTab(profile)?.let { HermesWorkspace.Directory(it) }
+        "settings" ->
+            HermesWorkspace.Settings(
+                profile,
+                ConsolidatedSettingsSection.entries.firstOrNull { it.name == source },
+                data.getOrNull(4).toBoolean(),
+            )
+        "library" -> HermesWorkspace.Library(profile, source)
+        "schedule" -> HermesWorkspace.Schedule(sourceProfile = profile, taskId = source)
+        else -> null
+    }
+}
 
 internal data class TimelineLocation(
     val sessionKey: String,
@@ -89,10 +109,36 @@ internal data class TimelineLocation(
     val historyId: String? = null,
     val historyEpoch: Long = 0,
     val grantRevision: Long = 0,
+    private val owner: SessionState? = null,
+    private val profile: String? = null,
+    private val liveId: String? = null,
+    val original: ChatMsg? = null,
+    val returnTo: ChatReadingPosition? = null,
+    val followLatest: Boolean = false,
+    val expectQuestion: Boolean = false,
+    val prefetchEarlier: Boolean = false,
+    val readAllowed: (() -> Boolean)? = null,
 ) {
+    fun boundTo(session: SessionState): TimelineLocation =
+        copy(
+            owner = session,
+            profile = session.botProfile,
+            liveId = session.sessionId,
+            historyId = session.historySessionId,
+            historyEpoch = session.historyEpoch,
+            grantRevision = session.accessRevision,
+        )
+
     fun belongsTo(session: SessionState): Boolean =
         session.key == sessionKey &&
             !session.previewUnavailable &&
+            readAllowed?.invoke() != false &&
+            (
+                owner == null ||
+                    owner === session && profile == session.botProfile && liveId == session.sessionId &&
+                    historyId == session.historySessionId && historyEpoch == session.historyEpoch &&
+                    grantRevision == session.accessRevision
+            ) &&
             (
                 reply == null ||
                     reply.matches(session.botProfile, session.sessionId) &&
@@ -104,21 +150,47 @@ internal data class TimelineLocation(
 
     fun hasCandidate(session: SessionState): Boolean {
         if (!belongsTo(session)) return false
-        if (rowId != null) return session.messages.any { it.serverId == rowId }
+        if (original != null) return session.displayedOriginal(original) != null
+        if (expectQuestion && rowId != null) {
+            return session.messages.singleOrNull { it.serverId == rowId }?.isTimelineQuestion() == true
+        }
+        if (returnTo != null || followLatest) return true
+        if (rowId != null) return session.messages.count { it.serverId == rowId } == 1
         val uid = reply?.message?.messageId ?: return false
         return session.messages.any { it.messageUid == uid }
     }
 
     fun resolvedRow(session: SessionState): Long? {
         if (!belongsTo(session)) return null
+        if (original != null && session.displayedOriginal(original) == null) return null
         if (reply == null) return rowId
         if (session.showingPreview) return null
         val loaded = reply.message.resolveRow(session, requireLoaded = true) ?: return null
         return loaded.takeIf { rowId == null || it == rowId }
     }
 
-    fun canReveal(session: SessionState): Boolean = resolvedRow(session) != null
+    fun canReveal(session: SessionState): Boolean = resolvedRow(session) != null || original != null && hasCandidate(session)
+
+    override fun toString() = "TimelineLocation"
 }
+
+/** Exact reference first. If the list was refreshed, only a unique full match can replace it. */
+internal fun SessionState.displayedOriginal(message: ChatMsg): ChatMsg? {
+    val rows = displayHistory
+    val same = rows.filter { it === message }
+    if (same.isNotEmpty()) return same.singleOrNull()
+    return rows.singleOrNull { it == message }
+}
+
+internal fun SessionState.locateHistoryMessage(message: ChatMsg): TimelineLocation? {
+    if (previewUnavailable || hostedRoomKey != null) return null
+    val actual = displayedOriginal(message) ?: return null
+    if (actual.serverId != null && displayHistory.count { it.serverId == actual.serverId } != 1) return null
+    return TimelineLocation(key, actual.serverId, original = actual).boundTo(this)
+}
+
+internal fun SessionState.locateHistoryRow(id: Long): TimelineLocation? =
+    if (id <= 0L || previewUnavailable || hostedRoomKey != null) null else TimelineLocation(key, id).boundTo(this)
 
 @Composable
 internal fun WorkspaceLayer(
@@ -135,15 +207,29 @@ internal fun WorkspaceLayer(
             BackHandler(onBack = onClose)
             val title =
                 when (page) {
-                    is HermesWorkspace.Settings -> "设置"
+                    is HermesWorkspace.Settings -> "管理"
+                    is HermesWorkspace.Directory -> page.tab.label
                     is HermesWorkspace.Schedule -> "定时任务"
-                    is HermesWorkspace.Library -> "产物"
+                    is HermesWorkspace.Library -> "成果"
                 }
             // Root tabs switch in place. Keep pointer input out of the covered chat or drawer.
             WorkspaceSurface(Modifier.clipToBounds().pointerInput(Unit) {}.semantics { paneTitle = title }) {
                 frame(page) { content(page) }
             }
         }
+    }
+}
+
+/** A full-screen dialog owns its system bars. Never change the activity's window. */
+@Composable
+internal fun DialogSystemBars(background: Color) {
+    val root = LocalView.current
+    val darkIcons = prefersDarkInk(background)
+    SideEffect {
+        val window = (root.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, root)
+        controller.isAppearanceLightStatusBars = darkIcons
+        controller.isAppearanceLightNavigationBars = darkIcons
     }
 }
 
@@ -156,6 +242,7 @@ internal fun WorkspaceDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        DialogSystemBars(LocalPalette.current.bg)
         WorkspaceSurface(content = content)
     }
 }

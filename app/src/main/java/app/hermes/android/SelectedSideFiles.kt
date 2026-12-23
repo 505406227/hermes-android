@@ -23,12 +23,13 @@ internal enum class SideDestination(
 
     fun argument(input: String) =
         input.trim().let { text ->
-            if (parse(text) == this) text.drop(prefix.length).trim() else text
+            if (parse(text) == this) text.dropWhile { !it.isWhitespace() }.trim() else text
         }
 
     companion object {
         fun parse(text: String): SideDestination? {
             val first = text.trimStart().takeWhile { !it.isWhitespace() }
+            if (first.equals("/background", ignoreCase = true)) return Background
             return entries.firstOrNull { it.prefix.equals(first, ignoreCase = true) }
         }
     }

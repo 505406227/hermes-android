@@ -13,16 +13,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Rule
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -84,7 +85,10 @@ class BrowserDeviceTest {
         val attached = mutableStateOf(true)
         val typing = mutableStateOf(false)
         val message = mutableStateOf(PreviewMessage("new", fresh = true, latest = true, typing = typing))
-        val owner = java.util.UUID.randomUUID().toString()
+        val owner =
+            java.util.UUID
+                .randomUUID()
+                .toString()
         ui.setContent {
             HermesTheme {
                 val book = remember { PreviewBook(owner) }
@@ -148,7 +152,10 @@ class BrowserDeviceTest {
         }
         seeColor("script beyond 2 MiB encoded", 147, 70, 138)
         ui.waitUntil(8_000) {
-            ui.onNodeWithTag("document-preview").fetchSemanticsNode().size.height > 500 * ui.density.density
+            ui
+                .onNodeWithTag("document-preview")
+                .fetchSemanticsNode()
+                .size.height > 500 * ui.density.density
         }
         ui.onNodeWithContentDescription("暂停预览").performClick()
         waitFor("document-still")
@@ -169,12 +176,20 @@ class BrowserDeviceTest {
             }
         }
         seeColor("relative layout", 7, 87, 104)
-        fun height() = ui.onNodeWithTag("document-preview").fetchSemanticsNode().size.height
+
+        fun height() =
+            ui
+                .onNodeWithTag("document-preview")
+                .fetchSemanticsNode()
+                .size.height
         SystemClock.sleep(750)
         val settled = height()
         SystemClock.sleep(800)
         check(height() == settled)
-        val window = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics
+        val window =
+            InstrumentationRegistry
+                .getInstrumentation()
+                .targetContext.resources.displayMetrics
         check(settled < maxOf(window.heightPixels * 1.4, window.density * 350.0))
     }
 

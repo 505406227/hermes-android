@@ -644,34 +644,34 @@ internal object ProviderCatalog {
                     listOf(
                         ProviderRegionVariant(
                             id = "zai-global-coding",
-                            label = "探测 #1 · 国际 Coding Plan",
+                            label = "国际 Coding Plan",
                             baseUrl = ZHIPU_PROBE_ENDPOINTS[0],
                             apiKeyEnvVar = "GLM_API_KEY",
                             regionCode = "global",
                         ),
                         ProviderRegionVariant(
                             id = "zai-cn-coding",
-                            label = "探测 #2 · 中国内地 Coding Plan",
+                            label = "中国内地 Coding Plan",
                             baseUrl = ZHIPU_PROBE_ENDPOINTS[1],
                             apiKeyEnvVar = "GLM_API_KEY",
                             regionCode = "cn",
                         ),
                         ProviderRegionVariant(
                             id = "zai-global",
-                            label = "探测 #3 · 国际标准版 (默认)",
+                            label = "国际标准版 (默认)",
                             baseUrl = ZHIPU_PROBE_ENDPOINTS[2],
                             apiKeyEnvVar = "GLM_API_KEY",
                             regionCode = "global",
                         ),
                         ProviderRegionVariant(
                             id = "zai-cn",
-                            label = "探测 #4 · 中国内地标准版",
+                            label = "中国内地标准版",
                             baseUrl = ZHIPU_PROBE_ENDPOINTS[3],
                             apiKeyEnvVar = "GLM_API_KEY",
                             regionCode = "cn",
                         ),
                     ),
-                notes = "自动按 国际 Coding → 国内 Coding → 国际 PaaS → 国内 PaaS 顺序探测并按密钥哈希缓存。",
+                notes = "请选择密钥对应的地区和套餐。各地区共用同一密钥设置。",
             ),
             ProviderCatalogEntry(
                 id = "kimi-coding",
@@ -705,15 +705,15 @@ internal object ProviderCatalog {
                         ),
                         ProviderRegionVariant(
                             id = "kimi-coding-plan",
-                            label = "Coding Plan (sk-kimi- 自动路由)",
+                            label = "Coding Plan (sk-kimi-)",
                             baseUrl = "https://api.kimi.com/coding",
                             apiMode = Provider.API_MODE_ANTHROPIC_MESSAGES,
                             apiKeyEnvVar = "KIMI_CODING_API_KEY",
                             regionCode = "global",
-                            notes = "sk-kimi- 前缀密钥自动路由至此并使用 anthropic_messages。",
+                            notes = "适用于以 sk-kimi- 开头的密钥。",
                         ),
                     ),
-                notes = "sk-kimi- 密钥自动路由到 api.kimi.com/coding（anthropic_messages）；需 gzip 压缩并省略 temperature。",
+                notes = "使用 sk-kimi- 密钥时，请选择 Coding Plan。",
             ),
             ProviderCatalogEntry(
                 id = "minimax",
@@ -740,8 +740,8 @@ internal object ProviderCatalog {
                         ),
                         ProviderRegionVariant(
                             id = "minimax-cn",
-                            label = "中国内地 (api.minimaxi.com)",
-                            baseUrl = "https://api.minimaxi.com/anthropic",
+                            label = "中国内地 (api.minimax.cn)",
+                            baseUrl = "https://api.minimax.cn/anthropic",
                             apiMode = Provider.API_MODE_ANTHROPIC_MESSAGES,
                             apiKeyEnvVar = "MINIMAX_CN_API_KEY",
                             regionCode = "cn",
@@ -819,7 +819,7 @@ internal object ProviderCatalog {
                 tier = ProviderTier.T1_OFFICIAL_BUILTIN,
                 aliases = listOf("opencode", "opencode-zen"),
                 authMethods = listOf(ProviderAuthMethod.API_KEY),
-                primaryApiKeyEnvVar = "OPENCODE_API_KEY",
+                primaryApiKeyEnvVar = "OPENCODE_GO_API_KEY",
                 defaultBaseUrl = "https://opencode.ai/zen/go/v1",
                 defaultApiMode = Provider.API_MODE_CHAT_COMPLETIONS,
                 discoveryKind = ProviderDiscoveryKind.OPENAI_MODELS,
@@ -1124,11 +1124,11 @@ internal object ProviderCatalog {
         region: String = "global",
     ): String {
         val cleanProject = projectId.trim()
-        require(cleanProject.isNotEmpty() && cleanProject.none { it.isWhitespace() || it == '/' }) {
+        require(cleanProject.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9._:-]*"))) {
             "请填写有效的 Vertex Project ID"
         }
         val cleanRegion = region.trim().lowercase().ifEmpty { "global" }
-        require(cleanRegion.none { it.isWhitespace() || it == '/' }) { "请填写有效的 Vertex Region" }
+        require(cleanRegion.matches(Regex("[a-z0-9][a-z0-9-]*"))) { "请填写有效的 Vertex Region" }
         val host =
             if (cleanRegion == "global") {
                 "aiplatform.googleapis.com"

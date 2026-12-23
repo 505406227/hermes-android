@@ -279,7 +279,10 @@ class LiveVoiceTest {
         var clock = 10_000L
         val controller =
             LiveVoiceSessionController(
-                clock = { clock += 100L; clock },
+                clock = {
+                    clock += 100L
+                    clock
+                },
                 onStopPlayback = { stoppedPlayback++ },
                 onSendBargeInSignal = { bargeInIds.add(it) },
             )
@@ -466,6 +469,65 @@ class LiveVoiceTest {
     }
 
     @Test
+    fun lateCaptionsRemainWithInterruptedAudioAndDoNotReopenPlayback() {
+        for (captionFirst in listOf(false, true)) {
+            val controller = LiveVoiceSessionController()
+            controller.onSessionEstablished(LiveVoiceSessionGrant.chained())
+            assertTrue(controller.markAssistantSpeaking())
+            if (captionFirst) controller.onAssistantSpeechChunk("之前")
+            assertTrue(controller.triggerBargeIn())
+            controller.onUserSpeechPartial("下一句")
+            controller.onAssistantSpeechChunk("之前的字幕", isFinal = true)
+            assertFalse(controller.markAssistantSpeaking())
+            assertEquals(LiveVoiceCallPhase.INTERRUPTED_BARGE_IN, controller.phase)
+            val reply = controller.captions.single { it.speaker == LiveCaptionSpeaker.ASSISTANT }
+            assertTrue(reply.interrupted && reply.isFinal)
+            assertEquals("之前的字幕", reply.text)
+            assertEquals("下一句", controller.captions.last().text)
+
+            controller.onUserSpeechFinal("下一句")
+            assertTrue(controller.markAssistantSpeaking())
+            controller.onAssistantSpeechChunk("新回复")
+            assertEquals(LiveVoiceCallPhase.SPEAKING, controller.phase)
+            assertFalse(controller.captions.last().interrupted)
+            assertEquals("新回复", controller.captions.last().text)
+            controller.endSession()
+            controller.onAssistantSpeechChunk("已停止")
+            assertEquals(LiveVoiceCallPhase.ENDED, controller.phase)
+            controller.beginConnecting()
+            controller.onAssistantSpeechChunk("过期的上一通")
+            assertTrue(controller.captions.isEmpty())
+            assertNull(controller.activeGrant)
+        }
+    }
+
+    @Test
+    fun aCancelledResponseIdCannotInterruptTheNextResponseOrLeakAcrossCalls() {
+        val controller = LiveVoiceSessionController()
+        controller.onSessionEstablished(LiveVoiceSessionGrant.chained())
+        assertTrue(controller.markAssistantSpeaking("old"))
+        assertTrue(controller.triggerBargeIn())
+        controller.resumeListeningAfterBargeIn()
+        assertTrue(controller.markAssistantSpeaking("new"))
+        controller.onAssistantSpeechChunk("新回复", responseId = "new")
+        controller.onAssistantSpeechChunk("旧回复", isFinal = true, responseId = "old")
+        assertFalse(controller.markAssistantSpeaking("old"))
+        assertEquals(LiveVoiceCallPhase.SPEAKING, controller.phase)
+        assertEquals(listOf("旧回复", "新回复"), controller.captions.drop(1).map { it.text })
+        assertTrue(controller.captions[1].interrupted)
+        assertFalse(controller.captions.last().interrupted)
+        assertTrue(controller.triggerBargeIn())
+        controller.onUserSpeechFinal("第三句")
+        assertFalse(controller.markAssistantSpeaking("old"))
+        assertFalse(controller.markAssistantSpeaking("new"))
+        assertTrue(controller.markAssistantSpeaking("third"))
+        controller.onSessionEstablished(LiveVoiceSessionGrant.chained())
+        assertEquals(1, controller.captions.size)
+        assertEquals(0, controller.bargeInCount)
+        assertTrue(controller.markAssistantSpeaking("old"))
+    }
+
+    @Test
     fun liveVoiceMediaSessionStreamsFullDuplexAudioMuteSpeakerAndBargeInOverWebSocket() =
         runBlocking {
             // Simulate production HermesNativeAuth interceptor that unconditionally rejects Upgrade: websocket
@@ -626,8 +688,8 @@ class LiveVoiceTest {
                     // Server streams assistant audio + transcript -> playback plays & phase enters SPEAKING
                     val outPcm = byteArrayOf(0x10, 0x20, 0x30, 0x40, 0x50, 0x60)
                     val outB64 = Base64.getEncoder().encodeToString(outPcm)
-                    serverWs.send("""{"type":"response.audio.delta","delta":"$outB64"}""")
-                    serverWs.send("""{"type":"response.audio_transcript.delta","delta":"正在为你查天气"}""")
+                    serverWs.send("""{"type":"response.audio.delta","response_id":"old","delta":"$outB64"}""")
+                    serverWs.send("""{"type":"response.audio_transcript.delta","response_id":"old","delta":"正在为你查天气"}""")
                     withTimeout(5_000L) {
                         while (playedBytes.get() < outPcm.size || session.state.value.phase != LiveVoiceCallPhase.SPEAKING) {
                             delay(20L)
@@ -637,10 +699,48 @@ class LiveVoiceTest {
 
                     // Real barge-in: flushes AudioTrack, sends response.cancel, marks caption interrupted
                     assertTrue(session.triggerBargeIn())
-                    withTimeout(5_000L) { cancelSeen.await() }
+                    withTimeout(5_000L) {
+                        cancelSeen.await()
+                        while (true) {
+                            val captions = session.state.value.captions
+                            if (captions.any { it.speaker == LiveCaptionSpeaker.ASSISTANT }) break
+                            delay(20L)
+                        }
+                    }
                     assertTrue(flushCount.get() >= 1)
                     assertEquals(LiveVoiceCallPhase.INTERRUPTED_BARGE_IN, session.state.value.phase)
-                    assertTrue(session.state.value.captions.any { it.speaker == LiveCaptionSpeaker.ASSISTANT && it.interrupted })
+                    assertTrue(
+                        session.state.value.captions
+                            .any { it.speaker == LiveCaptionSpeaker.ASSISTANT && it.interrupted },
+                    )
+
+                    // A cancelled reply can still send late PCM, completion and transcript frames.
+                    serverWs.send("""{"type":"input_transcript.added","transcript":"下一句"}""")
+                    serverWs.send("""{"type":"response.audio.delta","response_id":"new","delta":"$outB64"}""")
+                    serverWs.send("""{"type":"response.audio_transcript.delta","response_id":"new","delta":"新回复"}""")
+                    serverWs.send("""{"type":"response.audio.delta","response_id":"old","delta":"$outB64"}""")
+                    serverWs.send("""{"type":"response.done","response":{"id":"old"}}""")
+                    serverWs.send("""{"type":"response.audio_transcript.done","response_id":"old","transcript":"旧回复"}""")
+                    withTimeout(5_000L) {
+                        while (true) {
+                            val captions = session.state.value.captions
+                            if (captions.any { it.text == "旧回复" && it.interrupted && it.isFinal }) break
+                            delay(20L)
+                        }
+                    }
+                    assertEquals(outPcm.size * 2, playedBytes.get())
+                    assertEquals(LiveVoiceCallPhase.SPEAKING, session.state.value.phase)
+                    assertEquals(
+                        "新回复",
+                        session.state.value.captions
+                            .last()
+                            .text,
+                    )
+                    assertFalse(
+                        session.state.value.captions
+                            .last()
+                            .interrupted,
+                    )
 
                     session.close()
                     delay(100L)

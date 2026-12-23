@@ -179,4 +179,19 @@ class GoalControlTest {
             assertTrue(runCatching { session.call("session.control", pause.params("a")) }.isFailure)
             assertEquals(listOf("session.resume", "session.control.read"), fixture.methods)
         }
+
+    @Test fun theReturnedGoalCannotOverrideOwnershipOrContradictTheCurrentRevision() {
+        assertEquals(read().sessionGoal("epoch"), read().checkedGoal("default", "a", "epoch"))
+        for (invalid in listOf(
+            read().put("success", false),
+            read().put("session_id", "b"),
+            read().put("profile", "other"),
+            read().put("ref", JSONObject().put("ok", "true")),
+            read().apply { getJSONObject("control").put("profile_name", "other") },
+            read().apply { getJSONObject("control").put("replay_epoch", "next") },
+            read().put("dispatch", JSONObject().put("accepted", false)),
+        )) {
+            assertTrue(runCatching { invalid.checkedGoal("default", "a", "epoch") }.exceptionOrNull() is NativeTurnUnconfirmed)
+        }
+    }
 }

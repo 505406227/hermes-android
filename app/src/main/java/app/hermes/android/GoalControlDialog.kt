@@ -48,6 +48,8 @@ internal fun GoalControlDialog(
     var view by remember(owner) { mutableStateOf<SessionGoalSnapshot?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var openRequired by remember(owner) { mutableStateOf(false) }
+    var confirmedRoute by remember(owner) { mutableStateOf(owner.controlRoute) }
     var confirm by remember { mutableStateOf<GoalChange?>(null) }
     var confirmNext by remember { mutableStateOf<GoalContinuation?>(null) }
     var discard by remember { mutableStateOf<String?>(null) }
@@ -89,8 +91,19 @@ internal fun GoalControlDialog(
     fun request(
         change: GoalChange? = null,
         kickoff: GoalContinuation? = null,
+        manual: Boolean = true,
+        openSession: Boolean = false,
     ) {
         if (busy || !owner.allowed()) return
+        val route = owner.controlRoute
+        if ((change != null || kickoff != null) && route != confirmedRoute) {
+            notice = "网络已变化，请刷新后再确认。"
+            return
+        }
+        fun verifyTarget() {
+            owner.verify()
+            if (route != owner.controlRoute) throw NativeTurnUnconfirmed()
+        }
         busy = true
         notice = null
         scope.launch {
@@ -106,20 +119,47 @@ internal fun GoalControlDialog(
                     connection.call(
                         "session.control.read",
                         JSONObject().put("session_id", owner.id),
-                        owner::verify,
+                        ::verifyTarget,
                     )
-                owner.verify()
-                return reply.sessionGoal(attached.snapshot.nativeText("replay_epoch")).also {
-                    view =
-                        it
+                verifyTarget()
+                return reply.checkedGoal(owner.profile, owner.id, attached.snapshot.nativeText("replay_epoch")).also {
+                    view = it
                 }
             }
             try {
+                verifyTarget()
+                if (change == null && kickoff == null && !openSession) {
+                    // Reading a goal or a previous continuation must not resume work or clear notifications.
+                    val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
+                    next = stored
+                    val receipt = stored?.receipt
+                    if (receipt != null && receipt.session == owner.id && !receipt.status.terminal) {
+                        val updated = try {
+                            owner.readContinuation(receipt, manual)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            if (failure is ApiException && failure.httpCode == 401) throw failure
+                            notice = "尚未核对继续提示。请稍后刷新。"
+                            receipt
+                        }
+                        verifyTarget()
+                        if (updated != receipt && !saveNext(stored.copy(receipt = updated))) notice = "回执未保存。请刷新核对。"
+                    }
+                    val result = owner.readGoal(manual)
+                    verifyTarget()
+                    view = result
+                    openRequired = false
+                    if (result == null) notice = "当前服务未提供完整目标状态。"
+                    return@launch
+                }
                 val ok =
                     owner.attached(write = change != null || kickoff != null) {
                         connection,
                         attached,
                         ->
+                        verifyTarget()
+                        openRequired = false
                         if (change == null && kickoff == null) {
                             val stored = GoalContinuation.decode(owner.prefs.getString(nextKey, null))
                             next = stored
@@ -128,7 +168,7 @@ internal fun GoalControlDialog(
                                 receipt.session == owner.id &&
                                 !receipt.status.terminal
                             ) {
-                                val updated = receipt.refresh(connection, attached, owner::verify)
+                                val updated = receipt.refresh(connection, attached, ::verifyTarget)
                                 if (updated != receipt) saveNext(stored.copy(receipt = updated))
                             }
                         }
@@ -159,7 +199,7 @@ internal fun GoalControlDialog(
                                     current,
                                     kickoff,
                                     prepare = {
-                                        owner.verify()
+                                        verifyTarget()
                                         if (!idle() ||
                                             !available.goalEdit ||
                                             next != kickoff
@@ -170,12 +210,13 @@ internal fun GoalControlDialog(
                                         prepared = locked
                                     },
                                 ) {
-                                    owner.verify()
+                                    verifyTarget()
                                     if (!idle() || !available.goalEdit) throw ApiException("目标已变化", 403)
                                     submitted = true
                                 }
                             replied = true
-                            val updated = receipt.withReceipt(reply)
+                            verifyTarget()
+                            val updated = receipt.withReceipt(owner.profile, attached, reply)
                             if (!saveNext(locked.copy(receipt = updated))) notice = "回执暂未保存，请重新核对"
                             return@attached true
                         }
@@ -193,13 +234,13 @@ internal fun GoalControlDialog(
                         }
                         val reply =
                             connection.call("session.control", change.params(owner.id)) {
-                                owner.verify()
+                                verifyTarget()
                                 if (!current.accepts(change, available)) throw ApiException("服务状态已变化", 403)
                                 submitted = true
                             }
                         replied = true
-                        owner.verify()
-                        val after = reply.sessionGoal(current.epoch)
+                        verifyTarget()
+                        val after = reply.checkedGoal(owner.profile, owner.id, current.epoch)
                         view = after
                         if (after == null || !change.acknowledged(after)) {
                             notice = "服务未确认变更，请刷新核对"
@@ -241,11 +282,21 @@ internal fun GoalControlDialog(
                 ) {
                     submitted = false
                 }
-                notice = owner.errorMessage(error, submitted)
-                if (submitted && change != null && owner.allowed()) {
+                if (!submitted && !openSession && error is NativeGatewayRpcException &&
+                    (error.code == 4001 || error.reason == "not_found") && owner.allowed()
+                ) {
+                    view = null
+                    openRequired = true
+                    notice = "请打开原会话查看目标。可能恢复等待中的任务并清除该会话的通知。"
+                } else {
+                    notice = owner.errorMessage(error, submitted)
+                }
+                if (submitted && change != null && owner.allowed() && route == owner.controlRoute) {
                     // Refresh even on a concurrent edit. Never issue the original write a second time.
                     try {
-                        owner.attached { connection, attached -> read(connection, attached) }
+                        val current = owner.readGoal(manual = false)
+                        verifyTarget()
+                        view = current
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -262,12 +313,14 @@ internal fun GoalControlDialog(
                     saveNext(kickoff)
                 }
                 busy = false
-                if (kickoff != null && submitted && owner.allowed()) onTurn()
+                if (kickoff != null && submitted && replied && owner.allowed() && owner.controlRoute == route &&
+                    next?.takeIf { it.id == kickoff.id }?.receipt?.status == ActionStatus.Started
+                ) onTurn()
             }
         }
     }
 
-    LaunchedEffect(owner) { request() }
+    LaunchedEffect(owner) { request(manual = false) }
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text("当前目标") },
@@ -278,6 +331,9 @@ internal fun GoalControlDialog(
             ) {
                 if (busy) Text("正在核对…")
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                if (openRequired) {
+                    TextButton(enabled = !busy, onClick = { request(openSession = true) }) { Text("打开原会话查看目标") }
+                }
                 val current = view
                 val goal = current?.goal
                 if (current != null) {
@@ -290,6 +346,7 @@ internal fun GoalControlDialog(
                             val action =
                                 if (goal.status == "active") GoalAction.Pause else GoalAction.Resume
                             TextButton(enabled = !busy, onClick = {
+                                confirmedRoute = owner.controlRoute
                                 confirm = GoalChange(current, action)
                             }) { Text(action.label) }
                             TextButton(
@@ -322,7 +379,7 @@ internal fun GoalControlDialog(
                                     same &&
                                     action != null &&
                                     current.accepts(action, available),
-                            onClick = { confirm = action },
+                            onClick = { confirmedRoute = owner.controlRoute; confirm = action },
                         ) { Text("核对修改") }
                         TextButton(enabled = !busy, onClick = {
                             discard = draftKey
@@ -353,8 +410,8 @@ internal fun GoalControlDialog(
                             TextButton(enabled = !busy, onClick = { request() }) { Text("核对结果") }
                         } else {
                             TextButton(enabled = !busy && reason == null, onClick = {
-                                confirmNext =
-                                    prompt
+                                confirmedRoute = owner.controlRoute
+                                confirmNext = prompt
                             }) { Text("核对发送") }
                         }
                         TextButton(enabled = !busy, onClick = {
@@ -371,13 +428,14 @@ internal fun GoalControlDialog(
         GoalConfirm(
             change.action.label,
             buildString {
+                append("操作会打开原会话，可能恢复等待中的任务并清除该会话的通知。\n\n")
                 append(change.before.goal?.title)
                 append("\n\n")
                 append(
                     when (change.action) {
                         GoalAction.Pause -> "暂停后会清除等待条件，正在执行的本轮可能仍会完成。"
                         GoalAction.Resume -> "恢复目标并清除等待条件。若需发起新一轮，将单独确认。"
-                        GoalAction.Edit -> "改为\n${change.text.trim()}\n\n此操作不会启动新任务。"
+                        GoalAction.Edit -> "改为\n${change.text.trim()}\n\n仅修改目标文字。"
                     },
                 )
             },
@@ -390,7 +448,7 @@ internal fun GoalControlDialog(
     confirmNext?.let { prompt ->
         GoalConfirm(
             "发送继续提示",
-            "将提示交给本会话执行，保留输入框的内容。\n\n${prompt.message}",
+            "打开原会话并提交提示，可能产生模型费用、恢复任务并清除通知。输入框内容不变。\n\n${prompt.message}",
             { confirmNext = null },
         ) {
             confirmNext = null

@@ -2,11 +2,9 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -117,6 +115,7 @@ internal data class GroupCapabilitiesSnapshot(
     val methods: Set<String>,
     val seats: List<String>,
     val roomLink: GroupPeerLinkStatus = GroupPeerLinkStatus(),
+    val authorityGateway: String? = null,
 ) {
     fun allows(method: String): Boolean = driver && method in methods
 
@@ -177,177 +176,7 @@ internal suspend fun groupCapabilities(call: GroupRpc): GroupCapabilitiesSnapsho
         } else {
             GroupPeerLinkStatus()
         }
-    return GroupCapabilitiesSnapshot(driver, methods, seats, roomLink)
-}
-
-internal data class GroupPeerLinkResult(
-    val roomId: String,
-    val peerOriginKey: String,
-    val peerProfile: String,
-    val memberId: String,
-    val revocationHandle: String,
-)
-
-private data class PeerGrantRevocationRecord(
-    val roomId: String,
-    val memberId: String?,
-    val grantId: String?,
-) {
-    override fun toString(): String = "PeerGrantRevocationRecord(redacted)"
-}
-
-/**
- * Keeps opaque revocation handles in memory ONLY (never persists or exposes raw `grant` secrets).
- */
-internal class PeerGrantVault {
-    private val lock = Any()
-    private val handles = LinkedHashMap<String, PeerGrantRevocationRecord>()
-
-    internal fun register(
-        roomId: String,
-        memberId: String?,
-        grantId: String?,
-    ): String {
-        val handle = "peer-" + UUID.randomUUID().toString()
-        synchronized(lock) {
-            if (handles.size >= 128) {
-                val first = handles.keys.firstOrNull()
-                if (first != null) handles.remove(first)
-            }
-            handles[handle] = PeerGrantRevocationRecord(roomId = roomId, memberId = memberId, grantId = grantId)
-        }
-        return handle
-    }
-
-    internal fun resolve(
-        handle: String,
-        expectedRoomId: String,
-    ): Pair<String?, String?>? =
-        synchronized(lock) {
-            val rec = handles[handle] ?: return@synchronized null
-            if (rec.roomId != expectedRoomId) null else rec.memberId to rec.grantId
-        }
-
-    internal fun remove(handle: String) {
-        synchronized(lock) { handles.remove(handle) }
-    }
-
-    fun clear() {
-        synchronized(lock) { handles.clear() }
-    }
-
-    override fun toString(): String = "PeerGrantVault(redacted)"
-}
-
-/**
- * In-memory same-device cross-machine group pairing (`groups.peer.invite` -> `groups.peer.register`):
- * - Strictly requires `peerOrigin` to be an already-saved HTTPS server in `savedServers`.
- * - Never returns, logs, persists, or surfaces the raw `grant` token anywhere outside the local call stack.
- */
-internal suspend fun linkPeerGroupRoom(
-    room: HostedGroupRoom,
-    hostCall: GroupRpc,
-    peerOrigin: HttpUrl,
-    peerProfile: String,
-    peerCall: GroupRpc,
-    savedServers: List<DashboardServer>,
-    hostOrigin: HttpUrl? = null,
-    vault: PeerGrantVault? = null,
-    handle: String = peerProfile,
-    displayName: String = peerProfile,
-): GroupPeerLinkResult {
-    val cleanPeerProfile = peerProfile.trim()
-    require(nativeProfileName.matches(cleanPeerProfile)) { "远端 Bot 名称无效" }
-    val validPeer =
-        (parseDashboardServer(peerOrigin.toString()) as? DashboardServerInput.Valid)?.server
-            ?: throw IllegalArgumentException("跨机群聊仅支持已保存的 HTTPS 服务器地址")
-    val savedKeys = savedServers.mapTo(HashSet()) { it.originKey }
-    require(validPeer.originKey in savedKeys) { "目标服务器不在本机已保存的 HTTPS 列表中，无法配对" }
-    if (hostOrigin != null) {
-        val validHostOrigin =
-            (parseDashboardServer(hostOrigin.toString()) as? DashboardServerInput.Valid)?.server?.originKey
-                ?: hostOrigin.toString()
-        require(validHostOrigin != validPeer.originKey) { "请选择另一台已保存的服务器进行跨机配对" }
-    }
-    val cleanHandle = handle.trim().ifBlank { cleanPeerProfile }.take(128)
-    val cleanDisplay = displayName.trim().ifBlank { cleanPeerProfile }.take(200)
-    val inviteReply =
-        peerCall(
-            "groups.peer.invite",
-            JSONObject()
-                .put("room_id", room.id)
-                .put("target_profile", cleanPeerProfile)
-                .put("handle", cleanHandle)
-                .put("display_name", cleanDisplay)
-                .put("expires_in_seconds", 120),
-        )
-    val rawGrant =
-        (inviteReply.opt("grant") as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 }
-            ?: error("远端服务器未返回有效的跨机授权凭证")
-    val grantId = (inviteReply.opt("grant_id") as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
-    val registerReply =
-        try {
-            hostCall(
-                "groups.peer.register",
-                JSONObject()
-                    .put("room_id", room.id)
-                    .put("target_url", validPeer.originKey)
-                    .put("grant", rawGrant)
-                    .put("handle", cleanHandle)
-                    .put("display_name", cleanDisplay),
-            )
-        } catch (failure: Throwable) {
-            if (grantId != null) {
-                runCatching {
-                    withContext(NonCancellable) {
-                        peerCall(
-                            "groups.peer.revoke",
-                            JSONObject()
-                                .put("room_id", room.id)
-                                .put("grant_id", grantId),
-                        )
-                    }
-                }
-            }
-            throw failure
-        }
-    val memberId =
-        (registerReply.opt("member_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: (inviteReply.opt("member_id") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "peer-$cleanPeerProfile"
-    val resolvedGrantId =
-        (registerReply.opt("grant_id") as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
-            ?: grantId
-    val revocationHandle = vault?.register(room.id, memberId, resolvedGrantId) ?: "peer-${UUID.randomUUID()}"
-    return GroupPeerLinkResult(
-        roomId = room.id,
-        peerOriginKey = validPeer.originKey,
-        peerProfile = cleanPeerProfile,
-        memberId = memberId,
-        revocationHandle = revocationHandle,
-    )
-}
-
-internal suspend fun revokePeerGroupMember(
-    room: HostedGroupRoom,
-    hostCall: GroupRpc,
-    confirmed: Boolean,
-    memberId: String? = null,
-    revocationHandle: String? = null,
-    vault: PeerGrantVault? = null,
-) {
-    require(confirmed) { "撤销跨机远端成员需要二次确认" }
-    val resolvedFromVault = revocationHandle?.let { vault?.resolve(it, room.id) }
-    val targetMemberId = memberId?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedFromVault?.first
-    val targetGrantId = resolvedFromVault?.second
-    require(!targetMemberId.isNullOrBlank() || !targetGrantId.isNullOrBlank()) { "缺少要撤销的远端成员标识" }
-    val params =
-        JSONObject().put("room_id", room.id).apply {
-            if (!targetMemberId.isNullOrBlank()) put("member_id", targetMemberId)
-            if (!targetGrantId.isNullOrBlank()) put("grant_id", targetGrantId)
-        }
-    hostCall("groups.peer.revoke", params)
-    if (revocationHandle != null) vault?.remove(revocationHandle)
+    return GroupCapabilitiesSnapshot(driver, methods, seats, roomLink, reply.peerInstallation())
 }
 
 internal data class GroupControlReadback(
@@ -428,67 +257,64 @@ internal suspend fun disbandGroupRoom(
     check(actual.opt("disbanded_at") is Number) { "群聊解散状态未确认，请刷新核对" }
 }
 
+/** Peers are immutable in an existing room. Any unknown identity blocks an edit of the entire roster. */
+internal fun List<HostedGroupMember>.canKeepOriginalSeats(hasExternal: Boolean): Boolean =
+    size in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS &&
+        hasExternal == any { it.isRemote } &&
+        all { it.isLocal || it.isRemote && it.pin != null && nativeProfileName.matches(it.profile) } &&
+        all { it.id.isNotBlank() && it.handle.isNotBlank() } &&
+        distinctBy { it.id.lowercase() }.size == size && distinctBy { it.handle.lowercase() }.size == size &&
+        distinctBy { it.pin?.installation to it.profile }.size == size
+
+/** Both the confirmation view and the RPC must generate the same seat ids and preserve original labels. */
+internal fun buildUpdatedGroupMembers(
+    currentMembers: List<HostedGroupMember>,
+    selectedProfiles: List<String>,
+    labels: Map<String, String> = emptyMap(),
+): List<HostedGroupMember> {
+    val selected = selectedProfiles.filter(String::isNotBlank).distinct()
+    val retained = currentMembers.filter { !it.isLocal || it.profile in selected }
+    val usedHandles = currentMembers.mapTo(mutableSetOf("all", "everyone")) { it.handle.lowercase() }
+    val usedIds = currentMembers.mapTo(mutableSetOf()) { it.id.lowercase() }
+    val additions = selected.filter { name -> retained.none { it.isLocal && it.profile == name } }
+    return retained + additions.map { profile ->
+        var memberId = profile
+        while (!usedIds.add(memberId.lowercase())) memberId = "member-$memberId"
+        var handle = profile
+        while (!usedHandles.add(handle.lowercase())) handle = "bot-$handle"
+        val label = labels[profile]?.trim().orEmpty().ifBlank { profile }
+        val end = label.offsetByCodePoints(0, minOf(200, label.codePointCount(0, label.length)))
+        HostedGroupMember(profile = profile, id = memberId, handle = handle, label = label.substring(0, end))
+    }
+}
+
 internal fun buildUpdatedGroupMembers(
     room: HostedGroupRoom,
     selectedProfiles: List<String>,
     seatableProfiles: List<String>,
     labels: Map<String, String> = emptyMap(),
 ): List<HostedGroupMember> {
-    require(!room.hasPeerOrUnknownMembers && room.members.all { it.isLocal }) {
-        "当前群聊包含外部或来源不明成员，暂不支持在手机端修改成员"
-    }
-    require(room.contextLoaded) {
-        "尚未完整读取房间上下文与领衔成员信息，请先刷新后再调整成员"
-    }
-    val distinctSelected = selectedProfiles.map(String::trim)
+    require(room.members.canKeepOriginalSeats(room.hasPeerOrUnknownMembers)) { "请先核对群成员的身份和对端实例" }
+    require(room.contextLoaded) { "请先刷新群目标和负责人" }
+    val selected = selectedProfiles.map(String::trim)
     require(
-        distinctSelected.size in 2..6 &&
-            distinctSelected.all(nativeProfileName::matches) &&
-            distinctSelected.distinctBy { it.lowercase() }.size == distinctSelected.size,
-    ) {
-        "请选择 2 至 6 位不同的本地 Bot"
-    }
-    val validSeats = seatableProfiles.filter(nativeProfileName::matches).toSet()
-    require(validSeats.size >= 2 && distinctSelected.all { it in validSeats }) {
-        "所选成员不在当前群主可入席名单中，请刷新后重试"
-    }
-    val existingByProfile = room.members.associateBy { it.profile }
-    val leadId = room.context.leadMemberId.takeIf { room.context.routing == "lead" }
-    if (!leadId.isNullOrBlank()) {
-        val leadMember = room.members.firstOrNull { it.id == leadId }
-        if (leadMember != null) {
-            require(leadMember.profile in distinctSelected) {
-                "移除当前群主导成员前，请先在房间设置中更换主导成员"
-            }
-        }
-    }
-    val usedHandles = mutableSetOf("all", "everyone")
-    val usedIds = mutableSetOf<String>()
-    val retained =
-        distinctSelected.mapNotNull { profile ->
-            existingByProfile[profile]?.also { member ->
-                usedHandles.add(member.handle.lowercase())
-                usedIds.add(member.id)
-            }
-        }
-    val retainedByProfile = retained.associateBy { it.profile }
-    return distinctSelected.map { profile ->
-        retainedByProfile[profile] ?: run {
-            var memberId = profile
-            while (!usedIds.add(memberId)) memberId = "member-$memberId"
-            var handle = profile
-            while (!usedHandles.add(handle.lowercase())) handle = "bot-$handle"
-            val label = labels[profile]?.trim().orEmpty().ifBlank { profile }
-            val end = label.offsetByCodePoints(0, minOf(200, label.codePointCount(0, label.length)))
-            HostedGroupMember(profile = profile, id = memberId, handle = handle, label = label.substring(0, end), targetKind = "local")
-        }
-    }
+        (selected.size + room.members.count { it.isRemote }) in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS &&
+            selected.all(nativeProfileName::matches) && selected.distinct().size == selected.size,
+    ) { "请选择 2 至 6 位不同的成员" }
+    val kept = room.members.filter { it.isLocal }.map { it.profile }.toSet()
+    require(selected.all { it in kept || it in seatableProfiles }) { "可邀请的成员已变化，请刷新后重试" }
+    val updated = buildUpdatedGroupMembers(room.members, selected, labels)
+    val lead = room.context.leadMemberId.takeIf { room.context.routing == "lead" }
+    if (!lead.isNullOrBlank()) require(updated.any { it.id == lead }) { "请先更换负责人" }
+    return updated
 }
 
 internal data class HostedGroupSeatIdentity(
     val id: String,
     val profile: String,
     val targetKind: String,
+    val pin: GroupPeerPin?,
+    val handle: String,
 )
 
 internal fun HostedGroupMember.seatIdentity(): HostedGroupSeatIdentity? {
@@ -503,6 +329,8 @@ internal fun HostedGroupMember.seatIdentity(): HostedGroupSeatIdentity? {
         id = rawId,
         profile = profile,
         targetKind = normalizedKind,
+        pin = pin,
+        handle = handle,
     )
 }
 
@@ -525,9 +353,8 @@ internal fun groupMembersMatchSubmittedSeats(
     actual: HostedGroupRoom,
     expected: List<HostedGroupMember>,
 ): Boolean {
-    if (actual.hasPeerOrUnknownMembers) return false
-    if (actual.members.size != expected.size) return false
-    if (actual.members.any { !it.isLocal }) return false
+    if (!actual.members.canKeepOriginalSeats(actual.hasPeerOrUnknownMembers)) return false
+    if (actual.members.size != expected.size || expected.any { !it.isLocal && (!it.isRemote || it.pin == null) }) return false
     val expectedIdentities = expected.map { it.seatIdentity() ?: return false }
     val actualIdentities = actual.members.map { it.seatIdentity() ?: return false }
     if (actualIdentities.distinct().size != actualIdentities.size) return false
@@ -559,6 +386,11 @@ internal suspend fun updateGroupMembersRoom(
     val state = call("groups.state", JSONObject().put("room_id", room.id))
     val actual = readGroupStateRoom(room.profile, state)
     require(actual.id == room.id) { "群聊记录不匹配" }
+    if (room.hasPeerOrUnknownMembers) {
+        require(actual.authorityGateway == room.authorityGateway && actual.authorityEpoch == room.authorityEpoch) {
+            "群主授权已变化，请重新核对成员"
+        }
+    }
     check(groupMembersMatchSubmittedSeats(actual, updatedMembers)) {
         "群成员已变化，未确认保存，草稿已保留"
     }

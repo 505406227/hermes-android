@@ -16,9 +16,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -39,11 +39,18 @@ class GuideSetupDeviceTest {
         ui.setContent {
             HermesTheme {
                 GuideSetup(
-                    bot = "助手", location = "example.org",
-                    serviceEnabled = enabled.value, resumeVersion = revision.intValue,
-                    route = route.value, retryRoute = { route.value = GuideRouteStatus.Ready },
-                    back = {}, openSettings = {},
-                    loadTargets = { loads++; catalog },
+                    bot = "助手",
+                    location = "example.org",
+                    serviceEnabled = enabled.value,
+                    resumeVersion = revision.intValue,
+                    route = route.value,
+                    retryRoute = { route.value = GuideRouteStatus.Ready },
+                    back = {},
+                    openSettings = {},
+                    loadTargets = {
+                        loads++
+                        catalog
+                    },
                 ) { app, request ->
                     target = app
                     goal = request
@@ -53,8 +60,13 @@ class GuideSetupDeviceTest {
     }
 
     private fun toggle(label: String) = ui.onNode(isToggleable() and hasText(label))
+
     private fun start() = ui.onNodeWithText("允许操作手机").performScrollTo()
-    private fun choose(index: Int, vararg labels: String) {
+
+    private fun choose(
+        index: Int,
+        vararg labels: String,
+    ) {
         ui.onAllNodesWithText("指定应用")[index].performScrollTo().performClick()
         labels.forEach { toggle(it).performClick() }
         ui.onNodeWithText("完成").performClick()

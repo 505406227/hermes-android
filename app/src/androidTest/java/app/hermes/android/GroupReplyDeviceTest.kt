@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.LocalHermesReducedMotion
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -265,8 +267,12 @@ class GroupReplyDeviceTest {
         val writer = HostedGroupMember("member-1", "seat-1", "writer", "撰稿")
         val reviewer = HostedGroupMember("member-2", "seat-2", "review", "复核")
         val room = HostedGroupRoom("host", "example", "编辑群", listOf(writer, reviewer), true, 0)
-        fun reply(id: Long, author: HostedGroupMember, body: String) =
-            HostedGroupEvent(id, "message-$id", author.id, author.label, body, false, "thread", emptyList(), memberReply = true)
+
+        fun reply(
+            id: Long,
+            author: HostedGroupMember,
+            body: String,
+        ) = HostedGroupEvent(id, "message-$id", author.id, author.label, body, false, "thread", emptyList(), memberReply = true)
         val old = reply(1, writer, "昨晚整理了三条路线")
         val first = reply(2, reviewer, "第一条路线从海边出发，沿着海岸线向南走，傍晚会经过旧码头。")
         val second = reply(3, writer, "第二条路线从山脚出发，沿石阶上到山顶，可以看见远处的灯塔。")
@@ -276,10 +282,19 @@ class GroupReplyDeviceTest {
         try {
             ui.setContent {
                 HermesTheme {
-                    CompositionLocalProvider(LocalReduceMotion provides reduced.value) {
+                    CompositionLocalProvider(LocalHermesReducedMotion provides reduced.value) {
                         GroupMessageList(
-                            LocalPalette.current, groups, room, history.value, Modifier.fillMaxSize(), emptyMap(), {},
-                            null, null, null, synced = true,
+                            LocalPalette.current,
+                            groups,
+                            room,
+                            history.value,
+                            Modifier.fillMaxSize(),
+                            emptyMap(),
+                            {},
+                            null,
+                            null,
+                            null,
+                            synced = true,
                         )
                     }
                 }

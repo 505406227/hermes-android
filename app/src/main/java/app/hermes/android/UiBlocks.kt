@@ -22,21 +22,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,11 +57,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.hermesEnter
+import app.hermes.android.designsystem.rememberHermesMotionArmed
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -71,46 +74,6 @@ import java.util.Locale
 // 流式执行块与审批卡：全部无状态，状态从参数读，变更通过回调抛给数据层。
 // 颜色全部由主题与 LocalHermesSemanticColors / LocalActionAccent 驱动。
 // ============================================================================
-
-/** m:ss，用于“已跑 3:20” */
-private fun fmtClock(totalSec: Long): String {
-    val s = totalSec.coerceAtLeast(0L)
-    val m = s / 60L
-    val r = s % 60L
-    return if (m > 0L) {
-        String.format(Locale.US, "%d:%02d", m, r)
-    } else {
-        String.format(Locale.US, "0:%02d", r)
-    }
-}
-
-/** 取首句并截断；用于子代理预览行的状态后缀 */
-private fun firstClause(
-    raw: String,
-    max: Int,
-): String {
-    val t = raw.trim().replace("\r", "")
-    if (t.isEmpty()) return ""
-    var cut = -1
-    for (i in t.indices) {
-        val c = t[i]
-        if (c == '.' || c == '。' || c == '!' || c == '！' || c == '?' || c == '？' || c == '\n') {
-            cut = i
-            break
-        }
-    }
-    val s = if (cut > 0) t.substring(0, cut).trim() else t
-    return if (s.length > max) s.take(max) + "…" else s
-}
-
-/** 单行截断（不补省略号，交给 Text 的 ellipsis 处理） */
-private fun clip(
-    raw: String,
-    max: Int,
-): String {
-    val t = raw.trim().replace("\n", " ")
-    return if (t.length > max) t.take(max) else t
-}
 
 /** 工具耗时：毫秒 → 0.8s / 820ms */
 private fun msLabel(ms: Long): String = if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
@@ -195,374 +158,6 @@ internal fun subStateOf(status: String): SubState =
         else -> SubState.UNCONFIRMED
     }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun SubagentBlock(
-    p: Palette,
-    part: Part.Subagent,
-    nowMs: Long,
-    onToggle: () -> Unit,
-    onToggleThread: (() -> Unit)? = null,
-    onRetryThread: () -> Unit = {},
-    threadMessages: List<SessionMessage>? = null,
-    threadLoading: Boolean = false,
-    threadError: String? = null,
-    threadDenied: Boolean = false,
-    elapsedSeconds: Long = 0L,
-    worktreeBranch: String? = null,
-    onRefreshThread: (() -> Unit)? = null,
-    onOpenFullThread: (() -> Unit)? = null,
-    threadOpenOverride: Boolean? = null,
-) {
-    val semantic = LocalHermesSemanticColors.current
-    val typography = MaterialTheme.typography
-    val state = subStateOf(part)
-    val holdReading = LocalHoldReadingPosition.current
-    val armed = rememberMotionArmed()
-    val running = state == SubState.RUNNING
-    val threadOpen = threadOpenOverride ?: part.threadOpen
-    var filesOpen by remember(part.subagentId) { mutableStateOf(false) }
-    val display = LocalTranscriptDisplay.current
-    var reasoningOpen by remember(part.subagentId, display.revision) { mutableStateOf<Boolean?>(null) }
-
-    val fallbackStart = remember(part.subagentId) { nowMs }
-    val elapsed =
-        if (elapsedSeconds > 0L) {
-            elapsedSeconds
-        } else {
-            ((nowMs - fallbackStart) / 1000L).coerceAtLeast(0L)
-        }
-    val containerShape = RoundedCornerShape(16.dp)
-    val leadTint =
-        when (state) {
-            SubState.RUNNING -> p.accent
-            SubState.DONE -> semantic.success
-            SubState.FAILED -> semantic.danger
-            SubState.INTERRUPTED -> semantic.warning
-            SubState.QUEUED, SubState.UNCONFIRMED -> p.ink2
-        }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(containerShape)
-            .background(p.surface, containerShape),
-    ) {
-        TranscriptToggleRow(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .semantics { contentDescription = "子任务详情，展开或收起" }
-                .clickable(onClickLabel = "展开或收起子任务详情") {
-                    holdReading()
-                    onToggle()
-                }.padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            AppIcon(name = AppIconName.Sparkle, size = 16.dp, tint = leadTint)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = clip(part.goal, 40).ifEmpty { "子任务" },
-                color = p.ink,
-                style = typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            when (state) {
-                SubState.QUEUED -> HermesTonalBadge(text = "等待开始", tone = HermesBadgeTone.Neutral, tabular = false)
-                SubState.RUNNING -> {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HermesTonalBadge(
-                            text = if (elapsed > 0L) "已跑 ${fmtClock(elapsed)}" else "运行中",
-                            tone = HermesBadgeTone.Primary,
-                            tabular = true,
-                        )
-                        RunningDotOrIndicator(p)
-                    }
-                }
-                SubState.DONE -> {
-                    val doneText = "完成" + firstClause(part.summary, 30).let { if (it.isEmpty()) "" else " · $it" }
-                    Row(
-                        modifier =
-                            Modifier
-                                .widthIn(max = 186.dp)
-                                .clip(CircleShape)
-                                .background(semantic.successContainer, CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AppIcon(name = AppIconName.Check, size = 12.dp, tint = semantic.onSuccessContainer)
-                        Text(
-                            text = doneText,
-                            color = semantic.onSuccessContainer,
-                            style = typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                SubState.FAILED -> {
-                    val why = firstClause(part.summary.ifBlank { part.preview }, 30)
-                    Box(
-                        modifier =
-                            Modifier
-                                .widthIn(max = 186.dp)
-                                .clip(CircleShape)
-                                .background(semantic.dangerContainer, CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "失败" + if (why.isEmpty()) "" else " · $why",
-                            color = semantic.onDangerContainer,
-                            style = typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                SubState.INTERRUPTED -> HermesTonalBadge(text = "已中断", tone = HermesBadgeTone.Warning, tabular = false)
-                SubState.UNCONFIRMED -> HermesTonalBadge(text = "状态待确认", tone = HermesBadgeTone.Neutral, tabular = false)
-            }
-            Spacer(Modifier.width(4.dp))
-            AppIcon(
-                name = AppIconName.ChevronRight,
-                size = 16.dp,
-                tint = p.ink2,
-                modifier = Modifier.hermesChevron(part.open),
-            )
-        }
-
-        if (part.open) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .hermesEnter(armed, HermesMotion.REVEAL_MS, HermesMotion.revealRise)
-                    .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (!worktreeBranch.isNullOrBlank()) {
-                    HermesTonalBadge(
-                        text = "分支：${sanitizeWorktreeBranch(worktreeBranch)}",
-                        tone = HermesBadgeTone.Neutral,
-                        tabular = false,
-                    )
-                }
-                DetailLabel(p, "目标")
-                Text(part.goal, color = p.ink, style = typography.bodySmall)
-
-                if (part.reasoning.isNotBlank()) {
-                    val segment =
-                        Part.Reasoning(
-                            0,
-                            part.reasoning,
-                            fallbackStart,
-                            done = !running,
-                            userExpanded = reasoningOpen,
-                            displayRevision = display.revision,
-                        )
-                    ReasoningBlock(
-                        p = p,
-                        segments = listOf(segment),
-                        live = running,
-                        onToggle = { reasoningOpen = !display.expanded(segment) },
-                    )
-                }
-                if (part.currentTool.isNotBlank()) {
-                    DetailLabel(p, if (running) "当前工具" else "最近工具")
-                    Text(part.currentTool, color = p.ink2, style = typography.bodySmall)
-                }
-                if (part.toolCount > 0) {
-                    Text("${part.toolCount} 次工具调用", color = p.ink2, style = typography.labelSmall.tabular())
-                }
-                if (running && part.preview.isNotBlank() && part.preview != part.currentTool) {
-                    Text(part.preview, color = p.ink2, style = typography.bodySmall)
-                }
-                if (part.summary.isNotBlank()) {
-                    DetailLabel(p, "摘要")
-                    Text(part.summary, color = p.ink2, style = typography.bodySmall)
-                }
-                if (part.outputTail.isNotBlank()) {
-                    DetailLabel(p, "输出末尾")
-                    CodeBox(p, part.outputTail, maxHeightDp = 132, muted = true)
-                }
-
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .semantics { contentDescription = "文件清单，展开或收起" }
-                        .clickable(onClickLabel = "展开或收起文件清单") { filesOpen = !filesOpen },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "读过 ${part.filesRead.size} 个 / 写过 ${part.filesWritten.size} 个",
-                        color = p.ink2,
-                        style = typography.labelMedium.tabular(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    AppIcon(
-                        name = AppIconName.ChevronRight,
-                        size = 16.dp,
-                        tint = p.ink2,
-                        modifier = Modifier.hermesChevron(filesOpen),
-                    )
-                }
-                if (filesOpen) {
-                    val all = (part.filesRead + part.filesWritten).mapNotNull(::sanitizeApprovalPath)
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 160.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.chip)
-                            .verticalScroll(rememberScrollState())
-                            .padding(8.dp),
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            if (all.isEmpty()) {
-                                Text("（无文件记录）", color = p.ink2, style = typography.labelSmall)
-                            } else {
-                                all.forEach { path ->
-                                    Text(
-                                        path,
-                                        color = p.ink2,
-                                        style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    ledgerOf(part),
-                    color = p.ink2,
-                    style = typography.labelSmall.tabular(),
-                )
-
-                if (!part.childSessionId.isNullOrBlank() && onToggleThread != null) {
-                    HermesButton(
-                        text = if (threadOpen) "收起过程" else "查看过程",
-                        style = HermesButtonStyle.Tonal,
-                        onClick = {
-                            holdReading()
-                            onToggleThread()
-                        },
-                    )
-                }
-
-                if (threadOpen) {
-                    val threadShape = RoundedCornerShape(12.dp)
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(threadShape)
-                            .background(p.chip, threadShape)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val msgs = threadMessages
-                        when {
-                            threadLoading || (msgs == null && threadError == null) ->
-                                ResponseWaitingDots(p, "读取子任务")
-                            threadError != null -> {
-                                SettingsNoticeCard(text = if (threadDenied) "没有查看权限" else "暂时无法打开子任务", tone = HermesBadgeTone.Danger)
-                                if (!threadDenied) {
-                                    HermesButton(
-                                        text = "重试",
-                                        style = HermesButtonStyle.Tonal,
-                                        onClick = {
-                                            holdReading()
-                                            onRetryThread()
-                                        },
-                                    )
-                                }
-                            }
-                            msgs.isNullOrEmpty() -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "暂无记录",
-                                        color = p.ink2,
-                                        style = typography.bodySmall,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (running && onRefreshThread != null) {
-                                        HermesIconButton(
-                                            icon = AppIconName.Refresh,
-                                            contentDescription = "刷新子任务记录",
-                                            compact = true,
-                                            onClick = onRefreshThread,
-                                        )
-                                    }
-                                }
-                            }
-                            else -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "共 ${msgs.size} 条记录",
-                                        color = p.ink2,
-                                        style = typography.labelSmall.tabular(),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (running && onRefreshThread != null) {
-                                        HermesIconButton(
-                                            icon = AppIconName.Refresh,
-                                            contentDescription = "刷新子任务记录",
-                                            compact = true,
-                                            onClick = onRefreshThread,
-                                        )
-                                    }
-                                }
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 280.dp)
-                                        .verticalScroll(rememberScrollState()),
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        msgs.forEach { m -> SubagentThreadMessageRow(p, m) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Keep onOpenFullThread referenced for parameter compatibility without exposing removed full-thread chrome.
-    if (onOpenFullThread != null && elapsed < 0L) onOpenFullThread()
-}
-
-/** 账目一行：任务序号 · 耗时 · token · 成本 · 模型 */
-private fun ledgerOf(part: Part.Subagent): String =
-    buildString {
-        if (part.taskCount > 0) {
-            append("任务 ${part.taskIndex + 1}/${part.taskCount} · ")
-        }
-        append("耗时 ${fmtClock(part.durationSeconds.toLong())}")
-        append(" · token ${part.inputTokens}→${part.outputTokens}")
-        if (part.costUsd > 0.0) {
-            append(" · $")
-            append(String.format(Locale.US, "%.4f", part.costUsd))
-        }
-        val m = part.model
-        if (!m.isNullOrBlank()) append(" · $m")
-    }
-
 // ============================================================================
 // 3) 工具块：AppIconName.Tool + 工具名 + 状态胶囊 + 耗时；展开看参数与结果
 // ============================================================================
@@ -605,7 +200,7 @@ fun ToolBlock(
     val typography = MaterialTheme.typography
     val display = LocalTranscriptDisplay.current
     val holdReading = LocalHoldReadingPosition.current
-    val armed = rememberMotionArmed()
+    val armed = rememberHermesMotionArmed()
     val open = display.expanded(part)
     val failed = toolIsFailed(part)
     val running = toolIsRunning(part)
@@ -614,17 +209,13 @@ fun ToolBlock(
     val action = part.action()
     val toolName = mcp ?: action.label
     val sourceHost = remember(link, part.preview) { if (link) linkHost(part.preview) else null }
-    val reading = remember(link, part.result, fullOutputText, failed, open) {
-        if (link && (open || failed)) readingResult(fullOutputText ?: part.result, failed) else null
-    }
-    if (link && open && !failed && truncated && fullOutputText == null && onLoadFullOutput != null) {
-        // Expanding a saved link requests the stored result once. Never visit the site again.
-        LaunchedEffect(part.callId, part.serverMessageId) {
-            if (!fullOutputLoading && !fullOutputTooLarge) onLoadFullOutput()
+    val reading =
+        remember(link, part.result, fullOutputText, failed, open) {
+            if (link && (open || failed)) readingResult(fullOutputText ?: part.result, failed) else null
         }
-    }
-    var fullOutputSheetOpen by remember(part.callId) { mutableStateOf(false) }
-    var copiedFlash by remember(part.callId) { mutableIntStateOf(0) }
+    // The display preference may expand hundreds of rows. Fetch a saved output only on request.
+    var fullOutputSheetOpen by remember(part.outputKey) { mutableStateOf(false) }
+    var copiedFlash by remember(part.outputKey) { mutableIntStateOf(0) }
     LaunchedEffect(copiedFlash) {
         if (copiedFlash > 0) {
             delay(700L)
@@ -650,7 +241,9 @@ fun ToolBlock(
     val summary =
         if (!open && link && display.mode == TranscriptDisplayMode.Partial) {
             reading ?: sourceHost.orEmpty()
-        } else ""
+        } else {
+            ""
+        }
     val containerShape = RoundedCornerShape(16.dp)
 
     Column(
@@ -734,7 +327,7 @@ fun ToolBlock(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .hermesEnter(armed, HermesMotion.REVEAL_MS, HermesMotion.revealRise)
+                    .hermesEnter(armed, HermesMotionTokens.Durations.RevealMs, HermesMotionTokens.Displacements.RevealRise)
                     .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -765,8 +358,8 @@ fun ToolBlock(
                             )
                         }
                     }
-                    if (fullOutputLoading) {
-                        RunningDotOrIndicator(p)
+                    if (expandedFull && reading == null) {
+                        Text("没有可显示的正文。", color = p.ink2, style = typography.bodySmall)
                     }
                 } else if (activeOutput.isNotBlank()) {
                     Row(
@@ -837,27 +430,33 @@ fun ToolBlock(
                             softWrap = !expandedFull,
                         )
                     }
-                    if (truncated && !expandedFull && onLoadFullOutput != null) {
-                        if (fullOutputTooLarge) {
-                            Text("仅显示开头部分", color = p.ink2, style = typography.labelSmall)
+                }
+                if (truncated && !expandedFull && onLoadFullOutput != null) {
+                    if (fullOutputTooLarge) {
+                        Text("输出过长，仅显示开头。", color = p.ink2, style = typography.labelSmall)
+                    } else if (part.serverMessageId == null) {
+                        Text("等待工具记录保存。", color = p.ink2, style = typography.labelSmall)
+                    } else {
+                        if (!fullOutputError.isNullOrBlank()) {
+                            Text(fullOutputError, color = semantic.danger, style = typography.bodySmall)
                         }
-                        if (!fullOutputTooLarge) {
-                            HermesButton(
-                                text =
-                                    when {
-                                        !fullOutputError.isNullOrBlank() -> "重新读取"
-                                        !truncatedSizeHint.isNullOrBlank() -> "查看全部 · $truncatedSizeHint"
-                                        else -> "查看全部"
-                                    },
-                                style = HermesButtonStyle.Tonal,
-                                enabled = !fullOutputLoading,
-                                onClick = {
-                                    holdReading()
-                                    onLoadFullOutput()
+                        HermesButton(
+                            text =
+                                when {
+                                    fullOutputLoading -> "正在读取…"
+                                    !fullOutputError.isNullOrBlank() -> "重新读取"
+                                    link -> "读取已保存的正文"
+                                    !truncatedSizeHint.isNullOrBlank() -> "查看全部 · $truncatedSizeHint"
+                                    else -> "查看全部"
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                            style = HermesButtonStyle.Tonal,
+                            enabled = !fullOutputLoading,
+                            onClick = {
+                                holdReading()
+                                onLoadFullOutput()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -1057,25 +656,28 @@ fun ApprovalCard(
         part.edit != null &&
             (editPreviewState !is EditDiffPreviewState.Ready || !editPreviewState.preview.safeToApprove)
     val editBlocked = part.editUnavailable || editDiffUnsafe
-    val hasOnce = !editBlocked && part.choices.any { it.equals("once", true) }
-    val hasDeny = part.choices.any { it.equals("deny", true) }
+    val hasOnce = !editBlocked && "once" in part.choices
+    val hasDeny = "deny" in part.choices
     val hasAlways =
         allowPermanent &&
             part.allowPermanent &&
             !editBlocked &&
             part.edit == null &&
-            part.choices.any { it.equals("always", true) }
+            "always" in part.choices
     val enabled = available && !busy && !blocked
     val cardShape = RoundedCornerShape(16.dp)
-    var showReasonInput by remember(part.requestId) { mutableStateOf(false) }
-    var denialReason by remember(part.requestId) { mutableStateOf("") }
+    var showReasonInput by remember(part) { mutableStateOf(false) }
+    var denialReason by remember(part) { mutableStateOf("") }
+    val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
     val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
+    val locations = LocalToolLocations.current
+    val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
 
     fun submitDecision(
         choice: String,
         reason: String? = null,
     ) {
-        val cleanReason = if (choice == "deny") reason?.trim()?.takeIf(String::isNotEmpty)?.take(500) else null
+        val cleanReason = if (choice == "deny") reason.checkedDenialReason() else null
         if (onSubmitWithReason != null) {
             onSubmitWithReason(choice, cleanReason)
         } else {
@@ -1100,6 +702,7 @@ fun ApprovalCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        DeviceBadge(p, target)
                         sandboxBadges.forEach { (label, tone) ->
                             HermesTonalBadge(text = label, tone = tone, tabular = false)
                         }
@@ -1172,9 +775,10 @@ fun ApprovalCard(
 
         val statusNote =
             when {
-                !available -> null
                 busy -> "提交中…"
                 !feedback.isNullOrBlank() -> feedback
+                !available -> "暂时无法提交。请核对原会话和连接。"
+                blocked -> "请先核对上一项操作。"
                 else -> null
             }
         if (statusNote != null) {
@@ -1186,17 +790,9 @@ fun ApprovalCard(
             )
         }
 
-        if (hasDeny && enabled) {
+        if (hasDeny && enabled && onSubmitWithReason != null) {
             if (showReasonInput) {
-                OutlinedTextField(
-                    value = denialReason,
-                    onValueChange = { denialReason = it.take(500) },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = enabled,
-                    singleLine = true,
-                    label = { Text("拒绝原因（可选，将随拒绝决定发给 Hermes）") },
-                    shape = RoundedCornerShape(12.dp),
-                )
+                DenialReasonInput(denialReason, denialIssue) { denialReason = it }
             } else {
                 TextButton(
                     onClick = { showReasonInput = true },
@@ -1218,12 +814,13 @@ fun ApprovalCard(
                     HermesButton(
                         text = "拒绝",
                         style = HermesButtonStyle.Tonal,
-                        enabled = enabled,
+                        enabled = enabled && denialIssue == null,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             submitDecision("deny", denialReason)
                         },
                         modifier = Modifier.weight(1f),
+                        maxLines = Int.MAX_VALUE,
                     )
                 }
                 if (hasOnce) {
@@ -1236,6 +833,7 @@ fun ApprovalCard(
                             submitDecision("once")
                         },
                         modifier = Modifier.weight(1f),
+                        maxLines = Int.MAX_VALUE,
                     )
                 }
             }
@@ -1284,7 +882,10 @@ fun ApprovalCard(
                         part.path?.takeIf(String::isNotBlank)?.let { "路径：$it" },
                         part.host?.takeIf(String::isNotBlank)?.let { "主机：$it" },
                         part.risk?.takeIf(String::isNotBlank)?.let { "风险：$it" },
-                        part.command.takeIf(String::isNotBlank)?.take(120)?.let { "操作：$it" },
+                        part.command
+                            .takeIf(String::isNotBlank)
+                            ?.take(120)
+                            ?.let { "操作：$it" },
                     ).joinToString("\n")
                 AlertDialog(
                     onDismissRequest = { confirmingAlways = false },

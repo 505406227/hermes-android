@@ -1,0 +1,59 @@
+# 使用帮助与按需提示
+
+首次连接遵循[首启、来源说明与文案规范](plain-language.md)。用户选择本机或服务器后保留当下进度，进入有权访问的对话。手动重看、重新登录和版本升级都不重置安装级的致谢选择。登录后不再追加问卷、走查或版本弹窗。
+
+## 用户怎样获得帮助
+
+| 情境 | 做法 | 结束条件 |
+| --- | --- | --- |
+| 能从标题、图标和动作理解 | 给控件写清对象和结果，补读屏语义。无需讲解。 | 操作可直接完成。 |
+| 缺少前置条件，或明确失败 | 贴近问题说明一项可行操作。比如读取 Bot 列表失败，可检查连接或点「刷新 Bot 列表」。 | 实际条件满足，或用户离开。切换网络或恢复权限时不自动重做。 |
+| 用户主动求助 | 在「使用帮助」查看示例、选择 Bot、配置模型供应商、管理 Bot 和默认模型、配对手机、选择主题、重看提示或查看版本说明。 | 返回即退出帮助。打开其中的设置页面再返回，继续阅读帮助。 |
+| 遇到难以发现的手势 | 同一控件连续两次接近操作阈值但未完成，短暂停留后才有一次轻提示。 | 新操作、状态变更、超时、关闭或目标移除时立即撤下。 |
+| 审批、认证或服务器请求 | 由对应的业务组件处理。可选提示不能代替同意、传递凭据、提交答案或阻塞恢复。 | 按真实业务状态和回执结束。 |
+
+用户在「使用帮助」展开「试用对话示例」后，可以逐字检查文字，点「加入草稿」再决定是否发送。目标绑定打开帮助时的账号授权代次、Bot、会话实例、草稿槽和访问修订。落笔前复核当前权限和草稿，已有草稿、只读、群聊、执行中或目标失效时保留原内容。写入失败留在原位，允许重试。只有真正写入后才回到对话。进入帮助、换主题、重看操作提示都不会添加示例。
+
+## 在组件中接入
+
+1. 先查该项功能在功能清单里的用户目标、权限、终端、服务和恢复策略。按钮应直接表明动作。缺少必要条件时就地显示原因，使用 `ContextualHelp(message, modifier, actionLabel, onAction, onDismiss)`。只有当前可执行的操作才能传入 `onAction`。账号、Bot、设备、会话和权限须在点击时重新核实。
+2. 需要主动阅读的内容接入[使用帮助](../../app/src/main/java/app/hermes/android/OnboardingFlowScreen.kt)。保留用户的打开、关闭和返回操作。帮助可以长驻，推荐和提醒应少出现。网络信息取自对应的业务读取或服务状态，未知时允许用户主动尝试。必要原因和恢复操作始终可读。
+3. 新增自动提示时，先证明控件仍然难以理解，且能观察到明确的受阻信号。在 [GuidanceCue](../../app/src/main/java/app/hermes/android/ChatGuidance.kt) 中定义稳定的动作 ID、简短文案和等待时间。调用 `rememberGuidanceTarget(cue, identity)`，操作对象、范围或授权变化时更新 `identity`。只有完整且不成功的尝试才调用 `missed()`，反向手势、焦点丢失或对象改变调用 `cancel()`。把 `guidanceAccent` 和 `GuidanceHint` 放在控件旁。完成状态必须来自实际结果，再调用 `mastered()`。动作成功与显示提示是独立事件。
+4. 账号页面已经共享一个 [GuidanceHost](../../app/src/main/java/app/hermes/android/ChatGuidance.kt)。每个窗口最多一个正在等待或显示的线索。窗口或对象离开会取消计时，禁止在列表每一行启动空闲计时器。遵循 [Compose 的副作用生命周期](https://developer.android.com/develop/ui/compose/side-effects) 与[状态提升建议](https://developer.android.com/develop/ui/compose/state-hoisting)。
+5. 将新增规则写入[设计令牌](hermes-tokens.json)与逐功能引导需求记录，补充可控时钟测试和真实控件的设备测试。若无需额外提示，记录判断依据与现有文案。不能把一条全局规则算作每项功能都已核验。
+
+## 当前的手势规则
+
+两次操作须在 12 秒内连续发生在同一对象上，中间的其他触摸、按键或取消会打断。已超过成功阈值又拖回、误触、手势被系统接管、单纯阅读或静止，均不算失败。停留时长只用于给用户留出继续操作的时间。
+
+| 真实控件 | 正向受阻信号 | 第二次未完成后的表现 | 掌握依据 |
+| --- | --- | --- | --- |
+| [未读标记](../../app/src/main/java/app/hermes/android/UnreadBadge.kt) | 同一标记和同一批未读。松手时拖出至少 52 dp 的 62%，全程未达到 52 dp，且回退不超过峰值的 10%。 | 等 1.3 秒后轻描边。单项显示「继续拖动，出现对勾后松手，标为已读。」总数明确写「全部标为已读」。 | [ConversationReads.mark](../../app/src/main/java/app/hermes/android/ConversationReads.kt) 核对本次捕获的结果、通知与未读标记。新来的项目不参与核对。 |
+| [会话活动侧栏](../../app/src/main/java/app/hermes/android/ChatSidePanel.kt) | 从完全关闭开始左滑，松手时展开 28% 到不足一半，未超过速度阈值，回退不超过峰值的 10%。 | 等 1.8 秒后突出右侧边缘。显示「向左滑过一半，打开会话活动。」 | 侧栏实际完全展开，包括通过无障碍操作打开。 |
+
+先用 160 毫秒显出一次边缘强调。再过 750 毫秒仍未继续，才出现一句话和「关闭提示」。最多展示 6 秒，不循环、不抢焦点、不自动滚动、不覆盖目标。系统或应用要求减弱动效时直接使用静态强调。读屏触摸探索开启、键盘出现、字体大于 1.5 倍、窗口小于 240 × 270 dp 或失焦时停用自动线索。重看入口、必要说明和[无障碍自定义操作](https://developer.android.com/develop/ui/compose/accessibility/semantics)继续可用。
+
+[主界面](../../app/src/main/java/app/hermes/android/MainActivity.kt)同时核对登录、权限代次、页面、会话、编辑与任务状态。用户输入、选中多项、查看结果、等待响应、排队、加载历史、已有错误或收到待审批事项时不展示。恢复权限或回到前台后不恢复计时。用户需要重新尝试才会产生新候选。
+
+## 保存和恢复
+
+[OnboardingStore](../../app/src/main/java/app/hermes/android/OnboardingStore.kt)复用实例与账号的本地隔离空间。分别记录开关、展示、显式关闭、掌握、上次提示时间和主动查看的版本号。同一动作最多自动出现一次，同一账号 24 小时内最多展示一项。读取帮助、打开版本说明和重新开启开关都不抹去已有记录。同账号各窗口在写入前重新读取并合并。升级保留既有进度，新逻辑不读取旧向导步骤来决定打开页面。
+
+计时使用单调时钟，跨重启频控使用本机时间。受阻对象、未读键、文字、凭据、当前页面、权限和计时器不写入提示记录。重启时不会恢复悬浮提示。提示不发网络请求，不向上游同步行为记录。
+
+## 上游边界
+
+「刷新 Bot 列表」沿用当前实例的 `profileDirectory`。同时观察 `/api/profiles` 和 `/api/profiles/active`。桌面端状态单独观察默认档案的网关连接与状态请求。使用 [ServiceAvailability](../../app/src/main/java/app/hermes/android/ServiceAvailability.kt) 的实际业务结果决定何时可以手动读取。设备离线时仍能使用回环服务。认证、权限、名称解析、证书、超时、断线和限流分别提示。账户切换、连接恢复和解除限流都不自动提交或打开页面。
+
+服务端提问只允许回答当前请求的选项。称呼须由用户填入或选取后主动确认。连接器和插件只能报告用户确认的状态，不能从选项推断已经授权或安装。桌面端配色选项来自[上游桌面配色工具](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/tools/set_theme_tool.py#L13-L23)。跳过当前卡片只回复空对象。账号、连接、请求被替换时丢弃旧答复。桌面端选择器只转达用户文字或取消。收到仅含桌面控件、内置预设或操控命令的导览时返回无法展示。可读说明仅标记阅读结果，不伪造高亮。
+
+默认档案有权限时，用户可以主动查看桌面端引导状态。只发送普通 `onboarding.state`。锁定版本的 `sessionless` 查询可能结束已有的会话式引导，不能用来探测可达性或判断手机首启。[上游状态处理](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/tui_gateway/methods_onboarding.py#L9-L63)
+
+服务端的设置请求、桌面外观请求和导览属于会话业务。按[上游请求契约](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/tui_gateway/contracts/server_requests.py)校验，并按[设置答案规则](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/session_rules/onboarding_flow.py#L274-L291)返回。Android 没有桌面的渲染器。向桌面转达偏好、取消或说明不能展示时，不能伪报桌面已经应用或找到控件。桌面参数不能改动手机的 `HermesThemePackSpec`。[桌面选择结果](https://github.com/NousResearch/hermes-agent/blob/a6a705983d77be85fa50121eb5f7768f4f6c321d/tui_gateway/theme_bridge.py)
+
+## 验收入口
+
+- [ServerRequestHandlersTest](../../app/src/test/java/app/hermes/android/ServerRequestHandlersTest.kt)逐个核对 7 种设置卡的答复、桌面端外观及导览、取消、复用请求编号和审批优先级。
+- [OnboardingTest](../../app/src/test/java/app/hermes/android/OnboardingTest.kt)覆盖重复升级、跨账号和窗口、手势时序、撤权、草稿保护及 RPC 参数。
+- [GuidanceDeviceTest](../../app/src/androidTest/java/app/hermes/android/GuidanceDeviceTest.kt)使用真实手势和 Compose 时钟，检查静置、目标更换、手势取消、关闭、减弱动效、字体、权限与成功回执。
+- [DesignIntegrationDeviceTest](../../app/src/androidTest/java/app/hermes/android/DesignIntegrationDeviceTest.kt) 与 [ParityModulesDeviceTest](../../app/src/androidTest/java/app/hermes/android/ParityModulesDeviceTest.kt)检查示例、恢复、手动重看和离线帮助。合成回调只能证明页面行为。真实服务器、安装升级、系统读屏、外链返回和首启到首个实际任务分别验收。

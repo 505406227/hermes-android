@@ -22,6 +22,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.hermesChevron
 
 @Composable
 internal fun TranscriptToggleRow(
@@ -63,7 +65,7 @@ internal fun ProcessSummary(
             if (coverage != null) DeviceBadge(p, coverage.device, coverage.mixed)
             val activity = group.activity.takeUnless { open }
             if (activity != null) {
-                val duration = if (rememberReducedMotion()) 0 else HermesMotion.REVEAL_MS
+                val duration = if (rememberReducedMotion()) 0 else HermesMotionTokens.Durations.RevealMs
                 Crossfade(activity, animationSpec = tween(duration), label = "当前动作") {
                     Text(it, color = p.accent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

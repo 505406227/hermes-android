@@ -93,6 +93,9 @@ internal class ManagedSave(
     private val fetch: suspend ((InputStream) -> Unit) -> Unit,
     private val pin: (String) -> Unit,
     private val pdfReader: ((File) -> StagedPdfReader)? = null,
+    // Explicit raw copies selected by the user can have any file extension. Generated
+    // deliveries keep their format-specific admission checks, including PDF rendering.
+    private val rawWorkspaceCopy: Boolean = false,
 ) {
     private val used = AtomicBoolean()
 
@@ -162,7 +165,7 @@ internal class ManagedSave(
                 if (count == 0L || (!generatedImage && count != size) || file.size() != count) throw ApiException(CHANGED)
                 file.force(false)
                 progress("核对文件", count)
-                file.verifyManagedFormat(name, mime, ::verify)
+                if (!rawWorkspaceCopy) file.verifyManagedFormat(name, mime, ::verify)
                 verify()
                 if (pdf != null && !pdf.readable()) throw ApiException("无法打开导出的 PDF，请回到原工作区核对")
                 verify()

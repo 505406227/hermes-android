@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 private val cardShape = RoundedCornerShape(20.dp)
 

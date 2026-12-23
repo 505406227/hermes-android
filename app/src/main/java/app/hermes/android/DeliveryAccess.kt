@@ -83,6 +83,13 @@ internal class PendingDelivery private constructor(
         progress: (String, Long) -> Unit,
     ) : this(owner, { permitted() && managed.current() }, null, { verify, open -> managed.write(verify, open, progress) })
 
+    /** A published shortcut should retain the grant, never the byte array or stage. */
+    fun access(currentOwner: () -> String): DeliveryPermission {
+        val id = owner
+        val check = permitted
+        return { currentOwner() == id && check() }
+    }
+
     fun allowed(currentOwner: String) = owner == currentOwner && permitted()
 
     suspend fun revalidate(currentOwner: String) {

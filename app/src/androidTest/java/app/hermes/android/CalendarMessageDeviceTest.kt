@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -33,13 +34,17 @@ END:VEVENT"""
         val intents = mutableListOf<Intent>()
         ui.setContent {
             val context = LocalContext.current
-            val target = object : ContextWrapper(context) {
-                override fun startActivity(intent: Intent) { intents += intent }
-            }
+            val target =
+                object : ContextWrapper(context) {
+                    override fun startActivity(intent: Intent) {
+                        intents += intent
+                    }
+                }
             CompositionLocalProvider(LocalContext provides target) {
                 HermesTheme {
                     AssistantMessageBody(
-                        LocalPalette.current, body,
+                        LocalPalette.current,
+                        body,
                         visibleCharacters = visible.value,
                         calendarActions = enabled.value,
                     )

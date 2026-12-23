@@ -38,6 +38,18 @@ internal class RuntimeWorker(
 
     @Volatile private var disposed = false
     private val relays = mutableListOf<ModelRelay>()
+    @Volatile private var modelEvidence: RelayEvidence? = null
+
+    fun relaySample(input: String): String {
+        val ledger = checkNotNull(modelEvidence)
+        val query = JSONObject(input)
+        check(query.opt("generation") == ledger.generation)
+        check(!disposed && state == PhoneProtocol.RUNNING && child?.isAlive == true)
+        val value = ledger.sample(query.getString("subject"), if (query.has("cursor")) query.getLong("cursor") else null)
+        check(ledger === modelEvidence && state == PhoneProtocol.RUNNING)
+        return value.toString()
+    }
+
     val accounts = AccountSignIn(io, watchdog) { provider ->
         val root = synchronized(unpackLock) { unpack() }
         ToolHosts(context).refresh(root, setOf(provider))
@@ -57,6 +69,7 @@ internal class RuntimeWorker(
         return JSONObject()
             .put("state", if (current == PhoneProtocol.RUNNING && !ready) "exited" else current)
             .put("port", if (ready) port else 0)
+            .put("relayGeneration", modelEvidence?.generation?.takeIf { ready })
             .toString()
     }
 
@@ -84,10 +97,17 @@ internal class RuntimeWorker(
                 transition(PhoneProtocol.STARTING)
                 ToolHosts(context).refresh(guest, profiles.mapNotNull { it.account })
                 val apiProfiles = profiles.filter { it.account == null }
+                val ledger = RelayEvidence(provider.id.takeIf { provider.account == null }) {
+                    android.os.SystemClock.elapsedRealtime()
+                }
+                modelEvidence = ledger
                 // Reserve every existing listener before allocating ports for new accounts.
                 val routes =
                     apiProfiles.sortedBy { it.route == null }.associate { entry ->
-                        entry.id to createRelay(entry).also(relays::add)
+                        entry.id to createRelay(entry).also { relay ->
+                            relay.evidence = ledger
+                            relays.add(relay)
+                        }
                     }
                 if (apiProfiles.any { it.route == null }) {
                     persist(profiles.map { it.copy(route = routes[it.id]?.route) })
@@ -103,6 +123,7 @@ internal class RuntimeWorker(
                             .put("port", listener.port)
                             .put("grant", listener.grant)
                             .put("model", entry.model)
+                            .put("api_mode", entry.apiMode)
                     }
                 val process = launch(guest)
                 child = process
@@ -120,6 +141,7 @@ internal class RuntimeWorker(
                             .put("zone", TimeZone.getDefault().id)
                             .put("login", provider.account?.slug)
                             .put("model", provider.model)
+                            .put("api_mode", provider.apiMode.takeIf { provider.account == null })
                             .toString(),
                     )
                     port = receive("READY ").toInt().also { require(it in 1..65535) }
@@ -188,6 +210,8 @@ internal class RuntimeWorker(
     private fun cancelled() = disposed || state == PhoneProtocol.STOPPING
 
     private fun closeProcesses() {
+        modelEvidence?.retire()
+        modelEvidence = null
         val active = child
         if (active != null) {
             if (active.isAlive) runCatching { send("EXIT") }

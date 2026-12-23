@@ -3,6 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -69,6 +70,8 @@ internal class ConversationReferences(
         item: SessionReference,
     ): Boolean = selection.target == target && access.allowed(selection.copy(items = listOf(item)))
 
+    fun active() = current()
+
     fun remove(id: String?) {
         if (!current() || session.preparingPhonePrompt) return
         val queue = session.queue
@@ -134,7 +137,7 @@ internal fun ReferenceDialogs(
         LaunchedEffect(controls, request) { controls.resolve(request) }
     }
     val preview = controls.preview
-    if (preview?.excerpt != null) {
+    if (preview?.excerpt != null && controls.active()) {
         AlertDialog(
             onDismissRequest = { controls.preview = null },
             title = { Text(preview.title) },
@@ -147,11 +150,12 @@ internal fun ReferenceDialogs(
             confirmButton = { TextButton(onClick = { controls.preview = null }) { Text("关闭") } },
         )
     }
-    if (controls.picker && controls.target != null) {
+    if (controls.picker && controls.target != null && controls.active()) {
         key(controls, controls.target) { ReferencePicker(controls, access, controls.target) }
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ReferencePicker(
     controls: ConversationReferences,
@@ -162,7 +166,10 @@ private fun ReferencePicker(
     var items by remember { mutableStateOf(original?.items.orEmpty()) }
     var choosing by remember { mutableStateOf(controls.initial) }
     var options by remember { mutableStateOf<ReferenceOptions?>(null) }
-    var turns by remember(choosing) { mutableStateOf<List<ReferenceExcerpt>?>(null) }
+    var history by remember(choosing) { mutableStateOf<ReferenceTail?>(null) }
+    var loadOlder by remember(choosing) { mutableIntStateOf(0) }
+    var reading by remember(choosing) { mutableStateOf(false) }
+    val turns = remember(history) { history?.excerpts()?.asReversed() }
     var error by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
@@ -175,17 +182,22 @@ private fun ReferencePicker(
     val chosen = rows.singleOrNull { it.storedSessionId.rawSessionId() == choosing }
     val close = { controls.picker = false }
     val focus = choosing
-    LaunchedEffect(target, focus, retry) {
+    LaunchedEffect(target, focus, retry, loadOlder) {
         error = null
-        turns = null
+        reading = true
         try {
             if (options == null || focus == null) options = access.options(target)
-            if (focus != null) turns = access.excerpts(target, focus).asReversed()
+            if (focus != null && controls.active()) {
+                val next = access.excerpts(target, focus, history)
+                if (controls.active()) history = next
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (problem: Exception) {
             controls.onError(problem)
-            error = "暂时无法核实项目或会话内容"
+            error = "无法核实项目或对话。请检查连接和访问权限。"
+        } finally {
+            reading = false
         }
     }
 
@@ -208,7 +220,12 @@ private fun ReferencePicker(
                 val catalog = options
                 if (error != null) {
                     Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { retry++ }) { Text("重试") }
+                    TextButton(
+                        onClick = {
+                            if (focus != null) history = null
+                            retry++
+                        },
+                    ) { Text(if (focus == null) "重试" else "重新读取") }
                 }
                 if (catalog == null || focus != null && turns == null) {
                     if (error == null) Text("正在核实来源…")
@@ -220,7 +237,7 @@ private fun ReferencePicker(
                         if (catalog.search) {
                             TextButton(onClick = { select(chosen, null) }, enabled = !saving) { Text("改为引用会话") }
                         }
-                        if (turns.orEmpty().isEmpty()) Text("最近消息中没有可摘录的完整问答")
+                        if (turns.orEmpty().isEmpty()) Text("已载入的消息中没有完整问答。")
                         LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(turns.orEmpty(), key = { it.questionId }) { turn ->
                                 Surface(
@@ -232,6 +249,13 @@ private fun ReferencePicker(
                                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                         Text(turn.question, style = MaterialTheme.typography.titleSmall)
                                         Text(turn.answer, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                            if (history?.more == true) {
+                                item {
+                                    TextButton(onClick = { loadOlder++ }, enabled = !reading && !saving) {
+                                        Text(if (reading) "正在读取…" else "查看更早的问答")
                                     }
                                 }
                             }
@@ -254,7 +278,7 @@ private fun ReferencePicker(
                             Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
                                 Text(row.title, style = MaterialTheme.typography.titleSmall)
                                 Text(id, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (saved != null) {
                                         TextButton(onClick = { items = items.filterNot { it.id == id } }, enabled = !saving) {
                                             Text(if (saved.excerpt == null) "移除引用" else "移除摘录")
@@ -273,7 +297,7 @@ private fun ReferencePicker(
         confirmButton = {
             if (focus == null) {
                 TextButton(
-                    enabled = !saving && options != null && items.isNotEmpty() && items != original?.items,
+                    enabled = !saving && !reading && options != null && items.isNotEmpty() && items != original?.items,
                     onClick = {
                         saving = true
                         val selection = ReferenceSelection(target, items)

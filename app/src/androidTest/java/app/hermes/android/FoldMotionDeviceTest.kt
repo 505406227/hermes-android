@@ -2,6 +2,7 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,6 +17,9 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesTheme
+import app.hermes.android.designsystem.LocalHermesReducedMotion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,10 +37,16 @@ class FoldMotionDeviceTest {
         ui.mainClock.autoAdvance = false
         ui.setContent {
             HermesTheme {
-                CompositionLocalProvider(LocalReduceMotion provides reduce) {
+                CompositionLocalProvider(LocalHermesReducedMotion provides reduce) {
                     Column(Modifier.fillMaxWidth().testTag("fold").foldedHeader({ drag })) {
-                        HomeTitle("消息")
-                        HomePageTabs("私聊", "群聊", group, firstMenu = {}, position = { drag }) { group = it }
+                        Text("对话")
+                        HermesSegmentedControl(
+                            options = listOf("最近", "群聊"),
+                            selectedIndex = if (group) 1 else 0,
+                            onSelect = { group = it == 1 },
+                            position = { drag },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -44,7 +54,11 @@ class FoldMotionDeviceTest {
         ui.mainClock.advanceTimeBy(64)
         val fold = ui.onNodeWithTag("fold")
         val lens = ui.onNodeWithTag("choice-indicator", useUnmergedTree = true)
-        fun x() = lens.fetchSemanticsNode().boundsInRoot.center.x
+
+        fun x() =
+            lens
+                .fetchSemanticsNode()
+                .boundsInRoot.center.x
         ui.onNodeWithContentDescription("筛选私聊").assertDoesNotExist()
         try {
             ui.mainClock.advanceTimeBy(700)
@@ -58,7 +72,10 @@ class FoldMotionDeviceTest {
             ui.runOnUiThread { drag = .2f }
             ui.mainClock.advanceTimeBy(32)
             assertTrue("indicator not tracking $start $mid ${x()}", x() in (start + 1)..(mid - 1))
-            ui.runOnUiThread { drag = 1f; group = true }
+            ui.runOnUiThread {
+                drag = 1f
+                group = true
+            }
             ui.mainClock.advanceTimeBy(350)
             val end = x()
             assertTrue(end > mid)

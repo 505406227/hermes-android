@@ -81,7 +81,9 @@ class UnwireParityAndSecurityTest {
                 .put("execution_generation", 2)
                 .put("choice", "deny")
                 .put("reason", "Do not contact production endpoint")
-        assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", withReason))
+        assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", withReason))
+        val canonical = JSONObject(withReason.toString()).removeAndReturn("reason")
+        assertTrue(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", canonical))
 
         val plainWithReason =
             JSONObject()
@@ -93,6 +95,33 @@ class UnwireParityAndSecurityTest {
 
         val oversizedReason = JSONObject(withReason.toString()).put("reason", "x".repeat(501))
         assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", oversizedReason))
+        assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "approval.respond", JSONObject(plainWithReason.toString()).put("reason", "x".repeat(501))))
+        assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "approval.respond", JSONObject(plainWithReason.toString()).put("choice", "once")))
+    }
+
+    @Test
+    fun desktopDenialIncludesOnlyTheApprovedReasonAndExactIdentity() = runBlocking {
+        val wire = AuthoritySocketFixture { method, params ->
+            assertEquals("approval.respond", method)
+            assertEquals(setOf("profile", "session_id", "request_id", "choice", "reason"), params.keys().asSequence().toSet())
+            assertEquals("default", params.getString("profile"))
+            assertEquals("a", params.getString("session_id"))
+            assertEquals("apr-1", params.getString("request_id"))
+            assertEquals("deny", params.getString("choice"))
+            assertEquals("Do not delete temp dir", params.getString("reason"))
+            JSONObject().put("resolved", 1)
+        }
+        val conn = wire.attach(sessionAuthority = false)
+        try {
+            val card = Part.Approval("apr-1", "delete", "Dangerous action", listOf("once", "deny"), kind = "access", path = "/tmp/demo")
+            assertEquals(NativeChatContract.PlainDesktop, conn.contract)
+            assertEquals(NativePromptStatus.Resolved, conn.respondNativeApproval("a", null, card, "deny", "  Do not delete temp dir  "))
+            assertTrue(runCatching { conn.respondNativeApproval("a", null, card, "once", "No") }.isFailure)
+            assertTrue(runCatching { conn.respondNativeApproval("a", null, card.copy(kind = null), "deny", "No") }.isFailure)
+            assertEquals(listOf("session.resume", "approval.respond"), wire.methods)
+        } finally {
+            conn.close()
+        }
     }
 
     @Test
@@ -115,16 +144,25 @@ class UnwireParityAndSecurityTest {
                         description = "Dangerous action",
                         choices = listOf("once", "deny"),
                     )
+                val rejected = runCatching {
+                    conn.respondNativeApproval("a", 4L, prompt, "deny", "Do not send this to a canonical session")
+                }
+                assertTrue(rejected.exceptionOrNull() is IllegalArgumentException)
+                assertTrue(captured.isEmpty())
                 val resolved =
                     conn.respondNativeApproval(
                         sessionId = "a",
                         generation = 4L,
                         prompt = prompt,
                         choice = "deny",
-                        reason = "  Do not delete temp dir  ",
                     )
                 assertEquals(NativePromptStatus.Resolved, resolved)
-                assertEquals("Do not delete temp dir", captured.last().getString("reason"))
+                assertEquals(setOf("profile", "session_id", "execution_generation", "prompt_id", "choice"), captured.last().keys().asSequence().toSet())
+                assertEquals("default", captured.last().getString("profile"))
+                assertEquals("a", captured.last().getString("session_id"))
+                assertEquals(4L, captured.last().getLong("execution_generation"))
+                assertEquals("apr-1", captured.last().getString("prompt_id"))
+                assertFalse(captured.last().has("reason"))
                 assertEquals("deny", captured.last().getString("choice"))
 
                 nextReply = JSONObject().put("prompt_id", "apr-1").put("status", "already_resolved")
@@ -135,10 +173,25 @@ class UnwireParityAndSecurityTest {
                         generation = 4L,
                         prompt = prompt,
                         choice = "deny",
-                        reason = "Already handled",
                     ),
                 )
 
+                assertFalse(prompt.offersDenialReason(NativeChatContract.SessionAuthority))
+                assertFalse(prompt.offersDenialReason(NativeChatContract.PlainDesktop))
+                assertTrue(prompt.copy(kind = "network").offersDenialReason(NativeChatContract.PlainDesktop))
+                assertFalse(prompt.copy(kind = "access").offersDenialReason(NativeChatContract.SessionAuthority))
+                val previous = captured.size
+                val refused = runCatching {
+                    conn.respondNativeApproval("a", 4L, prompt, "deny") { error("grant changed") }
+                }.exceptionOrNull()
+                assertTrue(refused != null)
+                assertEquals(previous, captured.size)
+
+                for ((name, value) in listOf("session_id" to "b", "execution_generation" to 9L, "request_id" to "apr-2", "ok" to false)) {
+                    nextReply = JSONObject().put("prompt_id", "apr-1").put("status", "resolved").put(name, value)
+                    val bad = runCatching { conn.respondNativeApproval("a", 4L, prompt, "deny") }.exceptionOrNull()
+                    assertTrue("foreign reply for $name", bad is ApiException && bad.maybeAccepted)
+                }
                 // Malformed reply lacking prompt_id / status MUST fail closed (never silently return Resolved)
                 nextReply = JSONObject().put("resolved", true)
                 val malformed =
@@ -148,7 +201,6 @@ class UnwireParityAndSecurityTest {
                             generation = 4L,
                             prompt = prompt,
                             choice = "deny",
-                            reason = "Check schema",
                         )
                     }.exceptionOrNull()
                 assertTrue(malformed is ApiException && malformed.maybeAccepted)
@@ -209,6 +261,7 @@ class UnwireParityAndSecurityTest {
                     read = { item -> ByteArray(item.size.toInt()) { 0x25 } },
                     retry = null,
                     save = { true },
+                    allowUpload = { true },
                 )
 
             assertEquals(listOf("media.attach_bytes", "media.attach_bytes", "pdf.attach"), seenMethods.map { it.first })
@@ -247,6 +300,7 @@ class UnwireParityAndSecurityTest {
                     read = { ByteArray(12) { 1 } },
                     retry = null,
                     save = { true },
+                    allowUpload = { true },
                 )
             assertEquals(listOf("pdf.attach", "file.attach"), methods)
             assertEquals("@file:legacy.pdf", staged.uploads.receipts.single().reference)
@@ -266,6 +320,7 @@ class UnwireParityAndSecurityTest {
                         read = { ByteArray(16) { 2 } },
                         retry = null,
                         save = { true },
+                        allowUpload = { true },
                     )
                 }.exceptionOrNull()
             assertTrue("Non-clip media receipt must fail closed", badClipFailure is NativeSubmissionUnconfirmed)
@@ -281,6 +336,7 @@ class UnwireParityAndSecurityTest {
                         read = { ByteArray(12) { 3 } },
                         retry = null,
                         save = { true },
+                        allowUpload = { true },
                     )
                 }.exceptionOrNull()
             assertTrue("Non-@file PDF fallback without pages must fail closed", badPdfFallback is NativeSubmissionUnconfirmed)

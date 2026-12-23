@@ -138,8 +138,12 @@ def connect(gateway, diagnostics):
         except (OSError, ValueError):
             pass
         time.sleep(0.3)
-    for delay in (0, 1, 2, 4):
-        time.sleep(delay)
+    # The gateway reports running before it opens its inbound gate. Slow model
+    # discovery can use the full 20 s warm-up. Bound retries by elapsed time,
+    # leaving room for broker startup and the Android worker's outer watchdog.
+    deadline = time.monotonic() + 45
+    delay = 1
+    while time.monotonic() < deadline:
         if gateway.poll() is not None:
             raise RuntimeError("stopped")
         broker = sp.Popen(CLI + ["tickets", "--serve"], cwd=USER, stdin=sp.PIPE, stdout=sp.PIPE, stderr=diagnostics)
@@ -163,6 +167,10 @@ def connect(gateway, diagnostics):
             stop(broker, True)
             raise
         stop(broker, True)
+        if time.monotonic() + delay >= deadline:
+            break
+        time.sleep(delay)
+        delay = min(4, delay * 2)
     raise RuntimeError("timed out")
 
 

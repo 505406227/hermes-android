@@ -36,7 +36,7 @@ class MobileReminderActivity : ComponentActivity() {
         val phone = AndroidPhoneLock(this)
         val reminders = MobileReminders(this)
         setContent {
-            HermesTheme {
+            HermesAppTheme(remember { HermesThemePreferences.create(applicationContext) }) {
                 var retry by remember { mutableIntStateOf(0) }
                 var message by remember(retry) { mutableStateOf("正在核对原账号和 Bot…") }
                 var details by remember(retry) { mutableStateOf<String?>(null) }

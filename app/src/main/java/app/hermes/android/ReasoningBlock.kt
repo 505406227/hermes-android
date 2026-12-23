@@ -31,9 +31,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.hermesEnter
+import app.hermes.android.designsystem.rememberHermesMotionArmed
+import app.hermes.android.designsystem.tabular
 
 private val technicalPreview =
-    Regex("""(?i)[{}\[\]$\\]|(?:^|\s)(?:https?://|/[\w.-]+/|traceback|at \S+\(|(?:\w+\.)+\w*(?:error|exception)|(?:sh|bash|curl|cd|ssh|git|sudo|python\d*)\s)""")
+    Regex(
+        """(?i)[{}\[\]$\\]|(?:^|\s)(?:https?://|/[\w.-]+/|traceback|at \S+\(|(?:\w+\.)+\w*(?:error|exception)|(?:sh|bash|curl|cd|ssh|git|sudo|python\d*)\s)""",
+    )
 
 /** Reads backwards so a streaming preview never has to split the entire transcript into lines. */
 internal fun transcriptPreviewLine(
@@ -72,7 +79,7 @@ fun ReasoningBlock(
     val last = segments.lastOrNull() ?: return
     val typography = MaterialTheme.typography
     val holdReading = LocalHoldReadingPosition.current
-    val armed = rememberMotionArmed()
+    val armed = rememberHermesMotionArmed()
     val reducedMotion = rememberReducedMotion()
     val choice = LocalTranscriptDisplay.current
     val anyOpen = segments.any { choice.expanded(it, defaultOpen) }
@@ -190,7 +197,7 @@ fun ReasoningBlock(
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .hermesEnter(armed, HermesMotion.REVEAL_MS, HermesMotion.revealRise)
+                                    .hermesEnter(armed, HermesMotionTokens.Durations.RevealMs, HermesMotionTokens.Displacements.RevealRise)
                                     .clip(bodyShape)
                                     .background(p.chip, bodyShape)
                                     .heightIn(max = 260.dp)

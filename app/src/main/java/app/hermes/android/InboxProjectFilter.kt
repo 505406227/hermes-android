@@ -75,7 +75,7 @@ internal fun InboxProjectMenu(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ProjectChoice("全部私聊", selected == null) { select(null) }
+            ProjectChoice("全部对话", selected == null) { select(null) }
             for ((item) in options) {
                 val label = if (labels[item.name] == 1) item.name else "${item.name} · ${item.profile}"
                 ProjectChoice(label, item.key == selected) { select(item.key) }

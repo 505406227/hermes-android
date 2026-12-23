@@ -2,17 +2,21 @@ package app.hermes.android
 
 import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.MediaController
-import android.widget.VideoView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,6 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,7 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -48,6 +57,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -89,7 +99,15 @@ internal data class RichUrlEmbedDescriptor(
     val resourceId: String = "",
     val subKind: String = "",
     val oEmbedEndpoint: String? = null,
-)
+) {
+    // A map entry can resolve to different publishers. Consent for one site cannot cover another.
+    val site: String?
+        get() = if (provider == RichEmbedProvider.MAPS || provider == RichEmbedProvider.GENERIC_WEB) {
+            canonicalUrl.toHttpUrlOrNull()?.let { if (it.port == 443) it.host else "${it.host}:${it.port}" }
+        } else null
+    val consentLabel: String get() = site ?: provider.displayName
+    override fun toString() = "RichUrlEmbedDescriptor($provider)"
+}
 
 @Immutable
 internal data class RichEmbedMetadata(
@@ -132,6 +150,39 @@ internal class RichEmbedConsentStore(
     private val modeByAccount = mutableStateMapOf<String, RichEmbedPrivacyMode>()
     private val allowedByAccount = mutableStateMapOf<String, Set<RichEmbedProvider>>()
     private val defaultMode = initialMode
+    private val changes = mutableStateMapOf<String, Long>()
+    private val providerChanges = mutableStateMapOf<Pair<String, RichEmbedProvider>, Long>()
+    private val siteChanges = mutableStateMapOf<Pair<String, String>, Long>()
+    private val sites = mutableStateMapOf<Pair<String, String>, Boolean>()
+
+    internal fun revision(accountKey: String, descriptor: RichUrlEmbedDescriptor): Long {
+        val account = accountKey.trim()
+        return revision(account) + (providerChanges[account to descriptor.provider] ?: 0L) +
+            (descriptor.site?.let { siteChanges[account to it] } ?: 0L)
+    }
+
+    fun allowPreview(accountKey: String, descriptor: RichUrlEmbedDescriptor) {
+        val site = descriptor.site
+        if (site == null) allowProvider(accountKey, descriptor.provider) else sites[accountKey.trim() to site] = true
+    }
+
+    fun revokePreview(accountKey: String, descriptor: RichUrlEmbedDescriptor) {
+        val site = descriptor.site
+        if (site == null) return revokeProvider(accountKey, descriptor.provider)
+        val key = accountKey.trim() to site
+        sites.remove(key)
+        siteChanges[key] = (siteChanges[key] ?: 0L) + 1
+    }
+
+    fun canPreview(accountKey: String, descriptor: RichUrlEmbedDescriptor, once: Boolean = false): Boolean =
+        isFetchPermitted(accountKey, descriptor.provider, once) ||
+            (modeFor(accountKey) == RichEmbedPrivacyMode.ASK && descriptor.site?.let { sites[accountKey.trim() to it] } == true)
+
+    internal fun revision(accountKey: String): Long = changes[accountKey.trim()] ?: 0L
+
+    private fun invalidate(accountKey: String) {
+        changes[accountKey.trim()] = revision(accountKey) + 1L
+    }
 
     fun modeFor(accountKey: String): RichEmbedPrivacyMode = modeByAccount[accountKey.trim()] ?: defaultMode
 
@@ -139,6 +190,7 @@ internal class RichEmbedConsentStore(
         accountKey: String,
         mode: RichEmbedPrivacyMode,
     ) {
+        if (modeFor(accountKey) != mode) invalidate(accountKey)
         modeByAccount[accountKey.trim()] = mode
     }
 
@@ -156,12 +208,16 @@ internal class RichEmbedConsentStore(
         provider: RichEmbedProvider,
     ) {
         val acct = accountKey.trim()
+        val key = acct to provider
+        providerChanges[key] = (providerChanges[key] ?: 0L) + 1
         val updated = allowedByAccount[acct].orEmpty() - provider
         if (updated.isEmpty()) allowedByAccount.remove(acct) else allowedByAccount[acct] = updated
     }
 
     fun clearAllowed(accountKey: String) {
+        invalidate(accountKey)
         allowedByAccount.remove(accountKey.trim())
+        sites.keys.filter { it.first == accountKey.trim() }.forEach { sites.remove(it) }
     }
 
     fun allowedProviders(accountKey: String): Set<RichEmbedProvider> = allowedByAccount[accountKey.trim()].orEmpty()
@@ -472,6 +528,7 @@ internal class RichEmbedMetadataClient(
     baseClient: OkHttpClient = defaultHttpClient,
     private val allowLoopbackForTest: Boolean = false,
     dnsDelegate: Dns = Dns.SYSTEM,
+    private val services: ServiceAvailability = ServiceAvailability(),
 ) {
     private val safeDns =
         Dns { hostname ->
@@ -488,6 +545,12 @@ internal class RichEmbedMetadataClient(
         baseClient
             .newBuilder()
             .dns(safeDns)
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .authenticator(okhttp3.Authenticator.NONE)
+            .proxyAuthenticator(okhttp3.Authenticator.NONE)
+            .proxy(java.net.Proxy.NO_PROXY)
+            .retryOnConnectionFailure(false)
+            .cache(null)
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -495,33 +558,113 @@ internal class RichEmbedMetadataClient(
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
+    /** Called by the playback button only. The platform decoder receives a byte source with no URL. */
+    fun playback(
+        item: TranscriptMediaItem,
+        accountKey: String,
+        revision: Long,
+        profile: String,
+        grant: PhoneProfileAccess,
+    ): TranscriptStream {
+        require(item.isRemote)
+        val url = requireNotNull(RichEmbedUrlClassifier.isSafePublicHttpsUrl(item.sourceUri, allowLoopbackForTest))
+        fun authorized() =
+            grant.current && consentStore.revision(accountKey) == revision &&
+                consentStore.modeFor(accountKey) != RichEmbedPrivacyMode.OFF
+        check(authorized())
+        val target = ServiceTarget.phone(
+            ServiceId.MEDIA_REMOTE,
+            ServiceAction.STREAM,
+            ServiceScope.of(mediaReference(item.sourceUri)),
+        ).copy(profile = ServiceScope.of(profile))
+        services.requireRead(target, manual = true)
+        val client = http.newBuilder()
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build().observing(services, target)
+        return TranscriptStream(url, client, services, target, ::authorized)
+    }
+
+    // An account-level site permission survives changing chats. The fetched content belongs to
+    // the uninterrupted Bot grant that supplied the link, even if a new Bot has the same name.
+    private data class Key(
+        val account: String,
+        val provider: RichEmbedProvider,
+        val site: String?,
+        val opaque: String,
+        val revision: Long,
+        val grant: PhoneProfileAccess?,
+    )
+
+    private class Preview(val target: ServiceTarget, var metadata: RichEmbedMetadata? = null)
+
     private val cacheLock = Any()
-    private val cache = LinkedHashMap<String, RichEmbedMetadata>()
+    private val cache = LinkedHashMap<Key, Preview>()
+
+    private fun previewTarget(descriptor: RichUrlEmbedDescriptor): ServiceTarget {
+        val service =
+            when (descriptor.provider) {
+                RichEmbedProvider.YOUTUBE -> ServiceId.MEDIA_OEMBED_YOUTUBE
+                RichEmbedProvider.VIMEO -> ServiceId.MEDIA_OEMBED_VIMEO
+                RichEmbedProvider.X_TWITTER -> ServiceId.MEDIA_OEMBED_TWITTER
+                RichEmbedProvider.SPOTIFY -> ServiceId.MEDIA_OEMBED_SPOTIFY
+                RichEmbedProvider.GENERIC_WEB -> ServiceId.MEDIA_OEMBED_GENERIC
+                RichEmbedProvider.MAPS ->
+                    when (descriptor.host) {
+                        "maps.apple.com" -> ServiceId.MEDIA_MAPS_APPLE
+                        "openstreetmap.org", "www.openstreetmap.org" -> ServiceId.MEDIA_MAPS_OSM
+                        else -> ServiceId.MEDIA_MAPS_GOOGLE
+                    }
+            }
+        // No canonical URL, map query or account identifier enters the availability registry.
+        return ServiceTarget.phone(service, ServiceAction.GET, ServiceScope.of(java.util.UUID.randomUUID().toString()))
+    }
 
     suspend fun fetchMetadata(
         accountKey: String,
         descriptor: RichUrlEmbedDescriptor,
         explicitOneShotConsent: Boolean = false,
         overrideEndpointUrl: String? = null,
+        manual: Boolean = explicitOneShotConsent,
+        grant: PhoneProfileAccess? = null,
     ): RichEmbedFetchResult {
-        if (!consentStore.isFetchPermitted(accountKey, descriptor.provider, explicitOneShotConsent)) {
+        if (grant?.current == false) return RichEmbedFetchResult.Blocked("此 Bot 的访问权限已变化。")
+        if (!consentStore.canPreview(accountKey, descriptor, explicitOneShotConsent)) {
             return if (consentStore.modeFor(accountKey) == RichEmbedPrivacyMode.OFF) {
                 RichEmbedFetchResult.Blocked("外链预览已关闭")
             } else {
                 RichEmbedFetchResult.ConsentRequired(descriptor)
             }
         }
-        val cacheKey = "${accountKey.trim()}|${descriptor.canonicalUrl}"
-        synchronized(cacheLock) {
-            cache[cacheKey]?.let { return RichEmbedFetchResult.Loaded(it) }
-        }
+        val cacheKey = Key(
+            accountKey.trim(), descriptor.provider, descriptor.site, mediaReference(descriptor.canonicalUrl),
+            consentStore.revision(accountKey, descriptor), grant,
+        )
         val targetUrl = overrideEndpointUrl ?: descriptor.oEmbedEndpoint ?: descriptor.canonicalUrl
         val safeUrl =
             RichEmbedUrlClassifier.isSafePublicHttpsUrl(targetUrl, allowLoopbackForTest = allowLoopbackForTest)
                 ?: return RichEmbedFetchResult.Blocked("预览地址不符合安全边界")
 
-        return withContext(Dispatchers.IO) {
-            try {
+        val entry =
+            synchronized(cacheLock) {
+                cache.getOrPut(cacheKey) {
+                    if (cache.size >= 64) cache.remove(cache.keys.first())?.let { services.forget(it.target) }
+                    Preview(previewTarget(descriptor))
+                }
+            }
+        fun allowed(): Boolean =
+            grant?.current != false && consentStore.revision(accountKey, descriptor) == cacheKey.revision &&
+                consentStore.canPreview(accountKey, descriptor, explicitOneShotConsent) &&
+                synchronized(cacheLock) { cache[cacheKey] === entry }
+
+        val cached = synchronized(cacheLock) { entry.metadata }
+        val decision = services.decision(listOf(entry.target), hasCache = cached != null)
+        if (cached != null && allowed() && (decision.useCache || decision.status == ServiceStatus.AVAILABLE)) {
+            return RichEmbedFetchResult.Loaded(cached)
+        }
+        val epoch = services.epochFor(entry.target)
+        return try {
+            services.checks.preview(entry.target, manual) {
+                if (!allowed()) return@preview RichEmbedFetchResult.Blocked("预览授权已更改。")
                 val request =
                     Request
                         .Builder()
@@ -531,12 +674,12 @@ internal class RichEmbedMetadataClient(
                         .header("Cache-Control", "no-store")
                         .get()
                         .build()
-                http.newCall(request).execute().use { response ->
+                http.observing(services, entry.target).newCall(request).consumeRead { response ->
                     if (response.isRedirect) {
-                        return@withContext RichEmbedFetchResult.Blocked("已拦截跨站重定向以保护隐私")
+                        return@consumeRead RichEmbedFetchResult.Blocked("网站要求跳转。可自行打开链接。")
                     }
                     if (!response.isSuccessful) {
-                        return@withContext RichEmbedFetchResult.Failed("无法获取预览信息 (HTTP ${response.code})")
+                        return@consumeRead RichEmbedFetchResult.Failed(connectionProblem(httpIssue(response.code)))
                     }
                     val source = response.body.source()
                     source.request(RICH_EMBED_MAX_META_BYTES + 1)
@@ -549,31 +692,44 @@ internal class RichEmbedMetadataClient(
                         } else {
                             parseOpenGraphHtml(body, descriptor, allowLoopbackForTest)
                         }
-                    if (parsed == null) {
-                        RichEmbedFetchResult.Failed("未发现可用预览摘要")
-                    } else {
-                        synchronized(cacheLock) {
-                            if (cache.size >= 64) {
-                                cache.keys.firstOrNull()?.let(cache::remove)
-                            }
-                            cache[cacheKey] = parsed
+                    when {
+                        !allowed() -> RichEmbedFetchResult.Blocked("预览授权已更改。")
+                        epoch != services.epochFor(entry.target) -> RichEmbedFetchResult.Failed("网络已变化。请重试。")
+                        parsed == null -> RichEmbedFetchResult.Failed("没有预览。可自行打开链接。")
+                        else -> {
+                            synchronized(cacheLock) { entry.metadata = parsed }
+                            RichEmbedFetchResult.Loaded(parsed)
                         }
-                        RichEmbedFetchResult.Loaded(parsed)
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: IOException) {
-                RichEmbedFetchResult.Failed("网络连接暂不可用")
             }
+        } catch (deferred: ServiceReadDeferred) {
+            RichEmbedFetchResult.Failed(deferred.message.orEmpty())
+        } catch (error: IOException) {
+            RichEmbedFetchResult.Failed(connectionProblem(transportIssue(error)))
         }
     }
 
-    fun clearAccountCache(accountKey: String) {
-        val prefix = "${accountKey.trim()}|"
-        synchronized(cacheLock) {
-            cache.keys.removeAll { it.startsWith(prefix) }
+    fun clearGrantCache(grant: PhoneProfileAccess) {
+        val removed = synchronized(cacheLock) {
+            val expired = cache.filterKeys { it.grant === grant }
+            cache.keys.removeAll(expired.keys)
+            expired.values
         }
+        removed.forEach { services.forget(it.target) }
+    }
+
+    fun clearAccountCache(accountKey: String, descriptor: RichUrlEmbedDescriptor? = null) {
+        val removed =
+            synchronized(cacheLock) {
+                val entries = cache.filterKeys {
+                    it.account == accountKey.trim() &&
+                        (descriptor == null || (it.provider == descriptor.provider && it.site == descriptor.site))
+                }
+                cache.keys.removeAll(entries.keys)
+                entries.values
+            }
+        removed.forEach { services.forget(it.target) }
     }
 
     companion object {
@@ -693,7 +849,9 @@ internal data class TranscriptMediaItem(
     val durationMs: Long = 0L,
     val isRemote: Boolean = false,
     val autoPlay: Boolean = false,
-)
+) {
+    override fun toString() = "TranscriptMediaItem($kind)"
+}
 
 @Immutable
 internal data class RememberedMediaPlayback(
@@ -773,339 +931,381 @@ internal fun formatMediaClock(ms: Long): String {
 
 internal val TRANSCRIPT_PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
-/**
- * In-transcript audio playback card. Never auto-plays; remembers position & speed across remounts.
- */
+internal fun nextTranscriptSpeed(speed: Float): Float {
+    val index = TRANSCRIPT_PLAYBACK_SPEEDS.indexOfFirst { kotlin.math.abs(it - speed) < 0.05f }
+    return TRANSCRIPT_PLAYBACK_SPEEDS[(index + 1) % TRANSCRIPT_PLAYBACK_SPEEDS.size]
+}
+
+internal sealed interface TranscriptSpeedResult {
+    data class Pending(val selected: Float) : TranscriptSpeedResult
+    data class Applied(val speed: Float) : TranscriptSpeedResult
+    data class Unsupported(val measured: Float?) : TranscriptSpeedResult
+}
+
+/** Android may start a prepared/paused player when given a positive speed. Never set it before Play. */
+internal fun confirmTranscriptSpeed(
+    requested: Float,
+    playing: Boolean,
+    set: (Float) -> Unit,
+    read: () -> Float,
+): TranscriptSpeedResult {
+    require(requested.isFinite() && requested in 0.5f..2.5f)
+    if (!playing) return TranscriptSpeedResult.Pending(requested)
+    fun measure() = try {
+        read().takeIf { it.isFinite() && it > 0f }
+    } catch (_: RuntimeException) {
+        null
+    }
+    val actual = measure()
+    if (actual != null && kotlin.math.abs(actual - requested) <= 0.001f) return TranscriptSpeedResult.Applied(actual)
+    try {
+        set(requested)
+    } catch (_: RuntimeException) {
+        return TranscriptSpeedResult.Unsupported(measure())
+    }
+    val after = measure()
+    return if (after != null && kotlin.math.abs(after - requested) <= 0.001f) {
+        TranscriptSpeedResult.Applied(after)
+    } else {
+        TranscriptSpeedResult.Unsupported(after)
+    }
+}
+
+/** A decoder receives bytes, never an external URL. No media request starts on composition. */
 @Composable
-internal fun TranscriptAudioCard(
+internal fun TranscriptMediaCard(
     p: Palette,
     item: TranscriptMediaItem,
     accountKey: String,
-    playbackMemory: TranscriptPlaybackMemory = remember { TranscriptPlaybackMemory() },
-    consentStore: RichEmbedConsentStore? = null,
+    playbackMemory: TranscriptPlaybackMemory,
+    consentStore: RichEmbedConsentStore,
+    metadataClient: RichEmbedMetadataClient,
+    profile: String,
+    grant: PhoneProfileAccess,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val mediaKey = Triple(accountKey, item.id, item.sourceUri)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val revision = consentStore.revision(accountKey)
+    val mediaKey = Triple(accountKey, item.id, revision)
+    val video = item.kind == TranscriptMediaKind.VIDEO
     val recalled = remember(mediaKey) { playbackMemory.recall(accountKey, item.id) }
-    val privacyMode = consentStore?.modeFor(accountKey) ?: RichEmbedPrivacyMode.ASK
-    val remoteBlockedByOff = item.isRemote && privacyMode == RichEmbedPrivacyMode.OFF
-    val remoteUrlSafe =
-        remember(item.isRemote, item.sourceUri) {
-            !item.isRemote || RichEmbedUrlClassifier.isSafePublicHttpsUrl(item.sourceUri) != null
-        }
-    var consented by remember(mediaKey, privacyMode) {
-        mutableStateOf(
-            !item.isRemote ||
-                consentStore?.isFetchPermitted(accountKey, RichEmbedProvider.GENERIC_WEB) == true,
-        )
-    }
-    var prepared by remember(mediaKey) { mutableStateOf(false) }
+    val blocked = item.isRemote && consentStore.modeFor(accountKey) == RichEmbedPrivacyMode.OFF
+    val route = rememberDeviceNetwork()
     var preparing by remember(mediaKey) { mutableStateOf(false) }
     var playing by remember(mediaKey) { mutableStateOf(false) }
     var positionMs by remember(mediaKey) { mutableLongStateOf(recalled?.positionMs ?: 0L) }
     var durationMs by remember(mediaKey) { mutableLongStateOf(item.durationMs.coerceAtLeast(0L)) }
     var speed by remember(mediaKey) { mutableFloatStateOf(recalled?.speed ?: playbackMemory.preferredSpeed(accountKey)) }
-    var errorMsg by remember(mediaKey) { mutableStateOf<String?>(null) }
+    var speedCursor by remember(mediaKey) { mutableFloatStateOf(speed) }
+    var speedChoice by remember(mediaKey) { mutableStateOf<Float?>(null) }
+    var speedNotice by remember(mediaKey) { mutableStateOf<String?>(null) }
+    var speedKnown by remember(mediaKey) { mutableStateOf(true) }
+    var scrubbing by remember(mediaKey) { mutableStateOf(false) }
+    var error by remember(mediaKey) { mutableStateOf<String?>(null) }
     var player by remember(mediaKey) { mutableStateOf<MediaPlayer?>(null) }
+    var stream by remember(mediaKey) { mutableStateOf<TranscriptStream?>(null) }
+    var aspect by remember(mediaKey) { mutableFloatStateOf(16f / 9f) }
+    var playbackSurface by remember(mediaKey) { mutableStateOf<SurfaceHolder?>(null) }
 
-    DisposableEffect(mediaKey) {
+    fun stop() {
+        val old = player
+        player = null
+        val source = stream
+        stream = null
+        source?.close()
+        runCatching { old?.release() }
+        preparing = false
+        playing = false
+        playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = true, speed = speed)
+    }
+
+    fun current(): Boolean =
+        grant.current && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            revision == consentStore.revision(accountKey) && !blocked
+
+    DisposableEffect(mediaKey, grant, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) stop()
+        }
+        lifecycle.addObserver(observer)
+        val revoke = grant.onRevoked { scope.launch { stop() } }
         onDispose {
-            playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = true, speed = speed)
-            runCatching { player?.release() }
-            player = null
-            prepared = false
-            preparing = false
-            playing = false
+            revoke.dispose()
+            lifecycle.removeObserver(observer)
+            stop()
+        }
+    }
+
+    LaunchedEffect(route.epoch) {
+        if (item.isRemote && stream?.routeChanged() == true) {
+            stop()
+            error = "网络已变化。点按继续播放。"
         }
     }
 
     LaunchedEffect(mediaKey, playing, player) {
         while (playing) {
-            val mp = player
-            if (mp != null && prepared && runCatching { mp.isPlaying }.getOrDefault(false)) {
-                positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(positionMs)
-                playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = false, speed = speed)
-            }
+            val mp = player ?: break
+            if (!scrubbing) positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(positionMs)
+            playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = false, speed = speed)
             delay(250L)
         }
     }
 
-    fun togglePlay() {
-        if (remoteBlockedByOff) {
-            errorMsg = "外链媒体预览已关闭"
+    fun failed() {
+        val issue = stream?.issue
+        stop()
+        error = when (issue) {
+            ServiceIssue.INVALID_RESPONSE -> "无法读取此媒体。请检查格式或链接。"
+            null -> "无法播放。请检查媒体格式或重试。"
+            else -> connectionProblem(issue)
+        }
+    }
+
+    fun applySpeed(requested: Float, rememberChoice: Boolean) {
+        if (!current()) return
+        val mp = player
+        val result = confirmTranscriptSpeed(
+            requested, playing && mp != null && runCatching { mp.isPlaying }.getOrDefault(false),
+            set = { value -> if (mp != null && player === mp && current()) mp.playbackParams = mp.playbackParams.setSpeed(value) },
+            read = { requireNotNull(mp).playbackParams.speed },
+        )
+        if (!current() || mp !== player) return
+        speedChoice = null
+        speedNotice = null
+        when (result) {
+            is TranscriptSpeedResult.Applied -> {
+                speedKnown = true
+                speed = result.speed
+                if (rememberChoice) playbackMemory.setPreferredSpeed(accountKey, speed)
+            }
+            is TranscriptSpeedResult.Unsupported -> {
+                speedKnown = result.measured != null
+                result.measured?.let { speed = it }
+                speedNotice = if (speedKnown) "不支持 $requested 倍速。当前为 $speed 倍速。" else "无法确认播放速度。"
+            }
+            is TranscriptSpeedResult.Pending -> {
+                speedChoice = result.selected
+                speedNotice = "下次播放时尝试 $requested 倍速。"
+            }
+        }
+    }
+
+    fun start(mp: MediaPlayer) {
+        if (player !== mp || !current()) return
+        runCatching {
+            mp.start()
+            playing = true
+            applySpeed(speedChoice ?: speed, rememberChoice = speedChoice != null)
+        }.onFailure { failed() }
+    }
+
+    fun toggle() {
+        if (!current()) return
+        error = null
+        if (preparing) {
+            stop()
             return
         }
-        if (!remoteUrlSafe) {
-            errorMsg = "音频地址不符合安全边界"
-            return
-        }
-        errorMsg = null
-        val existing = player
-        if (existing != null) {
-            if (preparing || !prepared) return
-            if (playing) {
-                runCatching { existing.pause() }
-                playing = false
-                playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = true, speed = speed)
+        val old = player
+        if (old != null) {
+            if (!playing) {
+                start(old)
             } else {
-                runCatching {
-                    existing.playbackParams = existing.playbackParams.setSpeed(speed)
-                    existing.start()
-                    playing = true
-                }.onFailure { errorMsg = "音频播放失败" }
+                runCatching { old.pause() }
+                    .onSuccess {
+                        playing = false
+                        playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = true, speed = speed)
+                    }
+                    .onFailure { failed() }
             }
             return
         }
         preparing = true
-        runCatching {
-            val mp =
-                MediaPlayer().apply {
-                    setDataSource(context, Uri.parse(item.sourceUri))
-                    setOnPreparedListener { ready ->
-                        preparing = false
-                        prepared = true
-                        durationMs = ready.duration.toLong().coerceAtLeast(durationMs)
-                        if (positionMs > 0L && positionMs < durationMs) {
-                            ready.seekTo(positionMs.toInt())
-                        }
-                        runCatching { ready.playbackParams = ready.playbackParams.setSpeed(speed) }
-                        ready.start()
-                        playing = true
-                    }
-                    setOnCompletionListener {
-                        playing = false
-                        positionMs = 0L
-                        playbackMemory.rememberPosition(accountKey, item.id, 0L, paused = true, speed = speed)
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        preparing = false
-                        prepared = false
-                        playing = false
-                        errorMsg = "无法加载该音频"
-                        true
-                    }
-                    prepareAsync()
+        scope.launch {
+            var owned: MediaPlayer? = null
+            try {
+                if (!current()) {
+                    stop()
+                    return@launch
                 }
-            player = mp
-        }.onFailure {
-            preparing = false
-            prepared = false
-            errorMsg = "无法打开音频源"
+                val mp = MediaPlayer()
+                player = mp
+                owned = mp
+                if (item.isRemote) {
+                    val source = metadataClient.playback(item, accountKey, revision, profile, grant)
+                    stream = source
+                    withContext(Dispatchers.IO) { source.prepare() }
+                    if (player !== mp) return@launch
+                    if (!current() || source.routeChanged()) {
+                        stop()
+                        return@launch
+                    }
+                    mp.setDataSource(TranscriptDataSource(source))
+                } else {
+                    val uri = Uri.parse(item.sourceUri)
+                    require(uri.scheme in setOf("content", "file", "android.resource"))
+                    mp.setDataSource(context, uri)
+                }
+                if (video) {
+                    mp.setDisplay(playbackSurface)
+                    mp.setOnVideoSizeChangedListener { source, width, height ->
+                        if (player === source && width > 0 && height > 0) aspect = width.toFloat() / height
+                    }
+                }
+                mp.setOnPreparedListener { ready ->
+                    if (ready !== player) return@setOnPreparedListener
+                    if (!current()) {
+                        stop()
+                        return@setOnPreparedListener
+                    }
+                    preparing = false
+                    durationMs = ready.duration.toLong().coerceAtLeast(durationMs)
+                    if (positionMs in 1 until durationMs) {
+                        try {
+                            ready.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST_SYNC)
+                        } catch (_: RuntimeException) {
+                            positionMs = 0L
+                            error = "无法恢复进度。已从头播放。"
+                        }
+                    }
+                    start(ready)
+                }
+                mp.setOnCompletionListener { done ->
+                    if (player === done) {
+                        positionMs = 0L
+                        stop()
+                    }
+                }
+                mp.setOnErrorListener { source, _, _ ->
+                    if (player === source) failed()
+                    true
+                }
+                mp.prepareAsync()
+            } catch (cancelled: CancellationException) {
+                if (player === owned) stop()
+                throw cancelled
+            } catch (deferred: ServiceReadDeferred) {
+                if (player === owned) {
+                    stop()
+                    error = deferred.message
+                }
+            } catch (_: Exception) {
+                if (player === owned) failed()
+            }
         }
     }
 
     Column(
         modifier =
-            modifier
-                .fillMaxWidth()
+            modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(p.surface)
                 .border(1.dp, p.line, RoundedCornerShape(16.dp))
                 .padding(12.dp)
-                .testTag("transcript-audio-card"),
+                .testTag(if (video) "transcript-video-card" else "transcript-audio-card"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        if (video && player != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().aspectRatio(aspect).background(p.chip),
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        this.holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(value: SurfaceHolder) {
+                                playbackSurface = value
+                                runCatching { player?.setDisplay(value) }
+                            }
+                            override fun surfaceChanged(value: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                            override fun surfaceDestroyed(value: SurfaceHolder) {
+                                if (playbackSurface === value) {
+                                    playbackSurface = null
+                                    runCatching { player?.setDisplay(null) }
+                                }
+                            }
+                        })
+                    }
+                },
+            )
+        }
+        val label = if (video) "视频" else "音频"
+        val action = when {
+            preparing -> "取消加载"
+            playing -> "暂停$label"
+            else -> "播放$label"
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
                 modifier =
-                    Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (remoteBlockedByOff || !remoteUrlSafe) p.chip else p.accent)
-                        .clickable(enabled = !remoteBlockedByOff && remoteUrlSafe) {
-                            if (!consented) {
-                                consented = true
-                            }
-                            togglePlay()
-                        },
+                    Modifier.size(48.dp).clip(CircleShape).background(if (blocked) p.chip else p.accent)
+                        .clickable(enabled = !blocked, onClickLabel = action) { toggle() },
                 contentAlignment = Alignment.Center,
             ) {
                 AppIcon(
-                    name = if (playing) AppIconName.Stop else AppIconName.Play,
+                    name = if (playing || preparing) AppIconName.Stop else AppIconName.Play,
                     size = 18.dp,
-                    tint = if (remoteBlockedByOff || !remoteUrlSafe) p.ink2 else p.accentInk,
-                    contentDescription = if (playing) "暂停音频" else "播放音频",
+                    tint = if (blocked) p.ink2 else p.accentInk,
+                    contentDescription = action,
                 )
             }
             Column(Modifier.weight(1f)) {
+                Text(item.title.ifBlank { label }, color = p.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    text = item.title.ifBlank { "语音 / 音频" },
-                    color = p.ink,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text =
-                        errorMsg
-                            ?: when {
-                                remoteBlockedByOff -> "外链媒体预览已关闭"
-                                !remoteUrlSafe -> "音频地址不符合安全边界"
-                                preparing -> "正在加载音频…"
-                                !consented -> "远端音频 · 点击播放后才加载"
-                                else -> "${formatMediaClock(positionMs)} / ${formatMediaClock(durationMs)}"
-                            },
-                    color = if (errorMsg != null || !remoteUrlSafe) p.danger else p.ink2,
-                    fontSize = 11.sp,
+                    text = when {
+                        blocked -> "外链媒体预览已关闭"
+                        error != null -> error.orEmpty()
+                        preparing -> "正在加载$label…"
+                        player == null && item.isRemote -> "点按播放后从该网站加载$label"
+                        else -> formatMediaClock(positionMs) + " / " + formatMediaClock(durationMs)
+                    },
+                    color = if (error != null) p.danger else p.ink2,
+                    fontSize = 12.sp,
                 )
             }
-            Box(
-                modifier =
-                    Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.chip)
-                        .clickable {
-                            val idx = TRANSCRIPT_PLAYBACK_SPEEDS.indexOfFirst { kotlin.math.abs(it - speed) < 0.05f }
-                            val next = TRANSCRIPT_PLAYBACK_SPEEDS[(idx + 1) % TRANSCRIPT_PLAYBACK_SPEEDS.size]
-                            speed = playbackMemory.setPreferredSpeed(accountKey, next)
-                            player?.let { mp ->
-                                runCatching {
-                                    if (prepared && playing) mp.playbackParams = mp.playbackParams.setSpeed(speed)
-                                }
-                            }
-                        }.padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text("${speed}x", color = p.ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            val shownSpeed = when {
+                speedChoice != null -> "$speedChoice×"
+                speedKnown -> "$speed×"
+                else -> "倍速"
             }
+            TextButton(
+                enabled = !blocked,
+                modifier = Modifier.semantics { contentDescription = "切换播放速度，$shownSpeed" },
+                onClick = {
+                    speedCursor = nextTranscriptSpeed(speedCursor)
+                    applySpeed(speedCursor, rememberChoice = true)
+                },
+            ) { Text(shownSpeed, color = p.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+        }
+        speedNotice?.let { notice ->
+            Text(
+                notice, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = p.ink2, fontSize = 13.sp,
+            )
         }
         if (durationMs > 0L) {
             Slider(
                 value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                onValueChange = { target ->
-                    positionMs = target.toLong()
-                    if (prepared) {
-                        player?.let { runCatching { it.seekTo(positionMs.toInt()) } }
-                    }
+                onValueChange = {
+                    scrubbing = true
+                    positionMs = it.toLong()
                 },
-                valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.line),
-                modifier = Modifier.fillMaxWidth().height(24.dp),
-            )
-        }
-    }
-}
-
-/**
- * In-transcript video playback card. Never auto-plays or preloads remote media until user taps play.
- */
-@Composable
-internal fun TranscriptVideoCard(
-    p: Palette,
-    item: TranscriptMediaItem,
-    accountKey: String,
-    playbackMemory: TranscriptPlaybackMemory = remember { TranscriptPlaybackMemory() },
-    consentStore: RichEmbedConsentStore? = null,
-    modifier: Modifier = Modifier,
-) {
-    val mediaKey = Triple(accountKey, item.id, item.sourceUri)
-    val recalled = remember(mediaKey) { playbackMemory.recall(accountKey, item.id) }
-    val privacyMode = consentStore?.modeFor(accountKey) ?: RichEmbedPrivacyMode.ASK
-    val remoteBlockedByOff = item.isRemote && privacyMode == RichEmbedPrivacyMode.OFF
-    val remoteUrlSafe =
-        remember(item.isRemote, item.sourceUri) {
-            !item.isRemote || RichEmbedUrlClassifier.isSafePublicHttpsUrl(item.sourceUri) != null
-        }
-    var activated by remember(mediaKey, privacyMode) { mutableStateOf(false) }
-    var lastPosMs by remember(mediaKey) { mutableLongStateOf(recalled?.positionMs ?: 0L) }
-
-    DisposableEffect(mediaKey) {
-        onDispose {
-            if (lastPosMs > 0L) {
-                playbackMemory.rememberPosition(accountKey, item.id, lastPosMs, paused = true)
-            }
-        }
-    }
-
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(p.surface)
-                .border(1.dp, p.line, RoundedCornerShape(16.dp))
-                .testTag("transcript-video-card"),
-    ) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(p.chip),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (!activated || remoteBlockedByOff || !remoteUrlSafe) {
-                val canActivate = !remoteBlockedByOff && remoteUrlSafe
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .clickable(enabled = canActivate) { activated = true }
-                            .padding(16.dp),
-                ) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier.size(52.dp).clip(CircleShape).background(if (canActivate) p.accent else p.line),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AppIcon(
-                                AppIconName.Play,
-                                size = 24.dp,
-                                tint = if (canActivate) p.accentInk else p.ink2,
-                                contentDescription = "播放视频",
-                            )
+                onValueChangeFinished = {
+                    scrubbing = false
+                    if (current() && !preparing) player?.let { mp ->
+                        try {
+                            mp.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST_SYNC)
+                        } catch (_: RuntimeException) {
+                            positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                            error = "无法跳转。请重新选择播放位置。"
                         }
                     }
-                    Text(
-                        text = item.title.ifBlank { "视频片段" },
-                        color = p.ink,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text =
-                            when {
-                                remoteBlockedByOff -> "外链媒体预览已关闭"
-                                !remoteUrlSafe -> "视频地址不符合安全边界"
-                                lastPosMs > 0L -> "继续从 ${formatMediaClock(lastPosMs)} 播放"
-                                else -> "点按加载并播放（默认不自动播放）"
-                            },
-                        color = if (!remoteUrlSafe) p.danger else p.ink2,
-                        fontSize = 11.sp,
-                    )
-                }
-            } else {
-                key(mediaKey) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoURI(Uri.parse(item.sourceUri))
-                                setOnPreparedListener { mp ->
-                                    if (lastPosMs > 0L) mp.seekTo(lastPosMs.toInt())
-                                    start()
-                                }
-                            }
-                        },
-                        onRelease = { view ->
-                            lastPosMs = runCatching { view.currentPosition.toLong() }.getOrDefault(lastPosMs)
-                            playbackMemory.rememberPosition(accountKey, item.id, lastPosMs, paused = true)
-                            runCatching { view.stopPlayback() }
-                        },
-                    )
-                }
-            }
+                },
+                valueRange = 0f..durationMs.toFloat(),
+                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.line),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -1119,6 +1319,7 @@ internal fun RichUrlEmbedCard(
     p: Palette,
     descriptor: RichUrlEmbedDescriptor,
     accountKey: String,
+    grant: PhoneProfileAccess,
     consentStore: RichEmbedConsentStore,
     metadataClient: RichEmbedMetadataClient,
     onOpenUrl: (String) -> Unit,
@@ -1137,12 +1338,15 @@ internal fun RichUrlEmbedCard(
         return
     }
 
-    var oneShotAllowed by remember(accountKey, descriptor.canonicalUrl) { mutableStateOf(false) }
-    var loading by remember(accountKey, descriptor.canonicalUrl) { mutableStateOf(false) }
-    var result by remember(accountKey, descriptor.canonicalUrl) { mutableStateOf<RichEmbedFetchResult?>(null) }
-    val permitted = consentStore.isFetchPermitted(accountKey, descriptor.provider, oneShotAllowed)
+    val reference = mediaReference(descriptor.canonicalUrl)
+    val revision = consentStore.revision(accountKey, descriptor)
+    var oneShotAllowed by remember(metadataClient, accountKey, reference, revision) { mutableStateOf(false) }
+    var loading by remember(metadataClient, accountKey, reference, revision) { mutableStateOf(false) }
+    var retry by remember(metadataClient, accountKey, reference, revision) { mutableStateOf(0) }
+    var result by remember(metadataClient, accountKey, reference, revision) { mutableStateOf<RichEmbedFetchResult?>(null) }
+    val permitted = consentStore.canPreview(accountKey, descriptor, oneShotAllowed)
 
-    LaunchedEffect(accountKey, permitted, descriptor.canonicalUrl) {
+    LaunchedEffect(metadataClient, accountKey, permitted, reference, revision, retry) {
         if (!permitted) {
             loading = false
             result = null
@@ -1151,7 +1355,13 @@ internal fun RichUrlEmbedCard(
         if (result !is RichEmbedFetchResult.Loaded) {
             loading = true
             try {
-                result = metadataClient.fetchMetadata(accountKey, descriptor, explicitOneShotConsent = oneShotAllowed)
+                result = metadataClient.fetchMetadata(
+                    accountKey,
+                    descriptor,
+                    explicitOneShotConsent = oneShotAllowed,
+                    manual = oneShotAllowed || retry > 0,
+                    grant = grant,
+                )
             } finally {
                 loading = false
             }
@@ -1238,20 +1448,37 @@ internal fun RichUrlEmbedCard(
                 )
                 if (activeResult is RichEmbedFetchResult.Failed) {
                     Text(activeResult.message, color = p.danger, fontSize = 11.sp)
+                } else if (activeResult is RichEmbedFetchResult.Blocked) {
+                    Text(activeResult.reason, color = p.ink2, fontSize = 12.sp)
                 } else if (!permitted) {
-                    Text("默认不主动拉取第三方元数据以保护隐私", color = p.ink2, fontSize = 11.sp)
+                    Text("允许后会向网站发送链接以获取预览。", color = p.ink2, fontSize = 12.sp)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (!permitted) {
                         EmbedActionPill("本次加载", p, primary = true) {
                             oneShotAllowed = true
                         }
-                        EmbedActionPill("始终允许 ${descriptor.provider.displayName}", p, primary = false) {
-                            consentStore.allowProvider(accountKey, descriptor.provider)
+                        EmbedActionPill("本次登录允许 ${descriptor.consentLabel}", p, primary = false) {
+                            consentStore.allowPreview(accountKey, descriptor)
                         }
+                    }
+                    if (!loading && activeResult is RichEmbedFetchResult.Failed) {
+                        EmbedActionPill("重试", p, primary = true) { retry++ }
                     }
                     EmbedActionPill("打开", p, primary = false) { onOpenUrl(descriptor.canonicalUrl) }
                 }
+            }
+        }
+        if (mode == RichEmbedPrivacyMode.ASK && consentStore.canPreview(accountKey, descriptor)) {
+            EmbedActionPill("停止预览 ${descriptor.consentLabel}", p, primary = false) {
+                consentStore.revokePreview(accountKey, descriptor)
+                metadataClient.clearAccountCache(accountKey, descriptor)
+            }
+        } else if (oneShotAllowed) {
+            EmbedActionPill("关闭本次预览", p, primary = false) {
+                oneShotAllowed = false
+                retry = 0
+                result = null
             }
         }
     }
@@ -1271,14 +1498,16 @@ private fun EmbedActionPill(
                 .background(if (primary) p.accentSoft else p.chip)
                 .border(1.dp, if (primary) p.accent else p.line, RoundedCornerShape(14.dp))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = if (primary) p.accent else p.ink,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            maxLines = 1,
+            maxLines = 3,
         )
     }
 }

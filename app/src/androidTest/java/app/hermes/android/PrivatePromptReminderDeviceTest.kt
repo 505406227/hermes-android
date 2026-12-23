@@ -9,7 +9,11 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import app.hermes.android.designsystem.HermesTheme
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -19,9 +23,65 @@ import java.util.UUID
 class PrivatePromptReminderDeviceTest {
     @get:Rule val ui = createComposeRule()
 
+    private fun inboxAccount(): DashboardAccount {
+        val origin = "https://reminders.invalid/".toHttpUrl()
+        val identity = NativeAccountIdentity(UUID.randomUUID().toString(), "test")
+        val transport = OkHttpClient.Builder().addInterceptor { error("Local inbox must not use the network") }.build()
+        val memory =
+            object : NativeCredentialStore {
+                private val synthetic =
+                    NativeCredentials(
+                        accessToken = UUID.randomUUID().toString(),
+                        refreshToken = UUID.randomUUID().toString(),
+                        expiresAtSeconds = System.currentTimeMillis() / 1000 + 3600L,
+                        userId = identity.userId,
+                        provider = identity.provider,
+                    )
+
+                override fun read() = synthetic
+
+                override fun write(credentials: NativeCredentials?) = error("Local inbox must not write sign-in data")
+            }
+        val api = Api(origin, transport, HermesNativeAuth(origin, transport, memory))
+        return DashboardAccount(api, AccountStorageScope.forAccount(origin, identity), identity.userId)
+    }
+
+    @Test
+    fun inactiveInboxAndAReadPreparedBeforeResetCannotAcknowledgeTheSameReceipt() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val account = inboxAccount()
+        val id = account.storage.key
+        val store = ResultInboxStore.get(app, id)
+        val markers = MessageReadState(app.getSharedPreferences(id, 0), id)
+        val reads = ConversationReads(store, markers) { true }
+        val receipt = TaskResult(ResultSource(ResultKind.Native, "lab", "sid", "old", "A"), 1L, "完成", "first")
+        val snapshot = UnreadSnapshot(results = setOf(receipt.key))
+        try {
+            store.publish(receipt)
+            store.readOnEntry(snapshot.results)
+            assertTrue(store.state.value.entries.single().unread)
+
+            store.activate(account)
+            val pending = requireNotNull(reads.prepareMark(snapshot))
+            // Reuse the exact receipt so only the generation distinguishes the new inbox contents.
+            store.clear()
+            store.publish(receipt)
+            assertFalse(pending.finish(snapshot))
+            assertTrue(store.state.value.entries.single().unread)
+
+            store.readOnEntry(snapshot.results)
+            assertFalse(store.state.value.entries.single().unread)
+        } finally {
+            store.clear()
+            store.deactivate()
+            app.deleteSharedPreferences(id)
+        }
+    }
+
     @Test fun viewingOneResultOnlyAcknowledgesOtherPagesAfterTheDiscussionIsVisible() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val id = UUID.randomUUID().toString()
+        val account = inboxAccount()
+        val id = account.storage.key
         val store = ResultInboxStore.get(app, id)
         val markers = MessageReadState(app.getSharedPreferences(id, 0), id)
         val reads = ConversationReads(store, markers) { true }
@@ -36,6 +96,7 @@ class PrivatePromptReminderDeviceTest {
                 sessionId = "sid"
             }
         try {
+            store.activate(account)
             store.publish(old)
             store.publish(other)
             store.publish(selected)
@@ -78,7 +139,8 @@ class PrivatePromptReminderDeviceTest {
 
     @Test fun aNotificationEntryMarksOnlyThePreTapResultsRequestsAndManualUnread() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val id = UUID.randomUUID().toString()
+        val account = inboxAccount()
+        val id = account.storage.key
         val store = ResultInboxStore.get(app, id)
         val markers = MessageReadState(app.getSharedPreferences(id, 0), id)
         val reads = ConversationReads(store, markers) { true }
@@ -96,6 +158,7 @@ class PrivatePromptReminderDeviceTest {
                     }
             }
         try {
+            store.activate(account)
             store.publish(old)
             store.publish(other)
             markers.mark("local:a", true)

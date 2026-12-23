@@ -31,6 +31,9 @@ class ExplicitImagesTest {
                     }) { true }
                 val receipt = connection.steerImages(fixture.owner, fixture.target, "", staged) {}
                 assertEquals(SteerDelivery.Accepted, receipt.steerDelivery("a", 4, ""))
+                assertEquals(SteerDelivery.Accepted, receipt.steerDelivery(fixture.target, ""))
+                val conflicting = JSONObject(receipt.toString()).put("ref", JSONObject().put("session_id", "another"))
+                assertEquals(SteerDelivery.Unknown, conflicting.steerDelivery(fixture.target, ""))
                 assertEquals(
                     listOf("session.resume", "runtime.describe", "image.attach_bytes", "session.steer"),
                     fixture.methods,

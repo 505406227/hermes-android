@@ -19,6 +19,8 @@ internal object PhoneProtocol {
     const val ACCOUNT_START = 11
     const val ACCOUNT_POLL = 12
     const val ACCOUNT_FINISH = 13
+    const val CANCEL_MODELS = 14
+    const val RELAY_SAMPLE = 15
     const val OLLAMA = "https://ollama.com/v1"
     const val SUGGESTED_MODEL = "deepseek-v4.1-flash:1214"
     const val RUNNING = "running"
@@ -46,6 +48,9 @@ internal object PhoneProtocol {
     fun endpoint(input: String): HttpUrl? {
         val raw = input.trim()
         if (raw.length > 768 || raw.any { it.isWhitespace() || it.isISOControl() || it in "@\\?#%" }) return null
+        if (!raw.startsWith("https://", ignoreCase = true)) return null
+        val authority = raw.substring(8).substringBefore('/')
+        if (authority.isEmpty() || authority.endsWith(':')) return null
         val parsed = raw.toHttpUrlOrNull() ?: return null
         if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
         if (parsed.host in setOf("localhost", "::1", "0.0.0.0") || parsed.host.startsWith("127.")) return null

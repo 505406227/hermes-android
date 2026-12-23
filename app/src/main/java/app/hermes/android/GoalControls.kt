@@ -101,6 +101,19 @@ private fun JSONObject.goalSchedule(): String =
         goalTime("next_due_at")?.let { add("下次 $it") }
     }.filter { it.isNotBlank() }.joinToString(" · ")
 
+internal fun JSONObject.checkedGoal(profile: String, id: String, epoch: String): SessionGoalSnapshot? {
+    if (listOfNotNull(this, optJSONObject("control"), optJSONObject("dispatch")).any { row ->
+            !row.matchesActionOwner(profile, id) || !row.actionSignalsAgree() ||
+                listOfNotNull(row, row.optJSONObject("ref")).any {
+                    it.has("replay_epoch") && it.opt("replay_epoch") != epoch ||
+                        it.has("profile_name") && it.opt("profile_name") != profile ||
+                        it.has("bot_profile") && it.opt("bot_profile") != profile
+                }
+        }
+    ) throw NativeTurnUnconfirmed()
+    return sessionGoal(epoch)
+}
+
 internal fun JSONObject.sessionGoal(epoch: String): SessionGoalSnapshot? {
     if (hasReceiptError()) return null
     val control = optJSONObject("control") ?: return null

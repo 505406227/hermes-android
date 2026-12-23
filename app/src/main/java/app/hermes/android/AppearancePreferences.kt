@@ -2,164 +2,182 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperKind
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
-/** Fresh installs share one palette on all supported Android versions. */
-enum class HermesColorSource(
-    val label: String,
-    val description: String,
-) {
-    INDIGO("窗光", "钴蓝、暖白与一束金色"),
-    WARM_PAPER("Hermes 暖纸", "柔和米白与陶土橙阅读配色"),
-    DYNAMIC("跟随壁纸", "按系统壁纸自动生成配色"),
-}
+internal val HermesThemePackSpec.displayName: String get() = name ?: themePack.label
 
-/** Light / dark appearance override selectable in Appearance settings. */
-enum class HermesThemeMode(
-    val label: String,
-) {
-    SYSTEM("跟随系统"),
-    LIGHT("浅色"),
-    DARK("深色"),
-    ;
+internal fun HermesThemePackSpec.summary(): String =
+    buildList {
+        add(displayName)
+        add(themeMode.label)
+        if (accent is AccentSelection.Preset) add(accent.swatch.label)
+        if (accent is AccentSelection.Custom) add(accent.hex)
+        if (reduceMotion) add("减少动态效果")
+    }.joinToString(" · ")
 
-    fun resolveDark(systemDark: Boolean): Boolean =
-        when (this) {
-            SYSTEM -> systemDark
-            LIGHT -> false
-            DARK -> true
-        }
-}
+internal fun HermesThemePackSpec.forMode(minimal: Boolean): HermesThemePackSpec =
+    if (minimal) HermesThemePackSpec(reduceMotion = true) else this
 
-@Immutable
-data class HermesAppearanceConfig(
-    val colorSource: HermesColorSource = HermesColorSource.INDIGO,
-    val themeMode: HermesThemeMode = HermesThemeMode.SYSTEM,
-    val reduceMotion: Boolean = false,
-    val reading: ReadingStyle = ReadingStyle(),
-) {
-    fun resolveDarkTheme(systemDark: Boolean): Boolean = themeMode.resolveDark(systemDark)
+/** A built-in palette is independent from installed themes sharing that same palette. */
+internal fun HermesThemePackSpec.withThemePack(pack: HermesThemePack): HermesThemePackSpec =
+    copy(
+        themePack = pack,
+        name = null,
+        source = "builtin",
+        accent = AccentSelection.ThemeDefault,
+        tintBackground = true,
+        customLight = null,
+        customDark = null,
+        skinEtag = null,
+        installedKey = null,
+    )
 
-    fun summary(): String =
-        "${colorSource.label} · ${themeMode.label}" + if (reduceMotion) " · 减少动态效果" else ""
-}
+/** Installed items are immutable snapshots. Editing the active copy detaches it from the saved item. */
+private fun HermesThemePackSpec.asSelection(): HermesThemePackSpec =
+    if (installedKey == null || installedKey == forInstallation().installedKey) this else copy(installedKey = null)
 
-/**
- * Persisted app-wide appearance preferences stored independently of Dashboard sign-in
- * so Login, Settings, and Chat share one cohesive M3 Expressive theme.
- */
+/** The window, settings, chat and gallery observe one native Compose theme specification. */
 class HermesThemePreferences(
-    private val prefs: SharedPreferences,
+    internal val storage: SharedPreferences,
+    private val hasWallpaper: (String) -> Boolean = { false },
 ) {
-    var config by mutableStateOf(loadConfig())
+    var config by mutableStateOf(load(KEY_ACTIVE) ?: HermesThemePackSpec())
         private set
 
-    var favorite by mutableStateOf(loadFavorite())
+    var favorite by mutableStateOf(load(KEY_FAVORITE))
         private set
 
-    private fun loadFavorite(): HermesAppearanceConfig? =
-        runCatching {
-            val raw = prefs.getString(KEY_FAVORITE, null) ?: return@runCatching null
-            decodeAppearance(raw, local = true).config
-        }.getOrNull()
+    private fun load(key: String): HermesThemePackSpec? {
+        val raw = storage.getString(key, null) ?: return null
+        return runCatching { localSpec(readThemeManifest(raw)) }.getOrNull()
+    }
+
+    internal fun localSpec(manifest: JSONObject): HermesThemePackSpec {
+        val spec = decodeThemeManifest(manifest, local = true)
+        val photo = spec.wallpaperSha256
+        return if (photo != null && !hasWallpaper(photo)) {
+            spec.copy(wallpaperKind = HermesWallpaperKind.Plain, wallpaperSha256 = null, installedKey = null)
+        } else {
+            spec.asSelection()
+        }
+    }
 
     internal fun saveFavorite(): Boolean {
         val current = config
-        if (!prefs.commitOrRestore(mapOf(KEY_FAVORITE to current.manifest(local = true).toString()))) return false
-        favorite = current
-        return true
+        val changes = PreferenceChanges()
+        changes.stage(storage, mapOf(KEY_FAVORITE to current.toManifestJson(local = true).toString())) { favorite = current }
+        return changes.save()
     }
 
-    internal fun useAppearance(value: HermesAppearanceConfig): Boolean {
+    internal fun useAppearance(value: HermesThemePackSpec): Boolean {
         if (config == value) return true
         val changes = PreferenceChanges()
         stageTransfer(changes, value)
         return changes.save()
     }
 
-    val colorSource: HermesColorSource
-        get() = config.colorSource
-
-    val themeMode: HermesThemeMode
-        get() = config.themeMode
-
-    fun resolveDarkTheme(systemDark: Boolean): Boolean = config.resolveDarkTheme(systemDark)
+    internal fun stageTransfer(
+        changes: PreferenceChanges,
+        next: HermesThemePackSpec,
+    ) {
+        val selection = next.asSelection()
+        changes.stage(storage, mapOf(KEY_ACTIVE to selection.toManifestJson(local = true).toString())) { config = selection }
+    }
 
     fun summary(): String = config.summary()
 
-    fun setColorSource(source: HermesColorSource) {
-        update(colorSource = source)
-    }
-
-    fun setThemeMode(mode: HermesThemeMode) {
-        update(themeMode = mode)
-    }
-
-    fun update(
-        colorSource: HermesColorSource = config.colorSource,
-        themeMode: HermesThemeMode = config.themeMode,
-        reduceMotion: Boolean = config.reduceMotion,
-    ) {
-        useAppearance(config.copy(colorSource = colorSource, themeMode = themeMode, reduceMotion = reduceMotion))
-    }
-
-    internal fun stageTransfer(
-        changes: PreferenceChanges,
-        next: HermesAppearanceConfig,
-    ) {
-        changes.stage(
-            prefs,
-            mapOf(
-                KEY_COLOR_SOURCE to next.colorSource.name,
-                KEY_THEME_MODE to next.themeMode.name,
-                KEY_REDUCE_MOTION to next.reduceMotion,
-                KEY_READING to next.reading.encode(local = true).toString(),
-            ),
-        ) { config = next }
-    }
-
-    private fun loadConfig(): HermesAppearanceConfig {
-        val rawSource = prefs.getString(KEY_COLOR_SOURCE, null)
-        val source = HermesColorSource.entries.firstOrNull { it.name == rawSource } ?: HermesColorSource.INDIGO
-        val rawMode = prefs.getString(KEY_THEME_MODE, null)
-        val parsedMode = HermesThemeMode.entries.firstOrNull { it.name == rawMode } ?: HermesThemeMode.SYSTEM
-        val reading =
-            runCatching {
-                val raw = prefs.getString(KEY_READING, null) ?: return@runCatching ReadingStyle()
-                ReadingStyle.decode(StrictJsonReader(raw, maxDepth = 2, maxKeys = 16).read() as org.json.JSONObject, local = true)
-            }.getOrDefault(ReadingStyle())
-        return HermesAppearanceConfig(source, parsedMode, prefs.all[KEY_REDUCE_MOTION] == true, reading)
-    }
-
     companion object {
-        const val PREFS_NAME = "mo_theme_prefs"
-        internal const val KEY_COLOR_SOURCE = "color_source"
-        internal const val KEY_THEME_MODE = "theme_mode"
-        internal const val KEY_REDUCE_MOTION = "reduce_motion"
-        private const val KEY_READING = "reading_style"
-        private const val KEY_FAVORITE = "favorite_appearance"
+        const val PREFS_NAME = "hermes_compose_themes"
+        private const val KEY_ACTIVE = "active_spec"
+        private const val KEY_FAVORITE = "favorite_spec"
 
         fun create(context: Context): HermesThemePreferences =
-            HermesThemePreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+            HermesThemePreferences(
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+                context.wallpaperImages()::contains,
+            )
     }
 }
 
-val LocalHermesAppearance = compositionLocalOf { HermesAppearanceConfig() }
+/** Additions and the active theme commit together. Names and palette IDs never identify an installation. */
+internal class ThemeLibrary(
+    private val preferences: HermesThemePreferences,
+) {
+    private val entries = MutableStateFlow(loadInstalled())
+    val installed: StateFlow<List<HermesThemePackSpec>> = entries.asStateFlow()
 
-internal val LocalReduceMotion = compositionLocalOf { false }
+    fun select(pack: HermesThemePackSpec): Boolean = preferences.useAppearance(pack)
+
+    fun install(packs: List<HermesThemePackSpec>): Boolean {
+        if (packs.isEmpty()) return false
+        val additions =
+            runCatching {
+                packs.map { pack ->
+                    val manifest = readThemeManifest(pack.toManifestJson(includePhoto = true).toString())
+                    decodeThemeManifest(manifest, local = true).forInstallation()
+                }
+            }.getOrNull() ?: return false
+        val updated = (entries.value + additions).distinctBy { it.installedKey }
+        val selection = additions.first()
+        if (updated == entries.value && selection == preferences.config) return true
+        val changes = PreferenceChanges()
+        if (updated != entries.value) stageInstalled(changes, updated)
+        if (selection != preferences.config) preferences.stageTransfer(changes, selection)
+        return changes.save()
+    }
+
+    fun removeInstalled(key: String): Boolean {
+        val remaining = entries.value.filterNot { it.installedKey == key }
+        if (remaining.size == entries.value.size) return false
+        val changes = PreferenceChanges()
+        stageInstalled(changes, remaining)
+        if (preferences.config.installedKey == key) {
+            preferences.stageTransfer(changes, preferences.config.withThemePack(HermesThemePack.Window))
+        }
+        return changes.save()
+    }
+
+    private fun stageInstalled(
+        changes: PreferenceChanges,
+        updated: List<HermesThemePackSpec>,
+    ) {
+        val serialized = JSONArray().apply { updated.forEach { put(it.toManifestJson(local = true)) } }.toString()
+        changes.stage(preferences.storage, mapOf(KEY_INSTALLED to serialized)) { entries.value = updated }
+    }
+
+    private fun loadInstalled(): List<HermesThemePackSpec> {
+        val raw = preferences.storage.getString(KEY_INSTALLED, null) ?: return emptyList()
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return (0 until array.length())
+            .mapNotNull { index ->
+                runCatching { preferences.localSpec(array.getJSONObject(index)).forInstallation() }.getOrNull()
+            }.distinctBy { it.installedKey }
+    }
+
+    fun applySyncedSkin(skin: CanonicalSkinDocument): Boolean {
+        if (!skin.etag.isNullOrBlank() && skin.etag == preferences.config.skinEtag) return false
+        return install(listOf(skin.toThemeSpec().colorsOn(preferences.config)))
+    }
+
+    private companion object {
+        const val KEY_INSTALLED = "installed_specs"
+    }
+}
+
+val LocalHermesAppearance = compositionLocalOf { HermesThemePackSpec() }
 
 val LocalHermesThemePreferences = staticCompositionLocalOf<HermesThemePreferences?> { null }
 
-internal val LocalThemeV2Store = staticCompositionLocalOf<ThemeV2Store?> { null }
-
-internal val LocalActiveThemePackV2 = compositionLocalOf<ThemePackV2?> { null }
-
-@Composable
-fun rememberHermesThemePreferences(prefs: SharedPreferences): HermesThemePreferences = remember(prefs) { HermesThemePreferences(prefs) }
+internal val LocalThemeLibrary = staticCompositionLocalOf<ThemeLibrary?> { null }

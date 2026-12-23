@@ -265,6 +265,7 @@ internal sealed interface RelayLiveActivityFetchResult {
  */
 internal class RelayLiveActivityClient(
     baseClient: OkHttpClient = OkHttpClient(),
+    private val services: ServiceAvailability = ServiceAvailability(),
 ) {
     private val http: OkHttpClient =
         baseClient
@@ -306,15 +307,21 @@ internal class RelayLiveActivityClient(
                     .get()
                     .build()
 
+            val target =
+                ServiceTarget.phone(
+                    ServiceId.RELAY_ACTIVITY,
+                    ServiceAction.GET,
+                    ServiceScope.of(relayBaseUrl.host, relayBaseUrl.port.toString(), profileKey, scopeId),
+                )
             try {
-                http.newCall(request).execute().use { response ->
+                http.observing(services, target).newCall(request).consumeRead { response ->
                     when (response.code) {
                         401 -> RelayLiveActivityFetchResult.Unauthorized
                         403 -> RelayLiveActivityFetchResult.Revoked
                         in 200..299 -> {
                             val source = response.body.source()
                             if (source.request(MAX_ACTIVITY_BYTES + 1L)) {
-                                return@withContext RelayLiveActivityFetchResult.Failure("活动状态响应超出安全上限")
+                                return@consumeRead RelayLiveActivityFetchResult.Failure("活动状态响应超出安全上限")
                             }
                             val text = source.readUtf8()
                             val envelope = RelayLiveActivityParser.parseEnvelope(text)

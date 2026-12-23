@@ -124,6 +124,33 @@ class MobileReadingGuideTest {
     }
 
     @Test
+    fun readingEditorPreviewMatchesTheAutomaticFirstBlockForAllSwitchesAndContracts() {
+        val snapshot = PhoneContextSnapshot(now)
+        for (mask in 0 until (1 shl ReadingPart.entries.size)) {
+            val current = ReadingPart.entries.fold(prompts) { prefs, part ->
+                prefs.toggleReadingPart(part, mask and (1 shl part.ordinal) != 0)
+            }
+            for (model in listOf(
+                current,
+                current.copy(mobileReading = false),
+                current.copy(firstEnabled = false),
+                current.copy(firstTurn = current.readingTags),
+                current.copy(everyTurn = current.readingTags, everyEnabled = true),
+                current.copy(everyTurn = current.readingTags, everyEnabled = false),
+                current.withReadingPart(ReadingPart.Files, "文件"),
+            )) {
+                val reading = model.firstTurnReadingText(NativeChatContract.SessionAuthority)
+                val first = previewPhonePrompt(model, true, snapshot)
+                assertEquals(reading, first.rows.singleOrNull { it.title == "手机阅读说明" }?.text)
+                assertEquals(reading, model.firstTurnReadingText())
+                assertEquals(null, model.firstTurnReadingText(NativeChatContract.PlainDesktop))
+                val ordinary = previewPhonePrompt(model, false, snapshot)
+                assertTrue(ordinary.rows.none { it.title == "手机阅读说明" })
+            }
+        }
+    }
+
+    @Test
     fun attachingAnImageDoesNotExposeTheGuideInTheUserCaption() {
         val preview = previewPhonePrompt(prompts, first = true, snapshot = PhoneContextSnapshot(now))
         val caption = "这些图片里有什么？"

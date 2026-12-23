@@ -46,6 +46,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.tabular
 
 @Composable
 private fun SkillSearch(field: TextFieldState) {
@@ -183,11 +185,13 @@ private fun SkillRow(
             Text(item.name, Modifier.weight(1f), color = scheme.onSurface, style = typography.titleSmallEmphasized)
             if (remove != null) {
                 HermesIconButton(AppIconName.Trash, "移除${item.name}", onClick = remove, compact = true)
-            } else HermesTonalBadge(
-                text = if (item.enabled) "已启用" else "已停用",
-                tone = if (item.enabled) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
-                tabular = false,
-            )
+            } else {
+                HermesTonalBadge(
+                    text = if (item.enabled) "已启用" else "已停用",
+                    tone = if (item.enabled) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
+                    tabular = false,
+                )
+            }
         }
         if (item.description.isNotBlank()) {
             Text(

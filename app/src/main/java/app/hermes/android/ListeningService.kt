@@ -29,6 +29,7 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.hermes.android.designsystem.HermesIcon
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -153,16 +154,23 @@ internal class ListeningGenerationGate(
 }
 
 /** One outstanding engine callback, owned and cancelled on the service's main thread. */
-internal class SpeechCallbackTimeout(private val scope: CoroutineScope) {
+internal class SpeechCallbackTimeout(
+    private val scope: CoroutineScope,
+) {
     private var pending: Job? = null
 
-    fun watch(milliseconds: Long, current: () -> Boolean, expire: () -> Unit) {
+    fun watch(
+        milliseconds: Long,
+        current: () -> Boolean,
+        expire: () -> Unit,
+    ) {
         cancel()
-        pending = scope.launch {
-            delay(milliseconds)
-            pending = null
-            if (current()) expire()
-        }
+        pending =
+            scope.launch {
+                delay(milliseconds)
+                pending = null
+                if (current()) expire()
+            }
     }
 
     fun cancel() {
@@ -172,8 +180,10 @@ internal class SpeechCallbackTimeout(private val scope: CoroutineScope) {
 }
 
 // Leave room for pauses in long passages, including speech at the slowest supported rate.
-internal fun speechPlaybackTimeoutMs(characters: Int, rateTenths: Int): Long =
-    20_000L + 5_000L * characters.coerceAtLeast(0) / rateTenths.coerceIn(5, 20)
+internal fun speechPlaybackTimeoutMs(
+    characters: Int,
+    rateTenths: Int,
+): Long = 20_000L + 5_000L * characters.coerceAtLeast(0) / rateTenths.coerceIn(5, 20)
 
 /** Playback starts from a user action. Process death leaves a paused queue at its last confirmed paragraph. */
 class ListeningService : Service() {
@@ -441,11 +451,14 @@ class ListeningService : Service() {
                         if (engineAttempt != attempt || !ownsQueue(generation)) return@post
                         engineTimeout.cancel()
                         val speech = engine
-                        val configured = status == TextToSpeech.SUCCESS && speech != null && runCatching {
-                            enginePackage = speech.defaultEngine
-                            speech.setAudioAttributes(attributes)
-                            speech.setOnUtteranceProgressListener(localListener(generation, attempt)) == TextToSpeech.SUCCESS
-                        }.getOrDefault(false)
+                        val configured =
+                            status == TextToSpeech.SUCCESS &&
+                                speech != null &&
+                                runCatching {
+                                    enginePackage = speech.defaultEngine
+                                    speech.setAudioAttributes(attributes)
+                                    speech.setOnUtteranceProgressListener(localListener(generation, attempt)) == TextToSpeech.SUCCESS
+                                }.getOrDefault(false)
                         if (!configured) {
                             releaseEngine()
                             ListeningQueue.fail("无法启动系统语音", systemVoice = true)
@@ -461,26 +474,33 @@ class ListeningService : Service() {
         }
     }
 
-    private fun localListener(generation: Long, attempt: Long) =
-        object : UtteranceProgressListener() {
-            private fun dispatch(id: String?, action: (String, ListeningItem) -> Unit) {
-                if (id == null) return
-                handler.post {
-                    val item = activeItem ?: return@post
-                    if (attempt == engineAttempt && filePlayer == null && currentLocalSpeech(generation, id, item)) {
-                        action(id, item)
-                    }
+    private fun localListener(
+        generation: Long,
+        attempt: Long,
+    ) = object : UtteranceProgressListener() {
+        private fun dispatch(
+            id: String?,
+            action: (String, ListeningItem) -> Unit,
+        ) {
+            if (id == null) return
+            handler.post {
+                val item = activeItem ?: return@post
+                if (attempt == engineAttempt && filePlayer == null && currentLocalSpeech(generation, id, item)) {
+                    action(id, item)
                 }
             }
+        }
 
-            override fun onStart(utteranceId: String?) = dispatch(utteranceId) { id, item ->
+        override fun onStart(utteranceId: String?) =
+            dispatch(utteranceId) { id, item ->
                 if (!ListeningQueue.requiresHeadphones) {
                     val duration = speechPlaybackTimeoutMs(item.paragraphs[item.position].length, ListeningQueue.voiceFor(item).rate)
                     watchLocalSpeech(generation, id, item, duration)
                 }
             }
 
-            override fun onDone(utteranceId: String?) = dispatch(utteranceId) { id, item ->
+        override fun onDone(utteranceId: String?) =
+            dispatch(utteranceId) { id, item ->
                 speechTimeout.cancel()
                 if (ListeningQueue.requiresHeadphones) {
                     val clip = playbackFile
@@ -494,21 +514,33 @@ class ListeningService : Service() {
                 }
             }
 
-            @Deprecated("Required by UtteranceProgressListener")
-            override fun onError(utteranceId: String?) = dispatch(utteranceId) { _, _ ->
+        @Deprecated("Required by UtteranceProgressListener")
+        override fun onError(utteranceId: String?) =
+            dispatch(utteranceId) { _, _ ->
                 ListeningQueue.fail("本段朗读失败，可以重试", systemVoice = true)
             }
 
-            override fun onStop(utteranceId: String?, interrupted: Boolean) = dispatch(utteranceId) { _, _ ->
-                // Explicit pause, replacement and account changes already invalidated this utterance.
-                ListeningQueue.fail("朗读中断，请重试", systemVoice = true)
-            }
+        override fun onStop(
+            utteranceId: String?,
+            interrupted: Boolean,
+        ) = dispatch(utteranceId) { _, _ ->
+            // Explicit pause, replacement and account changes already invalidated this utterance.
+            ListeningQueue.fail("朗读中断，请重试", systemVoice = true)
         }
+    }
 
-    private fun watchLocalSpeech(generation: Long, id: String, item: ListeningItem, duration: Long) {
+    private fun watchLocalSpeech(
+        generation: Long,
+        id: String,
+        item: ListeningItem,
+        duration: Long,
+    ) {
         speechTimeout.watch(duration, { currentLocalSpeech(generation, id, item) }) {
-            if (ListeningQueue.requiresHeadphones) ListeningQueue.pause()
-            else ListeningQueue.fail("手机朗读引擎未响应，请重试", systemVoice = true)
+            if (ListeningQueue.requiresHeadphones) {
+                ListeningQueue.pause()
+            } else {
+                ListeningQueue.fail("手机朗读引擎未响应，请重试", systemVoice = true)
+            }
         }
     }
 
@@ -571,17 +603,18 @@ class ListeningService : Service() {
             spokenRevision = ListeningQueue.playbackRevision
             val id = (++sequence).toString()
             utterance = id
-            val spoken = when {
-                speech.setSpeechRate(voice.speed) != TextToSpeech.SUCCESS -> false
-                ListeningQueue.requiresHeadphones -> {
-                    // Render privately until the player can verify the headphone route.
-                    val file = reserveSpeechFile(cacheDir, "wav") { check(it.createNewFile()) }
-                    playbackFile = file
-                    file != null &&
-                        speech.synthesizeToFile(paragraph, parameters, file, id) != TextToSpeech.ERROR
+            val spoken =
+                when {
+                    speech.setSpeechRate(voice.speed) != TextToSpeech.SUCCESS -> false
+                    ListeningQueue.requiresHeadphones -> {
+                        // Render privately until the player can verify the headphone route.
+                        val file = reserveSpeechFile(cacheDir, "wav") { check(it.createNewFile()) }
+                        playbackFile = file
+                        file != null &&
+                            speech.synthesizeToFile(paragraph, parameters, file, id) != TextToSpeech.ERROR
+                    }
+                    else -> speech.speak(paragraph, TextToSpeech.QUEUE_FLUSH, parameters, id) != TextToSpeech.ERROR
                 }
-                else -> speech.speak(paragraph, TextToSpeech.QUEUE_FLUSH, parameters, id) != TextToSpeech.ERROR
-            }
             if (!spoken) {
                 ListeningQueue.fail("暂时无法朗读，请检查系统语音设置", systemVoice = true)
                 return
@@ -879,7 +912,7 @@ class ListeningService : Service() {
                 this,
                 MainActivity::class.java,
             ).setAction(OPEN_LISTENING_QUEUE).setData(data).putExtra(LISTENING_GENERATION, owner)
-        val icon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val icon = if (playing) HermesIcon.Pause.drawableRes else HermesIcon.Play.drawableRes
         return Notification
             .Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_listening)
@@ -924,11 +957,13 @@ internal const val LISTENING_GENERATION = "app.hermes.android.listening.GENERATI
 
 internal fun Intent.listeningGeneration(): Long? = if (hasExtra(LISTENING_GENERATION)) getLongExtra(LISTENING_GENERATION, 0L) else null
 
-internal fun speechLocale(text: String, language: Locale): Locale {
-    return when {
+internal fun speechLocale(
+    text: String,
+    language: Locale,
+): Locale =
+    when {
         text.any { it in '\u3040'..'\u30ff' } -> Locale.JAPANESE
         text.any { it in '\u3400'..'\u9fff' } -> if (language.speechLanguage() == "zh") language else Locale.SIMPLIFIED_CHINESE
         language.speechLanguage() == "zh" && text.any { it in 'a'..'z' || it in 'A'..'Z' } -> Locale.ENGLISH
         else -> language
     }
-}

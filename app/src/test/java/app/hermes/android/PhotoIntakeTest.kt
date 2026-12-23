@@ -29,6 +29,30 @@ class PhotoIntakeTest {
         assertEquals(ledger, SharedContentLedger.decode(ledger.encode()))
     }
 
+    @Test fun onlyProvenDuplicatesAreCollapsedAndLegacyFilesArePreserved() {
+        val first = original.copy(contentDigest = "a".repeat(64))
+        val fresh = first.copy(id = "next", contentDigest = "b".repeat(64))
+        val duplicate = fresh.copy(id = "again")
+        val other = fresh.copy(id = "other", sourceUri = "content://camera/b")
+        val merged = listOf(first).addingImports(listOf(fresh, duplicate, other))
+        assertEquals(listOf(first, fresh, other), merged)
+        assertEquals("第 1 份 · 截图.png", merged.selectionLabel(first))
+        assertEquals("第 2 份 · 截图.png", merged.selectionLabel(fresh))
+        assertEquals(merged, decodeComposerAttachments(merged.toAttachmentJson()))
+        assertEquals(merged + duplicate, merged.addingImports(listOf(duplicate)) { it !== fresh })
+        assertEquals(merged, NativeCheckpoint.decode(NativeCheckpoint(attachments = merged).encode()).attachments)
+        val legacy = first.copy(id = "old", contentDigest = null)
+        assertEquals(listOf(legacy, fresh), listOf(legacy).addingImports(listOf(fresh)))
+        val damaged = listOf(first).toAttachmentJson()
+        damaged.getJSONObject(0).put("contentDigest", "unverified")
+        assertNull(decodeComposerAttachments(damaged).single().contentDigest)
+        val batch = SharedContentBatch("id", listOf(duplicate))
+        assertEquals("草稿中已有的相同附件不会重复加入。", batch.versionNotice(merged))
+        assertEquals("将保留新旧附件。可在草稿中逐份预览或移除。", batch.versionNotice(listOf(legacy)))
+        assertEquals("将保留新旧附件。可在草稿中逐份预览或移除。", batch.versionNotice(merged) { it !== fresh })
+        assertNull(batch.versionNotice(emptyList()))
+    }
+
     @Test fun noSubmissionBeforeTheVisibleReviewAndTheFirstAnswerWins() =
         runBlocking {
             val review = PhotoDropReview()

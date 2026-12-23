@@ -53,6 +53,20 @@ class AttachmentOwnerTest {
         assertTrue(other.valid(state))
     }
 
+    @Test fun anOldPickerIsIneligibleAfterHistoryReplacementOrBotRegrant() {
+        val grant = PhoneProfileAccess()
+        val captured = AttachmentOwner(a, state.authGeneration, grant = grant)
+        assertTrue(captured.valid(state))
+        a.storedSessionId = "replaced"
+        assertFalse(captured.valid(state))
+        a.storedSessionId = null
+        grant.revoke()
+        assertFalse(captured.valid(state))
+        val fresh = AttachmentOwner(a, state.authGeneration, grant = PhoneProfileAccess())
+        assertNotEquals(captured, fresh)
+        assertTrue(fresh.valid(state))
+    }
+
     @Test fun reassignedBotRoomAndNewLoginRejectTheOriginalImport() {
         val before = AttachmentOwner(a, state.authGeneration)
         a.botProfile = "beta"

@@ -232,7 +232,8 @@ class AgentDistributionTest {
         assertEquals("violet", preview.desktopOverlay?.accentColor)
         assertEquals(listOf("GITHUB_TOKEN"), preview.missingRequiredEnvVars)
         assertTrue(".env" in preview.scrubbedOrBlockedEntries)
-        assertTrue(preview.canImport)
+        assertFalse(preview.canImport)
+        assertTrue(preview.includedEntries.contains("SOUL.md"))
 
         // Importing as `default` MUST be rejected.
         val defaultOverride =
@@ -457,6 +458,8 @@ class AgentDistributionTest {
                                 JSONObject()
                                     .put("session_id", "s1")
                                     .put("process_id", "proc-9")
+                                    .put("started_at", "2026-10-06T14:10:09")
+                                    .put("pid", 123)
                                     .put("command", "pytest /Users/alice/secret/tests")
                                     .put("cwd", "/Users/alice/workspace/hermes")
                                     .put("status", "running")
@@ -467,7 +470,8 @@ class AgentDistributionTest {
                     "process.kill" ->
                         JSONObject()
                             .put("status", "killed")
-                            .put("command", "pytest")
+                            .put("session_id", params.getString("process_id"))
+                            .put("command", "pytest /Users/alice/secret/tests")
                             .put("exit_code", 137)
                     "process.stop" ->
                         JSONObject()
@@ -493,14 +497,19 @@ class AgentDistributionTest {
         assertEquals("hermes", procs[0].cwdShortName)
         assertFalse(procs[0].outputPreview.contains("/Users/alice"))
 
-        val kill = control.killProcess("default", "s1", "proc-9")
+        val kill = requireNotNull(control.killProcess("default", "s1", procs.single(), { true }))
         assertEquals(ProcessKillStatus.KILLED, kill.status)
         assertEquals(137, kill.exitCode)
-        assertEquals("process.kill", calls[3].second)
+        assertEquals("process.list", calls[3].second)
+        assertEquals("process.kill", calls[4].second)
 
-        val stop = control.stopProcesses("default", "s1")
-        assertEquals(2, stop.killed)
-        assertEquals(1, stop.delegations)
-        assertEquals("process.stop", calls[4].second)
+        val stop = control.killSelectedProcesses("default", "s1", procs) { true }
+        assertEquals(1, stop.killed)
+        assertEquals(0, stop.unconfirmed)
+        assertEquals("process.list", calls[5].second)
+        assertEquals("process.kill", calls[6].second)
+        assertEquals("s1", calls[6].third.getString("session_id"))
+        assertEquals("proc-9", calls[6].third.getString("process_id"))
+        assertTrue(calls.none { it.second == "process.stop" })
     }
 }

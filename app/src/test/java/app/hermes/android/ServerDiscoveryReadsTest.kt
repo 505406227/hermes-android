@@ -85,7 +85,10 @@ class ServerDiscoveryReadsTest {
         status = 503
         cache.health(listOf(server), auth, false)
         assertSame(stable, cache.health[server.originKey])
+        assertTrue(cache.healthChecks.getValue(server.originKey).checking)
         runCurrent()
+        assertEquals(ServiceIssue.SERVER, cache.healthChecks.getValue(server.originKey).issue)
+        assertFalse(cache.healthChecks.getValue(server.originKey).checking)
         assertEquals(3, reads.size)
         assertSame(stable, cache.health[server.originKey])
         status = 404
@@ -113,7 +116,10 @@ class ServerDiscoveryReadsTest {
         status = 500
         check(true)
         assertEquals(listOf(password), cache.providers[other.originKey])
+        assertTrue(cache.loginChecks.getValue(other.originKey).checking)
         runCurrent()
+        assertEquals(ServiceIssue.SERVER, cache.loginChecks.getValue(other.originKey).issue)
+        assertFalse(cache.loginChecks.getValue(other.originKey).checking)
         assertEquals(listOf(password), cache.providers[other.originKey])
         assertTrue(cache.loginErrors.isEmpty())
         status = 403
@@ -121,7 +127,9 @@ class ServerDiscoveryReadsTest {
         runCurrent()
         assertEquals(emptyList<DashboardAuthProviderOption>(), cache.providers[other.originKey])
         assertFalse(requireNotNull(cache.loginErrors[other.originKey]).contains("private"))
+        assertEquals(ServiceIssue.PERMISSION, cache.loginChecks.getValue(other.originKey).issue)
         cache.forget(other.originKey)
+        assertNull(cache.loginChecks[other.originKey])
         assertNull(cache.providers[other.originKey])
         assertTrue(cache.loginErrors.isEmpty())
     }
@@ -224,5 +232,66 @@ class ServerDiscoveryReadsTest {
         cache.login(other, previous, true, { true }) { throw AssertionError("stale authorization") }
         runCurrent()
         assertTrue(cache.providers.isEmpty())
+    }
+
+    @Test
+    fun cooldownAndOfflineCannotOverwriteTheLastAuthorizedResult() = runTest {
+        val route = NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true, metered = false)
+        val routes = kotlinx.coroutines.flow.MutableStateFlow(route)
+        val services = ServiceAvailability(routes = routes, elapsed = { now })
+        var calls = 0
+        val target = ServiceTarget.health(server)
+        val cache = ServerDiscoveryReads(
+            this,
+            server.originKey,
+            { it == auth },
+            { generation },
+            {
+                val read = services.begin(target)
+                when (++calls) {
+                    1 -> read.success()
+                    2 -> {
+                        read.failure(ServiceIssue.RATE_LIMITED, 9_000L)
+                        throw ApiException("limited", 429)
+                    }
+                    else -> {
+                        read.failure(ServiceIssue.TIMEOUT)
+                        throw java.net.SocketTimeoutException()
+                    }
+                }
+                ServerHealthSnapshot(server.originKey, ServerHealthState.HEALTHY)
+            },
+            { _, _ -> error("No cloud read") },
+            { now },
+            { services },
+        )
+        fun check() = cache.health(listOf(server), auth, true)
+        check()
+        runCurrent()
+        val cached = cache.health.getValue(server.originKey)
+        check()
+        runCurrent()
+        val restricted = cache.healthChecks.getValue(server.originKey)
+        assertEquals(ServiceIssue.RATE_LIMITED, restricted.issue)
+        assertTrue(requireNotNull(restricted.retryAtMs) >= now + 9_000L)
+        check()
+        runCurrent()
+        assertEquals(2, calls)
+        assertSame(cached, cache.health[server.originKey])
+        now = requireNotNull(restricted.retryAtMs) + 1
+        routes.value = route.transition(NetworkEnvironment(RouteKind.NONE), true)
+        check()
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(ServiceIssue.OFFLINE, cache.healthChecks.getValue(server.originKey).issue)
+        routes.value = routes.value.transition(route, true)
+        check()
+        runCurrent()
+        assertEquals(3, calls)
+        assertEquals(ServiceIssue.TIMEOUT, cache.healthChecks.getValue(server.originKey).issue)
+        assertSame(cached, cache.health[server.originKey])
+        cache.forget(server.originKey)
+        assertNull(cache.healthChecks[server.originKey])
+        assertNull(cache.health[server.originKey])
     }
 }

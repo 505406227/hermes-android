@@ -3,6 +3,9 @@ package app.hermes.android
 import android.Manifest
 import android.content.SharedPreferences
 import android.media.AudioDeviceInfo
+import app.hermes.android.designsystem.HermesThemeMode
+import app.hermes.android.designsystem.HermesThemePack
+import app.hermes.android.designsystem.HermesThemePackSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -116,27 +119,27 @@ class Api34BaselineTest {
     fun dynamicColorPersistsAndSummarizesWithoutPreAndroid12Fallback() {
         val prefs = MemoryPrefs()
         val theme = HermesThemePreferences(prefs)
-        theme.setColorSource(HermesColorSource.DYNAMIC)
-        theme.setThemeMode(HermesThemeMode.DARK)
+        assertTrue(theme.useAppearance(HermesThemePackSpec(themePack = HermesThemePack.Dynamic, themeMode = HermesThemeMode.Dark)))
 
         val reloaded = HermesThemePreferences(prefs)
-        assertEquals(HermesColorSource.DYNAMIC, reloaded.colorSource)
+        assertEquals(HermesThemePack.Dynamic, reloaded.config.themePack)
         assertEquals("跟随壁纸 · 深色", reloaded.summary())
         assertTrue(reloaded.saveFavorite())
-        assertEquals(HermesColorSource.DYNAMIC, HermesThemePreferences(prefs).favorite?.colorSource)
+        assertEquals(HermesThemePack.Dynamic, HermesThemePreferences(prefs).favorite?.themePack)
     }
 
     @Test
     fun resolveColorSchemeAndWindowAppearanceHandleDynamicSourceCleanly() {
-        val light = resolveColorScheme(null, HermesColorSource.DYNAMIC, isDark = false)
-        val dark = resolveColorScheme(null, HermesColorSource.DYNAMIC, isDark = true)
-        assertEquals(IndigoLightColorScheme, light)
-        assertEquals(IndigoDarkColorScheme, dark)
+        val spec = HermesThemePackSpec(themePack = HermesThemePack.Dynamic, themeMode = HermesThemeMode.Dark)
+        val light = spec.resolveColorScheme(isDark = false)
+        val dark = spec.resolveColorScheme(isDark = true)
+        assertEquals(app.hermes.android.designsystem.DynamicLightFallbackColorScheme, light)
+        assertEquals(app.hermes.android.designsystem.DynamicDarkFallbackColorScheme, dark)
 
         val window =
             resolveWindowAppearance(
                 context = null,
-                config = HermesAppearanceConfig(HermesColorSource.DYNAMIC, HermesThemeMode.DARK),
+                config = spec,
                 systemDark = false,
             )
         assertTrue(window.isDark)

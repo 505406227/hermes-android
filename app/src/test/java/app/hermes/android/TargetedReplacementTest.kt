@@ -151,10 +151,13 @@ class TargetedReplacementTest {
             initial.withReceipt(receipt("new", "started").put("input_id", "other")),
         )
         val row = receipt("new", "started", 5).put("text", request.input).put("input_id", "other")
-        val resume = snapshot().put("pending", JSONArray().put(row))
-        assertEquals(initial, initial.pending(resume))
+        val bound = initial.copy(target = target.copy(epoch = "a".repeat(32)))
+        val resume = bound.page(row)
+        assertEquals(bound, bound.replay(resume))
         row.put("input_id", "new-input")
-        val live = initial.pending(resume)
+        val replayed = bound.replay(resume)
+        assertEquals(ReplacementStatus.Unknown, replayed.next)
+        val live = replayed.withReceipt(row)
         assertEquals("new", live.newId)
         assertEquals(ReplacementStatus.Started, live.next)
         assertEquals(ReplacementStatus.Unknown, live.old)
@@ -168,5 +171,69 @@ class TargetedReplacementTest {
         assertEquals(done, done.withReceipt(receipt("turn", "started"), original = true))
         assertFalse(done.belongsTo("default", "other"))
         assertFalse(done.belongsTo("other", "a"))
+    }
+
+    private fun ReplacementRecord.page(entry: JSONObject): JSONObject {
+        val event = JSONObject().put("type", "session.info").put("session_id", this.target.sessionId)
+            .put("replay_epoch", this.target.epoch).put("seq", firstSequence + 1)
+            .put("payload", JSONObject().put("pending", JSONArray().put(entry)))
+        return JSONObject().put("events", JSONArray().put(event)).put("replay_epoch", this.target.epoch)
+    }
+
+    @Test fun delayedReplacementCheckReadsOnlyTheOldAndNewAdmissionsAndCannotResume() = runBlocking {
+        val record = record().copy(target = target.copy(epoch = "a".repeat(32)))
+        val calls = mutableListOf<String>()
+        val row = receipt("next", "queued", 5).put("input_id", request.submissionId)
+        val after = record.inspect(
+            current = { true },
+            events = { args ->
+                assertEquals(record.target.epoch, args.getString("replay_epoch"))
+                assertEquals(record.firstSequence, args.getLong("last_sequence"))
+                calls += "events"
+                record.page(row)
+            },
+            receipt = { admission ->
+                calls += admission
+                if (admission == "turn") receipt("turn", "terminal").put("outcome", "cancelled") else row
+            },
+        )
+        assertEquals(listOf("turn", "events", "next"), calls)
+        assertEquals(ReplacementStatus.Stopped, after.old)
+        assertEquals(ReplacementStatus.Queued, after.next)
+        calls.clear()
+        val done = after.inspect({ true }, { error("Already identified") }) { admission ->
+            calls += admission
+            receipt(admission, "terminal", 5).put("outcome", "completed")
+        }
+        assertEquals(listOf("next"), calls)
+        assertEquals(ReplacementStatus.Completed, done.next)
+        assertEquals(done, done.inspect({ true }, { error("No replay") }) { error("No receipt") })
+        var running = true
+        val stale = runCatching {
+            record.inspect({ running }, { error("Revoked") }) {
+                running = false
+                receipt("turn", "terminal").put("outcome", "cancelled")
+            }
+        }
+        assertTrue(stale.exceptionOrNull() is NativeTurnUnconfirmed)
+    }
+
+    @Test fun anotherBotOrConflictingEchoCannotSettleEitherHalf() {
+        val record = record()
+        for (original in listOf(true, false)) {
+            val id = if (original) "turn" else "next"
+            for ((field, echo) in listOf(
+                "accepted" to false, "success" to false, "ok" to "true", "session_id" to "other",
+                "profile" to "other", "profile_id" to "other", "interrupt_admission_id" to "changed",
+                "replay_epoch" to "changed",
+            )) {
+                val top = receipt(id, "started").put(field, echo)
+                val ref = receipt(id, "started").apply { getJSONObject("ref").put(field, echo) }
+                assertEquals(record, record.withReceipt(top, original))
+                assertEquals(record, record.withReceipt(ref, original))
+            }
+        }
+        val crossed = receipt("next", "started").apply { getJSONObject("ref").put("submission_id", "old") }
+        assertEquals(record, record.withReceipt(crossed))
     }
 }

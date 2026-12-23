@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -12,6 +13,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -22,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -126,19 +128,21 @@ internal fun OfficeAttachment(
     file
         ?.takeIf {
             it.file.nameWithoutExtension == id && it.origin?.matches(owner, source.profile, source.sessions) == true
-        }?.let { OfficeFileRow(it, source.actions) }
+        }?.let { OfficeFileRow(it, source.actions, source.current) }
 }
 
 @Composable
 internal fun OfficeFileRow(
     file: OfficeFile,
     actions: LibraryActions,
+    sourceAllowed: DeliveryPermission = { true },
 ) {
     val api = LocalPhoneApi.current ?: return
 
-    fun allowed() = file.available(api, actions)
+    fun allowed() = sourceAllowed() && file.available(api, actions)
     if (!allowed()) return
     val context = LocalContext.current
+    var saved by remember(file.saveIdentity, actions.accessId) { mutableStateOf<SavedDelivery?>(null) }
     val save =
         rememberDeliverySaver(
             "${actions.owner}:office:${file.saveIdentity}",
@@ -148,6 +152,7 @@ internal fun OfficeFileRow(
                 if (origin == null) actions.current else actions.capture(origin.profile, origin.session)
             },
             recheck = file::recheck,
+            onSaved = { saved = it },
         ) { message ->
             if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
@@ -158,43 +163,142 @@ internal fun OfficeFileRow(
             file.load().also { check(allowed()) { "文件来源已不可访问" } }
         }
     }
+    saved?.let { OpenSavedDelivery(it) { reason -> Toast.makeText(context, reason, Toast.LENGTH_SHORT).show() } }
 }
 
+/** Share the same save journal between a reply and its authorized preview. */
+internal fun SafeLibraryArtifact.saveOwner(account: String, delivery: Boolean = true): String {
+    val owner = if (delivery) "$account:delivery" else account
+    return "$owner:${inIndexScope(id)}:$messageId"
+}
+
+/** A reply card may only open the same evidence as the authorized library row.
+ * A dismissed/unindexed receipt can still be saved from its own reply after rechecking it. */
 @Composable
 internal fun GeneratedFileRow(
     file: SafeLibraryArtifact,
     source: PrivateFileSource,
 ) {
-    val actions = source.actions
-    val reference = file.deliveryReference() ?: return
-
-    fun allowed() =
-        file.profile == source.profile &&
-            file.sessionId in source.sessions &&
-            actions.privateAllowed(file.profile, file.sessionId)
-    if (!allowed()) return
-    if (reference.large || reference.media) {
-        ManagedSaveCard(file, actions, ::allowed, showTitle = true)
-        return
+    GeneratedFileCard(file, source.actions) {
+        source.current() && file.profile == source.profile &&
+            file.sessionId in source.sessions && source.actions.privateAllowed(file.profile, file.sessionId)
     }
+}
+
+@Composable
+internal fun GeneratedFileCard(
+    file: SafeLibraryArtifact,
+    actions: LibraryActions,
+    allowed: DeliveryPermission,
+) {
+    val reference = file.deliveryReference() ?: return
     val client = actions.deliveries ?: return
     val context = LocalContext.current
-    val save =
-        rememberDeliverySaver(
-            "${actions.owner}:delivery:${file.id}:${file.messageId}",
-            ::allowed,
-            capture = { actions.capture(file.profile, file.sessionId) },
-            recheck = { client.source(file, client.lease(file, ::allowed)) },
+    if (!allowed()) return
+    // A flat historical message without an owner stamp cannot acquire the current
+    // generation merely because a replacement Bot reuses its profile and message ID.
+    if (!actions.matchesReplyOwner(file)) {
+        FileHint("无法核对文件来源。请在「资料」中查看成果。")
+        return
+    }
+
+    val canonical = actions.resolveGenerated(file)
+    val edited = canonical?.let(actions.editor)?.edited == true
+    val preview = canonical?.takeIf { reference.hasLibraryPreview && actions.canRead(it) }
+    var open by remember(actions.accessId, file) { mutableStateOf<LibraryChoice?>(null) }
+    val onPreview: (() -> Unit)? = preview?.let { item ->
+        {
+            val grant = actions.captureItem(item)
+            if (allowed() && grant() && actions.resolveGenerated(file) == item) {
+                open = LibraryChoice(item, grant)
+            }
+        }
+    }
+
+    if (reference.large || reference.media) {
+        ManagedSaveCard(canonical ?: file, actions, allowed, showTitle = true, onPreview = onPreview)
+    } else {
+        val record = canonical ?: file
+        val owner = record.saveOwner(actions.owner)
+        var saved by remember(owner, actions.accessId) { mutableStateOf<SavedDelivery?>(null) }
+        val save = rememberDeliverySaver(
+            owner,
+            allowed,
+            capture = {
+                val grant = actions.capture(file.profile, file.sessionId)
+                val route = actions.networkGrant()
+                val check: DeliveryPermission = { grant?.invoke() == true && route() && allowed() }
+                if (canonical == null) check else actions.captureItem(record, transfer = true)
+            },
+            recheck = { client.source(record, client.lease(record, allowed)) },
+            onSaved = { saved = it },
         ) { message ->
             if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
-    DocumentCard(
-        "${file.title} · 取回当前路径的文件",
-        "generated-file",
-        image = reference.mime.startsWith("image/"),
-        download = { save.toDownloads(file.title, reference.mime) { client.download(file, ::allowed) } },
+        DocumentCard(
+            label = file.title,
+            tag = "generated-file",
+            image = reference.mime.startsWith("image/"),
+            detail = when {
+                edited -> "已在手机上编辑"
+                preview == null -> "保存原件 · ${formatArtifactSize(reference.size)}"
+                else -> "预览 · ${formatArtifactSize(reference.size)}"
+            },
+            onPreview = onPreview,
+            download = if (edited) null else ({
+                save.toDownloads(file.title, reference.mime) { client.download(record, allowed) }
+            }),
+        ) {
+            if (!edited) save(file.title, reference.mime) { client.download(record, allowed) }
+        }
+        saved?.let { OpenSavedDelivery(it) { reason -> Toast.makeText(context, reason, Toast.LENGTH_SHORT).show() } }
+    }
+
+    val choice = open ?: return
+    val item = canonical?.takeIf { it.copy(kept = choice.item.kept) == choice.item }
+    if (item == null || !allowed() || !choice.authorized()) {
+        LaunchedEffect(choice) { open = null }
+        return
+    }
+    key(choice) {
+        LibraryArtifactPreviewSheet(
+            p = LocalPalette.current,
+            pages = listOf(item),
+            initialPage = 0,
+            cache = remember { LibraryPhotos() },
+            actions = actions,
+            onJumpToSession = {
+                if (allowed() && choice.authorized()) {
+                    open = null
+                    actions.jump(it)
+                }
+            },
+            onOpenExternalUrl = {},
+            network = libraryNetwork(actions),
+            onRemove = {},
+            closeForDraft = { open = null },
+            onDismiss = { open = null },
+        )
+    }
+}
+
+@Composable
+internal fun DocumentHeading(
+    label: String,
+    image: Boolean,
+    preview: Boolean,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        save(file.title, reference.mime) { client.download(file, ::allowed) }
+        AppIcon(if (image) AppIconName.Photo else AppIconName.Doc, size = 24.dp, tint = scheme.primary)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        AppIcon(if (preview) AppIconName.ChevronRight else AppIconName.Download, size = 20.dp, tint = scheme.onSurfaceVariant)
     }
 }
 
@@ -203,22 +307,25 @@ private fun DocumentCard(
     label: String,
     tag: String,
     image: Boolean = false,
+    detail: String = "保存原件",
+    onPreview: (() -> Unit)? = null,
     download: (() -> Unit)? = null,
     save: () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().hermesSegmentedCard(0, 1)
-            .clickable(onClickLabel = "保存文件", onClick = save)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag(tag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val primary = onPreview ?: save
+    Column(
+        Modifier.fillMaxWidth().hermesSegmentedCard(0, 1).testTag(tag)
+            .clickable(onClickLabel = if (onPreview != null) "预览文件" else "保存原件", onClick = primary),
     ) {
-        AppIcon(if (image) AppIconName.Photo else AppIconName.Doc, size = 24.dp, tint = scheme.primary)
-        Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-        if (download != null) TextButton(onClick = download) { Text("保存到下载") }
-        AppIcon(AppIconName.Download, size = 20.dp, tint = scheme.onSurfaceVariant)
+        DocumentHeading(label, image, onPreview != null)
+        Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+            FileHint(detail)
+            if (download != null) {
+                FileActions {
+                    WorkspaceFileButton("保存到下载", HermesButtonStyle.Text, icon = AppIconName.Download, click = download)
+                    if (onPreview != null) WorkspaceFileButton("另存", HermesButtonStyle.Text, click = save)
+                }
+            }
+        }
     }
 }

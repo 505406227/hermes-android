@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
 import kotlinx.coroutines.CompletableDeferred
@@ -47,7 +48,10 @@ class PhoneAccountDeviceTest {
                                 finished++
                             }
                         },
-                        approved = { saved = it; active.value = null },
+                        approved = {
+                            saved = it
+                            active.value = null
+                        },
                         failed = { error(it) },
                         cancel = { active.value = null },
                         browser =

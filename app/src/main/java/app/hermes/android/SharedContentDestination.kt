@@ -35,12 +35,35 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private class ShareChoice(
+/** Selection is a receipt for one editor, room or directory entry, never just a visible title. */
+internal data class ShareRecipient(
     val key: String,
-    val title: String,
-    val profile: String,
-    val select: () -> Unit,
+    val owner: TaskOwner,
+    val editor: AttachmentOwner? = null,
+    val slot: PrivateDraftRecipient? = null,
+    val entry: DirectorySession? = null,
+    val group: HostedGroupRoom? = null,
+    val binding: HostedGroups.AttachmentScope? = null,
 )
+
+private class ShareChoice(
+    val recipient: ShareRecipient,
+    val title: String,
+    val select: () -> Unit,
+) {
+    val key: String get() = recipient.key
+    val profile: String get() = recipient.owner.profile
+    val subtitle: String get() {
+        val id = recipient.entry?.sessionId?.rawSessionId() ?: recipient.editor?.session?.sessionId ?: recipient.group?.id
+        return if (id.isNullOrBlank()) profile else "$profile · $id"
+    }
+}
+
+private fun SharedContentInbox.reviewBatch(showFirstQuestion: Boolean): SharedContentBatch? =
+    batches.firstOrNull { !it.isFirstQuestion } ?: batches.firstOrNull { showFirstQuestion && it.isFirstQuestion }
+
+internal fun SharedContentInbox?.receiverVisible(showFirstQuestion: Boolean): Boolean =
+    this != null && (notice != null || reviewBatch(showFirstQuestion) != null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,16 +77,21 @@ internal fun SharedContentDestination(
     canEdit: (SessionState) -> Boolean,
     canDisplayProfile: (String?) -> Boolean,
     canUseEntry: (DirectorySession) -> Boolean,
-    newBot: String?,
+    newDrafts: List<PrivateDraftRecipient>,
+    access: TaskAccess,
+    intake: AttachmentIntake,
+    groupScope: (String) -> HostedGroups.AttachmentScope,
     server: String?,
-    onNew: (String, SharedContentBatch) -> Unit,
+    onNew: (PrivateDraftRecipient, SharedContentBatch) -> Unit,
     onLocal: (SessionState, SharedContentBatch) -> Unit,
     onRemote: (DirectorySession, SharedContentBatch) -> Unit,
     onGroup: (HostedGroupRoom, SharedContentBatch) -> Unit,
     library: LibraryDraft? = null,
     cancelLibrary: () -> Unit = {},
+    showFirstQuestion: Boolean = true,
+    postponeFirstQuestion: () -> Unit = {},
 ) {
-    val batch = page?.batch ?: library?.batch ?: inbox?.batches?.firstOrNull()
+    val batch = page?.batch ?: library?.batch ?: inbox?.reviewBatch(showFirstQuestion)
     val notice =
         when {
             page != null -> page.notice
@@ -82,74 +110,106 @@ internal fun SharedContentDestination(
     }
     val current = state.current
     val currentId = "current:${current.botProfile}:${current.key}:${current.hostedRoomKey.orEmpty()}"
-    val newId = "new:$newBot"
-    val recent =
-        sessionSidebarItems(
-            state,
-            onLocal = { key ->
-                val session = state.sessions[key] ?: state.composer.takeIf { it.key == key }
-                if (session != null && canEdit(session)) onLocal(session, batch)
-            },
-            onRemote = { onRemote(it, batch) },
-            canDisplayProfile = canDisplayProfile,
-        )
-    val choices =
-        buildList<ShareChoice> {
-            val currentProfile = current.botProfile
-            if (currentProfile != null && canEdit(current)) {
-                val label = currentRoom?.name ?: current.displayTitle.ifBlank { "新会话" }
-                add(
-                    ShareChoice(currentId, "当前 · $label", currentProfile) {
-                        onLocal(current, batch)
-                    },
-                )
-            }
-            if (newBot != null && (current !== state.composer || current.botProfile != newBot || currentRoom != null)) {
-                add(ShareChoice(newId, if (page == null) "新会话" else "新建私聊", newBot) { onNew(newBot, batch) })
-            }
-            for (row in recent) {
-                if (row.selected || row.key == "local:${state.composer.key}" || row.cloudArchived) continue
-                if (row.isExternalChannelItem() || row.hasUnknownSourceChannel()) continue
-                val profile = row.resolvedProfileName() ?: continue
-                val entry = row.directoryEntry
-                val local =
-                    when {
-                        entry != null -> entry.findLocal(state.sessions.values)
-                        row.key.startsWith("local:") -> state.sessions[row.key.removePrefix("local:")]
-                        else ->
-                            state.sessions.values.singleOrNull {
-                                val id = it.sessionId
-                                id != null && it.botProfile == profile && profileSessionKey(profile, id) in row.sessionIds
-                            }
-                    }
-                if (local != null && !canEdit(local)) continue
-                if (entry == null && local == null) continue
-                if (entry != null && !canUseEntry(entry)) continue
-                if (!canDisplayProfile(profile) || row.sessionIds.any { it.sessionProfile() != profile }) continue
-                val key = "private:$profile:${entry?.storedSessionId ?: row.key}"
-                add(ShareChoice(key, row.title, profile, row.onSelect))
-            }
-            for (group in rooms) {
-                if (group.key == currentRoom?.key || group.members.isEmpty() || !canDisplayProfile(group.profile)) continue
-                add(ShareChoice("group:${group.profile}:${group.key}", group.name, group.profile) { onGroup(group, batch) })
-            }
+    val recent = sessionSidebarItems(
+        state, onLocal = {}, onRemote = {}, canDisplayProfile = canDisplayProfile, includeCached = true,
+    )
+    val choices = buildList {
+        val currentOwner = current.botProfile?.let(access::owner)
+        val currentEditor = intake.dropOwner(current)
+        if (currentOwner != null && currentEditor != null && canEdit(current)) {
+            val label = currentRoom?.name ?: current.displayTitle.ifBlank { "新会话" }
+            val id = ShareRecipient(currentId, currentOwner, editor = currentEditor, group = currentRoom)
+            add(ShareChoice(id, "当前 · $label") { if (state.current === current) onLocal(current, batch) })
         }
-    var chosen by remember(inbox, batch.id) { mutableStateOf(if (library == null) currentId else "") }
+        for (draft in newDrafts) {
+            val profile = draft.owner.profile
+            if (current === state.composer && current.botProfile == profile && currentRoom == null) continue
+            val id = ShareRecipient("new:$profile", draft.owner, slot = draft)
+            add(ShareChoice(id, "新建私聊") { onNew(draft, batch) })
+        }
+        for (row in recent) {
+            if (row.selected || row.key == "local:${state.composer.key}" || row.cloudArchived) continue
+            if (row.isExternalChannelItem() || row.hasUnknownSourceChannel()) continue
+            val profile = row.resolvedProfileName() ?: continue
+            val owner = access.owner(profile) ?: continue
+            val entry = row.directoryEntry
+            val local = when {
+                entry != null -> entry.findLocal(state.sessions.values)
+                row.key.startsWith("local:") -> state.sessions[row.key.removePrefix("local:")]
+                else -> state.sessions.values.singleOrNull {
+                    val id = it.sessionId
+                    id != null && it.botProfile == profile && profileSessionKey(profile, id) in row.sessionIds
+                }
+            }
+            val editor = local?.let(intake::dropOwner)
+            if (local != null && (editor == null || !canEdit(local) || local.botProfile != profile)) continue
+            if (entry == null && local == null) continue
+            if (entry != null && !canUseEntry(entry)) continue
+            if (!canDisplayProfile(profile) || row.sessionIds.any { it.sessionProfile() != profile }) continue
+            val address = "private:$profile:${entry?.sessionId ?: row.key}"
+            val id = ShareRecipient(address, owner, editor = editor, entry = entry)
+            add(ShareChoice(id, row.title) {
+                if (entry != null) onRemote(entry, batch) else if (local != null) onLocal(local, batch)
+            })
+        }
+        for (group in rooms) {
+            if (group.key == currentRoom?.key || group.members.isEmpty() || !canDisplayProfile(group.profile)) continue
+            val owner = access.owner(group.profile) ?: continue
+            val id = ShareRecipient("group:${group.profile}:${group.key}", owner, group = group, binding = groupScope(group.key))
+            add(ShareChoice(id, group.name) { onGroup(group, batch) })
+        }
+    }
+    var chosen by remember(inbox, batch) {
+        mutableStateOf(if (library == null && !batch.isFirstQuestion) choices.singleOrNull { it.key == currentId }?.recipient else null)
+    }
     var query by remember(inbox, batch.id) { mutableStateOf("") }
     val matches =
         if (query.isBlank()) {
             choices
         } else {
             val search = query.trim()
-            choices.filter { it.title.contains(search, true) || it.profile.contains(search, true) }
+            choices.filter { it.title.contains(search, true) || it.subtitle.contains(search, true) }
         }
     // Removing a chosen row, changing the Bot for new conversations or filtering the list cannot retarget a share.
-    val selected = matches.singleOrNull { it.key == chosen }
-    val dismiss: () -> Unit = page?.dismiss ?: if (library != null) cancelLibrary else ({ inbox?.discard(batch.id) })
+    var election by remember(inbox, batch) { mutableStateOf(0L) }
+    val permission = remember(access, chosen, election) {
+        chosen?.let { receipt ->
+            val keys = buildSet<String> {
+                receipt.entry?.allKnownKeys()?.let { addAll(it) }
+                receipt.editor?.session?.historySessionId?.let { add(it) }
+            }
+            access.captureDirectoryPermission(receipt.owner, keys)
+        }
+    }
+    val revoked = chosen != null && (permission?.invoke() != true || choices.none { it.recipient == chosen })
+    val selected = if (revoked) null else matches.singleOrNull { it.recipient == chosen }
+    val existing = selected?.recipient?.let { target -> (target.editor?.session ?: target.slot?.editor)?.draftAttachments }
+    val versionNotice = remember(batch, existing, store) {
+        existing?.let { batch.versionNotice(it, store::hasFile) }
+    }
+    fun confirm() {
+        val choice = selected ?: return
+        val receipt = choice.recipient
+        val currentSelection = receipt == chosen && permission?.invoke() == true && access.retains(receipt.owner) &&
+            receipt.editor?.let(intake::owns) != false &&
+            receipt.binding?.let { groupScope(it.slot) == it } != false &&
+            receipt.entry?.let {
+                state.directory.sessions().singleOrNull { row -> row.sessionId == it.sessionId } == it &&
+                    it.findLocal(state.sessions.values) === receipt.editor?.session && canUseEntry(it)
+            } != false
+        if (currentSelection) choice.select() else chosen = null
+    }
+    val dismiss: () -> Unit = when {
+        batch.isFirstQuestion -> postponeFirstQuestion
+        page != null -> page.dismiss
+        library != null -> cancelLibrary
+        else -> ({ inbox?.discard(batch.id) })
+    }
     val title =
         when {
             page != null -> "将页面摘录加入私聊"
-            library != null -> "将产物加入草稿"
+            library != null -> library.content.draftAction.destination
+            batch.isFirstQuestion -> "把问题加入哪个会话？"
             batch.attachments.isEmpty() -> "将文字加入草稿"
             batch.attachments.all { it.isImage } -> "将图片加入草稿"
             else -> "将 PDF 加入草稿"
@@ -167,6 +227,8 @@ internal fun SharedContentDestination(
                 item {
                     SharedContentPreviews(batch, store)
                     if (notice != null) Text(notice, color = LocalPalette.current.accent)
+                    else if (versionNotice != null) Text(versionNotice, style = MaterialTheme.typography.bodySmall)
+                    if (revoked) Text("原目标已变化。请重新选择。", color = MaterialTheme.colorScheme.error)
                     if (choices.size > 6 || query.isNotEmpty()) {
                         OutlinedTextField(
                             value = query,
@@ -184,7 +246,12 @@ internal fun SharedContentDestination(
                     }
                 }
                 items(matches, key = { it.key }) { row ->
-                    ShareTargetRow(row, chosen == row.key) { if (library?.busy != true) chosen = row.key }
+                    ShareTargetRow(row, !revoked && chosen == row.recipient) {
+                        if (library?.busy != true) {
+                            chosen = row.recipient
+                            election++
+                        }
+                    }
                 }
             }
             Row(
@@ -192,10 +259,11 @@ internal fun SharedContentDestination(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = dismiss) { Text("取消") }
+                TextButton(onClick = dismiss) { Text(if (batch.isFirstQuestion) "稍后" else "取消") }
                 HermesButton(
                     text = if (library?.busy == true) "正在读取原件" else "加入草稿",
-                    onClick = { selected?.select?.invoke() },
+                    onClick = ::confirm,
+                    maxLines = 3,
                     enabled = selected != null && library?.busy != true,
                     style = HermesButtonStyle.Primary,
                     modifier = Modifier.weight(1f),
@@ -248,7 +316,7 @@ private fun ShareTargetRow(
         RadioButton(selected, onClick = null)
         Column {
             Text(choice.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(choice.profile, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(choice.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

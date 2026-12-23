@@ -82,6 +82,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesSemanticColors
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
+import app.hermes.android.designsystem.relativeLuminance
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -1683,6 +1688,7 @@ internal fun MermaidFullScreenDialog(
                 decorFitsSystemWindows = false,
             ),
     ) {
+        DialogSystemBars(scheme.surface)
         BackHandler(onBack = onDismiss)
         Column(
             modifier =
@@ -1874,11 +1880,12 @@ internal fun DrawScope.drawMermaidFlowchart(
         return
     }
     val dpScale = density
-    val labelStyle = if (compact) {
-        TextStyle(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-    } else {
-        TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
-    }
+    val labelStyle =
+        if (compact) {
+            TextStyle(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+        } else {
+            TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+        }
     val edgeLabelStyle = TextStyle(fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium)
     val subgraphTitleStyle = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
 
@@ -2367,8 +2374,9 @@ private fun parseClassDiagram(bodyLines: List<String>): MermaidParseResult {
         }
         val inlineMember = CLASS_MEMBER_INLINE_REGEX.matchEntire(line)
         if (inlineMember != null) {
-            val target = ensureClass(inlineMember.groupValues[1].trim())
-                ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
+            val target =
+                ensureClass(inlineMember.groupValues[1].trim())
+                    ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
             addMember(target, inlineMember.groupValues[2])
             continue
         }
@@ -2413,7 +2421,11 @@ private fun parseErDiagram(bodyLines: List<String>): MermaidParseResult {
                     MermaidErAttribute(
                         type = attrMatch.groupValues[1],
                         name = attrMatch.groupValues[2],
-                        keyTag = attrMatch.groupValues[3].trim().uppercase().ifEmpty { null },
+                        keyTag =
+                            attrMatch.groupValues[3]
+                                .trim()
+                                .uppercase()
+                                .ifEmpty { null },
                         comment = attrMatch.groupValues[4].trim().ifEmpty { null },
                     ),
                 )
@@ -2471,11 +2483,12 @@ private fun parseGanttDiagram(bodyLines: List<String>): MermaidParseResult {
     fun parseEpochDay(token: String): Long? {
         val m = GANTT_ISO_DATE_REGEX.matchEntire(token.trim()) ?: return null
         return runCatching {
-            java.time.LocalDate.of(
-                m.groupValues[1].toInt(),
-                m.groupValues[2].toInt(),
-                m.groupValues[3].toInt(),
-            ).toEpochDay()
+            java.time.LocalDate
+                .of(
+                    m.groupValues[1].toInt(),
+                    m.groupValues[2].toInt(),
+                    m.groupValues[3].toInt(),
+                ).toEpochDay()
         }.getOrNull()
     }
 
@@ -2527,7 +2540,12 @@ private fun parseGanttDiagram(bodyLines: List<String>): MermaidParseResult {
                     return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
                 }
                 val label = line.substringBefore(':').trim()
-                val metaTokens = line.substringAfter(':').split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val metaTokens =
+                    line
+                        .substringAfter(':')
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
                 if (label.isEmpty() || metaTokens.isEmpty()) continue
                 var status = MermaidGanttTaskStatus.NORMAL
                 var taskId = "t_${totalTaskCount + 1}"
@@ -2541,7 +2559,13 @@ private fun parseGanttDiagram(bodyLines: List<String>): MermaidParseResult {
                         tl == "active" && status == MermaidGanttTaskStatus.NORMAL -> status = MermaidGanttTaskStatus.ACTIVE
                         tl == "done" && status == MermaidGanttTaskStatus.NORMAL -> status = MermaidGanttTaskStatus.DONE
                         tl.startsWith("after ") -> {
-                            val depId = tok.substring(6).trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                            val depId =
+                                tok
+                                    .substring(6)
+                                    .trim()
+                                    .split(Regex("\\s+"))
+                                    .firstOrNull()
+                                    .orEmpty()
                             startDay = taskEndById[depId] ?: rollingDay
                         }
                         parseEpochDay(tok) != null -> {
@@ -2594,7 +2618,13 @@ private fun parsePieDiagram(
     bodyLines: List<String>,
 ): MermaidParseResult {
     val showData = header.contains("showData", ignoreCase = true)
-    var title = PIE_HEADER_REGEX.matchEntire(header)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    var title =
+        PIE_HEADER_REGEX
+            .matchEntire(header)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            .orEmpty()
     val rawSlices = mutableListOf<Pair<String, Float>>()
     for (rawLine in bodyLines) {
         val line = rawLine.trim()
@@ -2641,7 +2671,14 @@ private fun parseGitGraphDiagram(bodyLines: List<String>): MermaidParseResult {
         val lower = line.lowercase()
         when {
             lower.startsWith("branch ") -> {
-                val name = line.substring(7).trim().split(Regex("\\s+")).firstOrNull()?.trim('"').orEmpty()
+                val name =
+                    line
+                        .substring(7)
+                        .trim()
+                        .split(Regex("\\s+"))
+                        .firstOrNull()
+                        ?.trim('"')
+                        .orEmpty()
                 if (name.isNotEmpty() && name !in branchHeads) {
                     if (branches.size >= MERMAID_MAX_NODES) {
                         return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
@@ -2652,7 +2689,14 @@ private fun parseGitGraphDiagram(bodyLines: List<String>): MermaidParseResult {
                 }
             }
             lower.startsWith("checkout ") || lower.startsWith("switch ") -> {
-                val name = line.substringAfter(' ').trim().split(Regex("\\s+")).firstOrNull()?.trim('"').orEmpty()
+                val name =
+                    line
+                        .substringAfter(' ')
+                        .trim()
+                        .split(Regex("\\s+"))
+                        .firstOrNull()
+                        ?.trim('"')
+                        .orEmpty()
                 if (name.isNotEmpty()) {
                     branchIndex(name) ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
                     currentBranch = name
@@ -2665,14 +2709,21 @@ private fun parseGitGraphDiagram(bodyLines: List<String>): MermaidParseResult {
                 val id = GIT_KV_ID_REGEX.find(line)?.groupValues?.get(1) ?: "c${autoCommitSeq++}"
                 val tag = GIT_KV_TAG_REGEX.find(line)?.groupValues?.get(1)
                 val type =
-                    when (GIT_KV_TYPE_REGEX.find(line)?.groupValues?.get(1)?.uppercase()) {
+                    when (
+                        GIT_KV_TYPE_REGEX
+                            .find(line)
+                            ?.groupValues
+                            ?.get(1)
+                            ?.uppercase()
+                    ) {
                         "REVERSE" -> MermaidGitCommitType.REVERSE
                         "HIGHLIGHT" -> MermaidGitCommitType.HIGHLIGHT
                         else -> MermaidGitCommitType.NORMAL
                     }
                 val parent = branchHeads[currentBranch]
-                val bIdx = branchIndex(currentBranch)
-                    ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
+                val bIdx =
+                    branchIndex(currentBranch)
+                        ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
                 val commit = MermaidGitCommit(id, currentBranch, bIdx, parent, null, tag, type)
                 commits += commit
                 branchHeads[currentBranch] = commits.lastIndex
@@ -2681,13 +2732,21 @@ private fun parseGitGraphDiagram(bodyLines: List<String>): MermaidParseResult {
                 if (commits.size >= MERMAID_MAX_NODES) {
                     return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
                 }
-                val sourceBranch = line.substring(6).trim().split(Regex("\\s+")).firstOrNull()?.trim('"').orEmpty()
+                val sourceBranch =
+                    line
+                        .substring(6)
+                        .trim()
+                        .split(Regex("\\s+"))
+                        .firstOrNull()
+                        ?.trim('"')
+                        .orEmpty()
                 val id = GIT_KV_ID_REGEX.find(line)?.groupValues?.get(1) ?: "merge-$sourceBranch"
                 val tag = GIT_KV_TAG_REGEX.find(line)?.groupValues?.get(1)
                 val parent = branchHeads[currentBranch]
                 val mergeParent = branchHeads[sourceBranch]
-                val bIdx = branchIndex(currentBranch)
-                    ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
+                val bIdx =
+                    branchIndex(currentBranch)
+                        ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
                 val commit =
                     MermaidGitCommit(
                         id = id,
@@ -2706,8 +2765,9 @@ private fun parseGitGraphDiagram(bodyLines: List<String>): MermaidParseResult {
                 }
                 val srcId = GIT_KV_ID_REGEX.find(line)?.groupValues?.get(1) ?: "cp${autoCommitSeq++}"
                 val parent = branchHeads[currentBranch]
-                val bIdx = branchIndex(currentBranch)
-                    ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
+                val bIdx =
+                    branchIndex(currentBranch)
+                        ?: return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
                 val commit =
                     MermaidGitCommit(
                         id = "cp:$srcId",
@@ -2823,7 +2883,12 @@ private fun parseTimelineDiagram(bodyLines: List<String>): MermaidParseResult {
                 currentSectionTitle = line.substring(8).trim()
             }
             line.startsWith(":") -> {
-                val extra = line.drop(1).split(':').map { it.trim() }.filter { it.isNotEmpty() }
+                val extra =
+                    line
+                        .drop(1)
+                        .split(':')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
                 if (currentEntries.isNotEmpty() && extra.isNotEmpty()) {
                     if (eventCount + extra.size > MERMAID_MAX_NODES) {
                         return MermaidParseResult.Fallback(MermaidFallbackReason.NODE_LIMIT_EXCEEDED)
@@ -2921,7 +2986,12 @@ private fun parseXyChartDiagram(bodyLines: List<String>): MermaidParseResult {
             lower.startsWith("bar ") || lower.startsWith("line ") -> {
                 val kind = if (lower.startsWith("bar ")) MermaidXySeriesKind.BAR else MermaidXySeriesKind.LINE
                 val rest = line.substringAfter(' ').trim()
-                val label = XY_QUOTED_LABEL_REGEX.find(rest.substringBefore('['))?.groupValues?.get(1).orEmpty()
+                val label =
+                    XY_QUOTED_LABEL_REGEX
+                        .find(rest.substringBefore('['))
+                        ?.groupValues
+                        ?.get(1)
+                        .orEmpty()
                 val listMatch = XY_BRACKET_LIST_REGEX.find(rest) ?: continue
                 val values =
                     listMatch.groupValues[1]
@@ -3034,9 +3104,10 @@ internal fun computeExtendedDiagramSizeDp(diagram: MermaidExtendedDiagram): Pair
             val cols = min(3, diagram.classes.size.coerceAtLeast(1))
             val rows = (diagram.classes.size + cols - 1) / cols
             val maxRowH =
-                diagram.classes.maxOfOrNull { c ->
-                    42f + (c.fields.size + c.methods.size) * 16f + 16f
-                }?.coerceIn(76f, 220f) ?: 96f
+                diagram.classes
+                    .maxOfOrNull { c ->
+                        42f + (c.fields.size + c.methods.size) * 16f + 16f
+                    }?.coerceIn(76f, 220f) ?: 96f
             (cols * 204f + 40f).coerceAtLeast(260f) to (rows * (maxRowH + 34f) + 40f).coerceAtLeast(160f)
         }
         is MermaidExtendedDiagram.ErDiagram -> {
@@ -3618,7 +3689,13 @@ private fun DrawScope.drawTimelineDiagram(
                     )
                 val eh = em.size.height + 10.dp.toPx()
                 drawRoundRect(palette.nodeFill, Offset(x, ey), Size(colW, eh), CornerRadius(8.dp.toPx()))
-                drawRoundRect(color.copy(alpha = 0.6f), Offset(x, ey), Size(colW, eh), CornerRadius(8.dp.toPx()), style = Stroke(1.dp.toPx()))
+                drawRoundRect(
+                    color.copy(alpha = 0.6f),
+                    Offset(x, ey),
+                    Size(colW, eh),
+                    CornerRadius(8.dp.toPx()),
+                    style = Stroke(1.dp.toPx()),
+                )
                 drawText(em, topLeft = Offset(x + 7.dp.toPx(), ey + 5.dp.toPx()))
                 ey += eh + 6.dp.toPx()
             }
@@ -3663,7 +3740,13 @@ private fun DrawScope.drawXyChartDiagram(
     val slotW = chartW / catCount
     diagram.xCategories.forEachIndexed { idx, cat ->
         val cx = padL + slotW * (idx + 0.5f)
-        val cm = textMeasurer.measure(cat, labelStyle, maxLines = 1, constraints = Constraints(maxWidth = slotW.roundToInt().coerceAtLeast(24)))
+        val cm =
+            textMeasurer.measure(
+                cat,
+                labelStyle,
+                maxLines = 1,
+                constraints = Constraints(maxWidth = slotW.roundToInt().coerceAtLeast(24)),
+            )
         drawText(cm, topLeft = Offset(cx - cm.size.width / 2f, padT + chartH + 6.dp.toPx()))
     }
 
@@ -3748,7 +3831,11 @@ private fun DrawScope.drawJourneyDiagram(
                 else -> Color(0xFFEB5757)
             }
         drawCircle(scoreColor, 11.dp.toPx(), pt)
-        val num = textMeasurer.measure(task.score.toString(), TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White))
+        val num =
+            textMeasurer.measure(
+                task.score.toString(),
+                TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White),
+            )
         drawText(num, topLeft = Offset(pt.x - num.size.width / 2f, pt.y - num.size.height / 2f))
         val lm =
             textMeasurer.measure(

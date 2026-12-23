@@ -204,11 +204,34 @@ internal fun interface ReleaseLookup {
     fun latest(installed: Long, known: ClientRelease?, operation: UpdateRequest): ClientRelease?
 }
 
+internal object UpdateTargets {
+    val pointer = ServiceTarget.phone(ServiceId.GITHUB_RELEASE_POINTER, ServiceAction.HEAD)
+    val metadata = ServiceTarget.phone(ServiceId.GITHUB_RELEASE_API, ServiceAction.GET)
+
+    // Only a stable release tag and file name. Never include a signed CDN destination or query.
+    fun asset(url: String, head: Boolean = false): ServiceTarget {
+        val stable = url.substringBefore('?')
+        return ServiceTarget.phone(
+            ServiceId.GITHUB_RELEASE_ASSET,
+            if (head) ServiceAction.HEAD else ServiceAction.DOWNLOAD,
+            ServiceScope.of(stable.substringBeforeLast('/').substringAfterLast('/'), stable.substringAfterLast('/')),
+        )
+    }
+}
+
 /** This dedicated transport never receives a Dashboard cookie, a model key or any conversation data. */
 internal class GitHubUpdates(
     client: OkHttpClient = OkHttpClient(),
     private val abi: ReleaseAbi = ReleaseAbi.ARM64,
+    private val services: ServiceAvailability = ServiceAvailability(),
 ) : ReleaseLookup {
+    private val pointerTarget = UpdateTargets.pointer
+    private val metadataTarget = UpdateTargets.metadata
+
+    private fun admit(target: ServiceTarget, operation: UpdateRequest) {
+        if (!services.mayRead(target, manual = !operation.automatic)) throw UpdateFailure(UpdateIssue.Unavailable)
+    }
+
     private val http = client.newBuilder()
         .followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
@@ -224,12 +247,27 @@ internal class GitHubUpdates(
         .header("Cache-Control", "no-cache, no-store")
 
     private fun pointer(operation: UpdateRequest): StableBuild? {
-        operation.execute(http.newCall(lookup("$Releases/latest").head().build())).use { response ->
-            if (!response.isRedirect) return null
-            val location = response.header("Location") ?: return null
-            val target = response.request.url.resolve(location)?.toString() ?: return null
-            val tag = target.removePrefix("$Releases/tag/")
-            return if (tag != target) StableBuild.from(tag, abi) else null
+        admit(pointerTarget, operation)
+        val observation = services.begin(pointerTarget)
+        try {
+            operation.execute(http.newCall(lookup("$Releases/latest").head().build())).use { response ->
+                val destination = response.header("Location")?.let { response.request.url.resolve(it) }?.toString()
+                val prefix = "$Releases/tag/"
+                val stable = if (response.isRedirect && destination?.startsWith(prefix) == true) {
+                    StableBuild.from(destination.removePrefix(prefix), abi)
+                } else null
+                if (!operation.stopped && response.networkResponse != null) {
+                    when {
+                        stable != null -> observation.success()
+                        response.code in 400..599 -> observation.httpFailure(response)
+                        else -> observation.unknown()
+                    }
+                }
+                return stable
+            }
+        } catch (error: IOException) {
+            if (!operation.stopped) transportIssue(error)?.let { observation.failure(it) }
+            throw error
         }
     }
 
@@ -242,7 +280,9 @@ internal class GitHubUpdates(
         }
         val url = if (pointer == null) "$ReleasesApi/latest" else "$ReleasesApi/tags/${pointer.tag}"
         val metadata = try {
-            operation.execute(http.newCall(lookup(url).header("Accept", "application/vnd.github+json").build())).use {
+            admit(metadataTarget, operation)
+            val client = http.observing(services, metadataTarget)
+            operation.execute(client.newCall(lookup(url).header("Accept", "application/vnd.github+json").build())).use {
                 if ((it.code == 403 || it.code == 429) && pointer != null) null
                 else try { JSONObject(it.smallText()) } catch (_: org.json.JSONException) { throw UpdateFailure(UpdateIssue.Metadata) }
             }
@@ -279,13 +319,16 @@ internal class GitHubUpdates(
         asset(operation, release.apkUrl, offset)
 
     private fun asset(operation: UpdateRequest, url: String, offset: Long = 0L, head: Boolean = false): Response {
+        val target = UpdateTargets.asset(url, head)
+        admit(target, operation)
+        val client = http.observing(services, target)
         var current = url
         repeat(4) {
             if (!isGitHubAsset(current)) throw UpdateFailure(UpdateIssue.Redirect)
             val builder = request(current)
             if (offset > 0L) builder.header("Range", "bytes=$offset-")
             if (head) builder.head()
-            val response = operation.execute(http.newCall(builder.build()))
+            val response = operation.execute(client.newCall(builder.build()))
             if (!response.isRedirect) return response
             current = response.use {
                 it.request.url.resolve(it.header("Location").orEmpty())?.toString() ?: throw UpdateFailure(UpdateIssue.Redirect)

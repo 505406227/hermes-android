@@ -88,7 +88,7 @@ private fun <T : Any> ApprovalSetting(
 }
 
 private fun approvalFeedback(failure: Exception) =
-    if (failure is NativeGatewayRpcException && (failure.code in setOf(4003, -32601) || failure.reason == "method_not_found")) {
+    if (failure is NativeGatewayRpcException && (failure.code == -32601 || failure.reason == "method_not_found")) {
         "此服务器不支持这项审批设置"
     } else {
         botProfileFeedback(failure)
@@ -117,31 +117,68 @@ internal fun BotDefaultApproval(
             cache = { store.cachedApproval(profile) },
             accessible = store.directoryVerified,
         ) { current, enabled, choose ->
-            val modes = BotApprovalMode.entries
-            SettingsSegmentedGroup(Modifier.selectableGroup()) {
-                modes.forEachIndexed { index, mode ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .hermesSegmentedCard(index = index, count = modes.size)
-                            .heightIn(min = 52.dp)
-                            .selectable(mode == current, enabled = enabled, role = Role.RadioButton) { choose(mode) }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = mode == current, onClick = null, enabled = enabled)
-                        Text(
-                            text = mode.label,
-                            color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                }
-            }
+            BotApprovalChoices(profile, current, enabled, choose)
         }
     }
 }
+
+@Composable
+private fun BotApprovalChoices(
+    profile: String,
+    current: BotApprovalMode,
+    enabled: Boolean,
+    choose: (BotApprovalMode) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var pending by remember(profile, current, enabled) { mutableStateOf<BotApprovalMode?>(null) }
+    val modes = BotApprovalMode.entries
+    SettingsSegmentedGroup(Modifier.selectableGroup()) {
+        modes.forEachIndexed { index, mode ->
+            Row(
+                Modifier.fillMaxWidth().hermesSegmentedCard(index, modes.size)
+                    .heightIn(min = 52.dp)
+                    .selectable(mode == current, enabled = enabled, role = Role.RadioButton) {
+                        when (mode) {
+                            current -> pending = null
+                            BotApprovalMode.Manual -> { pending = null; choose(mode) }
+                            else -> pending = mode
+                        }
+                    }.padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = mode == current, onClick = null, enabled = enabled)
+                Text(
+                    text = mode.label,
+                    color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+        }
+    }
+    pending?.let { next ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("为 @$profile 启用${next.label}？") },
+            text = {
+                Text(
+                    if (next == BotApprovalMode.Off) "此 Bot 的私聊和群聊将跳过常规审批。部分操作可能直接执行。设备权限和服务器限制仍有效。"
+                    else "此 Bot 的私聊和群聊将使用智能审批。部分操作可能自动获批。设备权限和服务器限制仍有效。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { pending = null; choose(next) }, enabled = enabled) { Text("启用${next.label}") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
+        )
+    }
+}
+
+internal class GroupSeatApproval(
+    val member: HostedGroupMember,
+    val owner: TaskOwner,
+    val allowed: DeliveryPermission,
+)
 
 internal fun canManageMemberLocalApproval(
     room: HostedGroupRoom,
@@ -152,7 +189,7 @@ internal fun canManageMemberLocalApproval(
 ): Boolean {
     if (directoryDenied) return false
     if (!member.isLocal) return false
-    val seated = room.members.firstOrNull { it.id == member.id } ?: return false
+    val seated = room.members.singleOrNull { it.id == member.id } ?: return false
     if (!seated.isLocal || seated.profile != member.profile) return false
     if (authorizedProfiles != null) {
         return member.profile in authorizedProfiles
@@ -165,6 +202,8 @@ internal suspend fun accessMemberApprovalMode(
     room: HostedGroupRoom,
     member: HostedGroupMember,
     desired: BotApprovalMode? = null,
+    expectedGrant: Long? = null,
+    retains: DeliveryPermission = { true },
 ): BotApprovalMode {
     val allowed =
         canManageMemberLocalApproval(
@@ -174,13 +213,13 @@ internal suspend fun accessMemberApprovalMode(
             directoryDenied = store.directoryDenied,
             directoryVerified = store.directoryVerified,
         )
-    if (!allowed) {
+    if (!allowed || !retains()) {
         throw NativeGatewayRpcException(4003, "permission_denied")
     }
     val seated =
         room.members.firstOrNull { it.id == member.id && it.isLocal && it.profile == member.profile }
             ?: throw NativeGatewayRpcException(4003, "permission_denied")
-    return store.approvalMode(seated.profile, desired)
+    return store.approvalMode(seated.profile, desired, expectedGrant = expectedGrant, allowed = retains)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -189,6 +228,8 @@ internal fun MemberApprovalSheet(
     store: BotProfileStore,
     room: HostedGroupRoom,
     member: HostedGroupMember,
+    grant: Long? = store.avatarGrant(member.profile),
+    retains: DeliveryPermission = { true },
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -232,8 +273,8 @@ internal fun MemberApprovalSheet(
                     )
                 }
             }
-            if (canManageLocal) {
-                key(store, room.key, member.id, member.profile) {
+            if (canManageLocal && grant != null && retains()) {
+                key(store, room.key, member.id, member.profile, grant) {
                     SettingsSectionHeader("Bot 默认审批")
                     Text(
                         text = "影响此 Bot 的私聊和群聊",
@@ -241,29 +282,15 @@ internal fun MemberApprovalSheet(
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    ApprovalSetting<BotApprovalMode>({ accessMemberApprovalMode(store, room, member, it) }) { current, enabled, choose ->
-                        val modes = BotApprovalMode.entries
-                        SettingsSegmentedGroup(Modifier.selectableGroup()) {
-                            modes.forEachIndexed { index, mode ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .hermesSegmentedCard(index = index, count = modes.size)
-                                        .heightIn(min = 52.dp)
-                                        .selectable(mode == current, enabled = enabled, role = Role.RadioButton) { choose(mode) }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    RadioButton(selected = mode == current, onClick = null, enabled = enabled)
-                                    Text(
-                                        text = mode.label,
-                                        color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                }
-                            }
-                        }
+                    ApprovalSetting<BotApprovalMode>(
+                        loadOrSave = { accessMemberApprovalMode(store, room, member, it, grant, retains) },
+                        cache = { store.cachedApproval(member.profile) },
+                        accessible = retains(),
+                    ) { current, enabled, choose ->
+                        BotApprovalChoices(member.profile, current, enabled, choose)
+                    }
+                    if (!store.directoryVerified) {
+                        SettingsNoticeCard("请先刷新 Bot 列表，核对访问权限。")
                     }
                 }
             } else {

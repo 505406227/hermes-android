@@ -419,52 +419,42 @@ class ExtendedMermaidAndMediaTest {
     }
 
     @Test
-    fun smartPasteControllerHandlesImagesPreviewToggleConvertToInlineAndSessionIsolation() {
-        val controller = SmartPasteController(clock = { 9000L })
-        var inlineInserted = ""
-        var attachedImages = emptyList<String>()
-
-        // Clipboard image detection accepts content:// images and rejects file:// & non-image URIs
-        val imgPayload =
-            SmartPastePolicy.classifyClipboardEntries(
-                imageItems =
-                    listOf(
-                        "content://media/external/images/1" to "image/png",
-                        "file:///data/local/tmp/leak.png" to "image/png",
-                        "content://bad" to "text/html",
-                    ),
-                text = null,
-            )
-        assertTrue(imgPayload is ClipboardPastePayload.Images)
-        controller.handleClipboardPayload(
-            sessionKey = "sess-1",
-            payload = imgPayload,
-            onInsertInline = { inlineInserted += it },
-            onAttachImageUris = { attachedImages = it },
+    fun smartPasteUsesOnlySelectedImagesAndMovesRealFilesToTheOriginalEditor() {
+        val payload = SmartPastePolicy.classifyClipboardEntries(
+            imageItems = listOf(
+                "content://media/external/images/1" to "image/png",
+                "file:///data/local/tmp/leak.png" to "image/png",
+                "content://bad" to "text/html",
+                "content:///missing-authority" to "image/jpeg",
+            ),
+            text = null,
         )
-        assertEquals(listOf("content://media/external/images/1"), attachedImages)
-        assertNotNull(controller.noticeFor("sess-1"))
-        assertNull(controller.noticeFor("sess-2"))
+        assertTrue(payload is ClipboardPastePayload.Images)
+        assertEquals(listOf("content://media/external/images/1"), (payload as ClipboardPastePayload.Images).uris)
 
-        // Collapse large text in sess-1 -> isolated from sess-2 (including notices!)
-        val bigLines = (1..24).joinToString("\n") { "fun step$it() = $it" }
-        controller.handleTextPaste("sess-1", bigLines) { inlineInserted += it }
-        assertEquals("", inlineInserted)
-        assertEquals(1, controller.pastesFor("sess-1").size)
-        assertTrue(controller.pastesFor("sess-2").isEmpty())
-        assertNull(controller.noticeFor("sess-2"))
-
-        // Expand preview toggle
-        val pasteId = controller.pastesFor("sess-1").single().id
-        assertFalse(controller.pastesFor("sess-1").single().expanded)
-        controller.togglePreviewExpanded("sess-1", pasteId)
-        assertTrue(controller.pastesFor("sess-1").single().expanded)
-
-        // Convert collapsed pill back to inline text & verify clearSession clears notices too
-        assertTrue(controller.convertToInlineText("sess-1", pasteId) { inlineInserted += it })
-        assertEquals(bigLines, inlineInserted)
-        assertTrue(controller.pastesFor("sess-1").isEmpty())
-        controller.clearSession("sess-1")
-        assertNull(controller.noticeFor("sess-1"))
+        val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+        val store = ComposerDraftStore(prefs)
+        val first = SessionState("sess-1").apply { bindDraft(store, "first") }
+        val second = SessionState("sess-2").apply { bindDraft(store, "second") }
+        val body = (1..24).joinToString("\n") { "fun step$it() = $it" }
+        val long = (SmartPastePolicy.evaluateTextPaste(body) as SmartPasteDecision.CollapseAsAttachment).attachment
+        val file = ComposerAttachment("paste", long.fileName, long.mimeType, long.utf8Bytes, "hermes-paste:" + long.id)
+        assertTrue(first.addDraftAttachments(listOf(file)))
+        assertEquals("", first.input)
+        assertEquals(listOf(file), store.readAttachments("first"))
+        assertTrue(store.readAttachments("second").isEmpty())
+        assertFalse(PasteTarget(second).expand(file, body))
+        val old = PasteTarget(first)
+        first.input = "请检查"
+        assertFalse(old.expand(file, body))
+        assertEquals(listOf(file), first.draftAttachments)
+        val target = PasteTarget(first)
+        assertTrue(target.expand(file, body))
+        assertFalse(target.expand(file, body))
+        assertTrue(first.draftAttachments.isEmpty())
+        assertEquals("请检查\n\n$body", store.read("first"))
+        assertTrue(store.readAttachments("first").isEmpty())
+        assertNull(second.queueNotice)
+        assertTrue(second.input.isEmpty())
     }
 }

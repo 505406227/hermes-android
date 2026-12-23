@@ -40,7 +40,27 @@ internal class SharedContentInbox(
     val importing: Boolean get() = jobs.isNotEmpty()
 
     val unassignedCount: Int
-        get() = batches.filterNot { prefs.contains("recipient:" + it.id) }.sumOf { it.itemCount }
+        get() = batches.filterNot { it.isFirstQuestion || prefs.contains("recipient:" + it.id) }.sumOf { it.itemCount }
+
+    val firstQuestion: SharedContentBatch?
+        get() = batches.firstOrNull { it.isFirstQuestion && !prefs.contains("recipient:" + it.id) }
+
+    fun saveFirstQuestion(before: SharedContentBatch?, text: String): Boolean =
+        synchronized(prefs) {
+            val current = read() ?: return false
+            val saved = current.batches.firstOrNull { it.isFirstQuestion && !prefs.contains("recipient:" + it.id) }
+            if (saved != before) return false
+            val next = current.reviseQuestion(before, text) ?: return false
+            write(next)
+        }
+
+    fun removeFirstQuestion(before: SharedContentBatch): Boolean =
+        synchronized(prefs) {
+            if (!before.isFirstQuestion || prefs.contains("recipient:" + before.id)) return false
+            val current = read() ?: return false
+            if (before !in current.batches) return false
+            write(current.copy(batches = current.batches - before))
+        }
 
     /** Bind each login-page share before copying. A crash can only resume delivery to the same account. */
     fun acceptUnassigned(
@@ -49,7 +69,10 @@ internal class SharedContentInbox(
     ) {
         if (source.batches.isEmpty()) return
         synchronized(transferLock) {
-            for (batch in source.batches) {
+            for (shown in source.batches) {
+                // Another Activity may have changed or removed the question before login completed.
+                val before = source.read() ?: return
+                val batch = before.batches.singleOrNull { it.id == shown.id } ?: continue
                 val recipient = "recipient:" + batch.id
                 val bound = source.prefs.getString(recipient, null)
                 if (bound != null && bound != owner) continue
@@ -59,7 +82,6 @@ internal class SharedContentInbox(
                         .putString(recipient, owner)
                         .commit()
                 if (!assigned) return
-                val before = source.read() ?: return
                 val target = read() ?: return
                 val delivered = "received:" + batch.id
                 if (!prefs.contains(delivered)) {
@@ -105,7 +127,8 @@ internal class SharedContentInbox(
         text: String,
         files: List<ComposerAttachment>,
     ): Boolean {
-        if (batch.text != text || batch.attachments.size != files.size) return false
+        // A saved setup question and an Android share can intentionally contain the same text.
+        if (batch.isFirstQuestion || batch.text != text || batch.attachments.size != files.size) return false
         return batch.attachments.zip(files).all { (first, second) ->
             if (first.sourceUri != second.sourceUri ||
                 first.name != second.name ||
@@ -114,7 +137,10 @@ internal class SharedContentInbox(
             ) {
                 return@all false
             }
-            // Some providers update content in place. The URI alone does not identify a delivery.
+            // Both imports are immutable private files. Old records have no digest.
+            if (first.contentDigest != null && second.contentDigest != null) {
+                return@all first.sameImport(second) && store.hasFile(first)
+            }
             try {
                 store.read(first).contentEquals(store.read(second))
             } catch (_: IOException) {
@@ -201,7 +227,7 @@ internal class SharedContentInbox(
 
     /** Removes the pending owner in the same disk transaction that places the content into the chosen draft. */
     fun place(
-        id: String,
+        expected: SharedContentBatch,
         state: ChatState,
         target: SessionState,
         availablePhotoSlots: Int =
@@ -213,14 +239,21 @@ internal class SharedContentInbox(
         canEdit: (SessionState) -> Boolean = { true },
     ): Boolean =
         synchronized(prefs) {
-            if (!AttachmentOwner(target, state.authGeneration).valid(state) || !canEdit(target)) {
+            if ((!state.savingPrivateDraft(target) && !AttachmentOwner(target, state.authGeneration).valid(state)) ||
+                !canEdit(target)
+            ) {
                 notice = "请先登录并选择可以编辑的会话"
                 return false
             }
             val current = read() ?: return false
-            val batch = current.batches.firstOrNull { it.id == id } ?: return false
+            val batch = current.batches.singleOrNull { it.id == expected.id }
+            if (batch == null || batch != expected) {
+                batches = current.batches
+                notice = "内容已变化，请重新选择。"
+                return false
+            }
             val before = target.draftAttachments
-            val merged = (before + batch.attachments).distinctBy { it.sourceUri ?: it.id }
+            val merged = before.addingImports(batch.attachments, store::hasFile)
             val group = target.hostedRoomKey != null
             val slots =
                 if (group) {
@@ -242,7 +275,16 @@ internal class SharedContentInbox(
                 notice = "无法保存到该会话，请重新选择"
                 return false
             }
-            if (!write(current.copy(batches = current.batches - batch), editor)) return false
+            if (!write(current.copy(batches = current.batches - batch), editor)) {
+                // A failed commit can already have changed the in-memory preferences.
+                // Restore both halves before another window retries this delivery.
+                prefs.commitRevocation {
+                    target.writeComposerCheckpoint(this, target.queue, target.input, before)
+                    current.write(this)
+                }
+                batches = current.batches
+                return false
+            }
             target.setSavedComposer(target.queue, draft, merged)
             notice = null
             true

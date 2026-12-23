@@ -1,15 +1,6 @@
 package app.hermes.android
 
-import androidx.compose.ui.text.style.TextOverflow
-
-import androidx.compose.ui.platform.testTag
-
-import androidx.compose.ui.semantics.semantics
-
-import androidx.compose.ui.semantics.stateDescription
-
 import android.graphics.Bitmap
-import org.json.JSONObject
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -41,16 +32,22 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesWallpaperArea
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 private data class ScheduledWriteCheck(
     val accepted: ScheduledTask,
@@ -137,7 +134,10 @@ internal fun sortMultiBotCronJobs(items: List<MultiBotCronJobItem>): List<MultiB
             .thenBy { it.task.name.lowercase() },
     )
 
-internal enum class ScheduledOperation(val action: String, val review: String) {
+internal enum class ScheduledOperation(
+    val action: String,
+    val review: String,
+) {
     CREATE("创建任务", "请先查看任务列表，避免重复创建"),
     EDIT("保存更改", "请先核对任务内容，避免重复保存"),
     RUN("运行任务", "请先查看最近一次执行，避免重复运行"),
@@ -147,7 +147,10 @@ internal enum class ScheduledOperation(val action: String, val review: String) {
     DELETE("删除任务", "请先查看任务是否已删除"),
 }
 
-internal fun scheduledFailure(error: ApiException, operation: ScheduledOperation? = null): String =
+internal fun scheduledFailure(
+    error: ApiException,
+    operation: ScheduledOperation? = null,
+): String =
     when {
         error is CronActivationProblem -> error.message.orEmpty()
         error is ScheduledTargetChanged || error is ScheduledDraftConflict -> error.message.orEmpty()
@@ -204,6 +207,8 @@ private class ScheduledEditorOptions {
     var targets by mutableStateOf<List<CronDeliveryTargetOption>>(emptyList())
     var blueprints by mutableStateOf<List<SafeCronBlueprintPrefill>>(emptyList())
     var fullBlueprints by mutableStateOf<List<CronBlueprintItem>>(emptyList())
+    var loadedBlueprints by mutableStateOf(false)
+    var requestedRefresh by mutableIntStateOf(0)
 }
 
 /** Only the mounted editor needs these suggestions. Changing owner cancels both reads. */
@@ -231,13 +236,20 @@ private fun rememberScheduledEditorOptions(
             }
         }
         launch { read { choices.targets = client.deliveryTargets() } }
-        if (creating) {
-            launch {
-                read {
-                    val catalog = client.blueprints()
-                    choices.fullBlueprints = catalog
-                    choices.blueprints = catalog.mapNotNull { it.prefill }
-                }
+    }
+    LaunchedEffect(choices, choices.requestedRefresh) {
+        if (client != null && creating) {
+            choices.loadedBlueprints = false
+            try {
+                val catalog = client.blueprints()
+                choices.fullBlueprints = catalog
+                choices.blueprints = catalog.mapNotNull { it.prefill }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if ((error as? ApiException)?.httpCode == 401) onUnauthorized()
+            } finally {
+                choices.loadedBlueprints = true
             }
         }
     }
@@ -272,6 +284,8 @@ internal fun ScheduledTasksScreen(
     catalogForProfile: (String) -> ModelCatalogSnapshot? = { null },
     isSplitSecondary: Boolean = false,
     initialTaskId: String? = null,
+    initialBlueprint: String? = null,
+    blueprintAllowed: () -> Boolean = { true },
     inWorkbench: Boolean = false,
     scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
 ) {
@@ -298,8 +312,8 @@ internal fun ScheduledTasksScreen(
         remember(store, client.profile, allBotsOverview, editorPrompt, draftRevision) {
             store.open(client.profile, allBotsOverview, editorPrompt)
         }
-    var editing by rememberSaveable(client.profile, initialPrompt) {
-        mutableStateOf(initialPrompt != null && !slot.submitted)
+    var editing by rememberSaveable(client.profile, initialPrompt, initialBlueprint) {
+        mutableStateOf((initialPrompt != null || initialBlueprint != null) && !slot.submitted)
     }
     var createTargetProfile by remember(slot, editing) { mutableStateOf(slot.draft?.target) }
     var duplicate by remember(slot, createTargetProfile) { mutableStateOf<ScheduledDraftStore.Slot?>(null) }
@@ -310,12 +324,16 @@ internal fun ScheduledTasksScreen(
     val saved = remember(client, cache) { cache?.cachedJobs() }
     var jobs by remember(client, cache) { mutableStateOf(saved.orEmpty()) }
     var fetchedMultiBotJobs by remember(client, cache, authorizedBots) {
-        val snapshots = authorizedBots.flatMap { (profile, name) ->
-            val source = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
-            if (source == null || source.cannotReadJob(null)) return@flatMap emptyList()
-            source.cachedJobs().orEmpty().filter { it.profile == profile && !source.cannotReadJob(it.id) }
-                .map { MultiBotCronJobItem(profile, name, it) }
-        }
+        val snapshots =
+            authorizedBots.flatMap { (profile, name) ->
+                val source = if (profile == client.profile) cache else cacheForProfile?.invoke(profile)
+                if (source == null || source.cannotReadJob(null)) return@flatMap emptyList()
+                source
+                    .cachedJobs()
+                    .orEmpty()
+                    .filter { it.profile == profile && !source.cannotReadJob(it.id) }
+                    .map { MultiBotCronJobItem(profile, name, it) }
+            }
         mutableStateOf((multiBotJobs + snapshots).distinctBy { it.ownerProfile to it.task.id })
     }
     var failedProfiles by remember(client, authorizedBots) { mutableStateOf(emptySet<String>()) }
@@ -380,15 +398,18 @@ internal fun ScheduledTasksScreen(
     }
 
     val botLabels = remember(authorizedBots) { authorizedBots.toMap() }
-    val sortedMultiBot = remember(fetchedMultiBotJobs, jobs, botLabels, owners) {
-        val other = fetchedMultiBotJobs.filter {
-            it.ownerProfile != client.profile && it.ownerProfile in owners && it.task.profile == it.ownerProfile
+    val sortedMultiBot =
+        remember(fetchedMultiBotJobs, jobs, botLabels, owners) {
+            val other =
+                fetchedMultiBotJobs.filter {
+                    it.ownerProfile != client.profile && it.ownerProfile in owners && it.task.profile == it.ownerProfile
+                }
+            val own =
+                jobs.filter { it.profile == client.profile && client.profile in owners }.map {
+                    MultiBotCronJobItem(client.profile, botLabels[client.profile] ?: client.profile, it)
+                }
+            sortMultiBotCronJobs(other + own)
         }
-        val own = jobs.filter { it.profile == client.profile && client.profile in owners }.map {
-            MultiBotCronJobItem(client.profile, botLabels[client.profile] ?: client.profile, it)
-        }
-        sortMultiBotCronJobs(other + own)
-    }
     val listRow =
         if (selectedOwnerProfile != null && selectedOwnerProfile != client.profile) {
             sortedMultiBot.firstOrNull { it.task.id == selected && it.ownerProfile == selectedOwnerProfile }?.task
@@ -433,15 +454,16 @@ internal fun ScheduledTasksScreen(
     // The drawer and split layout observe this callback. Keep its identity stable while reading
     // the write flags synchronously, including the frame before the next recomposition.
     val currentOwnerAvailable by rememberUpdatedState(ownerAvailable)
-    val canLeave: () -> Boolean = remember(client.profile) {
-        { !writing && (!confirmingWrite || !currentOwnerAvailable) }
-    }
+    val canLeave: () -> Boolean =
+        remember(client.profile) {
+            { !writing && (!confirmingWrite || !currentOwnerAvailable) }
+        }
 
     fun back() {
         if (!canLeave()) return
         notice = ""
         when {
-            initialPrompt != null && (!editing || selected == null) -> onBack()
+            (initialPrompt != null || initialBlueprint != null) && (!editing || selected == null) -> onBack()
             editing -> editing = false
             initialTaskId != null && selected == initialTaskId -> onBack()
             selected != null -> {
@@ -455,10 +477,13 @@ internal fun ScheduledTasksScreen(
         }
     }
     val foreground = !isSplitSecondary || LocalPaneBackEnabled.current
+
     fun nested() = selected != null || editing || managing
     if (foreground) {
         scheduleNavigation.Bind(isSplitSecondary, canLeave) {
-            if (!nested()) false else {
+            if (!nested()) {
+                false
+            } else {
                 back()
                 true
             }
@@ -507,15 +532,23 @@ internal fun ScheduledTasksScreen(
         val storage = cacheForProfile?.invoke(profile) ?: continue
         LaunchedEffect(storage, profile) {
             storage.accessRevision.collect {
-                fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot {
-                    it.ownerProfile == profile && storage.cannotReadJob(it.task.id)
-                }
+                fetchedMultiBotJobs =
+                    fetchedMultiBotJobs.filterNot {
+                        it.ownerProfile == profile && storage.cannotReadJob(it.task.id)
+                    }
             }
         }
     }
     LaunchedEffect(
-        activeClient, activeCache, selected, ownerAvailable, authorizedBots, revision, owner,
-        slot.takeIf { it.submitted }, writing,
+        activeClient,
+        activeCache,
+        selected,
+        ownerAvailable,
+        authorizedBots,
+        revision,
+        owner,
+        slot.takeIf { it.submitted },
+        writing,
     ) {
         if (!ownerAvailable || writing) return@LaunchedEffect
         missing = false
@@ -525,29 +558,38 @@ internal fun ScheduledTasksScreen(
             try {
                 if (id == null) {
                     coroutineScope {
-                        if (showMultiBotToggle && onLoadMultiBotJobs != null) launch {
-                            val readContext = currentCoroutineContext()
-                            fun publish(profile: String, items: List<MultiBotCronJobItem>) {
-                                readContext.ensureActive()
-                                if (profile !in owners || profile == client.profile) return
-                                val storage = cacheForProfile?.invoke(profile)
-                                val owned = items.filter {
-                                    it.ownerProfile == profile && it.task.profile == profile &&
-                                        storage?.cannotReadJob(it.task.id) != true
+                        if (showMultiBotToggle && onLoadMultiBotJobs != null) {
+                            launch {
+                                val readContext = currentCoroutineContext()
+
+                                fun publish(
+                                    profile: String,
+                                    items: List<MultiBotCronJobItem>,
+                                ) {
+                                    readContext.ensureActive()
+                                    if (profile !in owners || profile == client.profile) return
+                                    val storage = cacheForProfile?.invoke(profile)
+                                    val owned =
+                                        items.filter {
+                                            it.ownerProfile == profile &&
+                                                it.task.profile == profile &&
+                                                storage?.cannotReadJob(it.task.id) != true
+                                        }
+                                    fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == profile } + owned
                                 }
-                                fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == profile } + owned
+                                val result = onLoadMultiBotJobs(force, ::publish)
+                                readContext.ensureActive()
+                                val report =
+                                    result.getOrElse { error ->
+                                        if (error is CancellationException || error is ApiException && error.httpCode == 401) throw error
+                                        failedProfiles = owners - client.profile
+                                        if (error is ApiException && error.httpCode == 403) fetchedMultiBotJobs = emptyList()
+                                        return@launch
+                                    }
+                                failedProfiles = report.failedProfiles.keys
+                                val byProfile = report.items.groupBy { it.ownerProfile }
+                                for (profile in owners - client.profile - failedProfiles) publish(profile, byProfile[profile].orEmpty())
                             }
-                            val result = onLoadMultiBotJobs(force, ::publish)
-                            readContext.ensureActive()
-                            val report = result.getOrElse { error ->
-                                if (error is CancellationException || error is ApiException && error.httpCode == 401) throw error
-                                failedProfiles = owners - client.profile
-                                if (error is ApiException && error.httpCode == 403) fetchedMultiBotJobs = emptyList()
-                                return@launch
-                            }
-                            failedProfiles = report.failedProfiles.keys
-                            val byProfile = report.items.groupBy { it.ownerProfile }
-                            for (profile in owners - client.profile - failedProfiles) publish(profile, byProfile[profile].orEmpty())
                         }
                         val fresh = client.jobs(cache, force)
                         currentCoroutineContext().ensureActive()
@@ -649,7 +691,11 @@ internal fun ScheduledTasksScreen(
             reading = true
             try {
                 check(
-                    revision > 0 || slot.submitted || editing || pendingOperation != null || confirmingWrite ||
+                    revision > 0 ||
+                        slot.submitted ||
+                        editing ||
+                        pendingOperation != null ||
+                        confirmingWrite ||
                         scheduleNavigation.needsVerification(activeClient.profile, id),
                 )
                 // If offline, the owner-bound receipt still blocks resubmission on the next visit.
@@ -703,7 +749,7 @@ internal fun ScheduledTasksScreen(
         val creation = slot.takeIf { !bypassDraftReservation && targetOwnerProfile != null && selected == null }
         val operation =
             when {
-                creation != null -> ScheduledOperation.CREATE
+                creation != null || bypassDraftReservation -> ScheduledOperation.CREATE
                 run -> ScheduledOperation.RUN
                 expectedEnabled == false -> ScheduledOperation.PAUSE
                 expectedEnabled == true -> ScheduledOperation.RESUME
@@ -789,7 +835,17 @@ internal fun ScheduledTasksScreen(
     }
 
     fun cancelActiveRun(job: ScheduledTask) {
-        if (!itemWritesAllowed || !supportsCancelRun || cancelUnsupported || !verified || !canLeave() || reading || pendingOperation != null || missing) return
+        if (!itemWritesAllowed ||
+            !supportsCancelRun ||
+            cancelUnsupported ||
+            !verified ||
+            !canLeave() ||
+            reading ||
+            pendingOperation != null ||
+            missing
+        ) {
+            return
+        }
         writing = true
         scheduleNavigation.markPending(activeClient.profile, job.id)
         notice = ""
@@ -895,8 +951,12 @@ internal fun ScheduledTasksScreen(
     RefreshableContent(
         refreshing = reading,
         onRefresh = if (!editing && canLeave() && ownerAvailable) ({ revision++ }) else null,
-        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
-            .readingWallpaper(WallArea.Workbench).imePadding(),
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
+                .readingWallpaper(HermesWallpaperArea.Workbench)
+                .imePadding(),
     ) {
         Column(Modifier.fillMaxSize()) {
             if (!isSplitSecondary && (!inWorkbench || selected != null || editing)) {
@@ -927,9 +987,10 @@ internal fun ScheduledTasksScreen(
                     }
                 }
             }
-            val feedback = notice.ifBlank {
-                readError.takeUnless { !uncertain && !missing && (selected == null && loaded || active != null) }.orEmpty()
-            }
+            val feedback =
+                notice.ifBlank {
+                    readError.takeUnless { !uncertain && !missing && (selected == null && loaded || active != null) }.orEmpty()
+                }
             if (feedback.isNotBlank()) {
                 SettingsNoticeCard(
                     text = feedback,
@@ -989,13 +1050,13 @@ internal fun ScheduledTasksScreen(
                 editing && selected == null -> {
                     val chosenCreateProfile =
                         createTargetProfile ?: if (allBotsOverview) owners.singleOrNull() else client.profile
-                    val showTargetBotPicker = initialPrompt == null && allBotsOverview
+                    val showTargetBotPicker = initialPrompt == null && initialBlueprint == null && allBotsOverview
                     val target = scheduledCreateTarget(client.profile, chosenCreateProfile, owners, failedProfiles, allBotsOverview)
                     val createClient =
                         remember(target, client, authorizedBots) {
                             target?.let { resolveOwnerClientForCronTask(it, client, clientForProfile) }
                         }
-                    val canCreate = createClient != null
+                    val canCreate = createClient != null && (initialBlueprint == null || createClient.profile == client.profile && blueprintAllowed())
                     val options = rememberScheduledEditorOptions(createClient, true, onLoadCatalog, onUnauthorized)
                     val pausedOption = rememberPausedCronOption(createClient, slot, onUnauthorized)
                     if (!canCreate && chosenCreateProfile != null) {
@@ -1011,12 +1072,19 @@ internal fun ScheduledTasksScreen(
                         deliveryTargets = options.targets,
                         safeBlueprints = options.blueprints,
                         blueprints = options.fullBlueprints,
+                        requestedBlueprint = initialBlueprint,
+                        blueprintLoaded = options.loadedBlueprints,
+                        onRefreshBlueprints = if (canCreate) ({ options.requestedRefresh++ }) else null,
                         onInstantiateBlueprint = { blueprintKey, values ->
-                            if (enabled && createClient != null) {
+                            val requested = options.fullBlueprints.exactBlueprint(blueprintKey)
+                            if (enabled && canCreate && createClient != null && requested != null && blueprintAllowed()) {
                                 change(targetOwnerProfile = createClient.profile, bypassDraftReservation = true) {
+                                    if (createClient.blueprints().exactBlueprint(blueprintKey) != requested || !blueprintAllowed()) {
+                                        throw ApiException("模板或权限已变化。请刷新后重新选择。")
+                                    }
                                     createClient.instantiateBlueprint(blueprintKey, values)
                                 }
-                            }
+                            } else notice = "未创建任务。请检查权限并刷新模板。"
                         },
                         hostedGroupTargets = if (createClient?.profile == client.profile) hostedGroupTargets else emptyList(),
                         modelCatalog = createClient?.profile?.let(catalogForProfile),
@@ -1058,9 +1126,10 @@ internal fun ScheduledTasksScreen(
                 }
                 editing && selected != null && active != null && itemWritesAllowed -> {
                     val options = rememberScheduledEditorOptions(activeClient, false, onLoadCatalog, onUnauthorized)
-                    val editSlot = remember(scheduleNavigation, activeClient.profile, active.id) {
-                        scheduleNavigation.editSlot(activeClient.profile, active)
-                    }
+                    val editSlot =
+                        remember(scheduleNavigation, activeClient.profile, active.id) {
+                            scheduleNavigation.editSlot(activeClient.profile, active)
+                        }
                     ScheduledTaskEditor(
                         original = active,
                         enabled = enabled,
@@ -1083,12 +1152,18 @@ internal fun ScheduledTasksScreen(
                     }
                 }
                 selected == null -> {
-                    val allRows = remember(sortedMultiBot) {
-                        buildScheduledTaskRowItems(true, emptyList(), sortedMultiBot)
-                    }
-                    val visibleRows = if (allBotsOverview) allRows else remember(jobs) {
-                        buildScheduledTaskRowItems(false, jobs, emptyList())
-                    }
+                    val allRows =
+                        remember(sortedMultiBot) {
+                            buildScheduledTaskRowItems(true, emptyList(), sortedMultiBot)
+                        }
+                    val visibleRows =
+                        if (allBotsOverview) {
+                            allRows
+                        } else {
+                            remember(jobs) {
+                                buildScheduledTaskRowItems(false, jobs, emptyList())
+                            }
+                        }
                     val create: () -> Unit = {
                         editorPrompt = null
                         selectedOwnerProfile = null
@@ -1112,13 +1187,23 @@ internal fun ScheduledTasksScreen(
                                     modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
                                 ) {
                                     AppIcon(AppIconName.Robot, size = 18.dp)
-                                    Text(current, Modifier.weight(1f, fill = false).padding(start = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        current,
+                                        Modifier.weight(1f, fill = false).padding(start = 4.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             } else {
                                 Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     AppIcon(AppIconName.Robot, size = 18.dp)
-                                    Text(current, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        current,
+                                        Modifier.padding(start = 4.dp),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }

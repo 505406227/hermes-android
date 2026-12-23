@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
 
 /**
  * M3 Expressive Session Hub bottom sheet launched from the TopBar title pill.
@@ -59,6 +60,7 @@ internal fun SessionToolsSheet(
     onOpenModelParameters: (() -> Unit)? = null,
     contextSummary: SessionContextSummary? = null,
     onOpenContextUsage: (() -> Unit)? = null,
+    contextActions: @Composable () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -92,6 +94,7 @@ internal fun SessionToolsSheet(
                 )
             }
 
+            contextActions()
             DisplayModeSection(settings)
 
             if (parameterState != null && parameterState.visible && onOpenModelParameters != null) {

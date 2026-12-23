@@ -3,11 +3,6 @@ package app.hermes.android
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.tabular
 
 @Immutable
 internal data class GlobalRunCapsuleState(
@@ -158,20 +153,6 @@ internal fun GlobalRunCapsule(
     val reducedMotion = rememberReducedMotion()
     var expanded by remember { mutableStateOf(false) }
     var pendingStop by remember { mutableStateOf<CommandCenterItem?>(null) }
-
-    val pulseAlpha =
-        if (!reducedMotion && state.activeCount > 0) {
-            val transition = rememberInfiniteTransition(label = "globalRunCapsulePulse")
-            val animated by transition.animateFloat(
-                initialValue = 0.45f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-                label = "pulseAlpha",
-            )
-            animated
-        } else {
-            1f
-        }
 
     Column(
         modifier = modifier.testTag("global-run-capsule"),
@@ -291,7 +272,6 @@ internal fun GlobalRunCapsule(
                 modifier =
                     Modifier
                         .size(8.dp)
-                        .graphicsLayer { alpha = pulseAlpha }
                         .clip(CircleShape)
                         .background(dotColor, CircleShape),
             )
@@ -314,7 +294,7 @@ internal fun GlobalRunCapsule(
         }
     }
 
-    pendingStop?.let { target ->
+    pendingStop?.takeIf { target -> state.quickItems.any { it.id == target.id && it.source == target.source && it.canStop } }?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingStop = null },
             title = { Text("停止这项任务？") },

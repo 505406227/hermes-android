@@ -37,7 +37,9 @@ internal fun voiceStreamFailed(): Nothing = throw ApiException("语音连接中�
 internal class NativeVoiceSocket(
     private val path: VoiceStreamPath,
     private val checkScope: () -> Unit,
+    private val connectionCheck: ServiceObservation? = null,
 ) : WebSocketListener() {
+    private val observing = AtomicBoolean(true)
     private val opened = CompletableDeferred<Unit>()
     private val incoming = Channel<VoiceFrame>(512)
     private val revoked = AtomicBoolean(false)
@@ -53,16 +55,22 @@ internal class NativeVoiceSocket(
         socket = client.newWebSocket(request, this)
     }
 
+    fun openTimedOut() {
+        if (observing.getAndSet(false)) connectionCheck?.failure(ServiceIssue.TIMEOUT)
+    }
+
     suspend fun awaitReady() = opened.await()
 
     override fun onOpen(
         webSocket: WebSocket,
         response: Response,
     ) {
-        if (response.headers.values(WS_PROTOCOL_HEADER) != listOf(GATEWAY_PROTOCOL) || revoked.get()) {
+        if (response.code != 101 || response.headers.values(WS_PROTOCOL_HEADER) != listOf(GATEWAY_PROTOCOL) || revoked.get()) {
+            if (observing.getAndSet(false)) connectionCheck?.httpFailure(response)
             abort(webSocket)
             return
         }
+        if (observing.get()) connectionCheck?.success()
         opened.complete(Unit)
     }
 
@@ -104,7 +112,7 @@ internal class NativeVoiceSocket(
         code: Int,
         reason: String,
     ) {
-        finish()
+        closedByServer(code)
         webSocket.close(1000, null)
     }
 
@@ -112,15 +120,24 @@ internal class NativeVoiceSocket(
         webSocket: WebSocket,
         code: Int,
         reason: String,
-    ) = finish()
+    ) = closedByServer(code)
+
+    private fun closedByServer(code: Int) {
+        if (observing.getAndSet(false) && code != 1000) connectionCheck?.failure(ServiceIssue.INTERRUPTED)
+        finish()
+    }
 
     override fun onFailure(
         webSocket: WebSocket,
         t: Throwable,
         response: Response?,
-    ) = finish()
+    ) {
+        if (observing.getAndSet(false)) connectionCheck?.socketFailed(t, response, opened.isCompleted)
+        finish()
+    }
 
     private fun abort(webSocket: WebSocket) {
+        observing.set(false)
         revoked.set(true)
         finish()
         webSocket.cancel()
@@ -147,7 +164,9 @@ internal class NativeVoiceSocket(
 
     suspend fun receive(): VoiceFrame {
         val timeout = if (path == VoiceStreamPath.Input) 135_000L else 45_000L
-        val frame = withTimeoutOrNull(timeout) { incoming.receiveCatching().getOrNull() } ?: voiceStreamFailed()
+        val result = withTimeoutOrNull(timeout) { incoming.receiveCatching() }
+        if (result == null && observing.getAndSet(false)) connectionCheck?.failure(ServiceIssue.TIMEOUT)
+        val frame = result?.getOrNull() ?: voiceStreamFailed()
         currentCoroutineContext().ensureActive()
         checkCurrent()
         return frame
@@ -158,6 +177,7 @@ internal class NativeVoiceSocket(
     }
 
     fun close() {
+        observing.set(false)
         if (::socket.isInitialized && !revoked.get()) {
             if (!done && path == VoiceStreamPath.Input) {
                 // Do not drain queued microphone data on cancellation.

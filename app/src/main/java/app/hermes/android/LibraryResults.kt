@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,19 +24,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -86,6 +83,7 @@ internal fun LibraryResults(
     onOpen: (SafeLibraryArtifact) -> Unit,
     onDismiss: (SafeLibraryArtifact) -> Unit,
     modifier: Modifier,
+    network: NetworkEnvironment? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val zone = ZoneId.systemDefault()
@@ -96,8 +94,14 @@ internal fun LibraryResults(
         }
     val state = rememberLazyGridState()
     LazyVerticalGrid(
-        columns = if (grid) GridCells.Fixed(2) else GridCells.Adaptive(154.dp),
-        modifier = modifier,
+        columns = GridCells.Adaptive(
+            when {
+                grid -> if (LocalDensity.current.fontScale > 1.4f) 172.dp else 132.dp
+                LocalDensity.current.fontScale > 1.4f -> 280.dp
+                else -> 154.dp
+            },
+        ),
+        modifier = modifier.testTag("library-results"),
         state = state,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -159,8 +163,9 @@ internal fun LibraryResults(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(1f)
-                                                .clip(RoundedCornerShape(16.dp))
+                                                .clip(MaterialTheme.shapes.medium)
                                                 .semantics { contentDescription = "查看${entry.title}" },
+                                            network = network,
                                         )
                                     }
                                 }
@@ -171,9 +176,9 @@ internal fun LibraryResults(
                                         Modifier
                                             .weight(1f)
                                             .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .clip(MaterialTheme.shapes.medium)
                                             .background(scheme.surfaceContainerHigh)
-                                            .clickable { onOpen(batch[3]) },
+                                            .clickable(onClickLabel = "查看余下图片") { if (actions.canRead(batch[3])) onOpen(batch[3]) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text("+${batch.size - 3}", fontWeight = FontWeight.SemiBold)
@@ -185,16 +190,20 @@ internal fun LibraryResults(
                             LibraryCover(head)
                         }
                     }
-                    Box(
-                        Modifier.fillMaxWidth().heightIn(min = HandTarget)
-                            .clickable(onClickLabel = head.originLabel()) { if (actions.canRead(head)) actions.jump(head) }
-                            .padding(horizontal = if (head.category == LibraryCategory.Images) 0.dp else 13.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            listOf(head.profile, head.sessionTitle).filter(String::isNotBlank).joinToString(" · "),
-                            color = scheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
-                        )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.weight(1f).heightIn(min = HandTarget)
+                                .clickable(onClickLabel = head.originLabel()) { if (actions.canRead(head)) actions.jump(head) }
+                                .padding(start = if (head.category == LibraryCategory.Images) 0.dp else 13.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                listOf(head.profile, head.sessionTitle).filter(String::isNotBlank).joinToString(" · "),
+                                color = scheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        LibraryMore(head, actions, onDismiss)
                     }
                 }
             }
@@ -212,70 +221,20 @@ private fun LibraryActionTarget(
     content: @Composable () -> Unit,
 ) {
     val pressSide = remember(item.id) { MenuPressSide() }
-    var menu by remember(item.id) { mutableStateOf(false) }
-    var sharing by remember(item.id) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    var menu by remember(item) { mutableStateOf(false) }
+    val commands = rememberLibraryCommands(item, actions, onDismiss)
     Box(
         modifier =
             modifier.then(pressSide.track()).combinedClickable(
+                onClickLabel = "查看成果",
+                onLongClickLabel = "更多操作",
                 onClick = { if (actions.canRead(item)) onOpen(item) },
                 onLongClick = { if (actions.canRead(item)) menu = true },
             ),
     ) {
         content()
         if (menu) PressedActionMenu(pressSide, { menu = false }) {
-            ContextActionItem(
-                if (item.kept) "取消保留" else "保留", if (item.kept) R.drawable.ic_unstar else R.drawable.ic_star,
-                onClick = {
-                    menu = false
-                    if (item.manual) onDismiss(item) else actions.setKept(item, !item.kept)
-                },
-            )
-            ContextActionItem(
-                item.originLabel(), R.drawable.ic_comment,
-                onClick = {
-                    menu = false
-                    actions.jump(item)
-                },
-            )
-            val content = remember(item) { item.transferContent() }
-            if (content != null && (content.text != null || actions.downloadable(item))) {
-                val forward = actions.forward
-                if (forward != null) {
-                    ContextActionItem(
-                        "发送到会话", R.drawable.ic_send,
-                        onClick = {
-                            menu = false
-                            if (actions.canRead(item)) forward(item, content)
-                        },
-                    )
-                }
-                ContextActionItem(
-                    "分享", R.drawable.ic_share,
-                    enabled = !sharing,
-                    onClick = {
-                        menu = false
-                        sharing = true
-                        scope.launch {
-                            try {
-                                shareLibraryEntry(context, item, content, actions)
-                            } finally {
-                                sharing = false
-                            }
-                        }
-                    },
-                )
-            }
-            if (!item.manual) {
-                ContextActionItem(
-                    "从产物移除", R.drawable.ic_delete, destructive = true,
-                    onClick = {
-                        menu = false
-                        onDismiss(item)
-                    },
-                )
-            }
+            LibraryMenu(item, commands) { menu = false }
         }
     }
 }

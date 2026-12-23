@@ -73,6 +73,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -628,7 +633,7 @@ internal fun KanbanBoardScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        EmptyStateArt(size = if (isSplitSecondary) 96.dp else 132.dp)
+                                        HermesEmptyStateArt(size = if (isSplitSecondary) 96.dp else 132.dp)
                                         Text(
                                             text = "「${kanbanColumnDisplayLabel(selectedColumn)}」还没有任务",
                                             fontSize = 12.sp,

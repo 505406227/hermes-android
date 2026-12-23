@@ -46,6 +46,8 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
     val profile = item.source.profile ?: return false
     val sid = item.source.owner
     val access = session.accessRevision
+    val transcript = session.historySessionId
+    val history = session.historyEpoch
     val expected = generation
     val epoch = controller.captureProfileEpoch(profile)
     val sessionEpoch = controller.captureSessionEpoch(session.key)
@@ -56,7 +58,8 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
             item.storageIssue != null &&
             session.botProfile == profile &&
             item.source.kind == ResultKind.Native &&
-            session.sessionId == sid &&
+            session.sessionId == sid && session.historySessionId == transcript && session.historyEpoch == history &&
+            (item.source.storedId == transcript || item.source.storedId == sid) &&
             !session.previewUnavailable &&
             session.accessRevision == access &&
             !controller.isPhysicalSessionDenied(profile, sid) &&
@@ -64,58 +67,30 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
             controller.isSessionAllowed(auth, profile, epoch, session.key, sessionEpoch)
     if (!allowed()) return false
     return try {
-        controller.withAttachedAuthoritySession(
-            session,
-            profile,
-            false,
-            auth,
-            epoch,
-            sessionEpoch,
-        ) { handle ->
-            if (handle.attached.sessionId != sid ||
-                !allowed()
-            ) {
-                return@withAttachedAuthoritySession false
-            }
-            val receipt =
-                handle.connection.call(
-                    "prompt.receipt",
-                    JSONObject()
-                        .put(
-                            "session_id",
-                            sid,
-                        ).put("admission_id", item.source.task)
-                        .put("include_result", true),
-                ) { if (!allowed()) throw NativeTurnUnconfirmed() }
-            val checked =
-                item.verifiedStorageReceipt(receipt) ?: return@withAttachedAuthoritySession false
-            if (!allowed() ||
-                !applyStorageReceipt(item, checked, expected)
-            ) {
-                return@withAttachedAuthoritySession false
-            }
-            session.messages =
-                session.messages.map { message ->
-                    if (message.role != "assistant" ||
-                        message.nativeAdmissionId != item.source.task ||
-                        message.serverId != null &&
-                        message.serverId != checked.rowId ||
-                        message.plainText.trim() != item.body.trim()
-                    ) {
-                        message
-                    } else {
-                        message.copy(
-                            serverId = checked.rowId,
-                            parts =
-                                message.parts.filterNot {
-                                    it is Part.Note &&
-                                        it.text == item.storageIssue?.notice
-                                },
-                        )
-                    }
+        val receipt = controller.readStoredReceipt(profile, sid, item.source.task, ::allowed)
+        val checked = item.verifiedStorageReceipt(receipt) ?: return false
+        if (!allowed() || !applyStorageReceipt(item, checked, expected)) return false
+        session.messages =
+            session.messages.map { message ->
+                if (message.role != "assistant" ||
+                    message.nativeAdmissionId != item.source.task ||
+                    message.serverId != null &&
+                    message.serverId != checked.rowId ||
+                    message.plainText.trim() != item.body.trim()
+                ) {
+                    message
+                } else {
+                    message.copy(
+                        serverId = checked.rowId,
+                        parts =
+                            message.parts.filterNot {
+                                it is Part.Note &&
+                                    it.text == item.storageIssue?.notice
+                            },
+                    )
                 }
-            true
-        } == true
+            }
+        true
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

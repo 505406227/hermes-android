@@ -8,12 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,25 +23,45 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.tabular
 
 @Composable
 internal fun rememberInboxItems(
     state: ChatState,
     groups: HostedGroups,
     allowed: (String?) -> Boolean,
+    taskAccess: TaskAccess? = null,
     isSessionDenied: (profile: String?, sessionId: String?) -> Boolean = { _, _ -> false },
 ): List<InboxItem> {
     val canRead by rememberUpdatedState(allowed)
     val sessionDenied by rememberUpdatedState(isSessionDenied)
-    val items by remember(state, groups) {
+    val items by remember(state, groups, taskAccess) {
         derivedStateOf {
             if (!state.logged) return@derivedStateOf emptyList()
             val sessions = (state.sessions.values + state.composer).distinctBy { it.key }
             buildList {
-                addAll(privateInboxItems(sessions, state.directory, sessionDenied, canRead))
+                for (item in privateInboxItems(sessions, state.directory, sessionDenied, canRead)) {
+                    if (taskAccess == null) {
+                        add(item)
+                        continue
+                    }
+                    val target = when (val source = item.target) {
+                        is InboxTarget.Prompt -> {
+                            val session = taskAccess.session(source.sessionKey) ?: continue
+                            val location = taskAccess.locate(session) ?: continue
+                            val request = session.live?.promptParts?.singleOrNull { it.promptSection() == source.section } ?: continue
+                            source.copy(location = location, prompt = request)
+                        }
+                        is InboxTarget.Directory -> {
+                            val profile = source.entry.sessionId.sessionProfile() ?: continue
+                            source.copy(owner = taskAccess.owner(profile) ?: continue)
+                        }
+                        is InboxTarget.Group -> source
+                    }
+                    add(item.copy(target = target))
+                }
                 for (room in groups.rooms.filter { canRead(it.profile) && groups.canReadRoom(it) }) {
                     val pending = groups.pending(room)
                     val awaitingSend =
@@ -83,12 +101,7 @@ internal fun PendingGroupBanner(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_inbox),
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-            tint = scheme.onSecondaryContainer,
-        )
+        AppIcon(AppIconName.Inbox, size = 18.dp, tint = scheme.onSecondaryContainer)
         Text(
             text = "群聊待处理 · ${groups.size}",
             color = scheme.onSecondaryContainer,
@@ -102,12 +115,7 @@ internal fun PendingGroupBanner(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Icon(
-            painter = painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = scheme.onSecondaryContainer.copy(alpha = 0.75f),
-        )
+        AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSecondaryContainer.copy(alpha = 0.75f))
     }
 }
 
@@ -130,13 +138,10 @@ internal fun StandardModeRequest(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun ActionInboxDialog(
-    p: Palette,
-    items: List<InboxItem>,
-    onSelect: (InboxTarget) -> Unit,
+internal fun ResultHistoryDialog(
+    results: List<TaskResult>,
+    onResult: (TaskResult) -> Unit,
     onDismiss: () -> Unit,
-    results: List<TaskResult> = emptyList(),
-    onResult: (TaskResult) -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
@@ -146,19 +151,14 @@ internal fun ActionInboxDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_inbox),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                    tint = scheme.primary,
-                )
-                Text(if (results.isEmpty()) "待我处理" else "收件箱", color = scheme.onSurface)
+                AppIcon(AppIconName.Inbox, size = 22.dp, tint = scheme.primary)
+                Text("任务结果", color = scheme.onSurface)
             }
         },
         text = {
-            if (items.isEmpty() && results.isEmpty()) {
+            if (results.isEmpty()) {
                 SettingsNoticeCard(
-                    text = "目前没有待处理事项",
+                    text = "暂无任务结果",
                     tone = HermesBadgeTone.Neutral,
                     iconRes = R.drawable.ic_inbox,
                 )
@@ -167,74 +167,32 @@ internal fun ActionInboxDialog(
                     modifier = Modifier.heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
                 ) {
-                    if (results.isNotEmpty()) {
-                        item(key = "results-header") {
-                            SettingsSectionHeader("任务结果")
-                        }
-                        itemsIndexed(results, key = { _, row -> row.key }) { index, result ->
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index = index, count = results.size)
-                                    .clickable { onResult(result) }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                HermesTonalBadge(
-                                    text = listOfNotNull("未读".takeIf { result.unread }, result.displayLabel).joinToString(" · "),
-                                    tone = if (result.unread) HermesBadgeTone.Primary else HermesBadgeTone.Secondary,
-                                    tabular = false,
-                                )
-                                Text(
-                                    text = result.source.title,
-                                    color = scheme.onSurface,
-                                    style = MaterialTheme.typography.titleSmallEmphasized,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = resultTime(result.occurred),
-                                    color = scheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall.tabular(),
-                                )
-                            }
-                        }
-                        if (items.isNotEmpty()) {
-                            item(key = "inbox-header") {
-                                SettingsSectionHeader("待我处理")
-                            }
-                        }
-                    }
-                    itemsIndexed(items) { index, item ->
+                    itemsIndexed(results, key = { _, row -> row.key }) { index, result ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .hermesSegmentedCard(index = index, count = items.size)
-                                .clickable { onSelect(item.target) }
+                                .hermesSegmentedCard(index = index, count = results.size)
+                                .clickable { onResult(result) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             HermesTonalBadge(
-                                text = item.label,
-                                tone = HermesBadgeTone.Warning,
+                                text = listOfNotNull("未读".takeIf { result.unread }, result.displayLabel).joinToString(" · "),
+                                tone = if (result.unread) HermesBadgeTone.Primary else HermesBadgeTone.Secondary,
                                 tabular = false,
                             )
                             Text(
-                                text = item.source,
+                                text = result.source.title,
                                 color = scheme.onSurface,
                                 style = MaterialTheme.typography.titleSmallEmphasized,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (item.detail.isNotBlank()) {
-                                Text(
-                                    text = item.detail,
-                                    color = scheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                text = resultTime(result.occurred),
+                                color = scheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                            )
                         }
                     }
                 }

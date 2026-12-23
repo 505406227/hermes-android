@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -35,19 +33,31 @@ import org.json.JSONObject
 internal fun groupDraftOwner(
     checked: List<String>,
     capabilities: Map<String, GroupCapabilitiesSnapshot>,
+    peers: List<GroupPeerChoice> = emptyList(),
 ): String? {
-    if (checked.size !in 2..6 || checked.distinctBy { it.lowercase() }.size != checked.size || checked.any(String::isBlank)) return null
+    if (checked.isEmpty() || checked.size + peers.size !in 2..6 ||
+        checked.distinctBy { it.lowercase() }.size != checked.size || checked.any(String::isBlank)
+    ) return null
     return checked.firstOrNull { name ->
         val host = capabilities[name]
-        host != null && host.canCreateGroup && host.seats.containsAll(checked)
+        host != null && host.seats.containsAll(checked) &&
+            if (peers.isEmpty()) {
+                host.canCreateGroup
+            } else {
+                host.supportsCreation && host.allows("groups.state") && host.allows("groups.peer.register") &&
+                    host.authorityGateway != null && peers.none { it.pin.installation == host.authorityGateway }
+            }
     }
 }
 
 internal data class GroupPreset(
     val title: String,
     val members: List<String>,
+    val detached: Set<String> = emptySet(),
 ) {
-    fun toJson(): JSONObject = JSONObject().put("title", title).put("members", JSONArray(members))
+    fun toJson(): JSONObject = JSONObject().put("title", title).put("members", JSONArray(members)).apply {
+        if (detached.isNotEmpty()) put("detached", JSONArray(detached.toList()))
+    }
 
     companion object {
         fun read(data: JSONObject): GroupPreset? {
@@ -56,7 +66,11 @@ internal data class GroupPreset(
             if (records.length() !in 2..6) return null
             val members = List(records.length()) { records.opt(it) as? String ?: return null }
             if (members.any { !nativeProfileName.matches(it) } || members.distinctBy { it.lowercase() }.size != members.size) return null
-            return GroupPreset(title, members)
+            val unbound = data.optJSONArray("detached")
+            if (data.has("detached") && unbound == null) return null
+            val detached = List(unbound?.length() ?: 0) { unbound?.opt(it) as? String ?: return null }.toSet()
+            if (!members.containsAll(detached)) return null
+            return GroupPreset(title, members, detached)
         }
     }
 }
@@ -75,7 +89,20 @@ internal class GroupPresets(
             }.orEmpty(),
     )
     val templates: List<GroupPreset> get() = rows
-    val available = original == null || parsed != null && rows.size == parsed.length()
+    var available by mutableStateOf(original == null || parsed != null && rows.size == parsed.length())
+        private set
+
+    /** Keep the user's template text and order. A reintroduced id must be selected again. */
+    fun retainProfiles(allowed: Set<String>) {
+        val next = rows.map { it.copy(detached = it.detached + (it.members - allowed)) }
+        if (next == rows) return
+        rows = next
+        if (available && !persist(next)) available = false
+    }
+
+    private fun persist(next: List<GroupPreset>) = runCatching {
+        prefs.commitOrRestore(mapOf(key to JSONArray(next.map(GroupPreset::toJson)).toString()))
+    }.getOrDefault(false)
 
     fun replace(
         old: GroupPreset?,
@@ -84,8 +111,7 @@ internal class GroupPresets(
         if (!available || old != null && old !in rows || preset != null && GroupPreset.read(preset.toJson()) != preset) return false
         val next = listOfNotNull(preset) + rows.filter { it != old }
         if (next.distinctBy { it.title }.size != next.size) return false
-        val data = JSONArray(next.map(GroupPreset::toJson))
-        prefs.edit { putString(key, data.toString()) }
+        if (!persist(next)) return false
         rows = next
         return true
     }
@@ -100,12 +126,15 @@ internal fun NewGroupScreen(
     onStart: (HostedGroupRoom) -> Unit,
     onStage: (String, WorkgroupProposal) -> Unit,
     onBack: () -> Unit,
+    peerCoordinator: GroupPeerCoordinator? = null,
 ) {
     var selecting by rememberSaveable { mutableStateOf(templates) }
     var category by rememberSaveable { mutableStateOf("") }
     var current by rememberSaveable { mutableStateOf<String?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
     var checked by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var reviewed by remember(profiles) { mutableStateOf(emptyMap<String, Long>()) }
+    var removeTemplate by remember(store) { mutableStateOf<GroupPreset?>(null) }
     var chosenStage by rememberSaveable { mutableStateOf<WorkgroupStage?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -117,9 +146,15 @@ internal fun NewGroupScreen(
             .takeIf { profiles.directoryVerified }
             .orEmpty()
     val capabilities = roster.mapNotNull { id -> groups.cachedCapabilities(id)?.let { id to it } }.toMap()
-    val owner = groupDraftOwner(checked, capabilities)
+    var peers by remember(peerCoordinator) { mutableStateOf(emptyList<GroupPeerChoice>()) }
+    var pending by remember(peerCoordinator) { mutableStateOf<HostedGroupRoom?>(null) }
+    var created by remember(peerCoordinator) { mutableStateOf<HostedGroupRoom?>(null) }
+    var results by remember(peerCoordinator) { mutableStateOf(emptyMap<GroupPeerChoice, String>()) }
+    val count = checked.size + peers.size
+    val owner = groupDraftOwner(checked, capabilities, peers)
+    val locked = busy || pending != null || created != null
     val editing = store.templates.singleOrNull { it.title == current }
-    val old = checked.filterNot { it in roster }
+    val old = checked.filter { it !in roster || reviewed[it] == null || profiles.avatarGrant(it) != reviewed[it] }
     val title = name.trim()
     val selectedStage = chosenStage
 
@@ -128,8 +163,16 @@ internal fun NewGroupScreen(
         preset: GroupPreset?,
     ) {
         current = preset?.title
+        peers = emptyList()
+        pending = null
+        created = null
+        results = emptyMap()
         chosenStage = stage
         checked = preset?.members.orEmpty()
+        reviewed = checked.mapNotNull { id ->
+            if (id !in roster || id in preset?.detached.orEmpty()) null else profiles.avatarGrant(id)?.let { id to it }
+        }.toMap()
+        removeTemplate = null
         name = current.orEmpty()
         error = null
         selecting = false
@@ -140,7 +183,8 @@ internal fun NewGroupScreen(
             if (store.templates.isNotEmpty()) {
                 SettingsSectionHeader("我的模板")
                 store.templates.forEach { item ->
-                    ProfileSettingsRow(item.title, "${item.members.size} 位成员") { choose(null, item) }
+                    val subtitle = if (item.detached.isEmpty()) "${item.members.size} 位成员" else "${item.detached.size} 位需重选"
+                    ProfileSettingsRow(item.title, subtitle) { choose(null, item) }
                 }
             }
             val categories =
@@ -171,6 +215,40 @@ internal fun NewGroupScreen(
             }
         }
     }
+    val ready = created
+    if (ready != null) {
+        if (ready.profile !in roster || profiles.avatarGrant(ready.profile) != reviewed[ready.profile]) {
+            ProfileSettingsLayout("核对群聊", onBack) { SettingsNoticeCard("群主权限已变化。请返回对话列表后刷新。") }
+            return
+        }
+        ProfileSettingsLayout(ready.name, onBack, backEnabled = !busy) {
+            SettingsSectionHeader("群聊已创建")
+            for (choice in peers) {
+                val feedback = results[choice] ?: if (busy && error == null) "正在核对" else "连接待核对"
+                SettingsSectionHeader(choice.label)
+                Text(feedback)
+                val seat = ready.members.singleOrNull { it.isRemote && it.profile == choice.profile && it.pin?.matches(choice.pin) == true }
+                if (seat != null) peerCoordinator?.expires(ready, seat, choice)?.let { PeerDeadlineNotice(it) }
+            }
+            error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+            if (!busy) {
+                Text("尚未发送消息。到群管理核对连接，或用本次登录的原授权撤销。重开应用或更换登录后，可能需要等待到期。")
+                HermesButton(
+                    text = "进入群聊",
+                    onClick = {
+                        if (groups.canReadRoom(ready) && profiles.directoryVerified && reviewed[ready.profile] != null &&
+                            profiles.avatarGrant(ready.profile) == reviewed[ready.profile]) {
+                            onStart(ready)
+                        } else {
+                            error = "群聊权限已变化。请返回对话列表刷新。"
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        return
+    }
     ProfileSettingsLayout(
         selectedStage?.label ?: "创建群聊",
         onBack = { if (templates) selecting = true else onBack() },
@@ -181,14 +259,16 @@ internal fun NewGroupScreen(
                 value = name,
                 onValueChange = { if (it.length <= 80) name = it },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !busy,
+                enabled = !locked,
                 label = { Text("群聊名称") },
                 singleLine = true,
             )
         }
-        SettingsSectionHeader("成员  ${checked.size} / 6")
-        if (roster.size < 2) Text(if (profiles.directoryVerified) "至少需要两个可用的 Bot" else "正在核对可用成员")
-        for (id in old + roster) {
+        SettingsSectionHeader("成员  $count / 6")
+        if (!profiles.directoryVerified) Text("正在核对可用成员")
+        if (profiles.directoryVerified && roster.isEmpty()) Text("请先创建一个能托管群聊的 Bot。")
+        if (roster.size == 1 && count < 2) Text("还需要一位 Bot。可以从另一台服务器选择。")
+        for (id in (old + roster).distinct()) {
             val selected = id in checked
             Row(
                 Modifier
@@ -197,9 +277,20 @@ internal fun NewGroupScreen(
                     .toggleable(
                         value = selected,
                         role = Role.Checkbox,
-                        enabled = !busy && (selected || checked.size < 6),
+                        enabled = !locked && (selected || count < 6),
                     ) {
-                        checked = if (selected) checked - id else checked + id
+                        if (selected) {
+                            checked = checked - id
+                            reviewed = reviewed - id
+                        } else {
+                            val grant = profiles.avatarGrant(id)
+                            if (grant == null || !profiles.directoryVerified) {
+                                error = "请先刷新成员名单。"
+                                return@toggleable
+                            }
+                            checked = checked + id
+                            reviewed = reviewed + (id to grant)
+                        }
                         error = null
                     }.padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -208,7 +299,13 @@ internal fun NewGroupScreen(
                 Checkbox(checked = selected, onCheckedChange = null)
                 if (id in roster) MessageIdentity(id, profiles.avatars[id], false, 36.dp)
                 Text(
-                    if (id in roster) profiles.summaries[id]?.label ?: id else "原成员不可用，取消勾选后可替换",
+                    if (id in old && id in roster) {
+                        "$id 需核对身份。取消后重新选择。"
+                    } else if (id in roster) {
+                        profiles.summaries[id]?.label?.takeIf { it != id }?.let { "$it · $id" } ?: id
+                    } else {
+                        "$id 已不可用。取消选择后可替换。"
+                    },
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
@@ -218,58 +315,132 @@ internal fun NewGroupScreen(
                 }
             }
         }
-        if (checked.size > 1 && old.isEmpty() && owner == null) Text("尚未找到能托管全部已选成员的群主")
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(
-            enabled = checked.size in 2..6 && old.isEmpty() && !busy,
+        if (selectedStage == null && peerCoordinator != null) {
+            NewPeerChoices(
+                peerCoordinator,
+                checked.firstNotNullOfOrNull { capabilities[it]?.authorityGateway },
+                peers,
+                count,
+                locked,
+                onChange = { peers = it; error = null },
+                onBusy = { busy = it },
+            )
+        }
+        if (count > 1 && old.isEmpty() && owner == null && pending == null) {
+            Text(
+                when {
+                    checked.isEmpty() -> "请从本服务器选择一位群主。"
+                    peers.isNotEmpty() -> "请检查群主能否托管所选成员，且与对端属于不同服务器。"
+                    else -> "尚未找到能托管全部成员的群主。"
+                },
+            )
+        }
+        error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
+        if (pending != null && !busy) {
+            Text("建群结果待确认。只会查询本次群聊，不会重新建群或授权。也可返回对话列表刷新。")
+        }
+        HermesButton(
+            text = when {
+                busy -> "正在核对成员"
+                pending != null -> "核对建群结果"
+                selectedStage != null -> "编辑工作组"
+                peers.isNotEmpty() -> "确认建群并授权"
+                else -> "进入群聊草稿"
+            },
+            enabled = !busy && (pending != null || count in 2..6 && checked.isNotEmpty() && old.isEmpty() &&
+                (peers.isEmpty() || owner != null)),
             modifier = Modifier.fillMaxWidth(),
+            maxLines = 2,
             onClick = {
+                if (busy) return@HermesButton
                 busy = true
                 error = null
+                val local = checked
+                val grants = reviewed
+                val selected = peers
+                val attempt = pending
                 scope.launch {
                     try {
-                        for (id in checked) groups.seats(id, verifyNow = true)
+                        if (attempt == null) {
+                            for (id in local) groups.seats(id, verifyNow = true)
+                        }
                         val allowed = profiles.directory?.profiles.orEmpty()
-                        val fresh = checked.mapNotNull { id -> groups.cachedCapabilities(id)?.let { id to it } }.toMap()
-                        val host = groupDraftOwner(checked, fresh)
-                        if (host == null || !profiles.directoryVerified || !allowed.containsAll(checked)) {
-                            error = "未能确认有效群主和全部成员，请核对选择"
+                        val fresh = local.mapNotNull { id -> groups.cachedCapabilities(id)?.let { id to it } }.toMap()
+                        val host = attempt?.profile ?: groupDraftOwner(local, fresh, selected)
+                        if (host == null || !profiles.directoryVerified || !allowed.containsAll(local) ||
+                            local.any { id -> grants[id] == null || profiles.avatarGrant(id) != grants[id] }) {
+                            error = "未能确认群主和全部成员。请核对选择。"
                         } else if (selectedStage != null) {
-                            onStage(host, WorkgroupProposal("", selectedStage, "", checked))
+                            onStage(host, WorkgroupProposal("", selectedStage, "", local))
                         } else {
-                            val room = groupDraft(host, checked, null, checked.associateWith { profiles.summaries[it]?.label ?: it })
-                            onStart(room.copy(name = title.ifEmpty { room.name }, updatedAt = System.currentTimeMillis()))
+                            val room = attempt ?: groupDraft(host, local, null, local.associateWith { profiles.summaries[it]?.label ?: it }, selected)
+                            val draft = attempt ?: room.copy(
+                                name = title.ifEmpty { room.name },
+                                updatedAt = System.currentTimeMillis(),
+                                authorityGateway = fresh[host]?.authorityGateway.takeIf { selected.isNotEmpty() },
+                            )
+                            if (selected.isEmpty()) {
+                                onStart(draft)
+                            } else if (attempt == null && (host != owner || fresh[host]?.authorityGateway != capabilities[host]?.authorityGateway)) {
+                                error = "群主已变化。请核对后重新确认。"
+                            } else {
+                                checkNotNull(peerCoordinator).create(
+                                    draft, selected, verifyOnly = attempt != null,
+                                    onSubmitting = { pending = draft },
+                                    onCreated = { created = it; pending = null },
+                                    onResult = { choice, result -> results = results + (choice to result) },
+                                )
+                            }
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
-                        error = "无法核实所有成员，选择仍保留，请重试"
+                    } catch (failure: Exception) {
+                        error = groupPeerNotice(failure, if (pending != null || selected.isEmpty()) "群主" else "对端")
                     } finally {
                         busy = false
                     }
                 }
             },
-        ) {
-            Text(
-                if (busy) {
-                    "正在核对成员"
-                } else if (selectedStage != null) {
-                    "编辑工作组"
-                } else {
-                    "进入群聊草稿"
-                },
-            )
-        }
-        if (selectedStage == null && store.available) {
+        )
+        if (selectedStage == null && peers.isEmpty() && store.available) {
+            if (editing != null) {
+                if (removeTemplate == editing) {
+                    Text("从本机删除模板「${editing.title}」？已有群聊和消息会保留。")
+                    HermesButton(
+                        "确认删除模板",
+                        enabled = !locked,
+                        style = HermesButtonStyle.Danger,
+                        onClick = {
+                            removeTemplate = null
+                            if (store.replace(editing, null)) {
+                                current = null
+                                error = null
+                                selecting = true
+                            } else {
+                                error = "未能删除模板。请核对本机存储。"
+                            }
+                        },
+                    )
+                    HermesButton("取消", { removeTemplate = null }, enabled = !locked, style = HermesButtonStyle.Text)
+                    return@ProfileSettingsLayout
+                }
+                HermesButton(
+                    "删除模板", { removeTemplate = editing }, enabled = !locked, style = HermesButtonStyle.Text, destructive = true,
+                )
+            }
             TextButton(
                 enabled = !busy && owner != null && old.isEmpty() && title.isNotEmpty(),
                 onClick = {
+                    if (checked.any { reviewed[it] == null || profiles.avatarGrant(it) != reviewed[it] }) {
+                        error = "成员权限已变化。请重新选择。"
+                        return@TextButton
+                    }
                     val saved = store.replace(editing, GroupPreset(title, checked))
                     if (saved) {
                         current = title
                         error = null
                     } else {
-                        error = "模板未保存，请检查名称是否已被使用"
+                        error = "模板未保存。请检查重名和本机存储。"
                     }
                 },
             ) {

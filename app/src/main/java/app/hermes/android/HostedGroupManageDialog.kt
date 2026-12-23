@@ -35,31 +35,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/**
- * Saved & signed-in HTTPS peer server candidate for in-memory cross-host group pairing.
- * Never carries credentials or peer invite tokens.
- */
-@Immutable
-internal data class PeerServerTargetOption(
-    val originKey: String,
-    val displayName: String,
-    val signedIn: Boolean = true,
-)
-
-@Immutable
-internal data class PeerGroupLinkUiState(
-    val showPeerSection: Boolean = false,
-    val canPairInMemory: Boolean = false,
-    val canRevokePeer: Boolean = false,
-    val eligiblePeerServers: List<PeerServerTargetOption> = emptyList(),
-    val peerRoutes: List<Pair<String, String>> = emptyList(),
-)
-
 internal fun formatPeerRouteStatus(rawStatus: String): Pair<String, HermesBadgeTone> =
     when (rawStatus.trim().lowercase()) {
         "connected", "ready", "online", "active", "ok" -> "已连接" to HermesBadgeTone.Success
         "connecting", "pending", "syncing", "linking" -> "连接中" to HermesBadgeTone.Waiting
-        "disconnected", "offline", "revoked", "error", "failed", "unreachable" -> "未连接" to HermesBadgeTone.Danger
+        "missing", "expired", "disconnected", "offline", "revoked", "error", "failed", "unreachable" -> "未连接" to HermesBadgeTone.Danger
         else -> "远程" to HermesBadgeTone.Neutral
     }
 
@@ -67,51 +47,8 @@ internal fun resolveMemberPeerRouteStatus(
     member: HostedGroupMember,
     peerLinkStatus: GroupPeerLinkStatus?,
 ): String? {
-    val routes = peerLinkStatus?.peerRoutes.orEmpty()
-    if (routes.isEmpty()) return null
-    return routes
-        .firstOrNull { (id, _) ->
-            id == member.id || id == member.handle || (member.profile.isNotBlank() && id == member.profile)
-        }?.second
-}
-
-internal fun resolvePeerGroupLinkUiState(
-    peerLinkStatus: GroupPeerLinkStatus?,
-    savedSignedInServers: List<PeerServerTargetOption> = emptyList(),
-    currentServerOriginKey: String? = null,
-    hasPairHandler: Boolean = false,
-    hasRevokeHandler: Boolean = false,
-): PeerGroupLinkUiState {
-    if (peerLinkStatus == null) return PeerGroupLinkUiState()
-    val routes = peerLinkStatus.peerRoutes.filter { it.first.isNotBlank() }
-    val showSection = peerLinkStatus.enabled || routes.isNotEmpty()
-    if (!showSection) return PeerGroupLinkUiState()
-
-    val validSignedIn =
-        savedSignedInServers
-            .filter { option ->
-                option.signedIn && parseDashboardServer(option.originKey) is DashboardServerInput.Valid
-            }.distinctBy { it.originKey }
-    val normalizedCurrent =
-        currentServerOriginKey?.let { key ->
-            (parseDashboardServer(key) as? DashboardServerInput.Valid)?.server?.originKey ?: key
-        }
-    val eligible =
-        validSignedIn.filter { option ->
-            val normalized = (parseDashboardServer(option.originKey) as? DashboardServerInput.Valid)?.server?.originKey ?: option.originKey
-            normalizedCurrent == null || normalized != normalizedCurrent
-        }
-    val hasTwoSignedInServers = validSignedIn.size >= 2
-    val canPair = peerLinkStatus.enabled && hasPairHandler && hasTwoSignedInServers && eligible.isNotEmpty()
-    val canRevoke = peerLinkStatus.enabled && hasRevokeHandler && routes.isNotEmpty()
-    if (!canPair && routes.isEmpty()) return PeerGroupLinkUiState()
-    return PeerGroupLinkUiState(
-        showPeerSection = true,
-        canPairInMemory = canPair,
-        canRevokePeer = canRevoke,
-        eligiblePeerServers = if (canPair) eligible else emptyList(),
-        peerRoutes = routes,
-    )
+    if (!member.isRemote) return null
+    return peerLinkStatus?.peerRoutes?.singleOrNull { it.first == member.id }?.second
 }
 
 @Immutable
@@ -124,7 +61,7 @@ internal data class HostedGroupManageUiState(
     val showContinue: Boolean,
     val showStop: Boolean,
     val showDisband: Boolean,
-    val peerLink: PeerGroupLinkUiState = PeerGroupLinkUiState(),
+    val hasPeerMembers: Boolean = false,
 ) {
     val hasAnyAction: Boolean
         get() =
@@ -134,7 +71,7 @@ internal data class HostedGroupManageUiState(
                 showContinue ||
                 showStop ||
                 showDisband ||
-                peerLink.showPeerSection
+                hasPeerMembers
 }
 
 internal fun resolveHostedGroupManageUiState(
@@ -148,20 +85,16 @@ internal fun resolveHostedGroupManageUiState(
     hasContinueHandler: Boolean = false,
     hasStopHandler: Boolean = false,
     hasDisbandHandler: Boolean = false,
-    peerLinkStatus: GroupPeerLinkStatus? = null,
-    savedSignedInServers: List<PeerServerTargetOption> = emptyList(),
-    currentServerOriginKey: String? = null,
-    hasPairPeerHandler: Boolean = false,
-    hasRevokePeerHandler: Boolean = false,
+    withPeers: Boolean = false,
 ): HostedGroupManageUiState {
     val showManageMembers = capabilities.canUpdateMembers && hasManageMembersHandler
-    val hasPeerMembers = memberEditState?.hasPeerOrUnknownMembers == true
+    val uncertainSeats = memberEditState != null && !memberEditState.currentMembers.canKeepOriginalSeats(memberEditState.hasPeerOrUnknownMembers)
     val roomIdle = !working && (memberEditState?.idle != false)
     val revisionReady = memberEditState == null || (memberEditState.roomRevision != null && memberEditState.roomRevision >= 0L)
-    val enableManageMembers = showManageMembers && !hasPeerMembers && roomIdle && revisionReady
+    val enableManageMembers = showManageMembers && !uncertainSeats && roomIdle && revisionReady
     val manageMembersSubtitle =
         when {
-            hasPeerMembers -> "有远程成员，暂时不能调整成员"
+            uncertainSeats -> "请先刷新并核对成员身份"
             !roomIdle -> "讨论结束后可调整成员"
             !revisionReady -> "暂时不能调整成员"
             else -> ""
@@ -173,14 +106,6 @@ internal fun resolveHostedGroupManageUiState(
             bounded != null &&
             bounded.canContinue &&
             bounded.discussionEventId.isNotBlank()
-    val peerLink =
-        resolvePeerGroupLinkUiState(
-            peerLinkStatus = peerLinkStatus,
-            savedSignedInServers = savedSignedInServers,
-            currentServerOriginKey = currentServerOriginKey,
-            hasPairHandler = hasPairPeerHandler,
-            hasRevokeHandler = hasRevokePeerHandler,
-        )
     return HostedGroupManageUiState(
         showRename = capabilities.canRename && hasRenameHandler,
         showManageMembers = showManageMembers,
@@ -190,7 +115,7 @@ internal fun resolveHostedGroupManageUiState(
         showContinue = showContinue,
         showStop = capabilities.canStop && working && hasStopHandler,
         showDisband = capabilities.canDisband && hasDisbandHandler,
-        peerLink = peerLink,
+        hasPeerMembers = withPeers,
     )
 }
 
@@ -212,10 +137,8 @@ internal fun HostedGroupManageDialog(
     onEditContext: (() -> Unit)? = null,
     onContinueDiscussion: (suspend (String) -> Result<Unit>)? = null,
     peerLinkStatus: GroupPeerLinkStatus? = null,
-    savedSignedInServers: List<PeerServerTargetOption> = emptyList(),
-    currentServerOriginKey: String? = null,
-    onPairPeerServer: (suspend (targetOriginKey: String) -> Result<Unit>)? = null,
-    onRevokePeerRoute: (suspend (memberId: String) -> Result<Unit>)? = null,
+    peerRoom: HostedGroupRoom? = null,
+    peerCoordinator: GroupPeerCoordinator? = null,
     onDismiss: () -> Unit,
 ) {
     val uiState =
@@ -230,11 +153,7 @@ internal fun HostedGroupManageDialog(
             onContinueDiscussion,
             onStop,
             onDisband,
-            peerLinkStatus,
-            savedSignedInServers,
-            currentServerOriginKey,
-            onPairPeerServer,
-            onRevokePeerRoute,
+            peerRoom,
         ) {
             resolveHostedGroupManageUiState(
                 capabilities = capabilities,
@@ -247,11 +166,7 @@ internal fun HostedGroupManageDialog(
                 hasContinueHandler = onContinueDiscussion != null,
                 hasStopHandler = onStop != null,
                 hasDisbandHandler = onDisband != null,
-                peerLinkStatus = peerLinkStatus,
-                savedSignedInServers = savedSignedInServers,
-                currentServerOriginKey = currentServerOriginKey,
-                hasPairPeerHandler = onPairPeerServer != null,
-                hasRevokePeerHandler = onRevokePeerRoute != null,
+                withPeers = peerRoom?.members?.any { it.isRemote } == true,
             )
         }
     val renameAction = onRename?.takeIf { uiState.showRename }
@@ -269,7 +184,6 @@ internal fun HostedGroupManageDialog(
     var localError by remember(roomName) { mutableStateOf<String?>(null) }
     var confirmStop by remember { mutableStateOf(false) }
     var confirmDisband by remember { mutableStateOf(false) }
-    var confirmRevokePeerId by remember { mutableStateOf<String?>(null) }
     val isBusy = busy || localBusy
     val shownError = error?.takeIf { it.isNotBlank() } ?: localError
     val scheme = MaterialTheme.colorScheme
@@ -431,100 +345,8 @@ internal fun HostedGroupManageDialog(
                 }
             }
 
-            if (uiState.peerLink.showPeerSection) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .hermesSegmentedCard(index = 0, count = 1)
-                            .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AppIcon(name = AppIconName.Server, size = 18.dp, tint = scheme.primary)
-                        Text(
-                            text = "远程成员",
-                            modifier = Modifier.weight(1f),
-                            color = scheme.onSurface,
-                            style = MaterialTheme.typography.titleMediumEmphasized,
-                        )
-                        HermesTonalBadge(
-                            text = if (peerLinkStatus?.enabled == true) "已开启" else "只读",
-                            tone = if (peerLinkStatus?.enabled == true) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
-                            tabular = false,
-                        )
-                    }
-
-                    if (uiState.peerLink.peerRoutes.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            uiState.peerLink.peerRoutes.forEach { (memberId, status) ->
-                                val (statusText, tone) = formatPeerRouteStatus(status)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    BotAvatar(
-                                        botKey = memberId,
-                                        size = 28.dp,
-                                        isRemote = true,
-                                    )
-                                    Text(
-                                        text = memberId,
-                                        modifier = Modifier.weight(1f),
-                                        color = scheme.onSurface,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    HermesTonalBadge(text = statusText, tone = tone, tabular = false)
-                                    if (uiState.peerLink.canRevokePeer && onRevokePeerRoute != null) {
-                                        HermesButton(
-                                            text = "移除",
-                                            style = HermesButtonStyle.Text,
-                                            destructive = true,
-                                            enabled = !isBusy,
-                                            onClick = { confirmRevokePeerId = memberId },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (uiState.peerLink.canPairInMemory && onPairPeerServer != null) {
-                        Text(
-                            text = "连接其他服务器",
-                            color = scheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            uiState.peerLink.eligiblePeerServers.forEach { targetServer ->
-                                HermesListRow(
-                                    title = targetServer.displayName,
-                                    icon = AppIconName.Cloud,
-                                    enabled = !isBusy,
-                                    trailingContent = {
-                                        HermesButton(
-                                            text = "配对",
-                                            style = HermesButtonStyle.Tonal,
-                                            enabled = !isBusy,
-                                            onClick = {
-                                                runAction("请确认两台服务器都在线") {
-                                                    onPairPeerServer(targetServer.originKey)
-                                                }
-                                            },
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
+            if (peerRoom != null && peerCoordinator != null) {
+                GroupPeerControls(peerRoom, peerLinkStatus, peerCoordinator, isBusy) { localBusy = it }
             }
 
             if (stopAction != null || disbandAction != null) {
@@ -603,48 +425,6 @@ internal fun HostedGroupManageDialog(
                 }
             },
         )
-    }
-
-    confirmRevokePeerId?.let { peerId ->
-        val revokeAction = onRevokePeerRoute
-        if (revokeAction != null) {
-            AlertDialog(
-                onDismissRequest = { if (!isBusy) confirmRevokePeerId = null },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(28.dp),
-                title = { Text("移除远程成员？") },
-                text = {
-                    Text(
-                        "「$peerId」将不再收到本群新消息。",
-                        color = scheme.onSurfaceVariant,
-                    )
-                },
-                confirmButton = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        HermesButton(
-                            text = "取消",
-                            onClick = { confirmRevokePeerId = null },
-                            style = HermesButtonStyle.Tonal,
-                            enabled = !isBusy,
-                            modifier = Modifier.weight(1f),
-                        )
-                        HermesButton(
-                            text = "确认移除",
-                            onClick = {
-                                confirmRevokePeerId = null
-                                runAction("未能移除成员，请重试") { revokeAction(peerId) }
-                            },
-                            style = HermesButtonStyle.Danger,
-                            enabled = !isBusy,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                },
-            )
-        }
     }
 
     if (confirmDisband && disbandAction != null) {

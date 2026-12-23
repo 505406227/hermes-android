@@ -6,10 +6,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -38,9 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -53,25 +47,31 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.hermesEdgeSwipeDrawer
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
-/** One physical right edge. Only the settling motion uses animation; the pointer
+/** The logical end edge in either layout direction. Only the settling motion uses animation; the pointer
  * updates the position synchronously. The transcript stays mounted during a drag. */
 internal class ChatPanelMotion(
     private val scope: CoroutineScope,
     val widthPx: Float,
     private val reduceMotion: Boolean,
     private val canClose: () -> Boolean = { true },
+    private val guidance: GuidanceTarget? = null,
+    private val selectTasks: (() -> Unit)? = null,
     private val onReveal: () -> Unit,
 ) {
     var revealed by mutableFloatStateOf(0f)
         private set
     private var animation: Job? = null
     private var committed by mutableStateOf(false)
+    private var startedClosed = false
+    private var peak = 0f
     val covering by derivedStateOf { committed || revealed > 0f }
 
     fun reset() {
@@ -82,12 +82,23 @@ internal class ChatPanelMotion(
 
     fun begin() {
         animation?.cancel()
-        if (!covering) onReveal()
+        startedClosed = !covering
+        peak = revealed
+        if (startedClosed) onReveal()
     }
 
     fun dragBy(dx: Float) {
         if (dx > 0f && !canClose()) return
         revealed = (revealed - dx).coerceIn(0f, widthPx)
+        peak = maxOf(peak, revealed)
+    }
+
+    fun showTasks(): Boolean {
+        val select = selectTasks ?: return false
+        if (!canClose()) return false
+        select()
+        settle(true)
+        return true
     }
 
     fun settle(open: Boolean) {
@@ -99,6 +110,7 @@ internal class ChatPanelMotion(
         val distance = abs(target - revealed)
         if (reduceMotion || distance < 1f) {
             revealed = target
+            if (show) guidance?.mastered()
             return
         }
         animation = scope.launch {
@@ -106,6 +118,7 @@ internal class ChatPanelMotion(
             animate(revealed, target, animationSpec = tween(duration, easing = FastOutSlowInEasing)) { position, _ ->
                 revealed = position
             }
+            if (show && revealed >= widthPx) guidance?.mastered()
         }
     }
 
@@ -117,43 +130,21 @@ internal class ChatPanelMotion(
             abs(velocityPx) >= thresholdPx -> velocityPx < 0f
             else -> revealed >= widthPx * .5f
         }
+        when {
+            !released || !startedClosed || open -> guidance?.cancel()
+            peak < widthPx * .5f && revealed >= widthPx * .28f &&
+                revealed >= peak * .9f && abs(velocityPx) < thresholdPx -> guidance?.missed()
+            else -> guidance?.cancel()
+        }
         settle(open)
     }
 }
 
+@Composable
 private fun Modifier.panelDrag(motion: ChatPanelMotion, opening: Boolean): Modifier =
-    pointerInput(motion, opening) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val tracker = VelocityTracker()
-            tracker.addPosition(down.uptimeMillis, down.position)
-            val start =
-                awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                    if ((!opening || over < 0) &&
-                        change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
-                    ) {
-                        change.consume()
-                        motion.begin()
-                        motion.dragBy(over)
-                    }
-                } ?: return@awaitEachGesture
-            tracker.addPosition(start.uptimeMillis, start.position)
-            var released = false
-            try {
-                released = horizontalDrag(start.id) { change ->
-                    motion.dragBy(change.positionChange().x)
-                    tracker.addPosition(change.uptimeMillis, change.position)
-                    change.consume()
-                }
-            } finally {
-                // A pause before lifting must not turn an old fast move into a fling.
-                val up = currentEvent.changes.firstOrNull { it.id == start.id }
-                if (up != null) tracker.addPosition(up.uptimeMillis, up.position)
-                motion.finish(released, tracker.calculateVelocity().x, 400.dp.toPx())
-            }
-        }
-    }
+    hermesEdgeSwipeDrawer(motion, opening, motion::begin, motion::dragBy, motion::finish)
 
+@Composable
 internal fun Modifier.openChatSidePanel(motion: ChatPanelMotion?): Modifier {
     if (motion == null) return this
     return semantics {
@@ -186,8 +177,12 @@ internal fun ChatSidePanel(
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val panelWidth = minOf(420.dp, maxWidth - 32.dp).coerceAtLeast(1.dp)
         val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
-        val motion = remember(owner, widthPx, reduced, available, scheduleNavigation) {
-            ChatPanelMotion(scope, widthPx, reduced, scheduleNavigation::canLeavePane) {
+        val target = if (available) rememberGuidanceTarget(GuidanceCue.Activity, owner to widthPx) else null
+        val supportsTasks = SplitSecondaryPane.SUBAGENT in pageOrder
+        val motion = remember(owner, widthPx, reduced, available, scheduleNavigation, target, supportsTasks) {
+            ChatPanelMotion(scope, widthPx, reduced, scheduleNavigation::canLeavePane, target,
+                selectTasks = if (supportsTasks) { { chosen = SplitSecondaryPane.SUBAGENT } } else null,
+            ) {
                 keyboard?.hide()
                 focus.clearFocus(force = true)
             }
@@ -198,6 +193,14 @@ internal fun ChatSidePanel(
         Box(if (covering) Modifier.clearAndSetSemantics {} else Modifier) {
             CompositionLocalProvider(LocalPaneBackEnabled provides (LocalPaneBackEnabled.current && !covering)) {
                 content(motion.takeIf { available }, covering)
+            }
+        }
+        if (!covering && target != null && target.stage != GuidanceStage.Quiet) {
+            Box(
+                Modifier.align(Alignment.CenterEnd).width(4.dp).height(64.dp)
+                    .background(guidanceAccent(target), RoundedCornerShape(2.dp)),
+            ) {
+                GuidanceHint(target)
             }
         }
         if (covering) {
@@ -215,7 +218,7 @@ internal fun ChatSidePanel(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClickLabel = "收起右侧栏",
+                            onClickLabel = "收起会话活动",
                             onClick = close,
                         ),
                 )

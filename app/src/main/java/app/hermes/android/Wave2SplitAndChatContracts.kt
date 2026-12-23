@@ -15,7 +15,7 @@ internal enum class SplitSecondaryPane(
     SUBAGENT("会话任务"),
     CRON("定时任务"),
     ROUTINES_INBOX("收件箱"),
-    LIBRARY("产物"),
+    LIBRARY("成果"),
     ANALYTICS("统计"),
 }
 

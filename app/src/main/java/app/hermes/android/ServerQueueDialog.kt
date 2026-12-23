@@ -1,6 +1,5 @@
 package app.hermes.android
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,23 +13,23 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
 internal fun ServerQueueDialog(
-    owner: SessionActionOwner,
+    review: QueueReview,
+    localControls: @Composable () -> Unit,
     dismiss: () -> Unit,
 ) {
+    val owner = review.owner
     val scope = rememberCoroutineScope()
     val key = owner.key("queue")
     val receiptKey = owner.key("queue-result")
@@ -52,10 +51,12 @@ internal fun ServerQueueDialog(
     var snapshot by remember(owner) { mutableStateOf<ServerQueue?>(null) }
     var busy by remember(owner) { mutableStateOf(false) }
     var confirmed by remember(owner) { mutableStateOf<QueueChange?>(null) }
+    var choice by remember(review) { mutableStateOf<QueueDecision?>(null) }
     var discard by remember(owner) { mutableStateOf(false) }
     var notice by remember(owner) { mutableStateOf<String?>(null) }
 
     fun save(edit: ServerQueueEdit?) {
+        if (!owner.allowed()) return
         owner.prefs
             .edit()
             .putString(key, edit?.encode())
@@ -92,7 +93,11 @@ internal fun ServerQueueDialog(
     }
 
     fun refresh(change: QueueChange? = null) {
-        if (busy || !owner.allowed()) return
+        if (busy || review.busy || !owner.allowed()) return
+        if (change != null && (!review.writable || snapshot?.accepts(change) != true)) {
+            notice = "会话或消息已变化。请刷新后核对。"
+            return
+        }
         busy = true
         notice = null
         scope.launch {
@@ -100,11 +105,13 @@ internal fun ServerQueueDialog(
             var replied = false
             var prepared: ServerQueueEdit? = null
             try {
+                review.beginRead(writing = change != null)
                 val result =
                     owner.attached(write = change != null) { connection, attached ->
                         val fresh = attached.serverQueue() ?: return@attached false
                         snapshot = fresh
                         if (change == null) {
+                            review.observe(fresh)
                             val previous = draft
                             if (previous?.attempted == true) {
                                 if (previous.compatible(owner.id, fresh.epoch)) {
@@ -129,7 +136,7 @@ internal fun ServerQueueDialog(
                             }
                             return@attached true
                         }
-                        if (!fresh.accepts(change) || change.edit != null && change.edit != draft) {
+                        if (!review.current || fresh != review.snapshot || !fresh.accepts(change) || change.edit != null && change.edit != draft) {
                             notice = "原消息或正在执行的任务有变化，未提交操作"
                             return@attached true
                         }
@@ -157,7 +164,7 @@ internal fun ServerQueueDialog(
                         val reply =
                             connection.call(change.method, change.params()) {
                                 owner.verify()
-                                if (connection.subscription !=
+                                if (submitted || !review.current || connection.subscription !=
                                     NativeGatewaySubscription(owner.id, change.epoch)
                                 ) {
                                     throw ApiException("会话已变化", 403)
@@ -165,14 +172,14 @@ internal fun ServerQueueDialog(
                                 submitted = true
                             }
                         replied = true
-                        if (!change.acknowledged(reply)) {
+                        if (!review.current || !change.acknowledged(reply) ||
+                            !attached.acceptsPromptEnvelope(reply, owner.profile, change.edit?.submissionId.orEmpty())
+                        ) {
                             notice = "结果未确认，请刷新队列并核对原消息"
                         } else {
-                            val receipt = prepared?.receipt?.withReceipt(reply)
+                            val receipt = prepared?.receipt?.withReceipt(owner.profile, attached, reply)
                             if (receipt != null) rememberResult(receipt, prepared)
-                            snapshot =
-                                fresh.copy(rows = fresh.rows.filterNot { it.id == change.row.id })
-                            if (change.edit == null) notice = "已转入执行中的任务，实际采用情况请看结果"
+                            if (change.edit == null) notice = "服务器已收到插话。请查看本轮结果。"
                         }
                         true
                     }
@@ -180,7 +187,10 @@ internal fun ServerQueueDialog(
                 if (submitted && owner.allowed()) {
                     // A read after the ACK must never retry a write, even when the refresh fails.
                     val refreshed = owner.attached { _, attached -> attached.serverQueue() }
-                    if (owner.allowed() && refreshed != null) snapshot = refreshed
+                    if (review.current && refreshed != null && review.snapshot?.sameAuthority(refreshed) == true) {
+                        review.observe(refreshed)
+                        snapshot = refreshed
+                    } else notice = "队列尚未更新。请刷新核对。"
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -209,27 +219,44 @@ internal fun ServerQueueDialog(
                 ) {
                     save(change.edit)
                 }
+                review.endRead()
                 busy = false
             }
         }
     }
 
-    LaunchedEffect(owner) { refresh() }
     val queue = snapshot
     val edit = draft
-    val editing = queue?.rows?.singleOrNull { it.id == edit?.admissionId && it.canEdit }
+    val editing = queue?.rows?.singleOrNull {
+        edit != null && it.id == edit.admissionId && it.canEdit && it.fingerprint != null && it.fingerprint == edit.source
+    }
     val action = confirmed
-    AlertDialog(
-        onDismissRequest = { if (!busy) dismiss() },
-        title = { Text("服务器队列") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val local = owner.session.queue.entries.size
-                Text("仅在手机 $local 条" + if (queue?.held == true) " · 服务器已暂停后续消息" else "")
-                if (busy) Text("正在核对…")
+    val canWrite = !busy && !review.busy && review.writable && review.snapshot == queue
+    WorkspaceDialog(onClose = { if (!busy && !review.busy) dismiss() }) {
+        ProfileSettingsLayout("发送队列", dismiss, backEnabled = !busy && !review.busy) {
+            localControls()
+            SettingsControlSection("服务器队列") {
+                // v1.0.8 includes pending admissions only on session.resume, which also opens
+                // the session. Looking at local drafts must not consume server notifications.
+                if (queue == null && !busy) {
+                    Text("连接会打开原会话，可能恢复等待中的任务并清除该会话的通知。")
+                }
+                TextButton(enabled = !busy && !review.busy, onClick = { refresh() }) {
+                    Text(if (queue == null) "连接并查看服务器队列" else "刷新队列")
+                }
+                if (queue?.held == true) Text("服务器已暂停后续消息。")
+                if (busy || review.busy) Text("正在核对…")
+                if (queue != null) {
+                    when {
+                        !queue.verified -> Text("缺少任务标识。请在原会话核对。")
+                        queue.hasLostUnknownRows -> Text("有任务尚未确认。请先查看结果。")
+                        !canWrite && !busy && !review.busy -> Text("请刷新队列，再操作。")
+                        queue.canRelease() -> TextButton(
+                            enabled = canWrite,
+                            onClick = { choice = QueueDecision(queue) },
+                        ) { Text("恢复服务器队列") }
+                    }
+                }
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
                 last?.let {
                     Text("上次修改 · ${it.label}", style = MaterialTheme.typography.bodyMedium)
@@ -262,7 +289,7 @@ internal fun ServerQueueDialog(
                         TextButton(enabled = !busy, onClick = { discard = true }) { Text("丢弃草稿") }
                         TextButton(
                             enabled =
-                                !busy &&
+                                canWrite &&
                                     editing != null &&
                                     edit.text.isNotBlank() &&
                                     edit.text != editing.text &&
@@ -282,7 +309,9 @@ internal fun ServerQueueDialog(
                         ) { Text(if (edit.attempted) "重试同一修改" else "修改并移至队尾") }
                     }
                 }
-                if (queue != null && queue.rows.isEmpty()) Text("服务器暂无待处理消息")
+                if (queue != null && queue.rows.isEmpty()) {
+                    Text(if (queue.hidden.isEmpty()) "服务器暂无待处理消息" else "部分后台项目不可显示。")
+                }
                 for (row in queue?.rows.orEmpty()) {
                     HorizontalDivider()
                     Text(row.label, style = MaterialTheme.typography.labelLarge)
@@ -290,7 +319,7 @@ internal fun ServerQueueDialog(
                     if (row.status == "queued") {
                         FlowRow {
                             TextButton(
-                                enabled = !busy && row.canEdit && edit == null,
+                                enabled = canWrite && row.canEdit && edit == null,
                                 onClick = {
                                     if (queue !=
                                         null
@@ -301,13 +330,14 @@ internal fun ServerQueueDialog(
                                                 row.text,
                                                 Api.newIdempotencyKey(),
                                                 epoch = queue.epoch,
+                                                source = row.fingerprint,
                                             ),
                                         )
                                     }
                                 },
                             ) { Text("修改") }
                             TextButton(
-                                enabled = !busy && row.canSteer && edit?.admissionId != row.id,
+                                enabled = canWrite && row.canSteer && queue?.isPausedOrHeld == false && edit?.admissionId != row.id,
                                 onClick = {
                                     if (queue !=
                                         null
@@ -324,14 +354,36 @@ internal fun ServerQueueDialog(
                                 },
                             ) { Text("转为插话") }
                         }
-                        if (!row.canEdit && !row.canSteer) Text("当前服务未允许操作此消息")
+                    }
+                    if (queue != null && queue.canSettle(row)) {
+                        val selected = QueueDecision(queue, row)
+                        TextButton(enabled = canWrite, onClick = { choice = selected }) { Text(selected.label) }
+                    } else if (row.isLostUnknown || row.status == "started" && !row.transferring) {
+                        Text("无法单独操作此项。请在原会话核对。")
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = dismiss, enabled = !busy) { Text("关闭") } },
-        dismissButton = { TextButton(onClick = { refresh() }, enabled = !busy) { Text("刷新") } },
-    )
+        }
+    }
+    choice?.let { request ->
+        QueueConfirmation(
+            decision = request,
+            owner = listOf(owner.profile, owner.session.displayTitle).joinToString(" · "),
+            onSubmit = { selected ->
+                if (choice === selected && !review.busy && !busy) {
+                    choice = null
+                    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        val receipt = review.submit(selected)
+                        if (owner.allowed()) {
+                            snapshot = review.snapshot
+                            notice = receipt.message
+                        }
+                    }
+                }
+            },
+            onCancel = { choice = null },
+        )
+    }
     if (action != null || discard) {
         AlertDialog(
             onDismissRequest = {

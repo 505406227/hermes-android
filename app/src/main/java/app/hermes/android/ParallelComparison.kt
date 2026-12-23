@@ -38,9 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -214,7 +214,6 @@ internal fun readParallelAnswer(
     anchor: ParallelAnchor,
     lane: ParallelLane?,
     refresh: Int,
-    confirmForkSnapshot: (String, JSONObject) -> Long?,
     onUnauthorized: () -> Unit,
     cache: WorkspaceReadCache?,
     localHistory: (suspend (String) -> HistoryPage?)?,
@@ -234,8 +233,14 @@ internal fun readParallelAnswer(
             }
         }
     }
-    LaunchedEffect(id, anchor, lane?.submitted, refresh, backend, cache, owner) {
+    var observedRefresh by remember(id, anchor, backend) { mutableStateOf(refresh) }
+    LaunchedEffect(id, anchor, lane?.submitted, lane?.watermark, refresh, backend, cache, owner) {
         if (id == null || (lane != null && !lane.direct && !lane.submitted)) return@LaunchedEffect
+
+        if (lane != null && lane.watermark == null) {
+            answer = ParallelAnswerView(status = "进入方案确认分支起点后，即可查看回复。")
+            return@LaunchedEffect
+        }
 
         suspend fun update() {
             var idleReads = 0
@@ -248,7 +253,9 @@ internal fun readParallelAnswer(
             while (true) {
                 val running =
                     try {
-                        val result = readParallelComparison(backend, id, anchor, lane, cache, refresh > 0 || again, confirmForkSnapshot)
+                        val manual = refresh != observedRefresh
+                        observedRefresh = refresh
+                        val result = readParallelComparison(backend, id, anchor, lane, cache, manual || again, manual)
                         answer = result.view(lane, idleReads)
                         result.running
                     } catch (cancelled: CancellationException) {
@@ -284,7 +291,6 @@ internal fun ParallelComparison(
     onOpenSession: (String) -> Unit,
     onOpenSource: (String, Long) -> Unit,
     onUnauthorized: () -> Unit,
-    confirmForkSnapshot: (String, JSONObject) -> Long?,
     cache: WorkspaceReadCache? = null,
     localHistory: (suspend (String) -> HistoryPage?)? = null,
     onReturnToSource: ((String, String) -> Boolean)? = null,
@@ -298,7 +304,7 @@ internal fun ParallelComparison(
     val replies =
         plan.lanes.map { entry ->
             key(entry.id) {
-                readParallelAnswer(backend, entry.child, anchor, entry, refresh, confirmForkSnapshot, onUnauthorized, cache, localHistory)
+                readParallelAnswer(backend, entry.child, anchor, entry, refresh, onUnauthorized, cache, localHistory)
             }
         }
     val answers =
@@ -320,7 +326,7 @@ internal fun ParallelComparison(
     }
     if (showOriginal) {
         val original =
-            readParallelAnswer(backend, anchor.sessionId, anchor, null, refresh, confirmForkSnapshot, onUnauthorized, cache, localHistory)
+            readParallelAnswer(backend, anchor.sessionId, anchor, null, refresh, onUnauthorized, cache, localHistory)
         Column(
             modifier =
                 Modifier

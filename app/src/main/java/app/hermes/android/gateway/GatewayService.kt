@@ -13,6 +13,16 @@ import org.json.JSONObject
 /** No activity, receiver or implicit intent. Each transaction is also bound to the caller and home. */
 class GatewayService : Service() {
     private lateinit var worker: RuntimeWorker
+    private val catalogs = mutableMapOf<String, CatalogRead>()
+    private val cancelled = linkedSetOf<String>()
+
+    private fun cancelCatalogs() {
+        val pending = synchronized(catalogs) {
+            cancelled.clear()
+            catalogs.values.toList().also { catalogs.clear() }
+        }
+        pending.forEach(CatalogRead::cancel)
+    }
     private val vault by lazy { ProviderVault(applicationContext) }
 
     @Synchronized
@@ -26,7 +36,7 @@ class GatewayService : Service() {
                 reply: Parcel?,
                 flags: Int,
             ): Boolean {
-                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.ACCOUNT_FINISH || reply == null) return false
+                if (code !in PhoneProtocol.SETTINGS..PhoneProtocol.RELAY_SAMPLE || reply == null) return false
                 if (getCallingUid() != Process.myUid()) throw SecurityException()
                 data.enforceInterface(PhoneProtocol.DESCRIPTOR)
                 if (data.dataAvail() > 16384) throw SecurityException()
@@ -34,7 +44,8 @@ class GatewayService : Service() {
                 val input =
                     when (code) {
                         PhoneProtocol.CONFIGURE, PhoneProtocol.MODELS, PhoneProtocol.FORGET, PhoneProtocol.DOCUMENT,
-                        PhoneProtocol.ACCOUNT_START, PhoneProtocol.ACCOUNT_POLL, PhoneProtocol.ACCOUNT_FINISH -> data.readString()
+                        PhoneProtocol.ACCOUNT_START, PhoneProtocol.ACCOUNT_POLL, PhoneProtocol.ACCOUNT_FINISH,
+                        PhoneProtocol.CANCEL_MODELS, PhoneProtocol.RELAY_SAMPLE -> data.readString()
                         else -> null
                     }
                 if (data.dataAvail() != 0) throw SecurityException()
@@ -44,14 +55,48 @@ class GatewayService : Service() {
                             check(current === worker && instance == vault.instance)
                             current.convertDocument(requireNotNull(input))
                             "ok"
+                        } else if (code == PhoneProtocol.RELAY_SAMPLE) {
+                            check(current === worker && instance == vault.instance)
+                            current.relaySample(requireNotNull(input))
+                        } else if (code == PhoneProtocol.CANCEL_MODELS) {
+                            check(current === worker && instance == vault.instance)
+                            val id = requireNotNull(input)
+                            require(PhoneProtocol.instance.matches(id))
+                            val read = synchronized(catalogs) {
+                                catalogs[id] ?: run {
+                                    // A cancellation transaction can overtake the original binder request.
+                                    if (cancelled.size >= 32) cancelled.remove(cancelled.first())
+                                    cancelled.add(id)
+                                    null
+                                }
+                            }
+                            read?.cancel()
+                            "ok"
                         } else if (code == PhoneProtocol.MODELS) {
                             check(current === worker && instance == vault.instance)
-                            val profile = vault.resolve(JSONObject(requireNotNull(input)))
-                            val models = profile.account?.let {
-                                check(current.idle())
-                                current.accounts.models(it)
-                            } ?: ProviderModels.list(profile)
-                            JSONArray(models).toString()
+                            val arguments = JSONObject(requireNotNull(input))
+                            val id = arguments.getString("request")
+                            require(PhoneProtocol.instance.matches(id))
+                            val read = CatalogRead()
+                            synchronized(catalogs) {
+                                check(!cancelled.remove(id) && id !in catalogs)
+                                catalogs[id] = read
+                            }
+                            try {
+                                val profile = vault.resolve(arguments)
+                                val models = profile.account?.let {
+                                    check(current.idle())
+                                    current.accounts.models(it, read)
+                                } ?: ProviderModels.list(profile, read)
+                                JSONObject().put("models", JSONArray(models)).toString()
+                            } catch (failure: CatalogFailure) {
+                                JSONObject()
+                                    .put("issue", failure.issue.name)
+                                    .put("retryAfterMs", failure.retryAfterMs)
+                                    .toString()
+                            } finally {
+                                synchronized(catalogs) { catalogs.remove(id, read) }
+                            }
                         } else {
                             handle(current, code, instance, input)
                         }
@@ -108,11 +153,13 @@ class GatewayService : Service() {
         }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        cancelCatalogs()
         if (::worker.isInitialized) worker.close()
         return false
     }
 
     override fun onDestroy() {
+        cancelCatalogs()
         if (::worker.isInitialized) worker.close()
         super.onDestroy()
     }

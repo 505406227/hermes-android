@@ -75,9 +75,10 @@ internal fun rememberDeliverySaver(
     allowed: DeliveryPermission,
     capture: () -> DeliveryPermission?,
     recheck: (suspend () -> Unit)? = null,
+    onSaved: ((SavedDelivery) -> Unit)? = null,
     onMessage: (String?) -> Unit,
 ): DeliverySaver {
-    val target = rememberDeliveryTarget(owner, allowed, capture, onMessage = onMessage)
+    val target = rememberDeliveryTarget(owner, allowed, capture, onSaved = onSaved, onMessage = onMessage)
     return DeliverySaver { name, mime, downloads, load ->
         target(name, mime, downloads) { original, permitted -> PendingDelivery(original, load(), permitted, recheck) }
     }
@@ -187,7 +188,7 @@ internal fun rememberDeliveryTarget(
                     if (currentOwner == owner) {
                         if (original.allowed(currentOwner)) {
                             report(result)
-                            if (mime != null) saved?.invoke(SavedDelivery(destination, mime) { original.allowed(currentOwner) })
+                            if (mime != null) saved?.invoke(SavedDelivery(destination, mime, original.access { currentOwner }))
                         } else {
                             report(PARTIAL)
                         }
@@ -251,7 +252,7 @@ internal fun rememberDeliveryTarget(
                         }
                     if (delivery.allowed(currentOwner)) {
                         report(result)
-                        saved?.invoke(SavedDelivery(destination.uri, mime) { delivery.allowed(currentOwner) })
+                        saved?.invoke(SavedDelivery(destination.uri, mime, delivery.access { currentOwner }))
                     }
                     return@launch
                 }

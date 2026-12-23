@@ -8,6 +8,8 @@ internal enum class LibraryCategory(
     Files("文件"),
     Tables("表格与图表"),
     Links("链接"),
+    Text("正文"),
+    Proposals("日程与提议"),
 }
 
 internal val SafeLibraryArtifact.category: LibraryCategory
@@ -27,9 +29,8 @@ internal val SafeLibraryArtifact.category: LibraryCategory
                     LibraryCategory.Files
                 }
             }
-            LibraryArtifactKind.TEXT,
-            LibraryArtifactKind.CALENDAR_OR_PROPOSAL,
-            -> LibraryCategory.All
+            LibraryArtifactKind.TEXT -> LibraryCategory.Text
+            LibraryArtifactKind.CALENDAR_OR_PROPOSAL -> LibraryCategory.Proposals
         }
 
 internal fun SafeLibraryArtifact.sourceRoom(
@@ -112,3 +113,13 @@ internal fun libraryCategories(
     LibraryCategory.entries.filter { kind ->
         kind == LibraryCategory.All || kind == active || items.any { it.category == kind }
     }
+
+/** Chat and library labels and timestamps can differ. Match only a stamped receipt
+ * for the same physical source. Never downgrade an already bound byte proof. */
+internal fun SafeLibraryArtifact.sameDeliveryAs(reply: SafeLibraryArtifact): Boolean {
+    val source = reply.deliveryReference() ?: return false
+    return indexOwner == reply.indexOwner && deliveryReference()?.pathKey == source.pathKey &&
+        profile == reply.profile && sessionId == reply.sessionId &&
+        messageId == reply.messageId && payloadText == reply.payloadText && title == reply.title &&
+        (reply.writeDigest == null || writeDigest == reply.writeDigest || writeDigest.upgradesWriteDigest(reply.writeDigest))
+}

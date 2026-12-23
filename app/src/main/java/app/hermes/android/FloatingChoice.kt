@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import app.hermes.android.designsystem.HermesReadingSize
 
 @Composable
 internal fun FloatingChoice(
@@ -62,61 +63,82 @@ internal fun FloatingChoice(
     val scheme = MaterialTheme.colorScheme
     val ink = if (checked) scheme.onPrimary else scheme.onSurface
     Row(
-        modifier.graphicsLayer {
-            val t = progress.value
-            alpha = t
-            translationY = (1f - t) * 15.dp.toPx()
-            scaleX = .94f + .06f * t
-            scaleY = scaleX
-        }.widthIn(min = 116.dp)
+        modifier
+            .graphicsLayer {
+                val t = progress.value
+                alpha = t
+                translationY = (1f - t) * 15.dp.toPx()
+                scaleX = .94f + .06f * t
+                scaleY = scaleX
+            }.widthIn(min = 116.dp)
             .then(if (checked) Modifier.foldedAccent(CircleShape) else Modifier.glassSurface(CircleShape, 5.dp))
             .clip(CircleShape)
             .selectable(checked, enabled = enabled, role = Role.RadioButton, onClick = select)
-            .heightIn(min = HandTarget).padding(horizontal = 15.dp, vertical = 7.dp),
+            .heightIn(min = HandTarget)
+            .padding(horizontal = 15.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         if (checked) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(16.dp), tint = ink)
-        Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-            color = ink.copy(alpha = if (enabled) 1f else .65f))
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = ink.copy(alpha = if (enabled) 1f else .65f),
+        )
         if (checked) Spacer(Modifier.size(16.dp))
     }
 }
 
 @Composable
-internal fun ReadingSizePicker(current: ReadingSize, choose: (ReadingSize) -> Unit) {
+internal fun ReadingSizePicker(
+    current: HermesReadingSize,
+    choose: (HermesReadingSize) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).testTag("reading-size")
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .testTag("reading-size")
             .clickable(role = Role.Button) { open = true }
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Aa", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-            fontSize = MaterialTheme.typography.titleMedium.fontSize * current.factor)
+        Text(
+            "Aa",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            fontSize = MaterialTheme.typography.titleMedium.fontSize * current.factor,
+        )
         Text(current.label, color = colors.primary, style = MaterialTheme.typography.titleSmall)
         Icon(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(18.dp), tint = colors.primary)
         if (open) {
             Popup(
-                popupPositionProvider = remember(gap) {
-                    object : PopupPositionProvider {
-                        override fun calculatePosition(
-                            anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
-                        ): IntOffset {
-                            val width = popupContentSize.width
-                            val height = popupContentSize.height
-                            val above = anchorBounds.top - height - gap
-                            val y = if (above >= gap) above else anchorBounds.bottom + gap
-                            return IntOffset(
-                                (anchorBounds.right - width).coerceIn(gap, (windowSize.width - width - gap).coerceAtLeast(gap)),
-                                y.coerceIn(gap, (windowSize.height - height - gap).coerceAtLeast(gap)),
-                            )
+                popupPositionProvider =
+                    remember(gap) {
+                        object : PopupPositionProvider {
+                            override fun calculatePosition(
+                                anchorBounds: IntRect,
+                                windowSize: IntSize,
+                                layoutDirection: LayoutDirection,
+                                popupContentSize: IntSize,
+                            ): IntOffset {
+                                val width = popupContentSize.width
+                                val height = popupContentSize.height
+                                val above = anchorBounds.top - height - gap
+                                val y = if (above >= gap) above else anchorBounds.bottom + gap
+                                return IntOffset(
+                                    (anchorBounds.right - width).coerceIn(gap, (windowSize.width - width - gap).coerceAtLeast(gap)),
+                                    y.coerceIn(gap, (windowSize.height - height - gap).coerceAtLeast(gap)),
+                                )
+                            }
                         }
-                    }
-                },
+                    },
                 onDismissRequest = { open = false },
                 properties = PopupProperties(focusable = true),
             ) {
@@ -125,9 +147,14 @@ internal fun ReadingSizePicker(current: ReadingSize, choose: (ReadingSize) -> Un
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     horizontalAlignment = Alignment.End,
                 ) {
-                    for (option in ReadingSize.entries) {
-                        FloatingChoice(option.label, option == current, true, ReadingSize.entries.lastIndex - option.ordinal,
-                            Modifier.testTag("reading-${option.name}")) {
+                    for (option in HermesReadingSize.entries) {
+                        FloatingChoice(
+                            option.label,
+                            option == current,
+                            true,
+                            HermesReadingSize.entries.lastIndex - option.ordinal,
+                            Modifier.testTag("reading-${option.name}"),
+                        ) {
                             open = false
                             if (current != option) choose(option)
                         }

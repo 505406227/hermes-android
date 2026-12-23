@@ -72,12 +72,36 @@ internal fun JSONObject.failureSurfaceNotice(
     }
 }
 
-internal fun transcriptNotice(body: String, displayKind: String? = null): String? {
+// Match the gateway's fixed interruption notice only. This never authorizes a resend.
+internal fun providerWaitInterrupted(detail: String) =
+    detail.trim().startsWith("Operation interrupted: waiting for the provider to recover", ignoreCase = true)
+
+internal const val PROVIDER_WAIT_INTERRUPTED = "等待模型服务恢复时，任务已中断。请先核对记录。"
+
+private const val NotProcessedLabel = "Hermes 未完成这次请求。请先核对记录。"
+private const val InterruptedLabel = "任务中断，部分操作可能已完成"
+private const val TooLongLabel = "对话太长了，请压缩上下文"
+private const val RateLimitLabel = "模型正忙，请稍后再试"
+private const val KeyLabel = "请检查模型密钥"
+private const val TooLargeLabel = "请减少一些附件"
+private const val ModelLabel = "请换一个模型"
+private const val BusyLabel = "请等上一条回复完成"
+private const val FailureLabel = "这次没能完成回复"
+
+// A persisted preview already contains the public notice. Only exact, app-owned labels
+// can skip a second translation. An arbitrary failed payload must still be redacted.
+private val previewNotices = setOf(
+    NotProcessedLabel, InterruptedLabel, ChangedKey, PROVIDER_WAIT_INTERRUPTED, TooLongLabel,
+    RateLimitLabel, KeyLabel, TooLargeLabel, ModelLabel, BusyLabel, FailureLabel,
+)
+
+internal fun transcriptNotice(body: String, displayKind: String? = null, fromPreview: Boolean = false): String? {
     val value = body.trim()
     return when {
-        value == NotProcessed -> "这条消息没有发出"
-        value == Partial || value == InterruptedTask -> "任务中断，部分操作可能已完成"
+        value == NotProcessed -> NotProcessedLabel
+        value == Partial || value == InterruptedTask -> InterruptedLabel
         value.startsWith("⚠") && value.substringAfterLast("\n\n").startsWith("Details: launch_credentials_unavailable") -> ChangedKey
+        fromPreview && displayKind == "failed_turn" && value in previewNotices -> value
         displayKind == "failed_turn" -> conversationFailure(value)
         else -> null
     }
@@ -89,14 +113,15 @@ internal fun conversationFailure(detail: String): String {
     return when {
         "launch_credentials_unavailable" in value -> ChangedKey
         value == ChangedKey -> value
-        value == NotProcessed -> "这条消息没有发出"
-        value == Partial || value == InterruptedTask -> "任务中断，部分操作可能已完成"
-        "context_overflow" in value -> "对话太长了，请压缩上下文"
-        "rate_limit" in value || "429" in value || "限流" in value -> "模型正忙，请稍后再试"
-        "401" in value || "invalid_api_key" in value || "密钥" in value -> "请检查模型密钥"
-        "413" in value || "内容过大" in value -> "请减少一些附件"
-        "model_not_found" in value || "404" in value -> "请换一个模型"
-        "session_busy" in value -> "请等上一条回复完成"
-        else -> "这次没能完成回复"
+        providerWaitInterrupted(value) -> PROVIDER_WAIT_INTERRUPTED
+        value == NotProcessed -> NotProcessedLabel
+        value == Partial || value == InterruptedTask -> InterruptedLabel
+        "context_overflow" in value -> TooLongLabel
+        "rate_limit" in value || "429" in value || "限流" in value -> RateLimitLabel
+        "401" in value || "invalid_api_key" in value || "密钥" in value -> KeyLabel
+        "413" in value || "内容过大" in value -> TooLargeLabel
+        "model_not_found" in value || "404" in value -> ModelLabel
+        "session_busy" in value -> BusyLabel
+        else -> FailureLabel
     }
 }

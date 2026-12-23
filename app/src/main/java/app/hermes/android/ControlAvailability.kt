@@ -26,6 +26,7 @@ internal enum class ControlIssue(
 ) {
     Checking("核对中", "正在核对可用功能"),
     Offline("离线", "连接中断，联网后再核对", true),
+    Restricted("联网受限", "请检查系统对此应用的联网设置", true),
     Unknown("待核实", "暂时无法核实，请再次读取", true),
     Denied("无权限", "当前账号没有此项权限"),
     Unsupported("不支持", "当前服务不支持此功能"),
@@ -52,9 +53,11 @@ internal fun privateControlIssue(
     contract: NativeChatContract?,
     runtime: ProfileCapabilitySnapshot?,
     online: Boolean,
+    restricted: Boolean = false,
 ): ControlIssue? =
     when {
         denied -> ControlIssue.Denied
+        restricted -> ControlIssue.Restricted
         !verified -> if (online) ControlIssue.Unknown else ControlIssue.Offline
         !canChat -> ControlIssue.Denied
         contract == null ->

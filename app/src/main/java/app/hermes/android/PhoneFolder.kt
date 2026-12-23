@@ -48,6 +48,8 @@ internal data class PhoneFolder(
 
 /** Grants are per server, account and bot. Never put a tree URI into the model context or a backup. */
 internal class PhoneFolders(context: Context) {
+    private val app = context.applicationContext
+    private val multi by lazy { MultiFolderStorageManager(AndroidStorageGrantBackend(app)) }
     private val prefs = context.getSharedPreferences("phone_bot_folders", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
 
@@ -114,13 +116,29 @@ internal class PhoneFolders(context: Context) {
 
     fun forgetSite(site: String) {
         val hash = phoneTextDigest(site)
-        forget { _, value -> value.optString("site") == hash }
+        try {
+            forget { _, value -> value.optString("site") == hash }
+        } finally {
+            multi.revokeAllForSite(site)
+        }
     }
 
     fun retainProfiles(owner: String, roster: List<String>) {
         val hash = phoneTextDigest(owner)
         val active = roster.mapTo(hashSetOf()) { key(owner, it) }
-        forget { id, value -> id !in active && value.optString("owner") == hash }
+        try {
+            forget { id, value -> id !in active && value.optString("owner") == hash }
+        } finally {
+            multi.retainProfiles(owner, roster.toSet())
+        }
+    }
+
+    fun revokeProfile(owner: String, profile: String) {
+        try {
+            forget { id, _ -> id == key(owner, profile) }
+        } finally {
+            multi.revokeAllForProfile(owner, profile)
+        }
     }
 
     private fun forget(matches: (String, JSONObject) -> Boolean) = synchronized(lock) {
@@ -136,7 +154,8 @@ internal class PhoneFolders(context: Context) {
         }
     }
 
-    private fun releaseUnused(uri: Uri) {
+    /** One persisted Android grant can back both single-folder and multi-folder access for different Bots. */
+    internal fun releaseUnused(uri: Uri) {
         // A save may be between two provider renames. Revoke the Bot immediately,
         // but keep the Android permission for returning the original to its name.
         val hold = leases[uri]
@@ -144,18 +163,22 @@ internal class PhoneFolders(context: Context) {
             hold.release = { releaseUnused(uri) }
             return
         }
-        val users = prefs.all.values.mapNotNull { raw ->
-            runCatching { JSONObject(raw as String) }.getOrNull()?.takeIf { it.optString("tree") == uri.toString() }
+        val flags = mutableListOf<Boolean>()
+        for (raw in prefs.all.values) {
+            val record = runCatching { JSONObject(raw as String) }.getOrNull() ?: return
+            if (record.optString("tree") == uri.toString()) flags.add(record.opt("edit") as? Boolean ?: return)
         }
+        val references = multi.referencesForTree(uri.toString()) ?: return
         val held = resolver.persistedUriPermissions.firstOrNull { it.uri == uri } ?: return
+        val decision = unusedFolderPermissions(flags, references, held.isReadPermission, held.isWritePermission)
         var release = 0
-        if (held.isReadPermission && users.isEmpty()) release = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        if (held.isWritePermission && users.none { it.optBoolean("edit") }) release = release or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        if (decision.read) release = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        if (decision.write) release = release or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         if (release != 0) runCatching { resolver.releasePersistableUriPermission(uri, release) }
     }
 
     companion object {
-        private val lock = Any()
+        internal val lock = Any()
         private class Hold(var count: Int = 0, var release: (() -> Unit)? = null)
         private val leases = mutableMapOf<Uri, Hold>()
 

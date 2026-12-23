@@ -77,8 +77,9 @@ internal fun String.withoutSideUploadTokens(): String {
 internal fun JSONObject.requireSideOwner(
     sessionId: String,
     owner: NativeUploadOwner,
+    epoch: String? = null,
 ) {
-    if (has("error") || !matchesActionOwner(owner.profile, sessionId)) {
+    if (has("error") || !actionSignalsAgree() || !matchesCommandSource(owner.profile, sessionId, epoch)) {
         throw NativeAttachmentInvalid("无法确认当前会话的回执，请核对原会话，草稿已保留")
     }
 }

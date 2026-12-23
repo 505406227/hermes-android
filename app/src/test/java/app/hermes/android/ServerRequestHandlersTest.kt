@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -182,12 +183,12 @@ class ServerRequestHandlersTest {
                         .put("session_id", "s1")
                         .put("beat", "layout")
                         .put("card", JSONObject().put("options", JSONArray().put(JSONObject().put("id", "compact").put("label", "Compact")))),
-                    ServerRequestReply.setupBeatAnswer(selectedId = "compact"),
+                    requireNotNull(setupRequest("layout", optionsCard("compact")).answer(setOf("compact"))),
                 ),
                 Triple(
                     "theme.pick",
-                    JSONObject().put("session_id", "s1").put("picker", JSONObject().put("current_theme", "nous")),
-                    ServerRequestReply.themePick(theme = "catppuccin", accent = "violet"),
+                    JSONObject().put("session_id", "s1").put("picker", "accent"),
+                    ServerRequestReply.desktopPreference("紫色"),
                 ),
                 Triple(
                     "tour",
@@ -368,17 +369,124 @@ class ServerRequestHandlersTest {
         socket.close()
     }
 
-    @Test
-    fun setupBeatAnswerPrioritizesCustomFreeTextWithWroteInsteadTrue() {
-        val custom = ServerRequestReply.setupBeatAnswer(selectedId = "compact", said = "Custom layout")
-        assertEquals("Custom layout", custom.payload.getString("said"))
-        assertTrue(custom.payload.getBoolean("wrote_instead"))
-        assertFalse(custom.payload.has("answer"))
+    private fun request(method: String, params: JSONObject): ServerRequestPrompt? =
+        parseServerRequestPrompt(method, "request", params, "rose", "test", 1, 100L)
 
-        val selected = ServerRequestReply.setupBeatAnswer(selectedId = "compact", said = "   ")
-        assertEquals("compact", selected.payload.getJSONObject("answer").getString("id"))
-        assertFalse(selected.payload.getBoolean("wrote_instead"))
-        assertFalse(selected.payload.has("said"))
+    private fun optionsCard(id: String) =
+        JSONObject().put("options", JSONArray().put(JSONObject().put("id", id).put("label", "Option")))
+
+    private fun setupRequest(beat: String, card: JSONObject): ServerRequestPrompt.SetupBeat =
+        request("setup_beat", JSONObject().put("beat", beat).put("card", card)) as ServerRequestPrompt.SetupBeat
+
+    @Test
+    fun setupBeatCardsAnswerOnlyWithTheRequestedKeysAndExplicitChoices() {
+        val prompt = setupRequest("name", JSONObject().put("suggested", "Private name"))
+        assertNull(prompt.answer())
+        assertNull(prompt.answer(name = "  "))
+        assertFalse(prompt.toString().contains("Private name"))
+        val name = requireNotNull(prompt.answer(name = "  小李  ")).payload
+        assertEquals("小李", name.getJSONObject("answer").getString("name"))
+        assertFalse(name.has("wrote_instead"))
+        assertFalse(name.has("said"))
+        assertFalse(name.toString().contains("Private name"))
+        assertEquals(0, ServerRequestReply.closeSetupCard().payload.length())
+
+        for (beat in listOf("layout", "tour", "build")) {
+            val choices = setupRequest(beat, optionsCard("a"))
+            assertNull(choices.answer())
+            assertNull(choices.answer(selected = setOf("missing")))
+            val answer = requireNotNull(choices.answer(setOf("a"), name = "ignored")).payload.getJSONObject("answer")
+            assertEquals(1, answer.length())
+            assertEquals("a", answer.getString(beat))
+        }
+
+        val theme = setupRequest("theme", JSONObject().put("picker", "accent"))
+        assertNull(theme.answer())
+        assertNull(theme.answer(setOf("not-an-accent")))
+        assertNull(theme.answer(mode = "unknown"))
+        val preference = requireNotNull(theme.answer(setOf("violet"), mode = "dark")).payload.getJSONObject("answer")
+        assertEquals("dark", preference.getString("mode"))
+        assertEquals("violet", preference.getString("accent"))
+        assertFalse(preference.has("theme"))
+
+        for ((beat, field) in listOf("connectors" to "connected", "plugins" to "installed")) {
+            val card = JSONObject().put(if (beat == "connectors") "suggested" else "plugins", JSONArray().put("foo").put("bar"))
+            val setup = setupRequest(beat, card)
+            assertNull(setup.answer())
+            assertNull(setup.answer(setOf("other")))
+            assertNull(setup.answer(setOf("foo"), none = true))
+            val explicitNone = requireNotNull(setup.answer(none = true)).payload.getJSONObject("answer")
+            assertEquals(0, explicitNone.getJSONArray(field).length())
+            val chosen = requireNotNull(setup.answer(setOf("bar"))).payload.getJSONObject("answer")
+            assertEquals(1, chosen.length())
+            assertEquals("bar", chosen.getJSONArray(field).getString(0))
+        }
+        assertNull(request("setup_beat", JSONObject().put("beat", "other").put("card", JSONObject())))
+        assertNull(request("setup_beat", JSONObject().put("beat", "name")))
+    }
+
+    @Test
+    fun desktopPreferencesAreUserWordsOrACancelNeverAFabricatedApplication() {
+        for (picker in listOf("accent", "layout")) {
+            val prompt = request("theme.pick", JSONObject().put("picker", picker)) as ServerRequestPrompt.ThemePick
+            assertEquals(picker, prompt.picker)
+        }
+        assertNull(request("theme.pick", JSONObject().put("picker", "invalid")))
+        assertNull(request("theme.pick", JSONObject().put("picker", JSONObject.NULL)))
+        assertNull(request("theme.apply", JSONObject().put("mode", "dark")))
+        val response = ServerRequestReply.desktopPreference("  紫色  ").payload
+        assertEquals("紫色", response.getString("said"))
+        assertFalse(response.has("picked"))
+        assertFalse(response.has("cancelled"))
+        for (value in listOf(null, "  ")) {
+            val cancel = ServerRequestReply.desktopPreference(value).payload
+            assertTrue(cancel.getBoolean("cancelled"))
+            assertFalse(cancel.has("picked"))
+            assertFalse(cancel.has("said"))
+        }
+    }
+
+    @Test
+    fun tourDisplaysOnlyNarrationAndNeverClaimsToFindOrOperateADesktopTarget() {
+        val params =
+            JSONObject()
+                .put("action", "start")
+                .put("steps", JSONArray().put(JSONObject().put("selector", "#desktop").put("title", "Step 1").put("text", "Details")))
+        val tour = request("tour", params) as ServerRequestPrompt.Tour
+        assertEquals(1, tour.steps.size)
+        assertEquals("Details", tour.steps.single().text)
+        val receipt = JSONObject(tour.readingResult(true).payload.getString("value"))
+        assertTrue(receipt.getBoolean("read"))
+        assertFalse(receipt.getBoolean("highlighted"))
+        assertTrue(receipt.has("error"))
+        val skipped = JSONObject(tour.readingResult(false).payload.getString("value"))
+        assertFalse(skipped.getBoolean("read"))
+        assertTrue(skipped.has("error"))
+        assertNull(request("tour", JSONObject().put("action", "targets")))
+        assertNull(request("tour", JSONObject().put("action", "start").put("preset", "quick")))
+        assertNull(request("tour", JSONObject().put("action", "show").put("selector", "#desktop")))
+        val text = request("tour", JSONObject().put("action", "show").put("text", "Read")) as ServerRequestPrompt.Tour
+        assertFalse(JSONObject(text.readingResult(true).payload.getString("value")).has("error"))
+    }
+
+    @Test
+    fun urgentRequestsWinOverGuideCardsAndAnOldClickCannotAnswerAReusedId() {
+        val router = ServerRequestRouter()
+        router.setUiAttached(true)
+        val replies = mutableListOf<JSONObject>()
+        fun dispatch(id: String, method: String, params: JSONObject) =
+            router.dispatch(method, id, params, "rose", "test", 2L) { replies.add(it) }
+        assertTrue(dispatch("same", "theme.pick", JSONObject().put("picker", "accent")))
+        val old = router.pendingRequests.value.single()
+        assertTrue(dispatch("same", "theme.pick", JSONObject().put("picker", "layout")))
+        val current = router.pendingRequests.value.single()
+        assertFalse(router.respond(old, ServerRequestReply.desktopPreference("purple")))
+        assertTrue(replies.isEmpty())
+        assertTrue(dispatch("urgent", "connection.request", JSONObject().put("connector_id", "example")))
+        assertEquals("connection.request", router.pendingRequests.value.priorityPrompt()?.method)
+        assertTrue(router.respond(current, ServerRequestReply.desktopPreference(null)))
+        assertTrue(replies.single().getJSONObject("result").getBoolean("cancelled"))
+        assertFalse(router.respond(current, ServerRequestReply.desktopPreference("late")))
     }
 
     @Test

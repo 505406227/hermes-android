@@ -80,6 +80,7 @@ internal fun DroppedPhotoPreview(
     review: PhotoDropReview,
     item: ComposerAttachment,
     delivery: PhotoDropDelivery,
+    attachmentNotice: String? = null,
 ) {
     val p = LocalPalette.current
     val uri = remember(intake, item) { intake.store.previewUri(item) }
@@ -102,6 +103,7 @@ internal fun DroppedPhotoPreview(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("发给 " + session.attachmentRecipient)
+                attachmentNotice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 ComposerPicture(
                     uri,
                     960,

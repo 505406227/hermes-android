@@ -73,6 +73,7 @@ internal fun ProfileSettingsBot(
     onRefreshCapabilities: (() -> Unit)? = null,
     onShowCapabilities: (() -> Unit)? = null,
     onSkillsChanged: (() -> Unit)? = null,
+    initialField: BotProfileField? = null,
     onMessage: ((String) -> Unit)? = null,
 ) {
     var reading by remember { mutableStateOf(false) }
@@ -84,7 +85,7 @@ internal fun ProfileSettingsBot(
     val book = LocalAvatarBook.current
     var avatarPage by rememberSaveable(name) { mutableStateOf(false) }
     val avatarGrant = name?.let(store::avatarGrant)
-    var field by rememberSaveable(name, avatarGrant) { mutableStateOf<BotProfileField?>(null) }
+    var field by rememberSaveable(name, avatarGrant, initialField) { mutableStateOf(initialField) }
     val row = name?.let(store.details::get)
     val summary = name?.let(store.summaries::get)
     val available = !store.directoryDenied && !store.loginExpired && (name == null || store.directory?.let { name in it.profiles } != false)

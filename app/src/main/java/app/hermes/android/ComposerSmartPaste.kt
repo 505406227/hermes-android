@@ -4,32 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextRange
 import java.util.UUID
 
 /**
@@ -58,8 +34,8 @@ internal object SmartPastePolicy {
     fun isSafeClipboardImageUri(uriString: String?): Boolean {
         val trimmed = uriString?.trim() ?: return false
         if (trimmed.isEmpty() || trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
-        val scheme = trimmed.substringBefore(':', "").lowercase()
-        return scheme == "content"
+        return trimmed.startsWith("content://", ignoreCase = true) &&
+            trimmed.substring(10).substringBefore('/').substringBefore('?').isNotBlank()
     }
 
     fun isPastedContentFileName(nameOrPath: String): Boolean =
@@ -126,8 +102,6 @@ internal object SmartPastePolicy {
                 utf8Bytes = utf8Bytes,
                 lineCount = lineCount,
                 previewExcerpt = preview,
-                expanded = false,
-                createdAtMs = nowMs,
             ),
         )
     }
@@ -180,8 +154,6 @@ internal data class PastedTextAttachment(
     val utf8Bytes: Long,
     val lineCount: Int,
     val previewExcerpt: String,
-    val expanded: Boolean = false,
-    val createdAtMs: Long = 0L,
 ) {
     val sizeLabel: String get() = SmartPastePolicy.formatByteSize(utf8Bytes)
     fun toBytes(): ByteArray = fullText.toByteArray(Charsets.UTF_8)
@@ -249,9 +221,24 @@ internal fun inspectAndroidClipData(
                 continue
             }
         }
-        val coerced = runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+        // Avoid coercing arbitrary URI providers or serializing intents into a message.
+        val coerced = item.text?.toString() ?: when {
+            uri == null -> null
+            uri.scheme == "content" && resolver.getType(uri)?.startsWith("text/") == true -> {
+                val bytes = resolver.openInputStream(uri)?.use { it.readNBytes(SmartPastePolicy.MAX_PASTE_BYTES.toInt() + 1) }
+                if (bytes == null || bytes.size.toLong() > SmartPastePolicy.MAX_PASTE_BYTES) {
+                    return ClipboardPastePayload.Error("文件无法读取或过大。请从文件选择。")
+                }
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            }
+            uri.scheme == "http" || uri.scheme == "https" -> uri.toString()
+            else -> null
+        }
         if (!coerced.isNullOrEmpty()) {
             if (textBuilder.isNotEmpty()) textBuilder.append('\n')
+            if (textBuilder.length.toLong() + coerced.length > SmartPastePolicy.MAX_PASTE_BYTES) {
+                return ClipboardPastePayload.Error("内容过长。请从文件选择。")
+            }
             textBuilder.append(coerced)
         }
     }
@@ -266,213 +253,46 @@ internal fun inspectSystemClipboard(context: Context): ClipboardPastePayload {
     return inspectAndroidClipData(context, manager.primaryClip)
 }
 
-/**
- * Per-session isolated controller for collapsed large-paste pills & clipboard image paste detection.
- * Never auto-sends; user can preview, expand back to inline text, or remove before submitting.
- */
-internal class SmartPasteController(
-    private val clock: () -> Long = { System.currentTimeMillis() },
-) {
-    private val pastesBySession = mutableStateMapOf<String, List<PastedTextAttachment>>()
-    private val noticeBySession = mutableStateMapOf<String, String>()
+private const val PASTE_PREFIX = "hermes-paste:"
 
-    fun pastesFor(sessionKey: String): List<PastedTextAttachment> = pastesBySession[sessionKey].orEmpty()
+internal val ComposerAttachment.isClipboardText: Boolean
+    get() = !isImage && sourceUri?.startsWith(PASTE_PREFIX) == true && SmartPastePolicy.isPastedContentFileName(name)
 
-    fun noticeFor(sessionKey: String): String? = noticeBySession[sessionKey]
+internal fun ComposerAttachmentStore.importPastedText(text: PastedTextAttachment): ComposerAttachment =
+    importFile(text.fileName, text.mimeType, text.utf8Bytes, text.toBytes(), PASTE_PREFIX + text.id)
 
-    fun handleTextPaste(
-        sessionKey: String,
-        rawText: String,
-        onInsertInline: (String) -> Unit,
-    ): SmartPasteDecision {
-        noticeBySession.remove(sessionKey)
-        val decision = SmartPastePolicy.evaluateTextPaste(rawText, nowMs = clock())
-        when (decision) {
-            is SmartPasteDecision.InsertInline -> onInsertInline(decision.text)
-            is SmartPasteDecision.CollapseAsAttachment -> {
-                val existing = pastesBySession[sessionKey].orEmpty()
-                pastesBySession[sessionKey] = existing + decision.attachment
-                noticeBySession[sessionKey] =
-                    "已将大段粘贴折叠为附件（${decision.attachment.sizeLabel} · ${decision.attachment.lineCount} 行）"
-            }
-            is SmartPasteDecision.TooLarge -> {
-                noticeBySession[sessionKey] =
-                    "粘贴内容过大（${SmartPastePolicy.formatByteSize(decision.byteCount)}），超过上限"
-            }
-        }
-        return decision
-    }
+/** A clipboard read may finish after another draft, grant, or selection has taken its place. */
+internal class PasteTarget(private val owner: SessionState) {
+    private val profile = owner.botProfile
+    private val slot = owner.composerSlot
+    private val access = owner.accessRevision
+    private val editor = owner.composerEditor.text
+    private val cursor = owner.composerEditor.selection
+    private val attachments = owner.draftAttachments
+    private val queue = owner.queue
 
-    fun handleClipboardPayload(
-        sessionKey: String,
-        payload: ClipboardPastePayload,
-        onInsertInline: (String) -> Unit,
-        onAttachImageUris: (List<String>) -> Unit,
-    ) {
-        noticeBySession.remove(sessionKey)
-        when (payload) {
-            ClipboardPastePayload.Empty -> Unit
-            is ClipboardPastePayload.Images -> {
-                onAttachImageUris(payload.uris)
-                noticeBySession[sessionKey] = "已从剪贴板识别 ${payload.uris.size} 张图片"
-            }
-            is ClipboardPastePayload.InlineText -> onInsertInline(payload.text)
-            is ClipboardPastePayload.CollapsedText -> {
-                pastesBySession[sessionKey] = pastesBySession[sessionKey].orEmpty() + payload.attachment
-                noticeBySession[sessionKey] =
-                    "已折叠粘贴内容（${payload.attachment.sizeLabel} · ${payload.attachment.lineCount} 行）"
-            }
-            is ClipboardPastePayload.Error -> noticeBySession[sessionKey] = payload.message
-        }
-    }
+    fun current(session: SessionState): Boolean =
+        session === owner && session.botProfile == profile && session.composerSlot == slot &&
+            session.accessRevision == access && !session.stale && !session.previewUnavailable && !session.directoryViewOnly &&
+            session.composerEditor.text === editor && session.composerEditor.selection == cursor &&
+            session.draftAttachments === attachments && session.queue === queue &&
+            !session.preparingPhonePrompt && !session.workflow.writing && !session.replacement.writing &&
+            session.sideImageDispatch == null && queue.steering?.keptDraft != true
 
-    fun togglePreviewExpanded(
-        sessionKey: String,
-        pasteId: String,
-    ) {
-        val list = pastesBySession[sessionKey] ?: return
-        pastesBySession[sessionKey] =
-            list.map { item -> if (item.id == pasteId) item.copy(expanded = !item.expanded) else item }
-    }
-
-    fun convertToInlineText(
-        sessionKey: String,
-        pasteId: String,
-        onInsertInline: (String) -> Unit,
-    ): Boolean {
-        val list = pastesBySession[sessionKey] ?: return false
-        val target = list.firstOrNull { it.id == pasteId } ?: return false
-        pastesBySession[sessionKey] = list.filterNot { it.id == pasteId }
-        onInsertInline(target.fullText)
+    fun insert(text: String): Boolean {
+        if (!current(owner) || text.isEmpty()) return false
+        val draft = editor.toString().replaceRange(cursor.min, cursor.max, text)
+        if (!owner.saveComposer(queue, draft)) return false
+        owner.composerEditor.edit { selection = TextRange(cursor.min + text.length) }
         return true
     }
 
-    fun removePaste(
-        sessionKey: String,
-        pasteId: String,
-    ) {
-        val list = pastesBySession[sessionKey] ?: return
-        val next = list.filterNot { it.id == pasteId }
-        if (next.isEmpty()) pastesBySession.remove(sessionKey) else pastesBySession[sessionKey] = next
-    }
-
-    fun clearSession(sessionKey: String) {
-        pastesBySession.remove(sessionKey)
-        noticeBySession.remove(sessionKey)
-    }
-
-    fun clearNotice(sessionKey: String) {
-        noticeBySession.remove(sessionKey)
-    }
-}
-
-/**
- * Compact composer pill tray for collapsed large pastes, with inline preview expand toggle
- * and one-tap convert-to-inline-text or remove actions.
- */
-@Composable
-internal fun CollapsedPasteTray(
-    p: Palette,
-    pastes: List<PastedTextAttachment>,
-    onToggleExpand: (String) -> Unit,
-    onConvertToInline: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (pastes.isEmpty()) return
-    Column(
-        modifier = modifier.fillMaxWidth().testTag("collapsed-paste-tray"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (item in pastes) {
-                Row(
-                    modifier =
-                        Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (item.expanded) p.accentSoft else p.chip)
-                            .border(1.dp, if (item.expanded) p.accent else p.line, RoundedCornerShape(14.dp))
-                            .clickable { onToggleExpand(item.id) }
-                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
-                            .testTag("paste-pill-${item.id}"),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AppIcon(AppIconName.Doc, size = 14.dp, tint = p.accent)
-                    Text(
-                        text = "已粘贴内容 · ${item.sizeLabel} · ${item.lineCount}行",
-                        color = p.ink,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    AppIcon(
-                        name = AppIconName.Close,
-                        size = 14.dp,
-                        tint = p.ink2,
-                        contentDescription = "移除粘贴内容",
-                        modifier = Modifier.clickable { onRemove(item.id) },
-                    )
-                }
-            }
-        }
-        for (item in pastes) {
-            if (!item.expanded) continue
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.surface)
-                        .border(1.dp, p.line, RoundedCornerShape(12.dp))
-                        .padding(10.dp)
-                        .testTag("paste-preview-${item.id}"),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "${item.fileName} (${item.sizeLabel})",
-                        color = p.ink2,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "展开为正文",
-                        color = p.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier =
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onConvertToInline(item.id) }
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                Text(
-                    text = item.previewExcerpt,
-                    color = p.ink,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 15.sp,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 140.dp)
-                            .verticalScroll(rememberScrollState()),
-                )
-            }
-        }
+    /** Remove the file and add its full text in a single commit. Never overwrite another selection. */
+    fun expand(file: ComposerAttachment, text: String): Boolean {
+        if (!current(owner) || !file.isClipboardText || file !in attachments ||
+            text.toByteArray().size.toLong() != file.size
+        ) return false
+        val draft = if (editor.isEmpty()) text else editor.toString() + "\n\n" + text
+        return owner.saveComposer(queue, draft, attachments - file)
     }
 }

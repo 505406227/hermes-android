@@ -45,7 +45,7 @@ internal class MessageSearchActions(
     val scheduled: (String, String) -> Unit,
     val local: (LocalSessionSearchHit) -> Unit,
     val remote: (RemoteSessionSearchHit) -> Unit,
-    val query: suspend (String, String) -> Result<List<RemoteSessionSearchHit>>,
+    val search: SessionQueryScope,
     val canListSessions: (String?) -> Boolean,
     val denied: (String?, String?) -> Boolean,
 )
@@ -81,13 +81,17 @@ internal fun MessageSearchScreen(
     artifacts: List<SafeLibraryArtifact>,
     workspaces: WorkspaceReadStores,
     actions: MessageSearchActions,
+    initialSearch: HistorySearchRequest? = null,
+    onInitialSearch: (HistorySearchRequest) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var text by rememberSaveable { mutableStateOf("") }
     val term = text.trim()
     var category by rememberSaveable { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
+    val search = actions.search
+    val queryAllowed = term.fitsRemoteSessionSearch()
+    var localAttempt by remember(term) { mutableIntStateOf(0) }
     val roster =
         profiles.directory
             ?.profiles
@@ -95,18 +99,37 @@ internal fun MessageSearchScreen(
             .takeUnless { profiles.directoryDenied }
             .orEmpty()
     val accessible = roster.filter(actions.canListSessions)
-    val verified = accessible.takeIf { profiles.directoryVerified }.orEmpty()
+    val verified = accessible.filter { profiles.directoryVerified && it in search.participants }
+    // Never queue a keyword for a future grant, resume, rotation or reconnect.
+    var requestedTerm by remember(search, verified) { mutableStateOf<String?>(null) }
+    var attempt by remember(search, verified) { mutableIntStateOf(0) }
+    fun lookup(keyword: String) {
+        requestedTerm = keyword.takeIf { it.fitsRemoteSessionSearch() && verified.isNotEmpty() }
+        attempt++
+    }
+    LaunchedEffect(initialSearch) {
+        if (initialSearch != null) {
+            category = null
+            text = initialSearch.query
+            requestedTerm = null
+            if (initialSearch.search === search) lookup(text.trim())
+            onInitialSearch(initialSearch)
+        }
+    }
+    val requested = requestedTerm == term && queryAllowed && verified.isNotEmpty()
     val revision by local.revision.collectAsState()
-    var cached by remember(local, roster, term) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
-    var matches by remember(verified, term) { mutableStateOf(emptyList<RemoteSessionSearchHit>()) }
-    var failed by remember(verified, term) { mutableIntStateOf(0) }
+    var cached by remember(local, search, roster, term) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
+    var matches by remember(search, verified, term) { mutableStateOf(emptyList<RemoteSessionSearchHit>()) }
+    var failed by remember(search, verified, term) { mutableIntStateOf(0) }
     var localError by remember(local, term) { mutableStateOf(false) }
-    var loading by remember(verified, term) { mutableStateOf(term.isNotBlank() && verified.isNotEmpty()) }
+    var readingLocal by remember(local, term) { mutableStateOf(term.isNotEmpty()) }
+    var loading by remember(search, verified, term) { mutableStateOf(false) }
     val indexPosition = rememberLazyListState()
     val expandedPosition = rememberLazyListState()
 
-    LaunchedEffect(term, roster, revision, attempt) {
+    LaunchedEffect(local, term, search, roster, revision, localAttempt) {
         if (term.isEmpty()) return@LaunchedEffect
+        readingLocal = true
         delay(150)
         try {
             val results = local.search(term)
@@ -118,22 +141,24 @@ internal fun MessageSearchScreen(
         } catch (_: Exception) {
             localError = true
         }
+        readingLocal = false
     }
-    LaunchedEffect(term, verified, attempt) {
-        if (term.isEmpty() || verified.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(term, search, verified, attempt, requested) {
+        if (!requested) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         failed = 0
-        delay(320)
-        val all = mutableListOf<RemoteSessionSearchHit>()
-        for (profile in verified) {
-            val response = actions.query(term, profile)
-            coroutineContext.ensureActive()
-            if (response.isFailure) {
-                failed++
-            } else {
-                all += response.getOrThrow().filter { it.profile == profile && isVerifiedDirectSource(it.source) }
-                matches = all.toList()
-            }
+        // One request scope fixes the network epoch for all authorized Bots.
+        val result = search.search(term, profile = null, external = false, manual = true)
+        coroutineContext.ensureActive()
+        if (result.isSuccess) {
+            val page = result.getOrThrow()
+            failed = page.unavailable
+            matches = page.hits.filter { it.profile in verified && isVerifiedDirectSource(it.source) }
+        } else {
+            failed = verified.size
         }
         loading = false
     }
@@ -180,7 +205,7 @@ internal fun MessageSearchScreen(
         for (hit in cached) {
             val entry = hit.entry
             val profile = entry.sessionId.sessionProfile() ?: continue
-            if (profile !in accessible ||
+            if (profile !in accessible || !search.canRead(hit) ||
                 !isVerifiedDirectSource(entry.source) ||
                 entry.allKnownKeys().any { actions.denied(profile, it.rawSessionId()) }
             ) {
@@ -196,7 +221,7 @@ internal fun MessageSearchScreen(
             }
         }
         for (hit in matches) {
-            if (hit.profile !in verified ||
+            if (hit.profile !in verified || !search.canRead(hit) ||
                 actions.denied(hit.profile, hit.sessionId) ||
                 actions.denied(hit.profile, hit.lineageRootId)
             ) {
@@ -205,7 +230,8 @@ internal fun MessageSearchScreen(
             val id = profileSessionKey(hit.profile, hit.sessionId)
             val root = profileSessionKey(hit.profile, hit.lineageRootId)
             if (id !in known && root !in known) {
-                add("会话", root, hit.title, listOf(hit.profile, hit.snippet).filter(String::isNotBlank).joinToString(" · ")) {
+                val info = listOf(hit.profile, if (hit.archived) "已归档" else "", hit.snippet)
+                add("会话", root, hit.title.ifBlank { "未命名对话" }, info.filter(String::isNotBlank).joinToString(" · ")) {
                     actions.remote(hit)
                 }
             }
@@ -217,7 +243,7 @@ internal fun MessageSearchScreen(
         for (item in artifacts.mapNotNull(::sanitizeLibraryArtifactForDisplay)) {
             if (item.profile !in roster || actions.denied(item.profile, item.sessionId)) continue
             if (item.title.contains(term, true) || item.subtitle.contains(term, true)) {
-                add("产物", item.id, item.title, "${item.profile} · ${item.sessionTitle}") { actions.attachment(item) }
+                add("成果", "${item.profile}:${item.sessionId}:${item.id}", item.title, "${item.profile} · ${item.sessionTitle}") { actions.attachment(item) }
             }
         }
         for ((profile, job) in jobs) {
@@ -228,13 +254,15 @@ internal fun MessageSearchScreen(
     }
     val incomplete = !profiles.directoryVerified || accessible.size != roster.size || failed > 0 || localError
     LaunchedEffect(term) {
-        if (text.isNotEmpty() && term.isEmpty()) indexPosition.scrollToItem(0)
+        indexPosition.requestScrollToItem(0)
+        expandedPosition.requestScrollToItem(0)
     }
     Column(Modifier.fillMaxSize()) {
         HermesPageTopBar(category ?: "搜索", ::back)
         OutlinedTextField(
             value = text,
             onValueChange = {
+                if (term != it.trim()) requestedTerm = null
                 text = it
                 category = null
             },
@@ -246,27 +274,53 @@ internal fun MessageSearchScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             state = if (category == null) indexPosition else expandedPosition,
         ) {
-            if (term.isNotEmpty() && sections.isEmpty()) {
-                item {
-                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (loading) {
-                            ResponseWaitingDots(LocalPalette.current, "搜索消息")
-                        } else {
-                            val status = when {
-                                profiles.directoryDenied -> "没有查看权限"
-                                incomplete && verified.isNotEmpty() -> "暂时无法搜索"
-                                verified.isEmpty() -> "本机没有匹配的记录"
-                                else -> "没有匹配的记录"
-                            }
-                            Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                            if (incomplete && verified.isNotEmpty() && !profiles.directoryDenied) {
-                                TextButton(onClick = { attempt++ }) { Text("重试") }
-                            }
+            if (term.isEmpty()) {
+                item { Text("输入关键词查找对话、群聊、消息、Bot、成果或定时任务。", style = MaterialTheme.typography.bodyMedium) }
+            } else if (!queryAllowed) {
+                item { Text("服务器搜索限 200 字。已搜索本机记录。", style = MaterialTheme.typography.bodySmall) }
+            }
+            if (queryAllowed && verified.isNotEmpty()) {
+                item(key = "server-search") {
+                    Text(
+                        "实例搜索范围 · ${verified.size} 个 Bot 的私聊，含已归档",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    when {
+                        loading -> ResponseWaitingDots(LocalPalette.current, "正在搜索当前实例")
+                        failed > 0 -> Column {
+                            Text("$failed 个 Bot 未能返回结果。", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { lookup(term) }) { Text("重新搜索当前实例") }
                         }
+                        !requested -> TextButton(onClick = { lookup(term) }) { Text("在当前实例中搜索") }
+                        else -> Text("已搜索当前实例", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
             }
-            for (label in listOf("会话", "消息", "Bot", "群聊", "产物", "定时任务")) {
+            if (queryAllowed && verified.isEmpty() && !profiles.directoryDenied) {
+                item(key = "local-only") { Text("当前仅搜索本机记录", style = MaterialTheme.typography.bodySmall) }
+            }
+            if (term.isNotEmpty() && localError) {
+                item(key = "local-error") {
+                    Text("本机消息暂时无法读取。", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { localAttempt++ }) { Text("重新搜索本机") }
+                }
+            }
+            if (term.isNotEmpty() && !loading && !readingLocal && !localError && (sections.isEmpty() || category?.let { sections[it].isNullOrEmpty() } == true)) {
+                item {
+                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val status = when {
+                            profiles.directoryDenied -> "没有查看权限"
+                            !requested -> "本机没有匹配的记录"
+                            incomplete -> "已读取的记录中没有匹配项"
+                            else -> "没有匹配的记录"
+                        }
+                        Text(status, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        if (category != null) TextButton(onClick = { category = null }) { Text("全部结果") }
+                    }
+                }
+            }
+            for (label in listOf("会话", "消息", "Bot", "群聊", "成果", "定时任务")) {
                 val hits = sections[label].orEmpty()
                 if (hits.isEmpty() || category != null && label != category) continue
                 if (category == null) {
@@ -279,7 +333,9 @@ internal fun MessageSearchScreen(
                 }
                 items(if (category == null) hits.take(3) else hits, key = { "$label:${it.id}" }) { hit ->
                     Column(
-                        Modifier.fillMaxWidth().clickable(onClick = hit.open).padding(horizontal = 8.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().clickable(onClick = {
+                            if (term == text.trim()) hit.open()
+                        }).padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(highlighted(hit.title, term, colors.primary), maxLines = 2, overflow = TextOverflow.Ellipsis)

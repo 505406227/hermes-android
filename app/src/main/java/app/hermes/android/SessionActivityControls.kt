@@ -23,6 +23,7 @@ internal class SessionActionOwner(
     private val current: () -> Boolean,
 ) {
     val id = requireNotNull(session.sessionId)
+    private val accessRevision = session.accessRevision
     private val profileEpoch = controller.captureProfileEpoch(profile)
     private val sessionEpoch = controller.captureSessionEpoch(session.key)
 
@@ -32,6 +33,7 @@ internal class SessionActionOwner(
 
     fun retainsAccess(): Boolean =
         session.sessionId == id &&
+            session.accessRevision == accessRevision &&
             session.botProfile == profile &&
             session.hostedRoomKey == null &&
             !session.directoryViewOnly &&
@@ -45,11 +47,37 @@ internal class SessionActionOwner(
         if (!allowed()) throw ApiException("当前会话已不可操作", 403)
     }
 
+    val controlRoute get() = controller.controlRoute
+
+    suspend fun readGoal(manual: Boolean): SessionGoalSnapshot? {
+        val route = controlRoute
+        val epoch = session.live?.native?.takeIf { it.connection?.subscription?.sessionId == id }?.epoch
+        return controller.readStoredGoal(profile, id, epoch, manual) { allowed() && controlRoute == route }
+    }
+
+    suspend fun readContinuation(trace: PromptActionReceipt, manual: Boolean): PromptActionReceipt {
+        val route = controlRoute
+        fun current() = allowed() && trace.session == id && route == controlRoute
+        if (!current()) throw NativeTurnUnconfirmed()
+        return trace.readDetached(
+            profile,
+            readEvents = { params -> controller.readStoredEvents(profile, id, params, manual, ::current) },
+            readReceipt = { admission -> controller.readStoredReceipt(profile, id, admission, ::current, manual) },
+        ).also { if (!current()) throw NativeTurnUnconfirmed() }
+    }
+
     suspend fun <T> attached(
         write: Boolean = false,
+        beforeOpen: () -> Boolean = { true },
         block: suspend (NativeGatewayConnection, NativeAttachment) -> T,
     ): T? {
-        verify()
+        val route = controlRoute
+        fun authorize() {
+            verify()
+            if (route != controlRoute || !beforeOpen()) throw NativeTurnUnconfirmed()
+            controller.checkUserOpening(profile, id)
+        }
+        authorize()
         return controller.withAttachedAuthoritySession(
             session = session,
             profile = profile,
@@ -57,6 +85,7 @@ internal class SessionActionOwner(
             authGen = auth,
             epoch = profileEpoch,
             sessionEpoch = sessionEpoch,
+            beforeAttach = ::authorize,
         ) { handle ->
             verify()
             if (handle.attached.sessionId != id ||
@@ -110,25 +139,27 @@ internal fun SessionActivityControls(
     prefs: SharedPreferences,
     onUnauthorized: (Int) -> Unit,
     features: HermesFeatures,
+    onOpenQueue: () -> Unit,
     onGoalStarted: () -> Unit,
     current: () -> Boolean,
 ) {
     val isCurrent by rememberUpdatedState(current)
     val owner =
-        remember(controller, session, profile, auth, session.sessionId) {
+        remember(
+            controller, session, profile, auth, session.sessionId, session.accessRevision,
+            controller.captureSessionEpoch(session.key), controller.captureProfileEpoch(profile),
+        ) {
             SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) {
                 isCurrent()
             }
         }
     if (!owner.allowed()) return
     key(owner) {
-        var queueOpen by remember { mutableStateOf(false) }
         var goalOpen by remember { mutableStateOf(false) }
         FlowRow {
-            TextButton(onClick = { queueOpen = true }) { Text("服务器队列") }
+            TextButton(onClick = { if (owner.allowed()) onOpenQueue() }) { Text("发送队列") }
             TextButton(onClick = { goalOpen = true }) { Text("当前目标") }
         }
-        if (queueOpen) ServerQueueDialog(owner) { queueOpen = false }
         if (goalOpen) GoalControlDialog(owner, features, onGoalStarted) { goalOpen = false }
     }
 }

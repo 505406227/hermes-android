@@ -61,18 +61,37 @@ internal class BotProfileStore(
         preferences: BotProfilePreferences? = null,
         onRoster: (Set<String>) -> Unit = {},
     ) : this(
-        BotProfileClient(gateway::callProfile),
+        BotProfileClient(gateway),
         gateway::profileDirectory,
         BotProfileCache(context.applicationContext, accountKey),
     ) {
+        val authentication = gateway.authenticationGeneration
+        originalLogin = { gateway.authenticationGeneration == authentication }
+        serverLabel = gateway.origin.newBuilder().username("").password("").query(null).fragment(null).build().toString().trimEnd('/')
+        identityGateway = gateway
+        foregroundDirectory = gateway::foregroundDirectory
+        mayRefresh = gateway::mayRefreshProfile
         accountPreferences = preferences
-        onAuthorizedProfiles = onRoster
+        val results = ProfileArtifacts(context.applicationContext, accountKey, gateway.origin.toString())
+        artifacts = results
+        onAuthorizedProfiles = { allowed ->
+            results.restrict(allowed, directory?.profiles.orEmpty())
+            onRoster(allowed)
+        }
         currentRoster = { gateway.knownDirectory }
         stopObserving = gateway.observeRestrictions(::restrictVisibleProfiles)
     }
 
+    var serverLabel: String? = null
+        private set
+    private var originalLogin: DeliveryPermission = { true }
+    private var identityGateway: NativeGateway? = null
+    private var foregroundDirectory = loadDirectory
+    private var mayRefresh: (String, String) -> Boolean = { _, _ -> true }
     private var accountPreferences: BotProfilePreferences? = null
+    private var artifacts: ProfileArtifacts? = null
     private var onAuthorizedProfiles: (Set<String>) -> Unit = {}
+    var onProfileDenied: (String) -> Unit = {}
     private var stopObserving: (() -> Unit)? = null
     private var currentRoster: (() -> NativeProfileDirectory?)? = null
     private var phoneCache: PhoneCapabilityCache? = null
@@ -176,7 +195,7 @@ internal class BotProfileStore(
 
     private suspend fun checkOpen() {
         currentCoroutineContext().ensureActive()
-        if (closed) throw CancellationException("Bot login ended")
+        if (closed || !originalLogin() || cache?.current == false) throw CancellationException("Bot login ended")
     }
 
     private suspend fun checkAccess(
@@ -234,10 +253,12 @@ internal class BotProfileStore(
         cache?.forgetDirectory(directoryDenied)
     }
 
-    suspend fun refreshDirectory(): NativeProfileDirectory =
+    suspend fun refreshDirectory(): NativeProfileDirectory = refreshDirectory(automatic = false)
+
+    private suspend fun refreshDirectory(automatic: Boolean): NativeProfileDirectory =
         shared(directoryReads, "directory") {
             try {
-                val next = loadDirectory()
+                val next = if (automatic) foregroundDirectory() else loadDirectory()
                 checkOpen()
                 if (currentRoster?.invoke()?.profiles?.containsAll(next.profiles) == false) {
                     throw BotProfileProblem("Bot 名单已变化，请重新核对。")
@@ -246,6 +267,7 @@ internal class BotProfileStore(
                 if (!directoryVerified || directory?.profiles != next.profiles) onAuthorizedProfiles(allowed)
                 (directory?.profiles.orEmpty() - allowed).forEach(::forget)
                 if (directory?.profiles != next.profiles) lastRefresh = null
+                artifacts?.verified(allowed)
                 directory = next
                 directoryReadAt = elapsedMillis()
                 next.summaries.forEach { (name, summary) -> if (name !in summariesByName) publish(summary) }
@@ -278,23 +300,55 @@ internal class BotProfileStore(
             refreshDirectory()
         }
 
+    fun identityChangePending(profile: String) = artifacts?.pending(profile) == true
+
+    /** Only the management caller that reviewed this exact grant may release a profile identity. */
+    suspend fun changeIdentity(
+        client: AgentDistributionClient,
+        plan: ReviewedBotChange,
+        allowed: DeliveryPermission,
+    ): BotChangeReceipt = withContext(dispatcher) {
+        val gateway = identityGateway ?: throw BotProfileProblem("请重新登录核对手机授权")
+        checkOpen()
+        if (!directoryVerified) freshDirectory()
+        val receipt = gateway.commitBotIdentityChange(client, plan) {
+            allowed() && avatarGrant(plan.id) == plan.owner.grant
+        }
+        checkOpen()
+        // Never let an older refresh count as evidence for this operation. Its stale profile
+        // callbacks are already fenced by restrictVisibleProfiles and the original grants.
+        lastRefresh = null
+        directoryReadAt = null
+        try {
+            freshDirectory()
+            receipt
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            BotChangeReceipt("${receipt.message} 名单刷新失败。请恢复连接后核对。", pending = true)
+        }
+    }
+
     /** A local choice only needs the permitted directory, including its offline copy. */
     fun avatarGrant(profile: String): Long? =
-        if (closed || loginExpired || directoryDenied || profile !in directory?.profiles.orEmpty()) null else grants[profile] ?: 0L
+        if (closed || !originalLogin() || cache?.current == false || loginExpired || directoryDenied || profile !in directory?.profiles.orEmpty()) {
+            null
+        } else {
+            grants[profile] ?: 0L
+        }
+
+    /** A roster receipt only authorizes the local half of the model preference editor. */
+    fun hasModelPreferenceReceipt(profile: String, grant: Long): Boolean =
+        avatarGrant(profile) == grant && (directoryReadAt != null || cache?.hasModelPreferenceReceipt(profile) == true)
 
     fun profileGrant(profile: String): Long {
-        if (closed || loginExpired || directoryDenied || !directoryVerified || profile !in directory?.profiles.orEmpty()) {
+        if (!directoryVerified || avatarGrant(profile) == null) {
             throw BotProfileProblem("目标 Bot 当前不可用。")
         }
         return grants[profile] ?: 0L
     }
 
     private fun chatAvailable(profile: String): Boolean =
-        !closed &&
-            !loginExpired &&
-            !directoryDenied &&
-            profile in directory?.profiles.orEmpty() &&
-            profile !in chatUnavailable
+        avatarGrant(profile) != null && profile !in chatUnavailable
 
     fun canStartChat(profile: String?): Boolean = profile != null && directoryVerified && chatAvailable(profile)
 
@@ -344,15 +398,17 @@ internal class BotProfileStore(
 
     suspend fun refresh(preferred: String? = null) = refreshList(preferred, force = true)
 
+    suspend fun refreshInForeground(preferred: String?) = refreshList(preferred, force = true, automatic = true)
+
     private fun freshRoster() = directory?.takeIf { directoryVerified && isFresh(directoryReadAt) }
 
     private fun currentProfile(name: String) =
         isFresh(profileReadAt[name]) && detailsByName[name] != null && errorsByName[name] == null
 
-    private suspend fun refreshList(preferred: String?, force: Boolean) {
+    private suspend fun refreshList(preferred: String?, force: Boolean, automatic: Boolean = false) {
         shared(refreshes, "profiles") {
             val started = elapsedMillis()
-            val roster = if (force) refreshDirectory() else freshRoster() ?: refreshDirectory()
+            val roster = if (force) refreshDirectory(automatic) else freshRoster() ?: refreshDirectory()
             val names = (listOfNotNull(preferred, roster.defaultProfile) + roster.profiles).distinct().filter { it in roster.profiles }
             coroutineScope {
                 names.map { name ->
@@ -360,7 +416,7 @@ internal class BotProfileStore(
                         readers.withPermit {
                             // The user may have opened this Bot while the queue was waiting for a slot.
                             val alreadyUpdated = (profileReadAt[name] ?: Long.MIN_VALUE) > started
-                            if (!currentProfile(name) || force && !alreadyUpdated) readProfile(name)
+                            if (!currentProfile(name) || force && !alreadyUpdated) readProfile(name, automatic)
                         }
                     }
                 }.awaitAll()
@@ -478,12 +534,20 @@ internal class BotProfileStore(
             directoryError = botProfileFeedback(e)
             throw e
         }
-        if (e.isBotPermissionDenied()) forget(name)
+        if (e.isBotPermissionDenied()) {
+            forget(name)
+            artifacts?.deny(name)
+            onProfileDenied(name)
+        }
         val errors = if (avatar) avatarErrorsByName else errorsByName
         errors[name] = botProfileFeedback(e)
     }
 
-    private suspend fun readProfile(name: String) {
+    private fun clientFor(name: String, grant: Long?): BotProfileClient =
+        client.guarded { avatarGrant(name) == (grant ?: 0L) }
+
+    private suspend fun readProfile(name: String, automatic: Boolean = false) {
+        if (automatic && !mayRefresh(name, "profiles.list")) return
         val grant = grants[name]
         shared(profileReads, name) {
             locks.getOrPut(name) { Mutex() }.withLock {
@@ -491,7 +555,7 @@ internal class BotProfileStore(
                     checkAccess(name, grant)
                     val summary =
                         try {
-                            client.summary(name)
+                            clientFor(name, grant).summary(name)
                         } catch (error: NativeGatewayRpcException) {
                             if (error.code != -32601 && error.reason != "profile_mismatch") throw error
                             summariesByName[name] ?: directory?.summaries?.get(name) ?: BotProfileSummary(name, "", "", false, null, null)
@@ -502,7 +566,8 @@ internal class BotProfileStore(
                     coroutineScope {
                         launch {
                             try {
-                                val bytes = if (summary.hasAvatar) client.avatar(name) else null
+                                if (automatic && summary.hasAvatar && !mayRefresh(name, "profiles.get_asset")) return@launch
+                                val bytes = if (summary.hasAvatar) clientFor(name, grant).avatar(name) else null
                                 updateAvatar(name, bytes, grant)
                                 avatarErrorsByName.remove(name)
                             } catch (e: Exception) {
@@ -510,7 +575,8 @@ internal class BotProfileStore(
                             }
                         }
                         try {
-                            val detail = client.describe(summary)
+                            if (automatic && !mayRefresh(name, "profiles.describe")) return@coroutineScope
+                            val detail = clientFor(name, grant).describe(summary)
                             checkAccess(name, grant)
                             publish(summary, detail)
                             profileReadAt[name] = elapsedMillis()
@@ -560,6 +626,59 @@ internal class BotProfileStore(
             }
         }
 
+    suspend fun serverAvatar(name: String, expectedGrant: Long): ByteArray? =
+        editProfile(name, expectedGrant) { _, grant ->
+            clientFor(name, grant).avatar(name)
+        }
+
+    suspend fun saveServerAvatar(name: String, expectedGrant: Long, previous: ByteArray?, next: ByteArray?) =
+        editProfile(name, expectedGrant) { _, grant ->
+            val bound = clientFor(name, grant)
+            bound.replaceAvatar(name, previous, next)
+            val refreshed = bound.summary(name)
+            checkAccess(name, grant)
+            publish(refreshed)
+            updateAvatar(name, next, grant)
+            avatarErrorsByName.remove(name)
+            Unit
+        }
+
+    suspend fun saveAppearance(
+        baseline: BotProfileSummary,
+        expectedGrant: Long,
+        expected: BotProfileUiPreferences,
+        allowed: DeliveryPermission,
+    ): BotProfileSummary = editProfile(baseline.name, expectedGrant) { name, grant ->
+        val bound = clientFor(name, grant).guarded(allowed)
+        val before = parseBotUiPreferences(baseline)
+        if (before.title != expected.title || baseline.revision == null) throw BotProfileProblem("请先刷新资料")
+        val live = bound.summary(name)
+        checkAccess(name, grant)
+        publish(live)
+        if (live.revision != baseline.revision || before != parseBotUiPreferences(live)) {
+            throw BotProfileProblem("显示设置已更改，请核对后重试")
+        }
+        if (before == expected) return@editProfile live
+        bound.saveUiPreferences(live) { meta ->
+            if (before.hidden != expected.hidden) {
+                if (expected.hidden) meta.put("hidden", true) else meta.remove("hidden")
+            }
+            if (before.sortOrder != expected.sortOrder) {
+                if (expected.sortOrder != null) meta.put("sort_order", expected.sortOrder) else meta.remove("sort_order")
+            }
+            if (before.accentColor != expected.accentColor) {
+                if (expected.accentColor != null) {
+                    meta.put("accent_color", normalizeAgentAccentColor(expected.accentColor) ?: throw BotProfileProblem("请选择有效颜色"))
+                } else meta.remove("accent_color")
+            }
+        }
+        val actual = bound.summary(name)
+        checkAccess(name, grant)
+        publish(actual)
+        if (parseBotUiPreferences(actual) != expected) throw BotProfileProblem("显示设置未确认，请刷新核对")
+        actual
+    }
+
     fun cachedApproval(profile: String): BotApprovalMode? =
         if (avatarGrant(profile) == null) null else approvals[profile]?.mode
 
@@ -586,8 +705,10 @@ internal class BotProfileStore(
         desired: BotApprovalMode? = null,
         follow: Boolean = false,
         expectedGrant: Long? = null,
+        allowed: DeliveryPermission = { true },
     ): BotApprovalMode =
         withContext(dispatcher) {
+            if (!allowed()) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
             if (desired == null) requireAuthorized(profile) else target(profile)
             if (expectedGrant != null && profileGrant(profile) != expectedGrant) throw BotProfileProblem("目标已变更。")
             val grant = grants[profile]
@@ -595,7 +716,7 @@ internal class BotProfileStore(
                 checkAccess(profile, grant)
                 try {
                     if (desired != null) approvalReads.remove(profile)
-                    val mode = client.approvalMode(profile, desired)
+                    val mode = clientFor(profile, grant).guarded(allowed).approvalMode(profile, desired)
                     checkAccess(profile, grant)
                     approvals[profile] = Approval(mode, elapsedMillis())
                     if (desired != null) accountPreferences?.setApprovalFollow(profile, follow, mode)
@@ -622,7 +743,8 @@ internal class BotProfileStore(
     ): String? =
         editProfile(requested, expectedGrant) { name, grant ->
             if (baseline != null && baseline.summary.name != name) throw BotProfileProblem("Bot 已变更，请重新核对资料")
-            val current = client.details(name)
+            val scoped = clientFor(name, grant)
+            val current = scoped.details(name)
             checkAccess(name, grant)
             publish(current.summary, current)
             profileReadAt[name] = elapsedMillis()
@@ -638,10 +760,10 @@ internal class BotProfileStore(
             }
             beforeWrite()
             profileReadAt.remove(name)
-            val prompt = client.save(current, field, value, provider, confirmed)
+            val prompt = scoped.save(current, field, value, provider, confirmed)
             checkAccess(name, grant)
             if (prompt != null) return@editProfile prompt
-            val actual = client.details(name)
+            val actual = scoped.details(name)
             checkAccess(name, grant)
             publish(actual.summary, actual)
             profileReadAt[name] = elapsedMillis()

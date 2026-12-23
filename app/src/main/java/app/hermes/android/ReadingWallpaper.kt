@@ -36,6 +36,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesThemePackSpec
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.HermesWallpaperKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -113,9 +116,9 @@ internal fun wallpaperBlurRadiusPx(
 }
 
 internal fun wallpaperEffectiveOpacity(
-    style: ReadingStyle,
+    style: HermesThemePackSpec,
     dark: Boolean,
-): Float = ((style.opacity / 100f) * if (dark) (1f - style.dim / 100f) else 1f).coerceIn(0f, 1f)
+): Float = ((style.wallpaperOpacityPercent / 100f) * if (dark) (1f - style.wallpaperDimPercent / 100f) else 1f).coerceIn(0f, 1f)
 
 /**
  * Content-addressed (SHA-256) bounded LRU cache for decoded wallpaper images so blur, crop,
@@ -158,7 +161,7 @@ private val decodedWallpaperPhotos = WallpaperPhotoCache<ImageBitmap>()
 @Composable
 internal fun ReadingDensity(content: @Composable () -> Unit) {
     val base = LocalDensity.current
-    val scale = LocalHermesAppearance.current.reading.size.factor
+    val scale = LocalHermesAppearance.current.readingSize.factor
     val adjusted =
         remember(base, scale) {
             if (scale == 1f) base else Density(base.density, base.fontScale * scale)
@@ -168,22 +171,22 @@ internal fun ReadingDensity(content: @Composable () -> Unit) {
 
 @Composable
 internal fun Modifier.readingWallpaper(
-    area: WallArea,
-    style: ReadingStyle = LocalHermesAppearance.current.reading,
+    area: HermesWallpaperArea,
+    style: HermesThemePackSpec = LocalHermesAppearance.current,
     preview: Boolean = false,
     pending: PendingWallpaper? = null,
 ): Modifier {
-    if ((!preview && !style.shows(area)) || style.wall == WallKind.Plain) return this
+    if ((!preview && !style.shows(area)) || style.wallpaperKind == HermesWallpaperKind.Plain) return this
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.4f
     val opacity = wallpaperEffectiveOpacity(style, dark)
     if (opacity == 0f) return this
-    val isPhoto = style.wall == WallKind.Photo
-    val picture = if (isPhoto) rememberWallPhoto(style.image, pending) else null
+    val isPhoto = style.wallpaperKind == HermesWallpaperKind.Photo
+    val picture = if (isPhoto) rememberWallPhoto(requireNotNull(style.wallpaperSha256), pending) else null
     val blurSpec =
         if (isPhoto) {
             resolveWallpaperBlur(
-                strength = style.blur,
+                strength = style.wallpaperBlur,
                 reducedMotion = rememberReducedMotion(),
                 powerSaveMode = rememberPowerSaveMode(),
                 preview = preview,
@@ -197,7 +200,7 @@ internal fun Modifier.readingWallpaper(
     return drawWithCache {
         val radius = size.maxDimension.coerceAtLeast(1f)
         val mist =
-            if (style.wall == WallKind.Mist) {
+            if (style.wallpaperKind == HermesWallpaperKind.Mist) {
                 Brush.radialGradient(
                     colors = listOf(scheme.tertiary, scheme.primary.copy(alpha = 0f)),
                     center = Offset(size.width * .12f, size.height * .16f),
@@ -207,7 +210,7 @@ internal fun Modifier.readingWallpaper(
                 null
             }
         val light =
-            if (style.wall == WallKind.Mist) {
+            if (style.wallpaperKind == HermesWallpaperKind.Mist) {
                 Brush.radialGradient(
                     colors = listOf(scheme.primary, scheme.secondary.copy(alpha = 0f)),
                     center = Offset(size.width * .95f, size.height * .8f),
@@ -253,13 +256,13 @@ internal fun Modifier.readingWallpaper(
                 null
             }
         onDrawBehind {
-            when (style.wall) {
-                WallKind.Plain -> Unit
-                WallKind.Mist -> {
+            when (style.wallpaperKind) {
+                HermesWallpaperKind.Plain -> Unit
+                HermesWallpaperKind.Mist -> {
                     if (mist != null) drawRect(mist, alpha = opacity)
                     if (light != null) drawRect(light, alpha = opacity)
                 }
-                WallKind.Photo ->
+                HermesWallpaperKind.Photo ->
                     if (activeBlurLayer != null && !activeBlurLayer.isReleased) {
                         drawLayer(activeBlurLayer)
                     } else if (picture != null && crop != null) {

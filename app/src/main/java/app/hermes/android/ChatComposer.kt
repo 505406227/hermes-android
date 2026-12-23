@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.AlertDialog
@@ -63,7 +62,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +69,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
 
 private const val PREVENT_SECOND_SEND_MS = 500L
@@ -94,7 +97,7 @@ internal fun parseSupportedSafeWorkflowCommand(
     if (capabilities == null || !capabilities.sessionAuthority) return null
     if (!trimmedInput.startsWith("/")) return null
     val cmdToken = trimmedInput.substring(1).takeWhile { !it.isWhitespace() }.lowercase()
-    if (!isSafeWorkflowDispatchName(cmdToken)) return null
+    if (!isSafeWorkflowDispatchName(cmdToken) || cmdToken == "moa" && !capabilities.canMoa) return null
     val supportedNormalized =
         capabilities.supportedWorkflowCommands
             .map { it.trim().removePrefix("/").lowercase() }
@@ -126,9 +129,8 @@ internal fun ChatComposer(
     allowDraft: Boolean = allowSend,
     editorFocus: FocusRequester = remember { FocusRequester() },
     slashCapabilities: SlashCommandCapabilities? = null,
-    onSlashCommand: ((SlashCommandSpec) -> Unit)? = null,
-    upstreamSlashCapabilities: UpstreamSlashCapabilities? = null,
-    onUpstreamSlashCommand: ((UpstreamSlashCommandSpec) -> Unit)? = null,
+    onSlashCommand: ((ComposerCommand) -> Unit)? = null,
+    commandAllowed: () -> Boolean = { true },
     pendingRewindRecovery: PendingRewindRecovery? = null,
     onRestorePendingRewind: (() -> Unit)? = null,
     onCheckPendingRewindProgress: (() -> Unit)? = null,
@@ -153,10 +155,13 @@ internal fun ChatComposer(
     onDiscardVoiceFailed: (() -> Unit)? = null,
     mentionCandidates: List<BotMentionCandidate> = emptyList(),
     onConfirmWorkflowTurn: (suspend (WorkflowReview) -> Boolean)? = null,
-    onRequestHandoff: (() -> Unit)? = null,
     externalChannelLabel: String? = null,
+    keyboardOwnerCurrent: () -> Boolean = { true },
+    keyboardSubmissionAllowed: () -> Boolean = { false },
 ) {
-    val input = session.input
+    val edit = session.composerEditor.text
+    val input = edit.toString()
+    var editorFocused by remember(session) { mutableStateOf(false) }
     val live = session.live
     val native = live?.native
     val running = live != null && !live.finished
@@ -165,12 +170,13 @@ internal fun ChatComposer(
     val needsAnswer = pendingApproval || pendingClarify
     val writable = allowSend && !session.directoryViewOnly && (!needsAnswer || native != null)
     val haptic = LocalHapticFeedback.current
-    val messageScale = LocalHermesAppearance.current.reading.size.factor
+    val messageScale = LocalHermesAppearance.current.readingSize.factor
+    val bodyStyle = MaterialTheme.typography.bodyMedium
     val inputStyle =
-        TextStyle(
-            color = p.ink,
-            fontSize = 14.sp * messageScale,
-            lineHeight = 20.sp * messageScale,
+        bodyStyle.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = bodyStyle.fontSize * messageScale,
+            lineHeight = bodyStyle.lineHeight * messageScale,
             lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
         )
     val nativeCanAct =
@@ -180,7 +186,8 @@ internal fun ChatComposer(
             !native.steering &&
             session.feedback.pendingStop() == null
     val canSteer =
-        writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() && !session.directoryViewOnly
+        writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() &&
+            !session.directoryViewOnly && slashCapabilities?.canSteerRunning != false
     // History access can be revoked while the old turn is still attached. Offline chat, on the
     // other hand, still permits pausing the local queue and asking to check the original turn.
     val canStop = allowDraft && live != null && session.canRequestStop(live)
@@ -192,6 +199,8 @@ internal fun ChatComposer(
     var pages by remember(session) { mutableStateOf<ComposerPhotoPages?>(null) }
     var lastSend by remember(session) { mutableLongStateOf(-PREVENT_SECOND_SEND_MS) }
     var clearQueue by remember(session) { mutableStateOf<ComposerQueue?>(null) }
+    var discard by remember(session) { mutableStateOf<ComposerCommandDraft?>(null) }
+    var delivery by remember(session, live, runningInput, hasText) { mutableStateOf(runningInput) }
     var reviewImages by remember(session, nativeActions) { mutableStateOf<ImageSteerRequest?>(null) }
     var reviewCommand by remember(session, nativeActions) { mutableStateOf<WorkflowReview?>(null) }
     var sideDraft by remember(session, nativeActions) { mutableStateOf<SideAttachmentDraft?>(null) }
@@ -202,36 +211,19 @@ internal fun ChatComposer(
             sideInput == SideDestination.Question &&
             input.trimStart().length > SideDestination.Question.prefix.length
     val sideCommand = sideInput?.takeIf { hasAttachments }
-    val typedWorkflow =
-        locationSharingRoom == null &&
-            input.trimStart().startsWith("/") &&
-            isSafeWorkflowDispatchName(input.trimStart().takeWhile { !it.isWhitespace() })
+    val commandDraft =
+        if (locationSharingRoom == null && input.trimStart().startsWith("/")) ComposerCommandDraft(session, commandAllowed) else null
+    val typedCommand = if (commandDraft == null) null else typedSlashCommand(input, slashCapabilities ?: SlashCommandCapabilities())
     val mentionCursorIndex = session.composerEditor.selection.end
     var dismissedSuggestions by remember(session.key, input, mentionCursorIndex) { mutableStateOf(false) }
     var blockedNotice by remember(session.key, input, slashCapabilities, btwModeActive, queue.hasSources, hasAttachments) {
         mutableStateOf<String?>(null)
     }
 
-    val useUpstreamSlash = upstreamSlashCapabilities != null && onUpstreamSlashCommand != null
     val slashOverlayVisible =
-        writable &&
-            locationSharingRoom == null &&
-            !btwModeActive &&
-            !queue.hasSources &&
-            voiceState !is VoiceDictationState.Recording &&
-            voiceState !is VoiceDictationState.Transcribing &&
-            !dismissedSuggestions &&
-            if (useUpstreamSlash) {
-                remember(input, upstreamSlashCapabilities) {
-                    filterUpstreamSlashCommands(input, upstreamSlashCapabilities).isNotEmpty()
-                }
-            } else {
-                slashCapabilities != null &&
-                    onSlashCommand != null &&
-                    remember(input, slashCapabilities) {
-                        filterSlashCommands(input, slashCapabilities).isNotEmpty()
-                    }
-            }
+        writable && commandDraft != null && slashCapabilities != null && onSlashCommand != null && !btwModeActive &&
+            voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing &&
+            !dismissedSuggestions && remember(input, slashCapabilities) { filterSlashCommands(input, slashCapabilities).isNotEmpty() }
 
     val isGroupChat = locationSharingRoom != null
     val mentionOverlayVisible =
@@ -265,15 +257,14 @@ internal fun ChatComposer(
 
     val action =
         when {
-            sideInput != null || typedWorkflow -> ComposerAction.Send
-            btwModeActive && hasText -> ComposerAction.Send
+            typedCommand != null -> ComposerAction.Send
             running && native != null ->
                 runningAction(
                     queue,
                     hasText,
                     hasAttachments || importing,
                     canSteer,
-                    runningInput,
+                    delivery,
                     imageChoice = !queue.hasSources && session.draftAttachments.onlyImages() && !isGroupChat,
                 )
             running -> ComposerAction.Stop
@@ -284,7 +275,7 @@ internal fun ChatComposer(
             else -> ComposerAction.Send
         }
     val keyboard = LocalSoftwareKeyboardController.current
-    val separateStop = running && native != null && (action.needsSeparateStop || sideInput != null || typedWorkflow)
+    val separateStop = running && native != null && action.needsSeparateStop
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     // The keyboard and suggestion list are independent layers. Dismissing either never
     // mutates the draft, and the next edit or cursor move can request suggestions again.
@@ -301,6 +292,7 @@ internal fun ChatComposer(
             available = availableHeight,
             lineHeight = with(LocalDensity.current) { maxOf(23.sp.toDp(), inputStyle.lineHeight.toDp()) },
             dock = dock.extraHeight,
+            modelPickerOpen = sessionChoices?.menu != null,
             needsAnswer = needsAnswer,
             compact =
                 imeCoversFeed ||
@@ -343,7 +335,7 @@ internal fun ChatComposer(
                 ComposerAction.ImageChoice, ComposerAction.AttachmentsQueue -> attachmentEnabled && !importing
                 ComposerAction.Mic -> true
                 ComposerAction.Send ->
-                    if (sideInput != null || typedWorkflow) {
+                    if (typedCommand != null) {
                         writable && !importing && !session.preparingPhonePrompt
                     } else {
                         writable &&
@@ -357,10 +349,11 @@ internal fun ChatComposer(
     val placeholder =
         when {
             session.directoryViewOnly -> externalChannelLabel?.takeIf { it.isNotBlank() }?.let { "$it · 只读" } ?: "只读"
+            !allowSend && allowDraft -> "保存草稿"
             !allowSend -> "暂时无法发送"
             btwModeActive -> "输入问题"
             running && !needsAnswer ->
-                if (runningInput.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
+                if (delivery.delivery(canSteer, hasAttachments, queue) == RunningInput.Interject) "输入文字插话" else "输入下一条消息"
             needsAnswer && native != null -> "输入下一条消息"
             pendingClarify -> "等待回答"
             pendingApproval -> "等待审批"
@@ -378,7 +371,7 @@ internal fun ChatComposer(
     DisposableEffect(session) { onDispose { session.flushEditorDraft() } }
     val scale by animateFloatAsState(
         targetValue = if (hovering) 1.025f else 1f,
-        animationSpec = HermesMotion.spatialFastSpec(),
+        animationSpec = HermesMotionTokens.spatialFastSpec(),
         label = "收回消息",
     )
     val split = remember { Animatable(1f) }
@@ -404,6 +397,106 @@ internal fun ChatComposer(
         }
     }
 
+    fun holdUnsettledInput(): Boolean {
+        if (!session.keyboardEdits.awaitingInput) return false
+        blockedNotice = "文字还在更新。请核对后重试。"
+        return true
+    }
+
+    fun command(spec: SlashCommandSpec, selected: Boolean) {
+        if (holdUnsettledInput()) return
+        if (commandDraft == null || slashCapabilities == null || onSlashCommand == null) {
+            blockedNotice = "请在标准模式下使用指令。原稿已保留。"
+            return
+        }
+        if (!writable || !allowDraft || importing || session.preparingPhonePrompt || retainedReplacement) {
+            blockedNotice = "请先处理当前草稿。"
+            return
+        }
+        val request = ComposerCommand(commandDraft, spec.checkedBy(slashCapabilities), selected)
+        request.issue()?.let {
+            blockedNotice = it
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSend < PREVENT_SECOND_SEND_MS) return
+        val composeMore = spec.surfaceKind == SlashSurfaceKind.ComposerPrefix ||
+            spec.surfaceKind == SlashSurfaceKind.WorkflowDispatch
+        if (selected && composeMore || request.argument.isBlank() && !hasAttachments &&
+            spec.surfaceKind == SlashSurfaceKind.ComposerPrefix
+        ) {
+            if (request.prefix()) {
+                dismissedSuggestions = true
+                editorFocus.requestFocus()
+                keyboard?.show()
+            }
+            return
+        }
+        lastSend = now
+        dismissedSuggestions = true
+        when {
+            spec.id == SlashCommandId.Help -> {
+                if (commandDraft.place("/")) {
+                    dismissedSuggestions = false
+                    editorFocus.requestFocus()
+                    keyboard?.show()
+                }
+            }
+            spec.id == SlashCommandId.Discard -> discard = commandDraft
+            spec.id == SlashCommandId.Queue -> {
+                if (nativeActions?.queueCommand(request) == true) dock.close()
+                else blockedNotice = "未能排队。请核对会话和手机存储。"
+            }
+            spec.id == SlashCommandId.Steer -> {
+                if (nativeActions == null || live == null) {
+                    blockedNotice = "请先核对本轮任务。"
+                } else if (hasAttachments) {
+                    if (session.draftAttachments.onlyImages()) {
+                        reviewImages = ImageSteerRequest.capture(session, live, nativeActions.access.locate(session))
+                            .copy(caption = request.argument)
+                    } else {
+                        blockedNotice = "插话只能附图片。其他文件可排队发送。"
+                    }
+                } else {
+                    blockedNotice = nativeActions.steerCommand(request)
+                }
+            }
+            sideCommand != null -> {
+                when {
+                    nativeActions == null || needsAnswer -> blockedNotice = "请先处理待答问题并核对会话。"
+                    !nativeActions.supported.mediaInput -> blockedNotice = nativeActions.supported.unavailable
+                    sideCommand.slash && !nativeActions.reviewAvailable() -> blockedNotice = "当前连接不支持指令附件。"
+                    else -> sideDraft = SideAttachmentDraft.capture(session, sideCommand)
+                }
+            }
+            sideInput != null && !sideInput.slash -> {
+                if (nativeActions == null || needsAnswer) blockedNotice = "请先处理待答问题并核对会话。"
+                else nativeActions.sendSideText(sideInput)
+            }
+            spec.id == SlashCommandId.Review -> blockedNotice = "请先添加要审阅的附件。"
+            spec.surfaceKind == SlashSurfaceKind.WorkflowDispatch -> {
+                val workflow = parseSupportedSafeWorkflowCommand(input.trim(), slashCapabilities)
+                val review = workflow?.let { WorkflowReview(it.first, input, "", Api.newIdempotencyKey()) }
+                val issue =
+                    when {
+                        nativeActions == null || !nativeActions.owner.allowed() || review == null -> "当前会话不支持这条指令。"
+                        running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理正在执行或排队的任务。"
+                        nativeActions.owner.workflowRaw() != null -> "请先核对上次指令。"
+                        else -> review.unavailable()
+                    }
+                if (issue == null) reviewCommand = review else blockedNotice = issue
+            }
+            else -> onSlashCommand(request)
+        }
+    }
+
+    val historyPreview = rememberHistoryPreview(
+        session,
+        enabled = editorFocused && allowDraft && !isGroupChat && !session.directoryViewOnly &&
+            !needsAnswer && !importing && !dock.open && !hasAttachments && !queue.hasSources &&
+            !slashOverlayVisible && !mentionOverlayVisible && sessionChoices?.menu == null &&
+            voiceState is VoiceDictationState.Idle && replacement == null && !retainedReplacement && !inline,
+    )
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
     ComposerViewportLayout(
         viewport = viewport,
@@ -412,6 +505,7 @@ internal fun ChatComposer(
         overlay = { QueueCardPreview(p, queue, dragging, reduced) },
         details = { detailLimit ->
             status()
+            if (historyPreview != null) HistoryCompletion(historyPreview)
             if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
                 LegacyDraftRecovery(session)
             }
@@ -429,7 +523,7 @@ internal fun ChatComposer(
                     replacement == null &&
                     !session.replacement.hasRecord(nativeActions.owner)
                 ) {
-                    PromptSuggestionChip(nativeActions, editorFocus)
+                    if (historyPreview?.preview == null) PromptSuggestionChip(nativeActions, editorFocus)
                 }
                 ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
                 WorkflowReviewPanel(nativeActions, reviewCommand, { reviewCommand = null }, onConfirmWorkflowTurn)
@@ -448,8 +542,16 @@ internal fun ChatComposer(
                     runningInput,
                     nativeActions,
                     onQueue = {
-                        actions.enqueue(request.input)
-                        dock.close()
+                        if (request.caption == request.input) {
+                            actions.enqueue(request.input)
+                            dock.close()
+                        } else if (commandDraft != null && typedCommand?.id == SlashCommandId.Steer &&
+                            nativeActions?.queueCommand(ComposerCommand(commandDraft, typedCommand, selected = false)) == true
+                        ) {
+                            dock.close()
+                        } else {
+                            blockedNotice = "任务或草稿已变化。请核对后再排队。"
+                        }
                     },
                     dismiss = { reviewImages = null },
                 )
@@ -489,6 +591,28 @@ internal fun ChatComposer(
                 )
             }
 
+            if (action in setOf(ComposerAction.Queue, ComposerAction.Interject) &&
+                running && canSteer && !queue.hasSources && !hasAttachments && !paused && queue.steering == null
+            ) {
+                val interject = action == ComposerAction.Interject
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        if (interject) "插话可能暂停当前目标" else "本轮结束后发送",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    HermesButton(
+                        text = if (interject) "改为排队" else "改为插话",
+                        onClick = { delivery = if (interject) RunningInput.Queue else RunningInput.Interject },
+                        style = HermesButtonStyle.Text,
+                    )
+                }
+            }
             if (btwModeActive) {
                 BtwModeComposerBanner(
                     onCancel = {
@@ -520,20 +644,28 @@ internal fun ChatComposer(
                 )
             }
 
-            val localSlashCapabilities = slashCapabilities
-            val localOnSlashCommand = onSlashCommand
-            if (slashOverlayVisible && upstreamSlashCapabilities != null && onUpstreamSlashCommand != null) {
-                UpstreamSlashCommandOverlay(
-                    input = input,
-                    capabilities = upstreamSlashCapabilities,
-                    onSelect = { spec -> onUpstreamSlashCommand(spec) },
-                    modifier = Modifier.heightIn(max = detailLimit).zIndex(2f),
+            discard?.let { reviewed ->
+                AlertDialog(
+                    onDismissRequest = { discard = null },
+                    title = { Text("清空手机待发消息？") },
+                    text = {
+                        Text("将移除这段对话的 " + reviewed.queue.clearableCount +
+                            " 条待发消息。保留草稿、待核对消息和服务器队列。")
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            if (!reviewed.discardWaiting()) session.queueNotice = "未清空。请核对队列和手机存储。"
+                            discard = null
+                        }) { Text("确认清空") }
+                    },
+                    dismissButton = { TextButton(onClick = { discard = null }) { Text("取消") } },
                 )
-            } else if (slashOverlayVisible && localSlashCapabilities != null && localOnSlashCommand != null) {
+            }
+            if (slashOverlayVisible && slashCapabilities != null) {
                 SlashCommandOverlay(
                     input = input,
-                    capabilities = localSlashCapabilities,
-                    onSelect = { spec -> localOnSlashCommand(spec) },
+                    capabilities = slashCapabilities,
+                    onSelect = { spec -> command(spec, selected = true) },
                     modifier = Modifier.heightIn(max = detailLimit).zIndex(2f),
                 )
             } else if (mentionOverlayVisible) {
@@ -623,7 +755,8 @@ internal fun ChatComposer(
                                     .onGloballyPositioned {
                                         frame = it.boundsInRoot()
                                         photoDrag?.composerBounds = frame
-                                    }.testTag("composer-surface"),
+                                    }
+                                    .testTag("composer-surface"),
                         )
                     }
                 }
@@ -632,7 +765,7 @@ internal fun ChatComposer(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .heightIn(min = 52.dp)
                                 .clip(CircleShape)
                                 .background(scheme.surfaceContainerHigh, CircleShape)
                                 .padding(horizontal = 16.dp)
@@ -643,8 +776,8 @@ internal fun ChatComposer(
                         Text(
                             text = "正在转成文字…",
                             color = scheme.onSurfaceVariant,
-                            fontSize = 13.5.sp,
-                            lineHeight = 18.sp,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                         if (voiceState.tempFilePath == null && onCancelVoiceRecording != null) {
                             HermesButton(
@@ -674,11 +807,68 @@ internal fun ChatComposer(
                                 }.composerMembrane(scheme.surfaceContainerHigh) { split.value }
                                 .then(if (reduced) Modifier else Modifier.animateContentSize(alignment = Alignment.BottomCenter)),
                         ) {
+                            // Tap and hardware submission share every queue, authorization,
+                            // command-review, attachment and draft check below.
+                            val capturedFiles = session.draftAttachments
+                            val capturedAccess = session.accessRevision
+                            val capturedSlot = session.composerSlot
+                            val ownsEditor = {
+                                session.accessRevision == capturedAccess && session.composerSlot == capturedSlot &&
+                                    !session.stale && !session.directoryViewOnly && !session.previewUnavailable && keyboardOwnerCurrent()
+                            }
+                            val performComposerAction: () -> Unit = dispatch@{
+                                val now = SystemClock.uptimeMillis()
+                                val sendsInput = action.isDraftSubmission
+                                if (sendsInput && holdUnsettledInput()) return@dispatch
+                                if (!enabled || now - lastSend < PREVENT_SECOND_SEND_MS ||
+                                    session.live !== live || queue !== session.queue ||
+                                    session.composerEditor.text !== edit || session.draftAttachments !== capturedFiles ||
+                                    session.accessRevision != capturedAccess || session.composerSlot != capturedSlot
+                                ) return@dispatch
+                                val trimmed = input.trim()
+                                if (sendsInput && locationSharingRoom == null) {
+                                    blockedCommandNotice(trimmed)?.let {
+                                        blockedNotice = it
+                                        return@dispatch
+                                    }
+                                    if (typedCommand != null) {
+                                        command(typedCommand, selected = false)
+                                        return@dispatch
+                                    }
+                                }
+                                if (action == ComposerAction.Mic) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    voiceAction?.start?.invoke()
+                                    return@dispatch
+                                }
+                                if (sendsInput) lastSend = now
+                                when (action) {
+                                    ComposerAction.Queue -> actions.enqueue(input)
+                                    ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
+                                    ComposerAction.ImageChoice ->
+                                        live?.let {
+                                            reviewImages =
+                                                ImageSteerRequest.capture(session, it, nativeActions?.access?.locate(session))
+                                        }
+                                    ComposerAction.AttachmentsQueue -> {
+                                        actions.enqueue(input)
+                                        dock.close()
+                                    }
+                                    ComposerAction.Stop -> live?.let(onStop)
+                                    ComposerAction.Clear -> clearQueue = queue
+                                    ComposerAction.Send -> {
+                                        onSend(trimmed)
+                                        dock.close()
+                                    }
+                                    ComposerAction.Mic -> Unit
+                                }
+                            }
                             ComposerInputRows(
                                 inline = inline,
                                 editor = {
                                     BasicTextField(
                                         state = session.composerEditor,
+                                        inputTransformation = session.keyboardEdits,
                                         enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
                                         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
                                         modifier =
@@ -687,7 +877,29 @@ internal fun ChatComposer(
                                                 .padding(horizontal = 8.dp)
                                                 .padding(top = if (inline) 0.dp else 4.dp, bottom = 0.dp)
                                                 .focusRequester(editorFocus)
-                                                .onFocusChanged {
+                                                .keepKeyboardOrder(
+                                                    session.keyboardEdits,
+                                                    allowed = { ownsEditor() && allowDraft && (!needsAnswer || native != null) },
+                                                    onUnsettledSend = { holdUnsettledInput() },
+                                                )
+                                                .historyKeys(historyPreview)
+                                                .hermesExternalKeyboardShortcuts(composerFocused = editorFocused) {
+                                                    if (it != ExternalShortcutAction.SendMessage ||
+                                                        !editorFocused ||
+                                                        session.composerEditor.composition != null
+                                                    ) return@hermesExternalKeyboardShortcuts false
+                                                    if (enabled && action.isDraftSubmission && keyboardSubmissionAllowed() &&
+                                                        !session.stale && !session.directoryViewOnly && !session.previewUnavailable &&
+                                                        session.composerSlot == capturedSlot && session.accessRevision == capturedAccess &&
+                                                        input == session.input && capturedFiles === session.draftAttachments &&
+                                                        session.live === live && running == (live != null && !live.finished) &&
+                                                        SystemClock.uptimeMillis() - lastSend >= PREVENT_SECOND_SEND_MS
+                                                    ) {
+                                                        performComposerAction()
+                                                    }
+                                                    true
+                                                }.onFocusChanged {
+                                                    editorFocused = it.isFocused
                                                     onComposerFocusChanged?.invoke(it.isFocused)
                                                     if (it.isFocused) returnToEditor()
                                                 }.pointerInput(Unit) {
@@ -704,7 +916,19 @@ internal fun ChatComposer(
                                                 modifier = Modifier.fillMaxWidth().heightIn(min = if (inline) 36.dp else 46.dp),
                                                 contentAlignment = Alignment.CenterStart,
                                             ) {
-                                                if (input.isEmpty()) Text(placeholder, style = inputStyle, color = p.ink2)
+                                                if (input.isEmpty()) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        if (session.directoryViewOnly) {
+                                                            HermesIconGlyph(
+                                                                HermesIcon.Lock,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.padding(end = 6.dp),
+                                                                tint = p.ink2,
+                                                            )
+                                                        }
+                                                        Text(placeholder, style = inputStyle, color = p.ink2)
+                                                    }
+                                                }
                                                 inner()
                                             }
                                         },
@@ -733,169 +957,29 @@ internal fun ChatComposer(
                                             modifier = Modifier.testTag("attachment-toggle"),
                                         )
                                     }
-                                    if (!inline && locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null) {
-                                        SessionChoiceBar(sessionChoices, Modifier.weight(1f))
-                                    }
                                 },
+                                choices =
+                                    if (!inline && locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null) {
+                                        {
+                                            androidx.compose.runtime.key(session, capturedSlot, capturedAccess) {
+                                                SessionChoiceBar(sessionChoices, Modifier.fillMaxWidth(), ownsEditor)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 trailing = {
                                     if (separateStop) {
-                                        ComposerStopButton(canStop) { onStop(live) }
+                                        ComposerStopButton(canStop) {
+                                            if (live != null && session.live === live && session.canRequestStop(live)) onStop(live)
+                                        }
                                     }
                                     ComposerRightActionButton(
                                         action = action,
                                         sendVoice = voiceAction?.sendFinal == true,
+                                        command = typedCommand,
                                         enabled = enabled,
-                                        onClick = {
-                                            val now = SystemClock.uptimeMillis()
-                                            if (now - lastSend < PREVENT_SECOND_SEND_MS &&
-                                                action in listOf(ComposerAction.Stop, ComposerAction.Clear)
-                                            ) {
-                                                return@ComposerRightActionButton
-                                            }
-                                            val trimmed = input.trim()
-                                            val sendsInput = action !in setOf(ComposerAction.Stop, ComposerAction.Clear, ComposerAction.Mic)
-                                            if (sendsInput && (input != session.input || queue !== session.queue)) {
-                                                return@ComposerRightActionButton
-                                            }
-                                            if (sendsInput && locationSharingRoom == null) {
-                                                val typed = slashCapabilities?.let { typedSlashCommand(trimmed, it) }
-                                                val unavailable =
-                                                    if (btwModeActive) {
-                                                        slashCapabilities?.issueFor(SlashCommandId.Btw)
-                                                    } else {
-                                                        typed?.issue
-                                                    }
-                                                val issue = blockedCommandNotice(trimmed) ?: unavailable?.reason
-                                                if (issue != null) {
-                                                    blockedNotice = issue
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (typed != null && !btwModeActive && sideCommand == null) {
-                                                    if (queue.hasSources || hasAttachments) {
-                                                        blockedNotice = "此快捷操作无法携带引用或附件，原稿已保留"
-                                                        return@ComposerRightActionButton
-                                                    }
-                                                    if (trimmed.equals(typed.command, true) &&
-                                                        !isSafeWorkflowDispatchName(typed.command) &&
-                                                        onSlashCommand != null
-                                                    ) {
-                                                        onSlashCommand(typed)
-                                                        return@ComposerRightActionButton
-                                                    }
-                                                    if (typed.id !in setOf(SlashCommandId.Btw, SlashCommandId.Bg) &&
-                                                        !isSafeWorkflowDispatchName(typed.command)
-                                                    ) {
-                                                        blockedNotice = "请点选 ${typed.command}，此操作不接收额外文字"
-                                                        return@ComposerRightActionButton
-                                                    }
-                                                    if (action != ComposerAction.Send) {
-                                                        blockedNotice = "请等当前任务完成后使用快捷操作，原稿已保留"
-                                                        return@ComposerRightActionButton
-                                                    }
-                                                }
-                                            }
-                                            if (sideCommand != null && action == ComposerAction.Send) {
-                                                if (nativeActions != null && !nativeActions.supported.mediaInput) {
-                                                    blockedNotice = nativeActions.supported.unavailable
-                                                } else if (nativeActions != null && sideCommand.slash && !nativeActions.reviewAvailable()) {
-                                                    blockedNotice = "当前连接不支持命令附件，原稿已保留"
-                                                } else if (nativeActions == null || !allowDraft || queue.hasSources || needsAnswer) {
-                                                    session.queueNotice = "当前会话、待答问题或引用暂不允许发送所选附件，原稿已保留"
-                                                } else {
-                                                    sideDraft = SideAttachmentDraft.capture(session, sideCommand)
-                                                }
-                                                return@ComposerRightActionButton
-                                            }
-                                            if (action == ComposerAction.Mic) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                voiceAction?.start?.invoke()
-                                                return@ComposerRightActionButton
-                                            }
-                                            if (locationSharingRoom == null && action == ComposerAction.Send) {
-                                                if (queue.hasSources &&
-                                                    (
-                                                        btwModeActive ||
-                                                            sideInput != null ||
-                                                            trimmed == "/handoff" ||
-                                                            parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities) != null
-                                                    )
-                                                ) {
-                                                    blockedNotice = "快捷操作无法携带会话引用，请移除引用或发送普通消息"
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (sideInput != null && !sideInput.slash) {
-                                                    val allowed =
-                                                        slashCapabilities?.sessionAuthority == true &&
-                                                            if (sideInput == SideDestination.Question) {
-                                                                slashCapabilities.canBtw
-                                                            } else {
-                                                                slashCapabilities.canBackground
-                                                            }
-                                                    if (nativeActions == null || !allowed || !allowDraft) {
-                                                        session.queueNotice = "当前会话不支持这条指令，原稿已保留"
-                                                    } else {
-                                                        nativeActions.sendSideText(sideInput)
-                                                    }
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (trimmed == "/handoff" &&
-                                                    slashCapabilities?.sessionAuthority == true &&
-                                                    onRequestHandoff != null
-                                                ) {
-                                                    session.input = ""
-                                                    onRequestHandoff()
-                                                    return@ComposerRightActionButton
-                                                }
-                                                val safeWorkflow = parseSupportedSafeWorkflowCommand(trimmed, slashCapabilities)
-                                                if (safeWorkflow != null) {
-                                                    val request = WorkflowReview(safeWorkflow.first, input, "", Api.newIdempotencyKey())
-                                                    val blockedWorkflow =
-                                                        when {
-                                                            nativeActions == null || !nativeActions.owner.allowed() -> "当前会话暂不能执行这条指令"
-                                                            running || needsAnswer || queue.entries.isNotEmpty() -> "请先处理本会话正在执行或排队的任务"
-                                                            hasAttachments -> "此指令无法携带附件，请先移除附件。原稿已保留"
-                                                            nativeActions.owner.workflowRaw() != null -> "请先核对上次指令"
-                                                            else -> request.unavailable()
-                                                        }
-                                                    if (blockedWorkflow == null) {
-                                                        reviewCommand = request
-                                                    } else {
-                                                        session.queueNotice = blockedWorkflow
-                                                    }
-                                                    return@ComposerRightActionButton
-                                                }
-                                                if (typedWorkflow || sideInput != null) {
-                                                    session.queueNotice =
-                                                        when {
-                                                            sideInput == SideDestination.Review -> "请添加附件后再使用审阅"
-                                                            sideInput?.argument(trimmed)?.isBlank() == true -> "请先填写任务说明"
-                                                            else -> "当前会话不支持这条指令，原稿已保留"
-                                                        }
-                                                    return@ComposerRightActionButton
-                                                }
-                                            }
-                                            if (sendsInput) lastSend = now
-                                            when (action) {
-                                                ComposerAction.Queue -> actions.enqueue(input)
-                                                ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
-                                                ComposerAction.ImageChoice ->
-                                                    live?.let {
-                                                        reviewImages =
-                                                            ImageSteerRequest.capture(session, it)
-                                                    }
-                                                ComposerAction.AttachmentsQueue -> {
-                                                    actions.enqueue(input)
-                                                    dock.close()
-                                                }
-                                                ComposerAction.Stop -> live?.let(onStop)
-                                                ComposerAction.Clear -> clearQueue = queue
-                                                ComposerAction.Send -> {
-                                                    onSend(trimmed)
-                                                    dock.close()
-                                                }
-                                                ComposerAction.Mic -> Unit
-                                            }
-                                        },
+                                        onClick = performComposerAction,
                                     )
                                 },
                             )
@@ -951,9 +1035,20 @@ private fun ComposerRightActionButton(
     action: ComposerAction,
     enabled: Boolean,
     sendVoice: Boolean,
+    command: SlashCommandSpec?,
     onClick: () -> Unit,
 ) {
     val actionSemantics = Modifier.testTag("composer-action")
+    if (action == ComposerAction.Send && command != null) {
+        HermesIconButton(
+            icon = AppIconName.Check,
+            contentDescription = command.command + " · " + (command.issueText ?: command.description),
+            enabled = enabled,
+            onClick = onClick,
+            modifier = actionSemantics,
+        )
+        return
+    }
     when (action) {
         ComposerAction.Mic ->
             HermesIconButton(
@@ -965,13 +1060,29 @@ private fun ComposerRightActionButton(
             )
         ComposerAction.Stop, ComposerAction.Clear ->
             HermesIconButton(
-                icon = AppIconName.Stop,
+                icon = if (action == ComposerAction.Clear) AppIconName.Trash else AppIconName.Stop,
                 contentDescription = action.label,
                 enabled = enabled,
                 onClick = onClick,
                 modifier = actionSemantics,
             )
-        ComposerAction.Send, ComposerAction.Queue, ComposerAction.AttachmentsQueue, ComposerAction.ImageChoice, ComposerAction.Interject ->
+        ComposerAction.Queue, ComposerAction.AttachmentsQueue, ComposerAction.Interject ->
+            HermesButton(
+                text = if (action == ComposerAction.Interject) "插话" else "排队",
+                onClick = onClick,
+                enabled = enabled,
+                modifier = actionSemantics,
+                maxLines = 2,
+            )
+        ComposerAction.ImageChoice ->
+            HermesIconButton(
+                icon = AppIconName.Photo,
+                contentDescription = action.label,
+                onClick = onClick,
+                enabled = enabled,
+                modifier = actionSemantics,
+            )
+        ComposerAction.Send ->
             HermesSendFab(
                 onClick = onClick,
                 enabled = enabled,
@@ -1020,8 +1131,7 @@ private fun VoiceRecordingCapsule(
                 Text(
                     text = "松手取消",
                     color = semantic.danger,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge,
                 )
             } else {
                 VoiceWaveformIndicator(
@@ -1098,7 +1208,7 @@ private fun VoiceFailedBanner(
     onDiscard: () -> Unit,
 ) {
     val semantic = LocalHermesSemanticColors.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = MaterialTheme.shapes.medium
     Row(
         modifier =
             Modifier
@@ -1113,10 +1223,7 @@ private fun VoiceFailedBanner(
         Text(
             text = reason,
             color = semantic.onDangerContainer,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f),
         )
         if (canRetry) {

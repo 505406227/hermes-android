@@ -1,27 +1,21 @@
 package app.hermes.android
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,21 +43,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesWallpaperArea
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.hermesSessionRowSwipe
 import kotlin.math.roundToInt
 
 internal class HomeConversationActions(
@@ -80,7 +76,10 @@ internal class ConversationSwipes {
 
     operator fun contains(key: String): Boolean = key in rows
 
-    fun reveal(key: String, open: Boolean) {
+    fun reveal(
+        key: String,
+        open: Boolean,
+    ) {
         if (open) rows[key] = Unit else rows.remove(key)
     }
 
@@ -93,7 +92,10 @@ internal class ConversationSwipes {
     }
 
     fun retain(keys: Set<String>) {
-        rows.keys.toList().filterNot(keys::contains).forEach(rows::remove)
+        rows.keys
+            .toList()
+            .filterNot(keys::contains)
+            .forEach(rows::remove)
     }
 
     @Composable
@@ -213,7 +215,7 @@ internal fun MessageList(
                     showProfile = row.title in ambiguous,
                     showMenu = !minimal && active,
                     marked = marked,
-                    clear = actions.reads::mark,
+                    prepare = actions.reads::prepareMark,
                     expanded = row.key in swiped,
                     reveal = { show -> swiped.reveal(row.key, show) },
                     delete = delete,
@@ -263,11 +265,12 @@ internal fun MessageList(
                             }
                         }
                     if (task != null) {
-                        val icon = when (row.summary.status) {
-                            MessageStatus.Working -> R.drawable.ic_stop
-                            MessageStatus.Failed -> R.drawable.ic_info
-                            else -> R.drawable.ic_inbox
-                        }
+                        val icon =
+                            when (row.summary.status) {
+                                MessageStatus.Working -> R.drawable.ic_stop
+                                MessageStatus.Failed -> R.drawable.ic_info
+                                else -> R.drawable.ic_inbox
+                            }
                         action(task, icon) {
                             if (task == "停止任务" && turn != null) {
                                 actions.stop(row.local, turn)
@@ -291,7 +294,12 @@ internal fun MessageList(
                         action("标为未读", R.drawable.ic_comment) { markers.mark(row.key, true) }
                     }
                     if (row.room != null && !row.archived) action("群聊设置", R.drawable.ic_settings) { actions.settings(row.room) }
-                    if (editable && physical != null && policy.canRename) action("重命名", R.drawable.ic_edit) { edit = physical to ChatEdit.Rename }
+                    if (editable &&
+                        physical != null &&
+                        policy.canRename
+                    ) {
+                        action("重命名", R.drawable.ic_edit) { edit = physical to ChatEdit.Rename }
+                    }
                     if (editable &&
                         !isGroup &&
                         !row.archived &&
@@ -324,10 +332,6 @@ internal fun MessageList(
     }
 }
 
-/** Pull away from the other tab to reveal actions. The opposite direction belongs to the pager. */
-internal fun opensRowActions(isGroup: Boolean, delta: Float, expanded: Boolean): Boolean =
-    expanded || if (isGroup) delta < 0f else delta > 0f
-
 @Composable
 private fun SwipeConversation(
     row: MessageFeedRow,
@@ -336,7 +340,7 @@ private fun SwipeConversation(
     showProfile: Boolean,
     showMenu: Boolean,
     marked: Boolean,
-    clear: (UnreadSnapshot) -> Unit,
+    prepare: (UnreadSnapshot) -> PendingRead?,
     expanded: Boolean,
     reveal: (Boolean) -> Unit,
     delete: (() -> Unit)?,
@@ -364,6 +368,7 @@ private fun SwipeConversation(
     BoxWithConstraints(Modifier.fillMaxWidth().height(height).clipToBounds()) {
         val width = minOf(76.dp, maxWidth * .76f / count.coerceAtLeast(1))
         val distance = with(density) { (width * count).toPx() }
+        val threshold = minOf(distance * .35f, with(density) { 46.dp.toPx() })
         var dragging by remember(row.key, distance) { mutableStateOf<Float?>(null) }
         val target by animateFloatAsState(
             targetValue = dragging ?: if (expanded) distance else 0f,
@@ -410,9 +415,11 @@ private fun SwipeConversation(
                 }
             }
         }
-        val wallpaper = LocalHermesAppearance.current.reading.shows(WallArea.Messages) && currentOffset == 0f
+        val wallpaper = LocalHermesAppearance.current.shows(HermesWallpaperArea.Messages) && currentOffset == 0f
+        val selectedHere = LocalRecentPane.current && row.item.selected
         val background =
             when {
+                selectedHere -> colors.secondaryContainer
                 row.pinned -> colors.surfaceContainerLow.copy(alpha = if (wallpaper) .55f else 1f)
                 wallpaper -> Color.Transparent
                 else -> colors.surface
@@ -420,37 +427,17 @@ private fun SwipeConversation(
         val interactive =
             Modifier
                 .fillMaxSize()
-                .pointerInput(row.key, expanded, distance) {
-                    if (distance <= 0f) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var delta = 0f
-                        val start =
-                            awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                                if (opensRowActions(isGroup, over, expanded)) {
-                                    delta = over * side
-                                    change.consume()
-                                }
-                            } ?: return@awaitEachGesture
-                        val initial = if (expanded) distance else 0f
-                        dragging = (initial + delta).coerceIn(0f, distance)
-                        try {
-                            val released =
-                                horizontalDrag(start.id) { motion ->
-                                    delta += motion.positionChange().x * side
-                                    dragging = (initial + delta).coerceIn(0f, distance)
-                                    motion.consume()
-                                }
-                            if (released) {
-                                val threshold = minOf(distance * .35f, 46.dp.toPx())
-                                revealLatest(if (expanded) delta > -threshold else delta >= threshold)
-                            }
-                        } finally {
-                            dragging = null
-                        }
-                    }
-                }
-                .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                .semantics { if (selectedHere) selected = true }
+                .hermesSessionRowSwipe(
+                    owner = row.key,
+                    revealed = expanded,
+                    distance = distance,
+                    fromEnd = isGroup,
+                    onDrag = { dragging = it },
+                    onRelease = { _, _, delta ->
+                        revealLatest(if (expanded) delta > -threshold else delta >= threshold)
+                    },
+                ).offset { IntOffset(currentOffset.roundToInt(), 0) }
                 .background(background)
                 .testTag(row.tag)
                 .then(if (showMenu) pressSide.track() else Modifier)
@@ -467,7 +454,7 @@ private fun SwipeConversation(
                         },
                     role = Role.Button,
                 )
-        MessageLine(row, profiles, showProfile, marked, clear, interactive)
+        MessageLine(row, profiles, showProfile, marked, prepare, interactive)
         if (showMenu && openMenu) {
             PressedActionMenu(pressSide, { openMenu = false }) {
                 menu { openMenu = false }
@@ -487,8 +474,12 @@ private fun SwipeAction(
     action: () -> Unit,
 ) {
     Column(
-        Modifier.size(width, height).padding(horizontal = 3.dp, vertical = 4.dp)
-            .clip(MaterialTheme.shapes.medium).background(background).clickable(role = Role.Button, onClick = action),
+        Modifier
+            .size(width, height)
+            .padding(horizontal = 3.dp, vertical = 4.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(background)
+            .clickable(role = Role.Button, onClick = action),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
@@ -503,7 +494,7 @@ private fun MessageLine(
     profiles: BotProfileStore,
     showProfile: Boolean,
     marked: Boolean,
-    clear: (UnreadSnapshot) -> Unit,
+    prepare: (UnreadSnapshot) -> PendingRead?,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -585,7 +576,8 @@ private fun MessageLine(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (summary.unread > 0 || marked) {
-                        androidx.compose.foundation.layout.Spacer(Modifier.size(32.dp, 1.dp))
+                        androidx.compose.foundation.layout
+                            .Spacer(Modifier.size(32.dp, 1.dp))
                     }
                 }
             }
@@ -593,7 +585,7 @@ private fun MessageLine(
         UnreadBadge(
             row.unreadSnapshot(marked),
             "unread-${row.tag}",
-            clear,
+            prepare,
             Modifier.align(Alignment.BottomEnd).padding(end = 6.dp),
             dot = summary.unread == 0,
         )

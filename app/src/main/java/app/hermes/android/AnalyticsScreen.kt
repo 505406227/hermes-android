@@ -50,6 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.tabular
 import java.util.Locale
 import kotlin.math.max
 
@@ -126,6 +129,25 @@ internal fun formatNullableSpeed(tokensPerSecond: Double?): String =
     } else {
         String.format(Locale.US, "%.1f tok/s", tokensPerSecond)
     }
+
+/** Only the live strip omits unavailable values. Settings still preview all
+ * configured fields so they can be enabled or reordered before data arrives. */
+internal fun ChatStatusBarConfig.liveItems(
+    live: SessionLiveMetrics,
+    modelPicker: Boolean,
+): List<ChatStatusBarMetric> =
+    visibleItems().filter { item ->
+        when (item) {
+            ChatStatusBarMetric.MODEL -> !modelPicker && !live.model.isNullOrBlank()
+            ChatStatusBarMetric.CONTEXT_OCCUPANCY -> live.contextOccupancyFraction != null
+            ChatStatusBarMetric.GENERATION_SPEED -> live.tokensPerSecond?.isFinite() == true
+            ChatStatusBarMetric.SESSION_COST -> live.actualCostUsd?.isFinite() == true || live.estimatedCostUsd?.isFinite() == true
+            ChatStatusBarMetric.CACHE_HIT_RATE -> live.cacheHitRate?.isFinite() == true
+            ChatStatusBarMetric.REASONING_EFFORT -> !live.reasoningEffort.isNullOrBlank()
+            ChatStatusBarMetric.TOKENS_IO -> live.inputTokens != null || live.outputTokens != null
+            ChatStatusBarMetric.ACTIVE_PROFILE -> !live.activeProfile.isNullOrBlank()
+        }
+    }.take(maxPortraitSlots.coerceIn(1, 8))
 
 internal fun formatChatStatusBarChip(
     metric: ChatStatusBarMetric,
@@ -213,8 +235,14 @@ internal fun computeDailyBarPoints(daily: List<DailyUsagePoint>): List<DailyBarP
 }
 
 internal fun AnalyticsDashboardSnapshot.hasUsage(): Boolean =
-    totalTokens > 0L || totalApiCalls > 0L || totalSessions > 0 || totalCostUsd > 0.0 ||
-        daily.isNotEmpty() || models.isNotEmpty() || topSkills.isNotEmpty() || topTools.isNotEmpty()
+    totalTokens > 0L ||
+        totalApiCalls > 0L ||
+        totalSessions > 0 ||
+        totalCostUsd > 0.0 ||
+        daily.isNotEmpty() ||
+        models.isNotEmpty() ||
+        topSkills.isNotEmpty() ||
+        topTools.isNotEmpty()
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -286,7 +314,7 @@ internal fun AnalyticsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     ) {
                         if (snapshot.confirmed) {
-                            EmptyStateArt(size = 128.dp)
+                            HermesEmptyStateArt(size = 128.dp)
                             Text("这段时间还没有用量记录", color = scheme.onSurfaceVariant)
                         } else {
                             Text("暂时无法查看统计", color = scheme.onSurfaceVariant)
@@ -368,8 +396,12 @@ internal fun AnalyticsScreen(
                                         value =
                                             if (!snapshot.confirmed) {
                                                 "—"
-                                            } else if (enhanced != null && (enhanced.inputTokens != null || enhanced.outputTokens != null)) {
-                                                "${formatNullableTokens(enhanced.inputTokens)} / ${formatNullableTokens(enhanced.outputTokens)}"
+                                            } else if (enhanced != null &&
+                                                (enhanced.inputTokens != null || enhanced.outputTokens != null)
+                                            ) {
+                                                "${formatNullableTokens(
+                                                    enhanced.inputTokens,
+                                                )} / ${formatNullableTokens(enhanced.outputTokens)}"
                                             } else {
                                                 ANALYTICS_UNAVAILABLE_LABEL
                                             },
@@ -415,7 +447,8 @@ internal fun AnalyticsScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                if (enhanced?.avgTokensPerSecond != null || liveMetrics?.tokensPerSecond != null ||
+                                if (enhanced?.avgTokensPerSecond != null ||
+                                    liveMetrics?.tokensPerSecond != null ||
                                     liveMetrics?.contextOccupancyFraction != null
                                 ) {
                                     Row(
@@ -943,7 +976,9 @@ private fun AnalyticsProvidersCard(providers: List<ProviderUsageBreakdown>) {
                     )
                 }
                 Text(
-                    text = "估算 ${formatNullableUsdCost(p.estimatedCostUsd)} · 实结 ${formatNullableUsdCost(p.actualCostUsd)} · 推理 ${formatNullableTokens(p.reasoningTokens)}",
+                    text = "估算 ${formatNullableUsdCost(
+                        p.estimatedCostUsd,
+                    )} · 实结 ${formatNullableUsdCost(p.actualCostUsd)} · 推理 ${formatNullableTokens(p.reasoningTokens)}",
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall.tabular(),
                 )
@@ -980,7 +1015,9 @@ private fun AnalyticsAgentsCard(agents: List<AgentUsageBreakdown>) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(a.label, color = scheme.onSurface, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        text = "会话 ${a.sessions?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL} · 调用 ${a.apiCalls?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL}",
+                        text =
+                            "会话 ${a.sessions?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL}" +
+                                " · 调用 ${a.apiCalls?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL}",
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall.tabular(),
                     )
@@ -1021,7 +1058,9 @@ private fun AnalyticsAuxTasksCard(tasks: List<AuxTaskUsageBreakdown>) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(t.task, color = scheme.onSurface, fontSize = 12.sp)
                 Text(
-                    text = "入 ${formatNullableTokens(t.inputTokens)} / 出 ${formatNullableTokens(t.outputTokens)} · ${formatNullableUsdCost(t.estimatedCostUsd)}",
+                    text = "入 ${formatNullableTokens(
+                        t.inputTokens,
+                    )} / 出 ${formatNullableTokens(t.outputTokens)} · ${formatNullableUsdCost(t.estimatedCostUsd)}",
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall.tabular(),
                 )

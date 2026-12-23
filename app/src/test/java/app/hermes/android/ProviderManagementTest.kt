@@ -507,6 +507,160 @@ class ProviderManagementTest {
             }
         }
 
+    @Test
+    fun everyRegionalSetupUsesItsOwnKeyAndDoesNotFallBackFromOAuthToApiKeys() {
+        val checked = mutableSetOf<String>()
+        ProviderCatalog.entries.forEach { entry ->
+            val initial = entry.initialRoute()
+            val route = entry.setupRoute(initial)
+            if (route.offersCheck) checked += entry.id
+            if (initial != null) {
+                assertTrue(initial in entry.regions)
+                assertTrue(runCatching { entry.setupRoute(null) }.isFailure)
+            }
+            entry.regions.forEach { variant ->
+                val option = entry.setupRoute(variant)
+                assertEquals(variant.apiKeyEnvVar, option.keyEnv)
+                if (variant.id.endsWith("-oauth")) {
+                    assertTrue(option.keyEnv.isEmpty())
+                    assertTrue(option.baseEnv.isEmpty())
+                }
+            }
+        }
+        assertEquals(setOf("openai-api", "gemini", "xai", "openrouter"), checked)
+        fun route(entry: String, variant: String): ProviderSetupRoute {
+            val item = requireNotNull(ProviderCatalog.byId(entry))
+            return item.setupRoute(item.regions.single { it.id == variant })
+        }
+        assertEquals("MINIMAX_CN_BASE_URL", route("minimax", "minimax-cn").baseEnv)
+        assertEquals("MINIMAX_BASE_URL", route("minimax", "minimax").baseEnv)
+        assertEquals("TOKENPLAN_BASE_URL", route("tencent-tokenhub", "tencent-tokenplan").baseEnv)
+        val zai = requireNotNull(ProviderCatalog.byId("zai"))
+        assertEquals("zai-global", zai.initialRoute()?.id)
+        assertEquals(setOf("zai"), zai.regions.map { zai.setupRoute(it).provider }.toSet())
+        assertTrue(runCatching { zai.setupRoute(requireNotNull(ProviderCatalog.byId("minimax")).initialRoute()) }.isFailure)
+        assertEquals("OPENCODE_GO_API_KEY", requireNotNull(ProviderCatalog.byId("opencode-go")).primaryApiKeyEnvVar)
+    }
+
+    @Test
+    fun anEndpointMoveCannotSilentlyReuseAStoredCredentialOrClaimAnExistingTemplate() {
+        val existing = CustomEndpointEntry("abc", "Test", "https://first.example/v1", "model", hasApiKey = true)
+        assertTrue(endpointDraftProblem(existing, "https://other.example", "", false, "") != null)
+        assertTrue(endpointDraftProblem(existing, "https://first.example/other-tenant", "", false, "") != null)
+        assertTrue(runCatching {
+            checkedEndpointId(listOf(existing, existing.copy(id = "def", name = "Tenant B")), existing, "Tenant B")
+        }.isFailure)
+        assertEquals(null, endpointDraftProblem(existing, "https://other.example", "new", false, "2048"))
+        assertEquals(null, endpointDraftProblem(existing, "https://other.example", "", true, ""))
+        assertTrue(endpointDraftProblem(existing, existing.baseUrl, "***", false, "") != null)
+        assertTrue(endpointDraftProblem(existing, existing.baseUrl, "", false, "0") != null)
+        assertTrue(runCatching { checkedEndpointId(listOf(existing), null, " TEST ") }.isFailure)
+        assertTrue(runCatching { checkedEndpointId(listOf(existing), null, "Another", "abc") }.isFailure)
+        assertTrue(runCatching { checkedEndpointId(listOf(existing.copy(model = "other")), existing, "Test") }.isFailure)
+        assertEquals("abc", checkedEndpointId(listOf(existing), existing, "New name"))
+        assertTrue(checkedEndpointId(listOf(existing), null, "Other").startsWith("mobile-"))
+        assertTrue(runCatching { ProviderCatalog.buildVertexOpenAiEndpoint("abc?secret", "global") }.isFailure)
+        assertTrue(runCatching { ProviderCatalog.buildVertexOpenAiEndpoint("demo", "name@other.example") }.isFailure)
+    }
+
+    @Test
+    fun feeDisclosureAndReceiptsSeparateDirectoryAccessFromBillableInference() {
+        val text = endpointProbeDisclosure("http://local.example/private-path", "m", "", false)
+        assertTrue(text.contains("收费") && text.contains("明文") && text.contains("不带密钥"))
+        assertFalse(text.contains("private-path"))
+        val network = EndpointValidationResult(false, false, "")
+        assertEquals(ServiceIssue.CONNECTION, network.discoveryIssue())
+        assertEquals(ServiceIssue.RATE_LIMITED, network.copy(reachable = true, message = "HTTP 429").discoveryIssue())
+        assertEquals(ServiceIssue.AUTHENTICATION, network.copy(reachable = true, message = "HTTP 401").discoveryIssue())
+        assertEquals(ServiceIssue.TIMEOUT, network.copy(reachable = true, message = "HTTP 504").discoveryIssue())
+        val limited = EndpointValidationResult(true, true, "")
+        assertTrue(limited.credentialSummary().contains("仍受限"))
+        assertTrue(limited.discoverySummary().contains("未读到"))
+        assertTrue(limited.copy(models = listOf("m")).discoverySummary().contains("尚未确认对话"))
+        assertTrue(endpointProbeProblem(java.io.IOException()).contains("可能已计费"))
+    }
+
+    @Test
+    fun credentialPoolRemovalRequiresTheSameIndexAndAnUnambiguousIdentity() {
+        val row = CredentialPoolEntry(2, "a", "label", "api_key", "manual", tokenPreview = "•••one")
+        assertTrue(matchesCredentialRow(row, listOf(row.copy(requestCount = 9))))
+        assertFalse(matchesCredentialRow(row, listOf(row.copy(index = 1))))
+        assertFalse(matchesCredentialRow(row, listOf(row.copy(id = "b"))))
+        assertFalse(matchesCredentialRow(row, listOf(row.copy(tokenPreview = "•••two"))))
+        val old = row.copy(id = "")
+        assertFalse(matchesCredentialRow(old, listOf(old, old.copy(index = 4))))
+        assertFalse(matchesCredentialRow(old.copy(tokenPreview = ""), listOf(old.copy(tokenPreview = ""))))
+    }
+
+    @Test
+    fun deviceAuthorizationHonorsLongRetryWindowsAndRejectsForeignSessionReceipts() =
+        runTest {
+            val action = nextOAuthPollAction(
+                OAuthPollResult("session", "slow_down", retryAfterSeconds = 180), 5,
+            )
+            assertEquals(180, (action as OAuthPollAction.Continue).delaySeconds)
+            assertEquals(null, verifiedAuthorizationUrl("http://example.com/"))
+            assertEquals(null, verifiedAuthorizationUrl("https://person@example.com/"))
+            withHttpsServer { server, http ->
+                val client = ProviderManagementClient(server.url("/"), http) { "work" }
+                val link = "https://login.example/auth?state=abc"
+                server.enqueue(jsonResponse("""{"session_id":"a","flow":"pkce","auth_url":"$link"}"""))
+                val session = client.startOAuthLogin("openrouter")
+                assertEquals(link, verifiedAuthorizationUrl(session.verificationUrl))
+                server.enqueue(jsonResponse("""{"status":"approved","session_id":"other"}"""))
+                assertTrue(runCatching { client.pollOAuthSession("openrouter", session.sessionId) }.isFailure)
+                server.enqueue(jsonResponse("""{"status":"approved","session_id":"a","provider":"other"}"""))
+                assertTrue(runCatching { client.pollOAuthSession("openrouter", session.sessionId) }.isFailure)
+                assertTrue(runCatching { client.submitOAuthCode("openrouter", "a", "line1\nline2") }.isFailure)
+                assertEquals(3, server.requestCount)
+            }
+        }
+
+    @Test
+    fun malformedDirectoryOrWriteReceiptsNeverReportSuccessOrTriggerASecondAttempt() =
+        runTest {
+            withHttpsServer { server, http ->
+                val client = ProviderManagementClient(server.url("/"), http) { "work" }
+                server.enqueue(jsonResponse(
+                    """{"ok":true,"reachable":true,"models":["m"],"resolved_base_url":"https://another.example/v1"}""",
+                ))
+                assertTrue(runCatching { client.validateCustomEndpoint("https://proxy.example") }.isFailure)
+                server.enqueue(jsonResponse("""{"ok":false}"""))
+                assertTrue(runCatching { client.saveProviderEnvVar("OPENAI_API_KEY", "synthetic") }.isFailure)
+                server.enqueue(jsonResponse("""{"ok":"true"}"""))
+                assertTrue(runCatching { client.saveProviderConfigPatch(JSONObject().put("bedrock", JSONObject())) }.isFailure)
+                server.enqueue(jsonResponse("""{"ok":true}"""))
+                assertTrue(runCatching { client.listCustomEndpoints() }.isFailure)
+                assertEquals(4, server.requestCount)
+            }
+        }
+
+    @Test
+    fun authorizationResultsMatchNativeHandoffAndTerminalStateContracts() =
+        runTest {
+            assertTrue(OAuthPollResult("sid", "denied", retryable = true).isTerminal())
+            assertTrue(OAuthPollResult("sid", "failed").isTerminal())
+            assertFalse(OAuthPollResult("sid", "interrupted").isTerminal())
+            assertFalse(OAuthPollResult("sid", "slow_down").isTerminal())
+            assertEquals("••••1234", "masked-1234".maskedProviderSuffix())
+            assertEquals(null, "x".maskedProviderSuffix())
+            val openRouter = requireNotNull(ProviderCatalog.byId("openrouter")).setupRoute(null)
+            assertTrue(openRouter.checkDisclosure("OpenRouter").contains("密钥状态"))
+            assertFalse(openRouter.checkDisclosure("OpenRouter").contains("模型列表"))
+            withHttpsServer { server, http ->
+                val client = ProviderManagementClient(server.url("/"), http) { "work" }
+                server.enqueue(jsonResponse("""{"state":"claimed","connectors_kind":"moved","moved_toolkits":["a"]}"""))
+                val moved = client.getNousHandoffStatus()
+                assertTrue(moved.moved && moved.summary().contains("连接器已转接"))
+                assertEquals("/api/providers/oauth/nous/handoff?profile=work", server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+                server.enqueue(jsonResponse("""{"state":"claimed","dropped_toolkits":["a"]}"""))
+                assertTrue(client.getNousHandoffStatus().summary().contains("重新连接"))
+                server.enqueue(jsonResponse("""{}"""))
+                assertTrue(runCatching { client.getNousHandoffStatus() }.isFailure)
+                assertEquals(3, server.requestCount)
+            }
+        }
+
     private fun jsonResponse(body: String): MockResponse =
         MockResponse().addHeader("Content-Type", "application/json").setBody(body)
 

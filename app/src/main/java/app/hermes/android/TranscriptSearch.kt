@@ -38,8 +38,9 @@ import kotlin.math.roundToInt
 internal fun TranscriptSearch(
     entries: List<TranscriptEntry>,
     onReveal: (TranscriptEntry) -> Unit,
+    initialQuery: String = "",
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     val hits = remember(entries, query) { findTranscriptMatches(entries, query) }
     var chosen by remember(query) { mutableStateOf(hits.firstOrNull()) }
     val index = chosen?.let(hits::indexOf)?.takeIf { it >= 0 } ?: 0

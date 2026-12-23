@@ -271,8 +271,7 @@ internal class MobileActionChat(
         }
         fun stopExplicitly() {
             stop(request, explicitUserStop = true)
-            MobileConnectorBackgroundRegistry.clearBinding()
-            MobileConnectorBackgroundService.stop(context)
+            context.stopMobileProfile(account, request.plan.profile)
         }
         val seconds = if (request.window.isIndefinite) 0L else secondsRemaining(request.window.expires)
         val host =
@@ -390,8 +389,7 @@ internal fun rememberMobileActionChat(
     DisposableEffect(request, lifecycle) {
         fun stopAll() {
             controller.stop(request, explicitUserStop = true)
-            MobileConnectorBackgroundRegistry.clearBinding(currentSubject())
-            MobileConnectorBackgroundService.stop(context)
+            context.stopMobileProfile(account, profile)
         }
         val detach = account.attachView(::stopAll)
         val lock =
@@ -445,8 +443,7 @@ internal fun rememberMobileActionChat(
     }
     LaunchedEffect(request) {
         request.plan.access.awaitRevocation()
-        MobileConnectorBackgroundRegistry.clearBinding(currentSubject())
-        MobileConnectorBackgroundService.stop(context)
+        context.stopMobileProfile(account, profile)
         controller.stop(request)
     }
     LaunchedEffect(request) {

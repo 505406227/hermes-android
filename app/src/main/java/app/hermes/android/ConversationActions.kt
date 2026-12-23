@@ -10,6 +10,8 @@ internal enum class ConversationActionId {
     Reference,
     Branches,
     InviteGroup,
+    IndependentReview,
+    Delegate,
     ViewGroup,
     RenameGroup,
     StopGroup,
@@ -124,6 +126,8 @@ internal fun defaultConversationActionIcon(id: ConversationActionId): Int =
         ConversationActionId.Share -> R.drawable.ic_share
         ConversationActionId.Reference -> R.drawable.ic_attach_document
         ConversationActionId.Branches -> R.drawable.ic_branch
+        ConversationActionId.IndependentReview -> R.drawable.ic_review
+        ConversationActionId.Delegate -> R.drawable.ic_group
         ConversationActionId.InviteGroup -> R.drawable.ic_group
         ConversationActionId.ViewGroup -> R.drawable.ic_group
         ConversationActionId.RenameGroup -> R.drawable.ic_edit
@@ -138,10 +142,12 @@ internal fun defaultConversationActionSection(id: ConversationActionId): Convers
         ConversationActionId.Reference,
         ConversationActionId.Branches,
         -> ConversationActionSection.Tools
+        ConversationActionId.IndependentReview,
+        ConversationActionId.Delegate,
         ConversationActionId.InviteGroup,
         ConversationActionId.ViewGroup,
         -> ConversationActionSection.Collaboration
-            ConversationActionId.RenameGroup,
+        ConversationActionId.RenameGroup,
         ConversationActionId.StopGroup,
         ConversationActionId.DisbandGroup,
         -> ConversationActionSection.GroupManage

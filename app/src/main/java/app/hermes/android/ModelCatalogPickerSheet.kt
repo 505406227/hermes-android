@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -16,9 +18,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -35,9 +40,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconGlyph
 
 /** Strips long `provider/` prefix for compact mobile pills while keeping full text for TalkBack. */
 internal fun shortModelDisplayName(model: String): String {
@@ -66,17 +74,40 @@ internal data class ModelCatalogEntry(
     val originalOrder: Int,
 )
 
+/** A catalog can contain aliases with equal display names, duplicate rows and
+ * colliding provider IDs. Never pick an arbitrary route from a collision. */
+internal fun ModelCatalogSnapshot.uniqueRoutes(): List<DesensitizedModelProvider> {
+    val counts = providers.groupingBy { it.slug.lowercase() }.eachCount()
+    val names = providers.groupingBy { it.name.trim().lowercase() }.eachCount()
+    return providers.mapNotNull { row ->
+        if (row.slug.isBlank() || counts[row.slug.lowercase()] != 1) return@mapNotNull null
+        val label =
+            if (row.name.isNotBlank() && names[row.name.trim().lowercase()] != 1) {
+                "${row.name} · ${row.slug}"
+            } else {
+                row.name.ifBlank { row.slug }
+            }
+        row.copy(name = label, models = row.models.filter(String::isNotBlank).distinct())
+    }
+}
+
+internal fun ModelCatalogSnapshot.selectedRoute(provider: String, model: String): String? =
+    uniqueRoutes().singleOrNull {
+        (provider.isBlank() || it.slug.equals(provider, ignoreCase = true)) && model in it.models
+    }?.slug
+
 internal fun filterModelCatalogProviders(
     catalog: ModelCatalogSnapshot,
     query: String,
     providerSlugFilter: String? = null,
 ): List<DesensitizedModelProvider> {
     val q = query.trim().lowercase()
+    val routes = catalog.uniqueRoutes()
     val scoped =
         if (providerSlugFilter.isNullOrBlank()) {
-            catalog.providers
+            routes
         } else {
-            catalog.providers.filter { it.slug.equals(providerSlugFilter, ignoreCase = true) }
+            routes.filter { it.slug.equals(providerSlugFilter, ignoreCase = true) }
         }
     if (q.isEmpty()) return scoped.filter { it.models.isNotEmpty() }
     return scoped.mapNotNull { provider ->
@@ -100,7 +131,6 @@ internal fun sortAndFilterModelCatalog(
     authenticatedOnly: Boolean = false,
     providerSlugFilter: String? = null,
 ): List<ModelCatalogEntry> {
-    val normalizedFavs = favorites.mapTo(mutableSetOf()) { it.trim().lowercase() }
     val filteredProviders = filterModelCatalogProviders(catalog, query, providerSlugFilter)
     val entries = mutableListOf<ModelCatalogEntry>()
     var order = 0
@@ -109,7 +139,7 @@ internal fun sortAndFilterModelCatalog(
         val displayProvider = provider.name.ifBlank { provider.slug }
         for (modelId in provider.models) {
             val favKey = modelFavoriteKey(provider.slug, modelId)
-            val isFav = favKey.lowercase() in normalizedFavs
+            val isFav = favKey in favorites
             if (favoritesOnly && !isFav) continue
             entries +=
                 ModelCatalogEntry(
@@ -151,8 +181,9 @@ internal fun filterProvidersOnly(
     query: String,
 ): List<DesensitizedModelProvider> {
     val q = query.trim().lowercase()
-    if (q.isEmpty()) return catalog.providers
-    return catalog.providers.filter { provider ->
+    val routes = catalog.uniqueRoutes()
+    if (q.isEmpty()) return routes
+    return routes.filter { provider ->
         provider.slug.lowercase().contains(q) ||
             provider.name.lowercase().contains(q) ||
             provider.models.any { it.lowercase().contains(q) }
@@ -172,22 +203,21 @@ internal fun CatalogSearchBar(
         modifier =
             modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = HandTarget)
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh, CircleShape)
                 .padding(start = 16.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (query.isEmpty()) {
                 Text(
                     text = placeholder,
                     color = scheme.onSurfaceVariant,
-                    fontSize = 13.5.sp,
-                    lineHeight = 18.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -200,7 +230,6 @@ internal fun CatalogSearchBar(
                 textStyle =
                     MaterialTheme.typography.bodyMedium.copy(
                         color = scheme.onSurface,
-                        fontSize = 13.5.sp,
                     ),
                 cursorBrush = SolidColor(scheme.primary),
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
@@ -213,6 +242,57 @@ internal fun CatalogSearchBar(
                 compact = true,
                 onClick = { onQueryChange("") },
             )
+        }
+    }
+}
+
+@Composable
+internal fun ModelStar(
+    route: String,
+    model: String,
+    favorite: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    IconButton(
+        enabled = enabled,
+        onClick = onClick,
+        modifier = Modifier.size(HandTarget).testTag("favorite-$route/$model").semantics { selected = favorite },
+    ) {
+        HermesIconGlyph(
+            contentDescription = if (favorite) "取消收藏 $route / $model" else "收藏 $route / $model",
+            icon = if (favorite) HermesIcon.StarFill else HermesIcon.Star,
+            size = 20.dp,
+            tint = if (favorite) scheme.primary else scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+internal fun ModelSortMenu(sort: ModelCatalogSort, enabled: Boolean, onChoose: (ModelCatalogSort) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { open = true },
+            enabled = enabled,
+            modifier = Modifier.heightIn(min = HandTarget).semantics { contentDescription = "排序，${sort.label}" },
+        ) {
+            Text(sort.label)
+            AppIcon(AppIconName.ChevronDown, size = 16.dp)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ModelCatalogSort.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    modifier = Modifier.semantics { selected = option == sort },
+                    onClick = {
+                        open = false
+                        onChoose(option)
+                    },
+                    trailingIcon = { if (option == sort) AppIcon(AppIconName.Check, size = 18.dp) },
+                )
+            }
         }
     }
 }
@@ -239,6 +319,7 @@ internal fun ModelCatalogSearchContent(
     sortMode: ModelCatalogSort = ModelCatalogSort.DEFAULT,
     onSelectSortMode: ((ModelCatalogSort) -> Unit)? = null,
     showFilterAndSortControls: Boolean = true,
+    signals: RelaySignals? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
@@ -247,6 +328,9 @@ internal fun ModelCatalogSearchContent(
     var authenticatedOnly by remember(providerSlugFilter) { mutableStateOf(false) }
     var localSort by remember(sortMode) { mutableStateOf(sortMode) }
     val activeSort = if (onSelectSortMode != null) sortMode else localSort
+    val selectedRoute = remember(catalog, selectedProvider, selectedModel) {
+        catalog.selectedRoute(selectedProvider, selectedModel)
+    }
 
     val entries =
         remember(catalog, query, favoriteModels, activeSort, favoritesOnly, authenticatedOnly, providerSlugFilter) {
@@ -275,6 +359,9 @@ internal fun ModelCatalogSearchContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onSwitchToManual != null) {
+                    TextButton(enabled = enabled, onClick = onSwitchToManual) { Text("手动输入") }
+                }
                 if (onToggleFavorite != null || favoriteModels.isNotEmpty()) {
                     HermesFilterChip(
                         label = "收藏",
@@ -290,21 +377,11 @@ internal fun ModelCatalogSearchContent(
                     enabled = enabled,
                     onClick = { authenticatedOnly = !authenticatedOnly },
                 )
-            }
-
-            val sortOptions = remember { listOf("默认", "收藏优先", "名称", "服务商") }
-            val sortValues = ModelCatalogSort.entries
-            HermesSegmentedControl(
-                options = sortOptions,
-                selectedIndex = sortValues.indexOf(activeSort).coerceAtLeast(0),
-                enabled = enabled,
-                onSelect = { idx ->
-                    val chosen = sortValues.getOrElse(idx) { ModelCatalogSort.DEFAULT }
+                ModelSortMenu(activeSort, enabled) { chosen ->
                     localSort = chosen
                     onSelectSortMode?.invoke(chosen)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+                }
+            }
         }
 
         if (entries.isEmpty()) {
@@ -319,15 +396,15 @@ internal fun ModelCatalogSearchContent(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = maxListHeight),
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = maxListHeight),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(entries, key = { "${it.providerSlug}:${it.modelId}" }) { entry ->
+                items(entries, key = { it.favoriteKey }) { entry ->
                     val isSelected =
                         entry.modelId.equals(selectedModel, ignoreCase = false) &&
-                            (selectedProvider.isBlank() || entry.providerSlug.equals(selectedProvider, ignoreCase = true))
+                            entry.providerSlug == selectedRoute
                     val isApplying = applyingModel == "${entry.providerSlug}:${entry.modelId}"
-                    val rowShape = RoundedCornerShape(16.dp)
+                    val rowShape = MaterialTheme.shapes.medium
                     val containerColor = if (isSelected) scheme.primaryContainer else scheme.surfaceContainerLow
                     val contentColor = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface
                     val supportingColor =
@@ -364,11 +441,10 @@ internal fun ModelCatalogSearchContent(
                             Text(
                                 text = shortModelDisplayName(entry.modelId),
                                 color = contentColor,
-                                fontSize = 13.5.sp,
-                                lineHeight = 18.sp,
+                                style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                overflow = TextOverflow.MiddleEllipsis,
                             )
                             val meta =
                                 buildString {
@@ -380,11 +456,11 @@ internal fun ModelCatalogSearchContent(
                             Text(
                                 text = meta,
                                 color = supportingColor,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
                             )
+                            signals.message(entry.providerSlug, entry.modelId)?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = supportingColor)
+                            }
                         }
 
                         if (isApplying) {
@@ -412,51 +488,27 @@ internal fun ModelCatalogSearchContent(
                         }
 
                         if (onToggleFavorite != null) {
-                            // 独立 48dp 收藏星标热区：点击仅切换收藏，绝不触发切模型
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            enabled = enabled,
-                                            role = Role.Button,
-                                            onClickLabel = if (entry.isFavorite) "取消收藏" else "收藏模型",
-                                        ) {
-                                            onToggleFavorite(entry.favoriteKey)
-                                        }.semantics {
-                                            role = Role.Button
-                                            contentDescription =
-                                                if (entry.isFavorite) {
-                                                    "取消收藏 ${shortModelDisplayName(entry.modelId)}"
-                                                } else {
-                                                    "收藏 ${shortModelDisplayName(entry.modelId)}"
-                                                }
-                                        },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AppIcon(
-                                    name = if (entry.isFavorite) AppIconName.Star else AppIconName.StarOff,
-                                    size = 20.dp,
-                                    tint = if (entry.isFavorite) contentColor else supportingColor,
-                                )
+                            ModelStar(entry.providerSlug, entry.modelId, entry.isFavorite, enabled) {
+                                onToggleFavorite(entry.favoriteKey)
                             }
                         }
                     }
                 }
             }
         }
-
-        if (onSwitchToManual != null) {
-            HermesButton(
-                text = "手动输入",
-                style = HermesButtonStyle.Text,
-                enabled = enabled,
-                onClick = onSwitchToManual,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
+}
+
+@Composable
+private fun CatalogHeading(title: String, catalog: ModelCatalogSnapshot, watch: ModelCatalogWatch?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        PickerQuotaButton(catalog, watch)
+    }
+    if (remember(catalog) { catalog.uniqueRoutes().size != catalog.providers.size }) {
+        Text("服务商 ID 缺失或重复。请先核对服务商配置。", color = MaterialTheme.colorScheme.error)
+    }
+    watch?.library?.notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -481,7 +533,7 @@ internal fun ModelCatalogPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = MaterialTheme.shapes.extraLarge.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
         containerColor = scheme.surfaceContainer,
         contentColor = scheme.onSurface,
         dragHandle = { HermesBottomSheetHandle() },
@@ -496,17 +548,21 @@ internal fun ModelCatalogPickerSheet(
                     .semantics { contentDescription = title.ifBlank { "选择模型" } },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PickerQuotaButton(catalog, quotaWatch)
+            val library = quotaWatch?.library
+            val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            if (!keyboard) CatalogHeading(title, catalog, quotaWatch)
             ModelCatalogSearchContent(
                 catalog = catalog,
                 selectedProvider = selectedProvider,
                 selectedModel = selectedModel,
                 providerSlugFilter = providerSlugFilter,
                 maxListHeight = 380.dp,
-                favoriteModels = favoriteModels,
-                onToggleFavorite = onToggleFavorite,
-                sortMode = sortMode,
-                onSelectSortMode = onSelectSortMode,
+                favoriteModels = library?.favorites ?: favoriteModels,
+                onToggleFavorite = library?.let { it::toggle } ?: onToggleFavorite,
+                sortMode = library?.sort ?: sortMode,
+                onSelectSortMode = library?.let { it::sortBy } ?: onSelectSortMode,
+                showFilterAndSortControls = !keyboard,
+                signals = quotaWatch?.signals,
                 onSelect = { providerSlug, model ->
                     onSelect(providerSlug, model)
                     onDismiss()
@@ -541,7 +597,7 @@ internal fun ProviderCatalogPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = MaterialTheme.shapes.extraLarge.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
         containerColor = scheme.surfaceContainer,
         contentColor = scheme.onSurface,
         dragHandle = { HermesBottomSheetHandle() },
@@ -556,7 +612,7 @@ internal fun ProviderCatalogPickerSheet(
                     .semantics { contentDescription = "选择服务商" },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PickerQuotaButton(catalog, quotaWatch)
+            if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) CatalogHeading("选择服务商", catalog, quotaWatch)
             CatalogSearchBar(
                 query = query,
                 onQueryChange = { query = it },
@@ -569,7 +625,7 @@ internal fun ProviderCatalogPickerSheet(
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(filtered, key = { it.slug }) { provider ->

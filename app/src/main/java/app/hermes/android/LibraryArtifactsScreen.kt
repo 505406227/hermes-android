@@ -16,17 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -38,26 +36,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesWallpaperArea
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val UNIX_HOST_PATH_REGEX =
     Regex("""(?:^|[\s"'(\[:=])/(?:Users|home|root|etc|var|tmp|opt|usr|proc|sys|Volumes|private|mnt|srv|workspace)/[^\s"'<>]+""")
@@ -96,13 +96,11 @@ internal fun sanitizeLibraryArtifactForDisplay(artifact: SafeLibraryArtifact): S
     ) {
         return null
     }
-    if (containsForbiddenHostPath(artifact.payloadText)) {
-        return null
-    }
-    if (artifact.kind == LibraryArtifactKind.ATTACHMENT &&
-        artifact.payloadText.startsWith("delivery:") &&
-        artifact.deliveryReference() == null
-    ) {
+    // The opaque delivery:media: marker is never interpreted as a MEDIA: directive.
+    // Validate the entire receipt (including its identity) before making this distinction.
+    if (artifact.kind == LibraryArtifactKind.ATTACHMENT && artifact.payloadText.startsWith("delivery:")) {
+        if (artifact.deliveryReference() == null) return null
+    } else if (containsForbiddenHostPath(artifact.payloadText)) {
         return null
     }
     val safeUrl = artifact.safeHttpsUrl?.let(::safeLibraryHttpsUrl)
@@ -156,6 +154,19 @@ internal fun sanitizeExportFileName(
     return "$clean.$extension"
 }
 
+internal data class LibraryChoice(
+    val item: SafeLibraryArtifact,
+    val authorized: DeliveryPermission,
+)
+
+@Composable
+internal fun libraryNetwork(actions: LibraryActions): NetworkEnvironment? {
+    val context = LocalContext.current
+    val service = actions.services?.takeUnless { it.instancePath == ServicePath.LOOPBACK } ?: return null
+    val state by remember(service, context) { service.watchNetwork(context) }.collectAsStateWithLifecycle(service.network)
+    return state
+}
+
 @Composable
 internal fun LibraryArtifactsScreen(
     artifacts: List<SafeLibraryArtifact>,
@@ -169,21 +180,36 @@ internal fun LibraryArtifactsScreen(
     val p = LocalPalette.current
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
-    var selectedKind by rememberSaveable { mutableStateOf(LibraryCategory.All) }
-    var keptOnly by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var previewId by rememberSaveable(initialArtifactId) { mutableStateOf(initialArtifactId) }
-    var removed by remember(actions.owner) { mutableStateOf<SafeLibraryArtifact?>(null) }
-    val photos = remember(actions.owner) { LibraryPhotos() }
-    LaunchedEffect(artifacts) {
-        photos.retain(artifacts.mapTo(mutableSetOf()) { it.id })
-        if (previewId != null && artifacts.none { it.id == previewId }) previewId = null
+    val network = libraryNetwork(actions)
+    val focus = LocalFocusManager.current
+    val accessibility = LocalAccessibilityManager.current
+    var selectedKind by rememberSaveable(actions.owner) { mutableStateOf(LibraryCategory.All) }
+    var keptOnly by rememberSaveable(actions.owner) { mutableStateOf(false) }
+    var searchQuery by remember(actions.accessId) { mutableStateOf("") }
+    val safeAll = remember(artifacts) { artifacts.mapNotNull(::sanitizeLibraryArtifactForDisplay) }
+    var preview by remember(actions.accessId, initialArtifactId) {
+        val entry = initialArtifactId?.let { id -> safeAll.singleOrNull { it.id == id } }
+        mutableStateOf(entry?.let { LibraryChoice(it, actions.captureItem(it)) })
     }
+    var removed by remember(actions.accessId) { mutableStateOf<LibraryChoice?>(null) }
+    val photos = remember(actions.accessId) { LibraryPhotos() }
+    LaunchedEffect(safeAll, photos) { photos.retain(safeAll) }
     LaunchedEffect(removed) {
         if (removed != null) {
-            delay(7_000)
+            val delayMs = accessibility?.calculateRecommendedTimeoutMillis(7_000L, containsText = true, containsControls = true)
+            delay(delayMs ?: 7_000L)
             removed = null
         }
+    }
+
+    fun remove(item: SafeLibraryArtifact) {
+        val grant = actions.capture(item.profile, item.sessionId)
+        if (grant == null || !grant() || !actions.dismiss(item)) {
+            Toast.makeText(context, FILE_SOURCE_CHANGED, Toast.LENGTH_SHORT).show()
+            return
+        }
+        preview = null
+        removed = LibraryChoice(item, grant)
     }
 
     val openUrl: (String) -> Unit =
@@ -199,24 +225,33 @@ internal fun LibraryArtifactsScreen(
             }
         }
 
-    val safeAll = remember(artifacts) { artifacts.mapNotNull(::sanitizeLibraryArtifactForDisplay) }
     val documents = phoneOfficeLibrary(actions)
-    val shownDocuments = remember(documents, selectedKind, searchQuery, keptOnly) {
-        if (keptOnly || selectedKind !in setOf(LibraryCategory.All, LibraryCategory.Files)) emptyList()
-        else documents.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
-    }
-    val categories = remember(safeAll, selectedKind, documents) {
-        val original = libraryCategories(safeAll, selectedKind)
-        if (documents.isEmpty()) original else (original + LibraryCategory.Files).distinct().sortedBy { it.ordinal }
-    }
+    val shownDocuments =
+        remember(documents, selectedKind, searchQuery, keptOnly) {
+            if (keptOnly || selectedKind !in setOf(LibraryCategory.All, LibraryCategory.Files)) {
+                emptyList()
+            } else {
+                documents.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+            }
+        }
+    val categories =
+        remember(safeAll, selectedKind, documents) {
+            val original = libraryCategories(safeAll, selectedKind)
+            if (documents.isEmpty()) original else (original + LibraryCategory.Files).distinct().sortedBy { it.ordinal }
+        }
     val filtered =
         remember(safeAll, selectedKind, searchQuery, keptOnly, shownDocuments) {
             val results = filterLibraryArtifacts(safeAll, selectedKind, searchQuery, keptOnly)
-            if (results.isEmpty() && shownDocuments.isEmpty() && searchQuery.isBlank() &&
-                selectedKind == LibraryCategory.All && !keptOnly
+            if (results.isEmpty() &&
+                shownDocuments.isEmpty() &&
+                searchQuery.isBlank() &&
+                selectedKind == LibraryCategory.All &&
+                !keptOnly
             ) {
                 // If the only results are links, show them instead of teaching the user to change tabs.
-                filterLibraryArtifacts(safeAll, LibraryCategory.Links)
+                filterLibraryArtifacts(safeAll, LibraryCategory.Links).ifEmpty {
+                    filterLibraryArtifacts(safeAll, LibraryCategory.Proposals)
+                }
             } else {
                 results
             }
@@ -236,36 +271,29 @@ internal fun LibraryArtifactsScreen(
                 .displayCutoutPadding()
         }
 
-    Column(modifier = rootModifier.readingWallpaper(WallArea.Workbench)) {
+    Column(modifier = rootModifier.readingWallpaper(HermesWallpaperArea.Workbench)) {
         if (!isSplitPane) {
-            HermesPageTopBar(title = "产物", onBack = onBack)
+            HermesPageTopBar(title = "成果", onBack = onBack)
         }
 
-        // Compact search bar (>= 16dp horizontal safe edge)
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .heightIn(min = 40.dp)
-                    .clip(CircleShape)
-                    .background(scheme.surfaceContainerLow, CircleShape)
+                    .heightIn(min = HandTarget)
+                    .hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.extraLarge)
                     .padding(start = 14.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_session_search),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = scheme.onSurfaceVariant,
-            )
+            AppIcon(AppIconName.Search, size = 20.dp, tint = scheme.onSurfaceVariant)
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (searchQuery.isEmpty()) {
                     Text(
-                        text = "搜索产物或会话",
+                        text = "搜索成果、Bot 或对话",
                         color = scheme.onSurfaceVariant,
-                        fontSize = 13.5.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -274,12 +302,15 @@ internal fun LibraryArtifactsScreen(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = scheme.onSurface, fontSize = 13.5.sp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                     cursorBrush = SolidColor(scheme.primary),
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "搜索产物" },
+                            .testTag("library-search")
+                            .semantics { contentDescription = "搜索成果、Bot 或对话" },
                 )
             }
             if (searchQuery.isNotEmpty()) {
@@ -323,31 +354,39 @@ internal fun LibraryArtifactsScreen(
 
         Spacer(Modifier.height(4.dp))
 
-        removed?.let { entry ->
+        removed?.takeIf { it.authorized() }?.let { choice ->
             Row(
                 Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("已从产物移除", Modifier.weight(1f), fontSize = 13.sp)
+                Text("已移除。原消息仍在。", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = {
-                    if (!actions.undo(entry)) Toast.makeText(context, "来源已不可访问", Toast.LENGTH_SHORT).show()
+                    if (!choice.authorized() || !actions.undo(choice.item)) {
+                        Toast.makeText(context, "来源已变化。请打开原消息。", Toast.LENGTH_SHORT).show()
+                    }
                     removed = null
                 }) { Text("撤销") }
             }
         }
         if (filtered.isEmpty() && shownDocuments.isEmpty()) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
+            val noFilter = searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
             ) {
-                WorkbenchEmpty(
-                    label = when {
-                        searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly -> "暂无产物"
-                        else -> "没有匹配的产物"
-                    },
-                    schedule = false,
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                )
+                WorkbenchEmpty(if (noFilter) "暂无成果" else "没有匹配的成果", schedule = false)
+                if (noFilter) {
+                    FileHint("长按对话里的消息，可保留正文或图片。")
+                } else {
+                    WorkspaceFileButton("清除筛选") {
+                        focus.clearFocus()
+                        searchQuery = ""
+                        selectedKind = LibraryCategory.All
+                        keptOnly = false
+                    }
+                }
+                network?.accessIssue?.let { FileHint(connectionProblem(it)) }
             }
         } else {
             key(selectedKind, searchQuery, keptOnly) {
@@ -357,16 +396,24 @@ internal fun LibraryArtifactsScreen(
                     grid = selectedKind == LibraryCategory.Images,
                     actions = actions,
                     cache = photos,
-                    onOpen = { previewId = it.id },
-                    onDismiss = { if (actions.dismiss(it)) removed = it },
+                    network = network,
+                    onOpen = {
+                        focus.clearFocus()
+                        val grant = actions.captureItem(it)
+                        if (grant()) preview = LibraryChoice(it, grant)
+                    },
+                    onDismiss = ::remove,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             }
         }
     }
 
-    val selected = safeAll.singleOrNull { it.id == previewId }
-    if (selected != null && actions.canRead(selected)) {
+    val choice = preview
+    val selected = choice?.item?.let { prior ->
+        safeAll.singleOrNull { it.id == prior.id && it.copy(kept = prior.kept) == prior }
+    }
+    if (selected != null && choice != null && choice.authorized() && actions.canRead(selected)) {
         val images = filtered.filter { it.category == LibraryCategory.Images }
         val gallery =
             if (selected in images) {
@@ -375,7 +422,7 @@ internal fun LibraryArtifactsScreen(
             } else {
                 listOf(selected)
             }
-        key(selected.id) {
+        key(choice) {
             LibraryArtifactPreviewSheet(
                 p = p,
                 pages = gallery,
@@ -383,24 +430,32 @@ internal fun LibraryArtifactsScreen(
                 cache = photos,
                 actions = actions,
                 onJumpToSession = {
-                    previewId = null
-                    actions.jump(it)
+                    if (choice.authorized() && actions.canRead(it)) {
+                        preview = null
+                        actions.jump(it)
+                    }
                 },
+                network = network,
+                onRemove = ::remove,
+                closeForDraft = { preview = null },
                 onOpenExternalUrl = openUrl,
                 onDismiss = {
-                    previewId = null
+                    preview = null
                     if (initialArtifactId != null) onBack()
                 },
             )
         }
-    } else if (previewId != null) {
-        LaunchedEffect(previewId) { previewId = null }
+    } else if (choice != null) {
+        LaunchedEffect(choice) {
+            preview = null
+            Toast.makeText(context, FILE_SOURCE_CHANGED, Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibraryArtifactPreviewSheet(
+internal fun LibraryArtifactPreviewSheet(
     p: Palette,
     pages: List<SafeLibraryArtifact>,
     initialPage: Int,
@@ -408,15 +463,26 @@ private fun LibraryArtifactPreviewSheet(
     actions: LibraryActions,
     onJumpToSession: (SafeLibraryArtifact) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    network: NetworkEnvironment?,
+    onRemove: (SafeLibraryArtifact) -> Unit,
+    closeForDraft: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val pager = rememberPagerState(initialPage = initialPage) { pages.size }
     val artifact = pages.getOrNull(pager.currentPage) ?: return
-    if (!actions.canRead(artifact)) return
+    val commands = rememberLibraryCommands(artifact, actions, onRemove, closeForDraft)
+    if (!commands.available) {
+        LaunchedEffect(artifact) { onDismiss() }
+        return
+    }
+    val pagesScope = rememberCoroutineScope()
     val reference = artifact.deliveryReference()
     val large = reference?.large == true
     val streamSave = large || reference?.media == true
+    val link = commands.link
+    val edited = link?.edited == true
+    var verified by remember(artifact.copy(kept = false), actions.accessId) { mutableStateOf(false) }
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val darkInk = if (p.bg.luminance() < 0.5f) "#%06X".format(p.ink.toArgb() and 0xFFFFFF) else null
@@ -440,16 +506,14 @@ private fun LibraryArtifactPreviewSheet(
     val table = remember(artifact) { libraryTable(artifact) }
     val csvData = remember(table) { table?.toCsv() }
     val safeUrl = remember(artifact.safeHttpsUrl) { safeLibraryHttpsUrl(artifact.safeHttpsUrl) }
+    val owner = artifact.saveOwner(actions.owner, delivery = reference != null && !streamSave)
+    var saved by remember(owner, actions.accessId) { mutableStateOf<SavedDelivery?>(null) }
     val save =
         rememberDeliverySaver(
-            owner =
-                if (reference != null && !streamSave) {
-                    "${actions.owner}:delivery:${artifact.id}:${artifact.messageId}"
-                } else {
-                    "${actions.owner}:${artifact.id}:${artifact.messageId}"
-                },
+            owner = owner,
             allowed = { actions.canRead(artifact) },
-            capture = { actions.capture(artifact.profile, artifact.sessionId) },
+            capture = { actions.captureItem(artifact, transfer = true) },
+            onSaved = { saved = it },
             recheck = {
                 if (artifact.deliveryReference() != null) {
                     val client = checkNotNull(actions.deliveries)
@@ -463,49 +527,40 @@ private fun LibraryArtifactPreviewSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         containerColor = scheme.surfaceContainer,
         dragHandle = { HermesBottomSheetHandle() },
     ) {
+        LibraryPreviewToolbar(
+            item = artifact,
+            commands = commands,
+            onSource = { if (commands.available) onJumpToSession(artifact) },
+            onDismiss = onDismiss,
+        )
         Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+            Modifier.fillMaxWidth().weight(1f, fill = false).navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Summary header (compact, no top bar or X)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = artifact.title,
-                    color = scheme.onSurface,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val meta =
-                    buildString {
-                        append(artifact.kind.label)
-                        if (artifact.sessionTitle.isNotBlank()) {
-                            append(" · ")
-                            append(artifact.sessionTitle)
-                        }
-                    }
-                Text(
-                    text = meta,
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Text(artifact.title, color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                val source = listOfNotNull(artifact.profile, actions.host, artifact.sessionTitle).filter { it.isNotBlank() }
+                FileHint(source.distinct().joinToString(" · "))
+            }
+            if (link != null && (edited || verified)) {
+                WorkspaceFileButton(
+                    if (edited) "查看已保存的版本" else "编辑原文件",
+                    icon = AppIconName.Edit, click = { commands.edit(link) },
                 )
             }
+            if (artifact.group?.file != null || reference != null) {
+                network?.accessIssue?.let { FileHint(connectionProblem(it)) }
+            }
 
-            // Artifact content preview
+            saved?.let { OpenSavedDelivery(it) { reason -> Toast.makeText(context, reason, Toast.LENGTH_SHORT).show() } }
             when {
+                edited -> FileHint("原文件已更新。打开已保存的版本可继续编辑或引用到原对话草稿。")
                 mermaidParsed != null -> {
                     MermaidDiagramCard(p = p, diagram = mermaidParsed, rawCode = artifact.payloadText)
                 }
@@ -526,15 +581,30 @@ private fun LibraryArtifactPreviewSheet(
                         key = { pages[it].id },
                         modifier = Modifier.fillMaxWidth().height(280.dp).testTag("library-image-pages"),
                     ) { index ->
-                        LibraryPicture(pages[index], cache, actions, Modifier.fillMaxSize(), full = true)
+                        if (index == pager.settledPage) {
+                            LibraryPicture(pages[index], cache, actions, Modifier.fillMaxSize(), full = true, network = network)
+                        }
                     }
-                    if (pages.size > 1) Text("${pager.currentPage + 1} / ${pages.size}", Modifier.align(Alignment.CenterHorizontally))
+                    if (pages.size > 1) {
+                        Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                            HermesIconButton(AppIconName.Back, "上一张", {
+                                pagesScope.launch { pager.scrollToPage((pager.currentPage - 1).coerceAtLeast(0)) }
+                            }, enabled = pager.currentPage > 0 && !pager.isScrollInProgress)
+                            Text("${pager.currentPage + 1} / ${pages.size}")
+                            HermesIconButton(AppIconName.ChevronRight, "下一张", {
+                                pagesScope.launch { pager.scrollToPage((pager.currentPage + 1).coerceAtMost(pages.lastIndex)) }
+                            }, enabled = pager.currentPage < pages.lastIndex && !pager.isScrollInProgress)
+                        }
+                    }
                 }
-                reference?.mime == "text/markdown" && reference.size <= MAX_REPORT_SOURCE_BYTES && actions.reportExports != null -> {
-                    ReportExportPreview(artifact, actions)
+                reference?.canPreviewReport == true && actions.reportExports != null -> {
+                    ReportExportPreview(artifact, actions) { verified = it }
                 }
                 reference?.mime == "text/markdown" && reference.size > MAX_REPORT_SOURCE_BYTES -> {
                     Text("报告超过服务端 8 MiB 导出上限，仍可保存完整原件。")
+                }
+                reference?.hasLibraryPreview == true && !large && reference.mime.startsWith("text/") -> {
+                    GeneratedTextPreview(artifact, actions) { verified = it }
                 }
                 large -> Unit
                 artifact.kind == LibraryArtifactKind.ATTACHMENT -> {
@@ -542,37 +612,20 @@ private fun LibraryArtifactPreviewSheet(
                 }
                 artifact.previewOnly && artifact.kind != LibraryArtifactKind.TEXT -> Unit
                 artifact.payloadText.isNotBlank() -> {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
-                                .padding(12.dp),
-                    ) {
-                        Text(
-                            text = artifact.payloadText,
-                            color = scheme.onSurface,
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.sp,
-                            maxLines = if (artifact.kind == LibraryArtifactKind.TEXT) Int.MAX_VALUE else 12,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    LibraryBodyText(artifact.payloadText)
                 }
                 artifact.subtitle.isNotBlank() -> {
                     Text(
                         text = artifact.subtitle,
                         color = scheme.onSurfaceVariant,
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
 
-            if (streamSave) {
+            if (!edited && streamSave) {
                 ManagedSaveCard(artifact, actions, { actions.canRead(artifact) }, showTitle = false)
-            } else if (reference != null && actions.downloadable(artifact)) {
+            } else if (!edited && reference != null && actions.downloadable(artifact)) {
                 HermesButton(
                     text = "保存到下载",
                     style = HermesButtonStyle.Tonal,
@@ -581,12 +634,7 @@ private fun LibraryArtifactPreviewSheet(
                 )
             }
 
-            // Contextual secondary actions (strictly sanitized)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            FileActions {
                 when {
                     svgParsed != null -> {
                         val svgName = sanitizeExportFileName(artifact.title, "svg", "diagram")
@@ -594,7 +642,6 @@ private fun LibraryArtifactPreviewSheet(
                             text = "保存 SVG",
                             style = HermesButtonStyle.Tonal,
                             leadingIcon = AppIconName.Download,
-                            modifier = Modifier.weight(1f),
                             onClick = { save(svgName, "image/svg+xml") { artifact.payloadText.encodeToByteArray() } },
                         )
                     }
@@ -604,22 +651,20 @@ private fun LibraryArtifactPreviewSheet(
                             text = "导出 CSV",
                             style = HermesButtonStyle.Tonal,
                             leadingIcon = AppIconName.Download,
-                            modifier = Modifier.weight(1f),
                             onClick = { save(csvName, "text/csv") { csvData.encodeToByteArray() } },
                         )
                     }
-                    !streamSave && actions.downloadable(artifact) -> {
+                    !edited && !streamSave && actions.downloadable(artifact) -> {
                         val mime = artifact.picture?.mime ?: artifact.deliveryReference()?.mime ?: requireNotNull(artifact.group?.file).mime
                         HermesButton(
                             text =
                                 when {
-                                    artifact.deliveryReference() != null -> "保存当前文件"
+                                    artifact.deliveryReference() != null -> "另存"
                                     artifact.picture != null -> "保存图片"
                                     else -> "保存原件"
                                 },
                             style = HermesButtonStyle.Tonal,
                             leadingIcon = AppIconName.Download,
-                            modifier = Modifier.weight(1f),
                             onClick = { save(artifact.title, mime) { actions.download(artifact) } },
                         )
                     }
@@ -627,18 +672,11 @@ private fun LibraryArtifactPreviewSheet(
                         HermesButton(
                             text = "打开链接",
                             style = HermesButtonStyle.Tonal,
-                            modifier = Modifier.weight(1f),
                             onClick = { if (actions.canRead(artifact)) onOpenExternalUrl(safeUrl) },
                         )
                     }
                 }
 
-                HermesButton(
-                    text = if (artifact.previewOnly) "查看原消息" else artifact.originLabel(),
-                    style = HermesButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onJumpToSession(artifact) },
-                )
             }
         }
     }

@@ -61,6 +61,9 @@ internal enum class CommandCenterStage(
     val label: String,
     val tone: HermesBadgeTone,
 ) {
+    RUNNING("执行中", HermesBadgeTone.Primary),
+    WAITING_INPUT("等待输入", HermesBadgeTone.Warning),
+    UNCONFIRMED("状态待核对", HermesBadgeTone.Warning),
     QUEUED("排队中", HermesBadgeTone.Neutral),
     THINKING("思考中", HermesBadgeTone.Primary),
     TOOL_CALLING("调用工具", HermesBadgeTone.Primary),
@@ -107,6 +110,14 @@ internal data class CommandCenterSource(
     val subagentId: String? = null,
     val processId: String? = null,
     val requestId: String? = null,
+    val owner: TaskOwner? = null,
+    val location: TaskLocation? = null,
+    val process: BackgroundProcessEntry? = null,
+    val child: SubagentRosterItem? = null,
+    val runId: String? = null,
+    val prompt: Part? = null,
+    val result: TaskResult? = null,
+    val schedule: RoutinesInboxItem? = null,
 ) {
     val breadcrumb: String
         get() =
@@ -148,7 +159,8 @@ internal data class CommandCenterItem(
         get() =
             !expired &&
                 category in setOf(CommandCenterCategory.ACTIVE_RUN, CommandCenterCategory.SUBAGENT, CommandCenterCategory.BACKGROUND_PROCESS) &&
-                stage !in setOf(CommandCenterStage.COMPLETED, CommandCenterStage.FAILED, CommandCenterStage.INTERRUPTED)
+                stage !in setOf(CommandCenterStage.COMPLETED, CommandCenterStage.FAILED,
+                    CommandCenterStage.INTERRUPTED, CommandCenterStage.UNCONFIRMED)
 
     val needsAttention: Boolean
         get() =
@@ -179,6 +191,7 @@ internal data class CommandCenterSnapshot(
     val agents: List<Pair<String, String>> = emptyList(),
     val lastSyncedEpochMs: Long = 0L,
     val errorsByServer: Map<String, String> = emptyMap(),
+    val localSlice: CommandCenterServerSlice? = null,
 )
 
 internal sealed interface CommandCenterAction {
@@ -233,6 +246,9 @@ internal data class CommandCenterRunInput(
     val unread: Boolean = false,
     val canContinue: Boolean = false,
     val canModify: Boolean = false,
+    val location: TaskLocation? = null,
+    val result: TaskResult? = null,
+    val canStop: Boolean = true,
 )
 
 @Immutable
@@ -247,6 +263,8 @@ internal data class CommandCenterApprovalInput(
     val detail: String = "",
     val createdAtEpochMs: Long = 0L,
     val expiresAtEpochMs: Long? = null,
+    val location: TaskLocation? = null,
+    val prompt: Part? = null,
 )
 
 @Immutable
@@ -260,6 +278,8 @@ internal data class CommandCenterClarifyInput(
     val pendingQuestionCount: Int = 1,
     val createdAtEpochMs: Long = 0L,
     val expiresAtEpochMs: Long? = null,
+    val location: TaskLocation? = null,
+    val prompt: Part? = null,
 )
 
 @Immutable
@@ -284,13 +304,13 @@ internal data class CommandCenterServerSlice(
     val approvals: List<CommandCenterApprovalInput> = emptyList(),
     val clarifications: List<CommandCenterClarifyInput> = emptyList(),
     val subagents: List<SubagentRosterItem> = emptyList(),
-    val subagentProfiles: Map<String, String> = emptyMap(),
     val processes: List<BackgroundProcessEntry> = emptyList(),
-    val processProfiles: Map<String, String> = emptyMap(),
     val scheduledResults: List<RoutinesInboxItem> = emptyList(),
     val deliveryErrors: List<CommandCenterDeliveryErrorInput> = emptyList(),
     val agentLabels: Map<String, String> = emptyMap(),
     val serverError: String? = null,
+    val owners: Map<String, TaskOwner> = emptyMap(),
+    val parentRuns: Map<Pair<String, String>, TaskLocation> = emptyMap(),
 )
 
 internal object CommandCenterAggregator {
@@ -316,14 +336,21 @@ internal object CommandCenterAggregator {
             servers[slice.serverId] = slice.serverLabel.ifBlank { slice.serverId }
             slice.serverError?.takeIf(String::isNotBlank)?.let { errorsByServer[slice.serverId] = sanitizeFreeTextHostPaths(it) }
 
-            fun allowed(profile: String): Boolean = profile.isNotBlank() && profile in slice.allowedProfiles
+            fun allowed(profile: String): Boolean =
+                profile.isNotBlank() && profile in slice.allowedProfiles &&
+                    (slice.owners.isEmpty() || slice.owners[profile]?.let {
+                        it.profile == profile && it.server.trimEnd('/') == slice.serverId.trimEnd('/')
+                    } == true)
+
+            fun itemId(kind: String, profile: String, sid: String?, entity: String?, room: String? = null): String =
+                taskKey(kind, slice.serverId, slice.owners[profile]?.account, profile, sid, room, entity)
 
             fun labelFor(
                 profile: String,
                 explicit: String = "",
             ): String {
                 val resolved = explicit.ifBlank { slice.agentLabels[profile].orEmpty() }.ifBlank { profile }
-                agents[profile] = resolved
+                agents[taskProfileKey(slice.serverId, profile)] = listOf(resolved, slice.serverLabel).filter { it.isNotBlank() }.joinToString(" · ")
                 return resolved
             }
 
@@ -331,8 +358,8 @@ internal object CommandCenterAggregator {
             for (approval in slice.approvals) {
                 if (!allowed(approval.profile)) continue
                 val expired = approval.expiresAtEpochMs != null && approval.expiresAtEpochMs <= nowEpochMs
-                val id = "approval:${slice.serverId}:${approval.profile}:${approval.requestId}"
-                val dedup = "approval:${slice.serverId}:${approval.profile}:${approval.requestId}"
+                val id = itemId("approval", approval.profile, approval.sessionId, approval.requestId, approval.roomKey)
+                val dedup = id
                 putDeduped(
                     CommandCenterItem(
                         id = id,
@@ -342,6 +369,9 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = approval.profile,
+                                owner = slice.owners[approval.profile],
+                                location = approval.location,
+                                prompt = approval.prompt,
                                 agentLabel = labelFor(approval.profile, approval.agentLabel),
                                 sessionId = approval.sessionId,
                                 sessionTitle = approval.sessionTitle,
@@ -358,7 +388,7 @@ internal object CommandCenterAggregator {
                         updatedAtEpochMs = approval.createdAtEpochMs,
                         expiresAtEpochMs = approval.expiresAtEpochMs,
                         canJumpToSource = true,
-                        canApproveOrRespond = !expired,
+                        canApproveOrRespond = !expired && (slice.owners.isEmpty() || approval.prompt != null),
                     ),
                 )
             }
@@ -367,8 +397,8 @@ internal object CommandCenterAggregator {
             for (clarify in slice.clarifications) {
                 if (!allowed(clarify.profile)) continue
                 val expired = clarify.expiresAtEpochMs != null && clarify.expiresAtEpochMs <= nowEpochMs
-                val id = "clarify:${slice.serverId}:${clarify.profile}:${clarify.requestId}"
-                val dedup = "clarify:${slice.serverId}:${clarify.profile}:${clarify.requestId}"
+                val id = itemId("clarify", clarify.profile, clarify.sessionId, clarify.requestId)
+                val dedup = id
                 putDeduped(
                     CommandCenterItem(
                         id = id,
@@ -378,6 +408,9 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = clarify.profile,
+                                owner = slice.owners[clarify.profile],
+                                location = clarify.location,
+                                prompt = clarify.prompt,
                                 agentLabel = labelFor(clarify.profile, clarify.agentLabel),
                                 sessionId = clarify.sessionId,
                                 sessionTitle = clarify.sessionTitle,
@@ -397,7 +430,7 @@ internal object CommandCenterAggregator {
                         updatedAtEpochMs = clarify.createdAtEpochMs,
                         expiresAtEpochMs = clarify.expiresAtEpochMs,
                         canJumpToSource = true,
-                        canApproveOrRespond = !expired,
+                        canApproveOrRespond = !expired && (slice.owners.isEmpty() || clarify.prompt != null),
                     ),
                 )
             }
@@ -405,8 +438,8 @@ internal object CommandCenterAggregator {
             // 3. Delivery Errors
             for (err in slice.deliveryErrors) {
                 if (!allowed(err.profile)) continue
-                val id = "delivery-err:${slice.serverId}:${err.profile}:${err.deliveryId}"
-                val dedup = "delivery-err:${slice.serverId}:${err.profile}:${err.deliveryId}"
+                val id = itemId("delivery-err", err.profile, err.sessionId, err.deliveryId)
+                val dedup = id
                 val unread = if (id in markedReadIds) false else true
                 putDeduped(
                     CommandCenterItem(
@@ -417,6 +450,7 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = err.profile,
+                                owner = slice.owners[err.profile],
                                 agentLabel = labelFor(err.profile, err.agentLabel),
                                 sessionId = err.sessionId,
                                 sessionTitle = err.sessionTitle,
@@ -447,9 +481,9 @@ internal object CommandCenterAggregator {
                         CommandCenterStage.DELIVERY_ERROR -> CommandCenterCategory.DELIVERY_ERROR
                         else -> CommandCenterCategory.ACTIVE_RUN
                     }
-                val active = category == CommandCenterCategory.ACTIVE_RUN
-                val id = "run:${slice.serverId}:${run.profile}:${run.runId}"
-                val dedup = "run:${slice.serverId}:${run.profile}:${run.sessionId}:${run.runId}"
+                val active = category == CommandCenterCategory.ACTIVE_RUN && run.stage != CommandCenterStage.UNCONFIRMED
+                val id = itemId("run", run.profile, run.sessionId, run.runId)
+                val dedup = id
                 val unread =
                     when {
                         id in markedReadIds -> false
@@ -465,6 +499,10 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = run.profile,
+                                owner = slice.owners[run.profile],
+                                location = run.location,
+                                result = run.result,
+                                runId = run.runId,
                                 agentLabel = labelFor(run.profile, run.agentLabel),
                                 sessionId = run.sessionId,
                                 sessionTitle = run.sessionTitle,
@@ -483,9 +521,10 @@ internal object CommandCenterAggregator {
                         updatedAtEpochMs = run.updatedAtEpochMs,
                         canJumpToSource = true,
                         canContinue = !active && (run.canContinue || category in setOf(CommandCenterCategory.COMPLETED, CommandCenterCategory.FAILED, CommandCenterCategory.INTERRUPTED)),
-                        canModify = active || run.canModify,
-                        canStop = active,
-                        canMarkRead = !active,
+                        canModify = active && run.location != null || run.canModify,
+                        canStop = active && run.canStop,
+                        canMarkRead = !active && run.stage != CommandCenterStage.UNCONFIRMED &&
+                            category !in setOf(CommandCenterCategory.APPROVAL, CommandCenterCategory.CLARIFICATION),
                         canOpenArtifacts = run.artifactCount > 0,
                     ),
                 )
@@ -493,7 +532,7 @@ internal object CommandCenterAggregator {
 
             // 5. Subagents (fail closed: never misattribute unmapped subagents to another Agent)
             for (sub in slice.subagents) {
-                val profile = slice.subagentProfiles[sub.subagentId] ?: continue
+                val profile = sub.ownerProfile ?: continue
                 if (!allowed(profile)) continue
                 val state = subStateOf(sub.status)
                 val stage =
@@ -502,18 +541,19 @@ internal object CommandCenterAggregator {
                         SubState.QUEUED -> CommandCenterStage.QUEUED
                         SubState.FAILED -> CommandCenterStage.FAILED
                         SubState.INTERRUPTED -> CommandCenterStage.INTERRUPTED
+                        SubState.UNCONFIRMED -> CommandCenterStage.UNCONFIRMED
                         else -> CommandCenterStage.COMPLETED
                     }
                 val category =
                     when (state) {
-                        SubState.RUNNING, SubState.QUEUED -> CommandCenterCategory.SUBAGENT
+                        SubState.RUNNING, SubState.QUEUED, SubState.UNCONFIRMED -> CommandCenterCategory.SUBAGENT
                         SubState.FAILED -> CommandCenterCategory.FAILED
                         SubState.INTERRUPTED -> CommandCenterCategory.INTERRUPTED
                         else -> CommandCenterCategory.COMPLETED
                     }
                 val active = state == SubState.RUNNING || state == SubState.QUEUED
-                val id = "subagent:${slice.serverId}:$profile:${sub.subagentId}"
-                val dedup = "subagent:${slice.serverId}:$profile:${sub.subagentId}"
+                val id = itemId("subagent", profile, sub.sessionId, sub.subagentId)
+                val dedup = id
                 putDeduped(
                     CommandCenterItem(
                         id = id,
@@ -523,9 +563,12 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = profile,
+                                owner = slice.owners[profile],
                                 agentLabel = labelFor(profile),
                                 sessionId = sub.sessionId,
                                 subagentId = sub.subagentId,
+                                child = sub,
+                                location = slice.parentRuns[profile to sub.sessionId],
                             ),
                         category = category,
                         stage = stage,
@@ -533,25 +576,26 @@ internal object CommandCenterAggregator {
                         subtitle =
                             listOfNotNull(
                                 state.label,
+                                "缺少执行信息，无法中断。".takeIf { active && !sub.controlEligible },
                                 sub.model?.takeIf(String::isNotBlank),
                                 sub.worktreeBranch?.takeIf(String::isNotBlank)?.let(::sanitizeWorktreeBranch),
                             ).joinToString(" · "),
                         activeSubagentCount = if (active) 1 else 0,
                         subagentCount = 1,
-                        updatedAtEpochMs = nowEpochMs - (sub.elapsedMs ?: 0L).coerceAtLeast(0L),
+                        updatedAtEpochMs = sub.startedAtEpochMs ?: sub.elapsedMs?.let { nowEpochMs - it.coerceAtLeast(0L) } ?: 0L,
                         canJumpToSource = sub.sessionId.isNotBlank(),
                         canModify = active,
-                        canStop = active,
+                        canStop = active && sub.controlEligible,
                     ),
                 )
             }
 
             // 6. Background processes (fail closed: never misattribute unmapped processes to another Agent)
             for (proc in slice.processes) {
-                val profile = slice.processProfiles[proc.processId] ?: continue
+                val profile = proc.ownerProfile ?: continue
                 if (!allowed(profile)) continue
-                val id = "process:${slice.serverId}:$profile:${proc.processId}"
-                val dedup = "process:${slice.serverId}:$profile:${proc.processId}"
+                val id = itemId("process", profile, proc.sessionId, proc.processId)
+                val dedup = id
                 putDeduped(
                     CommandCenterItem(
                         id = id,
@@ -561,23 +605,30 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = profile,
+                                owner = slice.owners[profile],
                                 agentLabel = labelFor(profile),
                                 sessionId = proc.sessionId,
                                 processId = proc.processId,
+                                process = proc,
+                                location = slice.parentRuns[profile to proc.sessionId],
                             ),
-                        category = if (proc.isRunning) CommandCenterCategory.BACKGROUND_PROCESS else CommandCenterCategory.COMPLETED,
-                        stage = if (proc.isRunning) CommandCenterStage.RUNNING_PROCESS else CommandCenterStage.COMPLETED,
+                        category = if (proc.isExited) CommandCenterCategory.COMPLETED else CommandCenterCategory.BACKGROUND_PROCESS,
+                        stage = when {
+                            proc.isRunning -> CommandCenterStage.RUNNING_PROCESS
+                            proc.isExited -> CommandCenterStage.COMPLETED
+                            else -> CommandCenterStage.UNCONFIRMED
+                        },
                         title = proc.command.ifBlank { "后台进程 ${proc.processId}" },
                         subtitle =
                             listOfNotNull(
-                                if (proc.isRunning) "后台运行中" else "已结束${proc.exitCode?.let { " (exit $it)" }.orEmpty()}",
+                                proc.stateLabel,
                                 proc.cwdShortName,
                             ).joinToString(" · "),
                         detail = proc.outputPreview,
                         backgroundProcessCount = if (proc.isRunning) 1 else 0,
-                        updatedAtEpochMs = nowEpochMs - (proc.uptimeSeconds?.toLong() ?: 0L).coerceAtLeast(0L) * 1000L,
+                        updatedAtEpochMs = proc.startedEpochMs ?: proc.uptimeSeconds?.let { nowEpochMs - it.coerceAtLeast(0) * 1000L } ?: 0L,
                         canJumpToSource = proc.sessionId.isNotBlank(),
-                        canStop = proc.isRunning,
+                        canStop = proc.canStop,
                     ),
                 )
             }
@@ -585,8 +636,8 @@ internal object CommandCenterAggregator {
             // 7. Scheduled / Routine results (`inbox.list`)
             for (inbox in slice.scheduledResults) {
                 if (!allowed(inbox.profile)) continue
-                val id = "scheduled:${slice.serverId}:${inbox.profile}:${inbox.sessionId}"
-                val dedup = "scheduled:${slice.serverId}:${inbox.profile}:${inbox.sessionId}"
+                val id = itemId("scheduled", inbox.profile, inbox.sessionId, taskKey(inbox.jobId, inbox.deliveredAtEpochSec.toString()))
+                val dedup = id
                 val unread =
                     when {
                         id in markedReadIds -> false
@@ -602,13 +653,15 @@ internal object CommandCenterAggregator {
                                 serverId = slice.serverId,
                                 serverLabel = slice.serverLabel,
                                 profile = inbox.profile,
+                                owner = slice.owners[inbox.profile],
                                 agentLabel = labelFor(inbox.profile),
                                 sessionId = inbox.sessionId,
                                 sessionTitle = inbox.jobName,
+                                schedule = inbox,
                                 jobId = inbox.jobId.takeIf(String::isNotBlank),
                             ),
                         category = if (inbox.running) CommandCenterCategory.ACTIVE_RUN else CommandCenterCategory.SCHEDULED_RESULT,
-                        stage = if (inbox.running) CommandCenterStage.STREAMING else CommandCenterStage.COMPLETED,
+                        stage = if (inbox.running) CommandCenterStage.RUNNING else CommandCenterStage.COMPLETED,
                         title = inbox.jobName.ifBlank { "定时任务" },
                         subtitle = if (inbox.running) "定时任务执行中" else if (unread) "未读定时结果" else "定时结果",
                         detail = sanitizeFreeTextHostPaths(inbox.preview),
@@ -631,17 +684,7 @@ internal object CommandCenterAggregator {
                     { it.id },
                 ),
             )
-        val counts =
-            CommandCenterCounts(
-                activeRuns = sorted.count { it.isActive && it.category == CommandCenterCategory.ACTIVE_RUN },
-                activeSubagents = sorted.count { it.isActive && it.category == CommandCenterCategory.SUBAGENT },
-                backgroundProcesses = sorted.count { it.isActive && it.category == CommandCenterCategory.BACKGROUND_PROCESS },
-                pendingApprovals = sorted.count { !it.expired && it.category == CommandCenterCategory.APPROVAL },
-                pendingClarifications = sorted.count { !it.expired && it.category == CommandCenterCategory.CLARIFICATION },
-                deliveryErrors = sorted.count { !it.expired && it.category == CommandCenterCategory.DELIVERY_ERROR },
-                failedRuns = sorted.count { it.category == CommandCenterCategory.FAILED },
-                unreadScheduled = sorted.count { it.category == CommandCenterCategory.SCHEDULED_RESULT && it.unread },
-            )
+        val counts = countsFor(sorted)
         return CommandCenterSnapshot(
             items = sorted,
             counts = counts,
@@ -651,6 +694,18 @@ internal object CommandCenterAggregator {
             errorsByServer = errorsByServer,
         )
     }
+
+    fun countsFor(items: List<CommandCenterItem>): CommandCenterCounts =
+        CommandCenterCounts(
+            activeRuns = items.count { it.isActive && it.category == CommandCenterCategory.ACTIVE_RUN },
+            activeSubagents = items.count { it.isActive && it.category == CommandCenterCategory.SUBAGENT },
+            backgroundProcesses = items.count { it.isActive && it.category == CommandCenterCategory.BACKGROUND_PROCESS },
+            pendingApprovals = items.count { !it.expired && it.category == CommandCenterCategory.APPROVAL },
+            pendingClarifications = items.count { !it.expired && it.category == CommandCenterCategory.CLARIFICATION },
+            deliveryErrors = items.count { !it.expired && it.category == CommandCenterCategory.DELIVERY_ERROR },
+            failedRuns = items.count { it.category == CommandCenterCategory.FAILED },
+            unreadScheduled = items.count { it.category == CommandCenterCategory.SCHEDULED_RESULT && it.unread },
+        )
 
     private fun shouldReplace(
         existing: CommandCenterItem,
@@ -695,7 +750,7 @@ internal object CommandCenterAggregator {
                         item.category in setOf(CommandCenterCategory.FAILED, CommandCenterCategory.INTERRUPTED, CommandCenterCategory.DELIVERY_ERROR)
                 }
             val matchesServer = serverId.isNullOrBlank() || item.source.serverId == serverId
-            val matchesProfile = profile.isNullOrBlank() || item.source.profile == profile
+            val matchesProfile = profile.isNullOrBlank() || taskProfileKey(item.source.serverId, item.source.profile) == profile
             val matchesQuery =
                 needle.isEmpty() ||
                     item.title.contains(needle, ignoreCase = true) ||
@@ -727,9 +782,15 @@ internal object CommandCenterAggregator {
                 buckets.entries.map { it.key to it.value }
             }
             CommandCenterGroupBy.SERVER ->
-                items.groupBy { it.source.serverLabel.ifBlank { it.source.serverId } }.entries.map { it.key to it.value }
+                items.groupBy { it.source.serverId }.map { (server, group) ->
+                    group.first().source.serverLabel.ifBlank { server } to group
+                }
             CommandCenterGroupBy.AGENT ->
-                items.groupBy { it.source.agentLabel.ifBlank { "@${it.source.profile}" } }.entries.map { it.key to it.value }
+                items.groupBy { it.source.serverId to it.source.profile }.values.map { group ->
+                    val source = group.first().source
+                    listOf(source.agentLabel.ifBlank { "@" + source.profile }, source.serverLabel.ifBlank { source.serverId })
+                        .joinToString(" · ") to group
+                }
         }
 }
 
@@ -741,6 +802,7 @@ internal object CommandCenterAggregator {
 internal class CommandCenterGatewayLoader(
     private val rpc: suspend (serverId: String, profile: String, method: String, params: JSONObject) -> JSONObject,
     private val authGeneration: (serverId: String) -> Long = { 0L },
+    private val allowed: (profile: String, sessionId: String?) -> Boolean = { _, _ -> true },
 ) {
     suspend fun loadServerSlice(
         serverId: String,
@@ -752,128 +814,138 @@ internal class CommandCenterGatewayLoader(
         val startGen = authGeneration(serverId)
         val approvals = mutableListOf<CommandCenterApprovalInput>()
         val subagents = mutableListOf<SubagentRosterItem>()
-        val subagentProfiles = HashMap<String, String>()
         val processes = mutableListOf<BackgroundProcessEntry>()
-        val processProfiles = HashMap<String, String>()
         val scheduled = mutableListOf<RoutinesInboxItem>()
-        val errors = mutableListOf<String>()
-
+        val runs = mutableListOf<CommandCenterRunInput>()
+        val errors = linkedSetOf<String>()
+        fun stale() = authGeneration(serverId) != startGen || allowedProfiles.any { !allowed(it, null) }
+        fun invalidated() = CommandCenterServerSlice(serverId, serverLabel, emptySet(), serverError = "登录状态已变化")
         for (profile in allowedProfiles) {
-            if (authGeneration(serverId) != startGen) {
-                return CommandCenterServerSlice(serverId, serverLabel, emptySet(), serverError = "登录状态已变化")
-            }
-            // 1. Scheduled inbox items
-            try {
-                val res = rpc(serverId, profile, "inbox.list", JSONObject().put("limit", 50))
-                val rows = res.optJSONArray("items") ?: JSONArray()
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val sid = (row.opt("session_id") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
-                    scheduled.add(
-                        RoutinesInboxItem(
-                            sessionId = sid,
-                            profile = profile,
-                            jobId = (row.opt("job_id") as? String).orEmpty(),
-                            jobName = (row.opt("job_name") as? String).orEmpty().ifBlank { "定时任务" },
-                            deliveredAtEpochSec = sanitizeInboxEpochSec(row.opt("delivered_at")),
-                            preview = (row.opt("preview") as? String).orEmpty(),
-                            unread = row.opt("unread") as? Boolean ?: false,
-                            running = row.opt("running") as? Boolean ?: false,
-                        ),
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (ex: Exception) {
-                if (!isUnsupportedMethod(ex)) errors.add("$profile 收件箱读取失败")
-            }
-
-            // 2. Subagent roster
-            try {
-                val res = rpc(serverId, profile, "subagent.roster", JSONObject().put("profile", profile))
-                val rows = res.optJSONArray("subagents") ?: res.optJSONArray("items") ?: JSONArray()
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val subId = (row.opt("subagent_id") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
-                    subagents.add(
-                        SubagentRosterItem(
-                            subagentId = subId,
-                            sessionId = (row.opt("session_id") as? String).orEmpty(),
-                            goal = (row.opt("goal") as? String).orEmpty(),
-                            status = (row.opt("status") as? String).orEmpty().ifBlank { "running" },
-                            model = (row.opt("model") as? String)?.takeIf(String::isNotBlank),
-                            elapsedMs = (row.opt("elapsed_ms") as? Number)?.toLong(),
-                            worktreeBranch = (row.opt("worktree_branch") as? String)?.takeIf(String::isNotBlank),
-                        ),
-                    )
-                    subagentProfiles[subId] = profile
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (ex: Exception) {
-                if (!isUnsupportedMethod(ex)) errors.add("$profile 子代理读取失败")
-            }
-
-            // 3. Pending approvals
-            try {
-                val res = rpc(serverId, profile, "approval.pending", JSONObject().put("profile", profile))
-                val rows = res.optJSONArray("approvals") ?: res.optJSONArray("items") ?: JSONArray()
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val reqId = (row.opt("request_id") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
-                    approvals.add(
-                        CommandCenterApprovalInput(
-                            requestId = reqId,
-                            profile = profile,
-                            sessionId = (row.opt("session_id") as? String)?.takeIf(String::isNotBlank),
-                            sessionTitle = (row.opt("session_title") as? String).orEmpty(),
-                            summary = (row.opt("summary") as? String) ?: (row.opt("command") as? String) ?: "待审批操作",
-                            detail = (row.opt("detail") as? String).orEmpty(),
-                            createdAtEpochMs = normalizeEpochMillis(row.opt("created_at")) ?: 0L,
-                            expiresAtEpochMs = normalizeEpochMillis(row.opt("expires_at")),
-                        ),
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (ex: Exception) {
-                if (!isUnsupportedMethod(ex)) errors.add("$profile 待审批读取失败")
-            }
-
-            // 4. Background processes for active sessions
-            val processClient = SubagentControlClient { targetProfile, method, params ->
-                rpc(serverId, targetProfile, method, params)
-            }
-            for (sid in activeSessionIdsByProfile[profile].orEmpty().distinct()) {
+            if (stale()) return invalidated()
+            suspend fun read(label: String, block: suspend () -> Unit) {
+                if (stale()) return
                 try {
-                    val list = processClient.listProcesses(profile, sid)
-                    for (proc in list) {
-                        processes.add(proc)
-                        processProfiles[proc.processId] = profile
-                    }
+                    block()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (ex: Exception) {
-                    if (!isUnsupportedMethod(ex)) errors.add("$profile 后台进程读取失败")
+                } catch (error: Exception) {
+                    val reason = when {
+                        isUnsupportedMethod(error) -> "服务器不支持"
+                        error is NativeGatewayRpcException && error.reason == "permission_denied" -> "无权读取"
+                        error is java.net.UnknownHostException -> "找不到服务器地址"
+                        error is java.net.SocketTimeoutException -> "连接超时"
+                        else -> "未能更新"
+                    }
+                    errors.add("@$profile $label · $reason")
                 }
             }
+            fun JSONObject.checked(sid: String? = null): JSONObject {
+                require(!hasReceiptError() && (!has("profile") || opt("profile") == profile))
+                if (sid != null) require(matchesActionOwner(profile, sid))
+                return this
+            }
+            val active = linkedSetOf<String>()
+            val waiting = linkedSetOf<String>()
+            active.addAll(activeSessionIdsByProfile[profile].orEmpty().filter { allowed(profile, it) && it.isNotBlank() })
+            // The owner exposes sessions beyond the current page of the phone's directory.
+            read("运行状态") {
+                val result = rpc(serverId, profile, "session.active_list", JSONObject()).checked()
+                val states = readActivitySnapshot(result, false).states
+                val rows = result.getJSONArray("sessions")
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i).checked()
+                    val sid = row.getString("id")
+                    if (!allowed(profile, sid)) continue
+                    val stage = when (states[sid]) {
+                        NativeSessionActivity.Starting -> CommandCenterStage.QUEUED
+                        NativeSessionActivity.Working -> CommandCenterStage.RUNNING
+                        NativeSessionActivity.Waiting -> {
+                            waiting += sid
+                            CommandCenterStage.WAITING_INPUT
+                        }
+                        else -> continue
+                    }
+                    active += sid
+                    val title = row.nativeText("title").ifBlank { "会话任务" }
+                    runs += CommandCenterRunInput(
+                        runId = "live:$sid", profile = profile, sessionId = sid, title = title, sessionTitle = title,
+                        stage = stage, updatedAtEpochMs = normalizeEpochMillis(row.opt("last_active")) ?: 0L, canStop = false,
+                    )
+                }
+            }
+            read("定时结果") {
+                // gateway/session_inbox.py v1.0.8 caps this endpoint at 200 without a cursor.
+                val result = rpc(serverId, profile, "inbox.list", JSONObject().put("limit", 200)).checked()
+                val rows = result.getJSONArray("items")
+                if (rows.length() >= 200) errors += "@$profile 仅显示服务器返回的最近 200 条定时结果"
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i).checked()
+                    val sid = row.nativeText("session_id").takeIf { it.isNotBlank() } ?: throw NativeTurnUnconfirmed()
+                    if (!allowed(profile, sid)) continue
+                    scheduled += RoutinesInboxItem(
+                        sessionId = sid, profile = profile, jobId = row.nativeText("job_id"),
+                        jobName = row.nativeText("job_name").ifBlank { row.nativeText("job_id").ifBlank { "定时任务" } },
+                        deliveredAtEpochSec = sanitizeInboxEpochSec(row.opt("delivered_at")),
+                        preview = row.nativeText("preview"), unread = row.opt("unread") as? Boolean ?: false,
+                        running = row.opt("running") as? Boolean ?: false,
+                    )
+                }
+            }
+            read("子代理") {
+                val result = rpc(serverId, profile, "subagent.roster", JSONObject()).checked()
+                val rows = result.optJSONArray("sessions")
+                for (i in 0 until (rows?.length() ?: 0)) {
+                    val row = requireNotNull(rows).getJSONObject(i).checked()
+                    val sid = row.nativeText("session_id")
+                    if (sid.isNotBlank() && allowed(profile, sid) && row.optInt("background") > 0) active += sid
+                }
+                // Some gateways project top-level tasks. Their parent is still required.
+                val flat = result.optJSONArray("subagents") ?: result.optJSONArray("items")
+                val projected = if (rows == null && flat != null) JSONObject().put("tasks", flat) else result
+                require(rows != null || projected.optJSONArray("tasks") != null)
+                for (task in projectSubagentRoster(projected, null, profile)) {
+                    if (!allowed(profile, task.sessionId)) continue
+                    subagents += task.copy(ownerProfile = profile)
+                    active += task.sessionId
+                }
+            }
+            val client = SubagentControlClient { bot, method, params -> rpc(serverId, bot, method, params) }
+            for (sid in active) {
+                if (stale()) return invalidated()
+                if (!allowed(profile, sid)) continue
+                if (sid in waiting || runs.none { it.profile == profile && it.sessionId == sid }) {
+                    read("待审批") {
+                        val result = rpc(serverId, profile, "approval.pending", JSONObject().put("session_id", sid)).checked(sid)
+                        val rows = result.getJSONArray("approvals")
+                        for (i in 0 until rows.length()) {
+                            val row = rows.getJSONObject(i).checked(sid)
+                            val request = row.nativeText("request_id")
+                            require(request.isNotBlank() && request == request.trim())
+                            approvals += CommandCenterApprovalInput(
+                                requestId = request, profile = profile, sessionId = sid,
+                                sessionTitle = row.nativeText("session_title"),
+                                summary = row.nativeText("summary").ifBlank { row.nativeText("command").ifBlank { "待审批操作" } },
+                                detail = row.nativeText("detail").ifBlank { row.nativeText("description") },
+                                createdAtEpochMs = normalizeEpochMillis(row.opt("created_at")) ?: 0L,
+                                expiresAtEpochMs = normalizeEpochMillis(row.opt("expires_at")),
+                            )
+                        }
+                    }
+                }
+                if (!allowed(profile, sid)) continue
+                read("后台进程") { processes += client.listProcesses(profile, sid) }
+            }
         }
-
-        if (authGeneration(serverId) != startGen) {
-            return CommandCenterServerSlice(serverId, serverLabel, emptySet(), serverError = "登录状态已变化")
-        }
+        if (stale()) return invalidated()
+        val scheduledIds = scheduled.mapTo(mutableSetOf()) { it.profile to it.sessionId }
         return CommandCenterServerSlice(
-            serverId = serverId,
-            serverLabel = serverLabel,
-            allowedProfiles = allowedProfiles,
-            approvals = approvals,
-            subagents = subagents,
-            subagentProfiles = subagentProfiles,
-            processes = processes,
-            processProfiles = processProfiles,
-            scheduledResults = scheduled,
-            agentLabels = agentLabels,
-            serverError = errors.distinct().takeIf { it.isNotEmpty() }?.joinToString("；"),
+            serverId = serverId, serverLabel = serverLabel, allowedProfiles = allowedProfiles,
+            runs = runs.filter { (it.profile to it.sessionId) !in scheduledIds && allowed(it.profile, it.sessionId) },
+            approvals = approvals.filter { allowed(it.profile, it.sessionId) },
+            subagents = subagents.filter { allowed(requireNotNull(it.ownerProfile), it.sessionId) },
+            processes = processes.filter { allowed(requireNotNull(it.ownerProfile), it.sessionId) },
+            scheduledResults = scheduled.filter { allowed(it.profile, it.sessionId) }, agentLabels = agentLabels,
+            serverError = errors.takeIf { it.isNotEmpty() }?.joinToString("；"),
         )
     }
 

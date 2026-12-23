@@ -250,6 +250,7 @@ internal class SessionHistoryLoader(
     private val onSessionAvailable: (String) -> Unit = {},
     private val onAuthoritativeEmptyHistory: (SessionState) -> Unit = {},
     private val onVerifiedRows: (SessionState, HistoryPage) -> Unit = { _, _ -> },
+    private val readGrant: (String) -> Long? = { 0L },
 ) {
     @Volatile
     private var localSearch: SessionHistorySearch = localSearch
@@ -309,9 +310,9 @@ internal class SessionHistoryLoader(
     val transcripts =
         SessionTranscriptCache(
             state.appScope,
-            fetch = { id ->
+            fetch = { id, manual ->
                 if (!state.logged || authGeneration != state.authGeneration) throw CancellationException("登录已变化")
-                fetchHistory(id, 0)
+                fetchHistory(id, 0, manual)
             },
         )
 
@@ -348,6 +349,7 @@ internal class SessionHistoryLoader(
     suspend fun fetchHistory(
         sid: String,
         offset: Int,
+        manual: Boolean = false,
     ): SessionMessagesOutcome {
         // 请求发起时的登录代际：401 回来时若已经重新登录，这个 401 属于旧代际，必须忽略（P1-6）
         val gen = state.authGeneration
@@ -364,19 +366,34 @@ internal class SessionHistoryLoader(
         fun sameTranscript() = (historyEntry(sid)?.storedSessionId ?: sid) == resolved
 
         fun changedTranscript() = SessionMessagesOutcome.Failure("会话已压缩续接，请刷新后重试", retryable = true)
-        val out = api.getSessionMessagesOutcome(resolved.rawSessionId(), profile, PAGE_SIZE, offset)
+        val grant = readGrant(profile)
+            ?: return SessionMessagesOutcome.Failure("请先确认此 Bot 的访问权限。", false)
+        val authenticated = api.nativeGateway.authenticationGeneration
+        val endpoint = api.services.rest("/api/sessions/${resolved.rawSessionId()}/messages", profile = profile)
+        val route = api.services.epochFor(endpoint)
+        fun currentRead() =
+            state.logged && state.authGeneration == gen && authenticated == api.nativeGateway.authenticationGeneration &&
+                api.services.epochFor(endpoint) == route && canDisplayProfile(profile) && readGrant(profile) == grant &&
+                resolved.sessionProfile() == profile && sameTranscript() &&
+                unavailableVersion(sid) == startUnavailable && unavailableVersion(resolved) == resolvedVersion
+        val out =
+            api.getSessionMessagesOutcome(resolved.rawSessionId(), profile, PAGE_SIZE, offset) {
+                if (!currentRead()) throw ApiException("读取目标已变化。请重新选择。")
+                api.services.requireRead(endpoint, manual)
+            }
+        if (!currentRead()) return changedTranscript()
         if (!state.logged || state.authGeneration != gen) throw CancellationException("登录已变化")
         if (out !is SessionMessagesOutcome.Unauthorized && !sameTranscript()) {
             return changedTranscript()
         }
         when (out) {
-            is SessionMessagesOutcome.Unauthorized -> withContext(Dispatchers.Main) { onUnauthorized(gen) }
+            is SessionMessagesOutcome.Unauthorized -> withContext(Dispatchers.Main) { if (currentRead()) onUnauthorized(gen) }
             is SessionMessagesOutcome.Failure -> {
                 if (out.httpCode in setOf(403, 404)) {
                     val current =
                         withContext(Dispatchers.Main) {
                             if (gen != state.authGeneration) throw CancellationException("登录已变化")
-                            if (!sameTranscript() ||
+                            if (!currentRead() ||
                                 unavailableVersion(sid) != startUnavailable ||
                                 unavailableVersion(resolved) != resolvedVersion
                             ) {
@@ -418,7 +435,7 @@ internal class SessionHistoryLoader(
                                     gen == state.authGeneration &&
                                     unavailableVersion(sid) == startUnavailable &&
                                     unavailableVersion(resolved) == resolvedVersion &&
-                                    sameTranscript()
+                                    currentRead()
                                 ) {
                                     // The GET verified the physical row, not every alias in its lineage.
                                     onSessionAvailable(resolved)
@@ -431,7 +448,9 @@ internal class SessionHistoryLoader(
                             if (!sameTranscript()) return changedTranscript()
                             return SessionMessagesOutcome.Failure("此会话已不可访问", false, 404)
                         }
+                        if (!currentRead()) return changedTranscript()
                         activeSearch.recordHistory(resolved, rows, latestPageHasMore = out.hasMore, read = read)
+                        if (!currentRead()) return changedTranscript()
                         return out.copy(messages = rows)
                     }
                 }
@@ -460,6 +479,7 @@ internal class SessionHistoryLoader(
         s: SessionState,
         force: Boolean = false,
         interjection: String? = null,
+        manual: Boolean = false,
     ) {
         if (s.botProfile == null || s.placeholderSid) return
         if (!canDisplayProfile(s.botProfile)) {
@@ -499,7 +519,7 @@ internal class SessionHistoryLoader(
         s.historyRetrying = s.messages.isEmpty() || (effectiveForce && !confirming)
         scope.launch {
             try {
-                val outcome = transcripts.load(version, effectiveForce)
+                val outcome = transcripts.load(version, effectiveForce, manual)
                 val selfClearedUnavailable =
                     outcome is SessionMessagesOutcome.Failure && outcome.httpCode in setOf(403, 404)
                 if (auth != state.authGeneration ||
