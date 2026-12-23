@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -51,6 +52,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 
@@ -2472,6 +2474,18 @@ internal fun checkLiveVoicePreSendNetwork(
     return null
 }
 
+internal fun shouldTearDownLiveVoiceOnStop(
+    creatingSession: Boolean,
+    phase: LiveVoiceCallPhase,
+): Boolean = creatingSession || phase !in setOf(LiveVoiceCallPhase.IDLE, LiveVoiceCallPhase.ENDED, LiveVoiceCallPhase.ERROR)
+
+private tailrec fun Context.findActivityOrNull(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext?.findActivityOrNull()
+        else -> null
+    }
+
 @Composable
 private fun ParityLiveVoiceRoute(
     api: Api,
@@ -2560,6 +2574,7 @@ private fun ParityLiveVoiceRoute(
     val activeReleaseRef = remember(client, profile) { AtomicReference<LiveVoiceReleaseHandle?>(null) }
     val startJobRef = remember(client, profile) { AtomicReference<Job?>(null) }
     val cancelledDuringStart = remember(client, profile) { AtomicBoolean(false) }
+    val refreshGeneration = remember(client, profile) { AtomicLong(0L) }
     var creatingSession by remember(client, profile) { mutableStateOf(false) }
     var pendingConfirmedPlan by remember(client, profile) { mutableStateOf<LiveVoiceStartPlan.Ready?>(null) }
     var micRequestedOnce by remember(client, profile) { mutableStateOf(false) }
@@ -2679,8 +2694,10 @@ private fun ParityLiveVoiceRoute(
                         }
                     }
                 } catch (cancelled: CancellationException) {
+                    releaseActiveHandleAsync()
                     throw cancelled
                 } catch (err: Exception) {
+                    releaseActiveHandleAsync()
                     val msg = err.message?.let(::sanitizeLiveVoiceErrorMessage)?.takeIf { it.isNotBlank() } ?: "无法发起实时语音"
                     uiState = uiState.copy(error = msg)
                 } finally {
@@ -2706,7 +2723,7 @@ private fun ParityLiveVoiceRoute(
                     }
                 } else {
                     pendingConfirmedPlan = null
-                    val activity = context as? Activity
+                    val activity = context.findActivityOrNull()
                     val showRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
                     micPermanentlyDenied =
                         classifyRuntimePermissionState(
@@ -2760,6 +2777,19 @@ private fun ParityLiveVoiceRoute(
     }
 
     fun refresh() {
+        if (!expectedOwner.matches(currentOwnerScope())) return
+        val isLoopback = api.services.instancePath == ServicePath.LOOPBACK
+        val route = api.services.network
+        if (!isLoopback && (route.blocked || route.disconnected)) {
+            refreshGeneration.incrementAndGet()
+            uiState =
+                uiState.copy(
+                    loading = false,
+                    error = if (route.blocked) "系统已限制应用联网，无法读取语音服务状态" else "网络未连接，无法读取语音服务状态",
+                )
+            return
+        }
+        val seq = refreshGeneration.incrementAndGet()
         scope.launch {
             uiState = uiState.copy(loading = true, error = null)
             runCatching {
@@ -2767,6 +2797,7 @@ private fun ParityLiveVoiceRoute(
                 val gemini = runCatching { client.listGeminiLiveModels(profile) }.getOrDefault(emptyList())
                 val eleven = runCatching { client.listElevenLabsVoices(profile) }.getOrDefault(emptyList())
                 val persisted = prefsStore.load()
+                if (seq != refreshGeneration.get() || !expectedOwner.matches(currentOwnerScope())) return@launch
                 capabilitySnapshot = snap
                 uiState =
                     uiState.copy(
@@ -2786,6 +2817,7 @@ private fun ParityLiveVoiceRoute(
                         loading = false,
                     )
             }.onFailure { err ->
+                if (seq != refreshGeneration.get() || !expectedOwner.matches(currentOwnerScope())) return@onFailure
                 uiState = uiState.copy(loading = false, error = err.message ?: "无法读取语音服务状态")
             }
         }
@@ -2804,6 +2836,10 @@ private fun ParityLiveVoiceRoute(
                             uiState = uiState.copy(error = null)
                         }
                     }
+                } else if (event == Lifecycle.Event.ON_STOP &&
+                    shouldTearDownLiveVoiceOnStop(creatingSession, mediaSession.state.value.phase)
+                ) {
+                    endOrCancelActiveCall("应用已切到后台，已结束实时语音")
                 }
             }
         lifecycleOwner.lifecycle.addObserver(observer)

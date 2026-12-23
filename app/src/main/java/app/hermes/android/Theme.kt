@@ -106,6 +106,7 @@ internal fun HermesAppTheme(
     CompositionLocalProvider(
         LocalHermesThemePreferences provides preferences,
         LocalThemeLibrary provides themeLibrary,
+        LocalMinimalMode provides minimal,
     ) {
         HermesTheme(spec = preferences.config.forMode(minimal), content = content)
     }

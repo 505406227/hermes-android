@@ -11,20 +11,21 @@
 **本轮 `/boost` 推进与 Option A 视觉对齐收口完成（2026-12-23）。** 依照用户最新明确指令（2026-12-23 20:22 / 20:26），前端已严格回归 `design/frontend`（`50ad32f`）的纯哑光 Material 3 Expressive 层级与 `D-02` 对话优先架构，零玻璃材质、窄屏零底部导航栏，并以“一切面向用户对 Agent 人机协作快速下判断，不被无效信息淹没”为最高视觉与交互准则逐屏核验。
 
 - **远程 CentOS Stream 10 主机**：已在 `scripts/remote_validation/` 完整接入 Linux PSI（`/proc/pressure/{cpu,memory,io}` 与 cgroup v2 `*.pressure`）护栏与观测记录（离线 16/16 单测通过）；本次本地验证期间远程主机因网络路由不可达，未执行远程联机任务，完整 Android 14（API 34）模拟器验收改由本机 WHPX 加速隔离模拟器执行。
-- **工作区状态**：当前在 `mo-app-android-main`（`main`）完成全部验证后小步推送 `origin/main`，并按授权推进工作区统一回 `mo-app-android`（保护 `build/v47` 工作树 `c591d42` 与原稿不删）、双架构 ELF 16 KiB 校验及 `versionCode = 48` 的 L10 本地正式签名与资产校验。
+- **工作区状态**：`C:\Dev\mo-app-android` 已统一承载 `main` 并与 `origin/main` 同步；`build/v47` 工作树（`c591d42`）与 `build/preserved-originals` 仍受保护，未经用户确认禁止删除。原 `C:\Dev\mo-app-android-main` 工作树处于干净的游离 HEAD，待本轮收尾确认后按规回收。
 
 **本轮分层验证证据（严格区分各层边界，不跨层冒充）**
 
 1. **静态分析、格式与构建门禁（L01–L02）**：
    - **Android Lint（`:app:lintDebug`，`-Xmx4g`）**：**0 错误**（已修复 8c4 遗留的 `BotManagementScreen.kt` `SuspiciousIndentation` 与 `NetworkEnvironment.kt` `StateFlowValueCalledInComposition`；`gradle.properties` 堆内存已调优至 `-Xmx4g -XX:MaxMetaspaceSize=1g`）。
    - **ktlint（`:app:ktlintCheck`，与 GitHub CI 完全一致）**：**0 错误**（仅格式化与修正改动/非基线文件，历史基线文件与只读 `app/ktlint-baseline.sha256` 保持字节不变；`ChatSidePanel.kt` 已随本次复核修正脱离基线且零告警）。
-   - **ABI 与 16 KiB 页对齐**：`x86_64` Debug APK 通过 `gateway/runtime/verify_abi.py`（`RC=0`，含 `liblkjingle_peerconnection_so.so` 23/23 原生库全满足 16 KiB 对齐与 M150 声明）；`arm64-v8a` Release APK 将在目标提交完成后单独以 `verify_abi.py` 与 `release_assets.py --verify` 核验。
+   - **ABI 与 16 KiB 页对齐**：`x86_64` Debug APK 通过 `gateway/runtime/verify_abi.py`（`RC=0`；`android-x64` JNI 23/23 全满足 16 KiB 对齐与 WebRTC M150 声明；`runtime.tgz` 内上游 Linux `x86_64` Python guest 96/96 与 wheels 58/58 为 4 KiB 对齐）；`arm64-v8a` Release APK 177/177 全满足 16 KiB / 64 KiB 对齐（`example4K: []`，最终提交上重新构建并以 `verify_abi.py` 与 `release_assets.py --verify` 复核）。
 2. **自动化单元测试（L03–L04）**：
-   - **JVM 单元测试（`:app:testDebugUnitTest`）**：**272 个套件 / 2,016 项测试全部通过（0 失败 / 0 报错 / 0 跳过）**（含新增的 `LiveVoiceHandshakeTest` [含直连 WebSocket `session.closed`/`error` 收尾与 `checkLiveVoicePreSendNetwork` 回环豁免回归]、`CapabilityOwnershipTest`、`ScheduledTaskRecoveryTest` 覆盖）。
+   - **JVM 单元测试（`:app:testDebugUnitTest`）**：**272 个套件 / 2,020 项测试全部通过（0 失败 / 0 报错 / 0 跳过）**（含新增的 `LiveVoiceHandshakeTest` [直连 WebSocket `session.closed`/`error` 收尾、`applyAnswer` 失败释放句柄、`checkLiveVoicePreSendNetwork` 回环豁免、`shouldTearDownLiveVoiceOnStop` 与 `setMuted` 并发收敛]、`MobileGrantPolicyTest` [收窄授权立即取消非自主在途句柄且放宽保留已确认句柄]、`CapabilityOwnershipTest`、`ScheduledTaskRecoveryTest` 覆盖）。
    - **Python 全套单测**：**170 / 170 通过（0 失败）** — `gateway/runtime/tests` 71 项（在注入 Hermes `v1.0.8` 源码时 71/71 无跳过，`uv run` 离线常规跑 70 通过 / 1 跳过 `test_bundled_parser`）、`relay/test_relay.py` **30 / 30**、`scripts/remote_validation/test_lab.py` **16 / 16**（含 PSI 护栏测试）、`scripts/feature_audit` **53 / 53**（`matrix_test` 23 + `service_test` 21 + `ui_test` 9）。
 3. **L05 Android 14（API 34）全量模拟器实跑与 Option A 视觉核验**：
    - 在本机 WHPX 加速干净 Android 14（API 34，`x86_64`）模拟器上逐套实跑 **全部 92 个 `androidTest` 套件共 437 项测试**：初跑 78/92 通过，定位并修复全部 14 套中的真实缺陷与 Option A 对齐项后重跑全绿，累计 **92 / 92 套件、437 / 437 项测试全部 PASS（0 失败）**（含真 GeckoView 162 `WebCommentModeDeviceTest` 1/1 & `BrowserDeviceTest` 5/5、`EmbeddedGatewayDeviceTest`、`GptLiveWebRtcDeviceTest` 4/4、`R15StreamingPerformanceDeviceTest` 2/2、`MobileActionDeviceTest` 8/8、`BatchReviewDeviceTest` 8/8、`ComposerViewportDeviceTest` 4/4、`ProjectIntroductionDeviceTest` 22/22、`ThemeArchiveDeviceTest` 8/8、`WorkspaceNavigationDeviceTest` 12/12、`OptionADesignVisualDeviceTest` 7/7）。
-   - 复核轮在本机 WHPX 加速干净 Android 14（API 34，`x86_64`）模拟器重跑受影响核心 14 个 `androidTest` 套件共 **110 / 110 项测试全部 PASS（0 失败）**（含更新后的 `OptionADesignVisualDeviceTest` 7/7、真 `ApprovalCard` + `DeviceBadge`、真实会话列表 + 长按重命名菜单、`BotProfileFooter` 底栏、右抽屉「当前会话」标题 + 4 色上下文图例与百分比、以及 `WorkspaceNavigationDeviceTest`、`AquaInteractionDeviceTest`、`GlassTrackDeviceTest`、`GuidanceDeviceTest`、`GptLiveWebRtcDeviceTest`、`FoldMotionDeviceTest`、`ProjectIntroductionDeviceTest`、`SessionLookupDeviceTest`、`MobileActionDeviceTest`、`BatchReviewDeviceTest`、`ComposerViewportDeviceTest`、`ParityModulesDeviceTest`、`ThemeArchiveDeviceTest`），并重新逐帧目视核对 **8 张 API 34 实机渲染截图**（首次欢迎、对话主页、左历史抽屉、右当前会话抽屉、真审批卡、深色设置、纸页浅色、森林深色）：确认零玻璃反光、窄屏零底部导航栏、按钮/卡片几何克制、深色分段控件选中态对比清晰、核心判断信息在 1–2 秒内可读。模拟器实测不能替代 L09 物理 ARM64 真机验证。
+   - 原生 `x86_64` API 34（`1080×2400` 420dpi）复核轮实跑 8 个核心 `androidTest` 套件 **60 / 60 全部 PASS（0 失败）**：`OptionADesignVisualDeviceTest` 7/7、`WorkspaceNavigationDeviceTest` 12/12、`GptLiveWebRtcDeviceTest` 4/4、`MobileActionDeviceTest` 8/8、`ProjectIntroductionDeviceTest` 22/22、`ComposerViewportDeviceTest` 4/4、`WebCommentModeDeviceTest` 1/1、`R15StreamingPerformanceDeviceTest` 2/2；并逐帧目视审阅全部 **8 张原生 `x86_64` 渲染 PNG（`1080×2209` / `996×2125`）**，确认零玻璃材质、窄屏零底部导航栏、左右抽屉零 `×`、四色上下文与 `/compact`、审批卡与 Window / Paper / Forest 深浅色对比清晰。模拟器实测不能替代 L09 物理 ARM64 真机验证。
+   - **隔离上下文独立盲审与修复（`fe66d96d`，0 P0 / 3 P1 / 7 P2 / 3 Info）**：已修复全部 **3 项 P1**（① `ParityLiveVoiceRoute` 增补 `ON_STOP` 后台/锁屏自动收尾；② `LiveVoiceMediaSession` `start`/`openAndStartGptLive` 改为 `CoroutineStart.LAZY` 先登记 `activeJob` 再启动，消除 `audioRouter.acquire()` 竞态；③ `MobileExecutionCoordinator.updateGrant()` 对收窄的非自主在途句柄改为 `coversRequestAt()` 立即取消）与 **5 项清晰 P2**（`refresh()` 网络/归属/序号护栏、`ContextWrapper` `findActivityOrNull()`、`setMuted` 收敛到最新 `mutedFlag`、`LocalMinimalMode` 关闭 `foldedHeader`、`ProfileSettingsPromptPreview` 改用 `LocalHermesSemanticColors.current.warning`），其余低优先级外观/清理 P2（360dp×2.0× 左抽屉极窄字号密度、`underNavigation`/`AppIcons` 历史兼容层清理、`TIMED_CUSTOM` 到期后通知最多 30s 刷新延迟、`ProjectLinks` `blocked && NONE` 提示文案、`HermesPageTopBar` `24dp` 图标、`TopBar` 搜索入口与 `docs/antigravity-neon-swarm.md` 本机路径示例）继续诚实登记待后续迭代。
 4. **L07 真实云端大模型端到端自主执行验收（隔离原版 Hermes `v1.0.8` + 官方连接器 `2.0.4` + `deepseek-v4.1-flash:1214`）**：
    - 严格遵守 `docs/mobile-task-acceptance.md` 与 `AGENTS.md`（未修改原版 Hermes、零输出 token 截断、系统提示词仅含客观 `<device>` XML 事实、零硬编码步骤/回读/调用次数指令）：
      - **`V4-01`（PASS，额外交互 0 次）**：8 次工具调用（23.1s），准确新建 14:30–16:30 学习日程与 14:15 提醒，零冲突，自主回读核对。
@@ -76,7 +77,7 @@
 ### 恢复后逐项核对
 
 - 对照 `R18`、`W-01..04`、`X-01..03`，在实际页面检查主题、图标、深浅色、屏宽、字号和无障碍。设置、图库、收藏、存储与分享只用 `HermesThemePackSpec`。旧主题不读取、不迁移、不回退。只有旧主题数据时使用默认「窗光」，无效导入不得改变当前设置。保留其他用户数据与必要迁移。
-- 连续走完「对话发起任务 → 动态查看进度 → 资料取回文件 → 返回原会话」，再核对管理页切换账号、后台重开与断网恢复。检查草稿、阅读位置、操作对象及回执。逐动作区分应用限网、整机离线、本机服务、远端实例和外部服务异常，复核前后台退避与发送前授权。恢复网络或权限不得自动重发。
+- 连续走完「对话发起任务 → 右抽屉当前会话或左抽屉动态查看进度 → 资料/产出取回文件 → 返回原会话」，再核对左抽屉服务器与账号切换、设置页管理、后台重开与断网恢复。检查草稿、阅读位置、操作对象及回执。逐动作区分应用限网、整机离线、本机服务、远端实例和外部服务异常，复核前后台退避与发送前授权。恢复网络或权限不得自动重发。
 - 依照[使用帮助与按需提示](design-system/guidance.md)核对首次使用和熟练使用。日常操作保持简洁，受阻时给出就近可行的下一步。首启和关于页永久保留非官方身份、Nous Research 与 Hermes Agent 贡献者致谢、官方移动客户端推荐和入口。关于页保留[六段第一人称项目缘起](design-system/plain-language.md#项目缘起)及无隶属关系、未获背书的说明。对照上游复核官方链接和落地页，检查安装包内许可和[第三方版权](../THIRD_PARTY_NOTICES.md)。
 
 ---

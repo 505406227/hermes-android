@@ -2203,4 +2203,70 @@ class MobileGrantPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun updateGrantNarrowingCancelsNonAutonomousHandleImmediatelyWhileExpansionPreservesConfirmedHandle() {
+        val (store, coordinator, _) = newFixture()
+        val grant = store.upsert(fullCalendarGrant(calendarIds = setOf("work", "personal")))
+        val cancelled = AtomicInteger(0)
+        val personalReq =
+            MobileActionAccessRequest(
+                subject = subjectA,
+                capability = MobileCapability.CALENDAR,
+                operation = MobileOperationType.DELETE,
+                actionName = "calendar.delete",
+                requestId = "narrow-manual-1",
+                nowWallMs = baseWallMs,
+                requestedCalendarIds = setOf("personal"),
+            )
+        val manualHandle =
+            requireNotNull(
+                coordinator.begin(
+                    personalReq,
+                    grant,
+                    autonomous = false,
+                    scopeSummary = "手动确认删除日程",
+                    onCancel = { cancelled.incrementAndGet() },
+                ),
+            )
+        val narrowed = grant.copy(dataScope = grant.dataScope.copy(calendarIds = setOf("work")))
+        val (_, cancelCount) = coordinator.updateGrant(narrowed, baseWallMs + 100L)
+        assertEquals(1, cancelCount)
+        assertEquals(1, cancelled.get())
+        assertFalse(coordinator.isHandleValid(manualHandle, baseWallMs + 100L))
+
+        val askGrant =
+            store.upsert(
+                fullCalendarGrant(
+                    calendarIds = setOf("work"),
+                    confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                ),
+            )
+        val workCancelled = AtomicInteger(0)
+        val workReq =
+            MobileActionAccessRequest(
+                subject = subjectA,
+                capability = MobileCapability.CALENDAR,
+                operation = MobileOperationType.UPDATE,
+                actionName = "calendar.update",
+                requestId = "expand-manual-2",
+                nowWallMs = baseWallMs + 150L,
+                requestedCalendarIds = setOf("work"),
+            )
+        val confirmedHandle =
+            requireNotNull(
+                coordinator.begin(
+                    workReq,
+                    askGrant,
+                    autonomous = false,
+                    scopeSummary = "已确认更新工作日程",
+                    onCancel = { workCancelled.incrementAndGet() },
+                ),
+            )
+        val expanded = askGrant.copy(dataScope = askGrant.dataScope.copy(calendarIds = setOf("work", "personal")))
+        val (_, expandCancelCount) = coordinator.updateGrant(expanded, baseWallMs + 200L)
+        assertEquals(0, expandCancelCount)
+        assertEquals(0, workCancelled.get())
+        assertEquals(confirmedHandle.grantId, expanded.grantId)
+    }
 }
