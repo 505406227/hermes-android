@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -1048,4 +1049,225 @@ class LiveVoiceHandshakeTest {
                 }
             }
         }
+
+    @Test
+    fun directWebSocketSessionClosedFrameEndsCallAndInvokesOnEnded() =
+        runBlocking {
+            val http = OkHttpClient.Builder().build()
+            val ended = AtomicBoolean(false)
+            val fakeCapture =
+                object : LiveVoiceAudioCapture {
+                    override val sampleRate: Int = 16_000
+
+                    override fun read(): ByteArray? = null
+
+                    override fun captureProblem(): String? = null
+
+                    override fun close() = Unit
+                }
+            val fakePlayback =
+                object : LiveVoiceAudioPlayback {
+                    override val sampleRate: Int = 24_000
+
+                    override fun write(pcm16: ByteArray): Int = pcm16.size
+
+                    override fun interruptAndFlush() = Unit
+
+                    override fun close() = Unit
+                }
+            val fakeRouter =
+                object : LiveVoiceAudioRouter {
+                    override fun acquire(speakerphone: Boolean) = Unit
+
+                    override fun setSpeakerphone(enabled: Boolean) = Unit
+
+                    override fun close() = Unit
+                }
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().withWebSocketUpgrade(
+                        object : WebSocketListener() {
+                            override fun onOpen(
+                                webSocket: WebSocket,
+                                response: Response,
+                            ) {
+                                webSocket.send("""{"type":"session.closed","reason":"remote_hangup"}""")
+                            }
+
+                            override fun onClosing(
+                                webSocket: WebSocket,
+                                code: Int,
+                                reason: String,
+                            ) {
+                                webSocket.close(code, reason)
+                            }
+                        },
+                    ),
+                )
+                server.start()
+                val wsUrl = server.url("/live").toString().replaceFirst("http://", "ws://")
+                val grant =
+                    LiveVoiceSessionGrant(
+                        liveSessionId = "live-ws-close-1",
+                        mode = LiveVoiceChatMode.GROK_LIVE,
+                        resolvedEngine = LiveVoiceChatMode.GROK_LIVE,
+                        transportUrl = wsUrl,
+                        model = "grok-voice-latest",
+                    )
+                val mediaSession =
+                    LiveVoiceMediaSession(
+                        context = null,
+                        origin = server.url("/"),
+                        authenticatedClient = http,
+                        captureFactory = { fakeCapture },
+                        playbackFactory = { fakePlayback },
+                        audioRouterFactory = { fakeRouter },
+                    )
+                val callScope =
+                    kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+                    )
+                try {
+                    mediaSession.start(
+                        grant = grant,
+                        profile = "rose",
+                        scope = callScope,
+                        onEnded = { ended.set(true) },
+                    )
+                    val deadline = System.currentTimeMillis() + 5_000L
+                    while (!ended.get() && System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(20L)
+                    }
+                    assertTrue("onEnded must run after remote session.closed", ended.get())
+                    assertEquals(LiveVoiceCallPhase.ENDED, mediaSession.state.value.phase)
+                    assertFalse(mediaSession.state.value.transportConnected)
+                } finally {
+                    mediaSession.close()
+                    callScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test
+    fun directWebSocketErrorEventFailsSessionStopsLoopAndInvokesOnEnded() =
+        runBlocking {
+            val http = OkHttpClient.Builder().build()
+            val ended = AtomicBoolean(false)
+            val fakeCapture =
+                object : LiveVoiceAudioCapture {
+                    override val sampleRate: Int = 16_000
+
+                    override fun read(): ByteArray? = null
+
+                    override fun captureProblem(): String? = null
+
+                    override fun close() = Unit
+                }
+            val fakePlayback =
+                object : LiveVoiceAudioPlayback {
+                    override val sampleRate: Int = 24_000
+
+                    override fun write(pcm16: ByteArray): Int = pcm16.size
+
+                    override fun interruptAndFlush() = Unit
+
+                    override fun close() = Unit
+                }
+            val fakeRouter =
+                object : LiveVoiceAudioRouter {
+                    override fun acquire(speakerphone: Boolean) = Unit
+
+                    override fun setSpeakerphone(enabled: Boolean) = Unit
+
+                    override fun close() = Unit
+                }
+            MockWebServer().use { server ->
+                server.enqueue(
+                    MockResponse().withWebSocketUpgrade(
+                        object : WebSocketListener() {
+                            override fun onOpen(
+                                webSocket: WebSocket,
+                                response: Response,
+                            ) {
+                                webSocket.send("""{"type":"error","error":{"message":"vendor quota exhausted"}}""")
+                            }
+
+                            override fun onClosing(
+                                webSocket: WebSocket,
+                                code: Int,
+                                reason: String,
+                            ) {
+                                webSocket.close(code, reason)
+                            }
+                        },
+                    ),
+                )
+                server.start()
+                val wsUrl = server.url("/live").toString().replaceFirst("http://", "ws://")
+                val grant =
+                    LiveVoiceSessionGrant(
+                        liveSessionId = "live-ws-close-1",
+                        mode = LiveVoiceChatMode.GROK_LIVE,
+                        resolvedEngine = LiveVoiceChatMode.GROK_LIVE,
+                        transportUrl = wsUrl,
+                        model = "grok-voice-latest",
+                    )
+                val mediaSession =
+                    LiveVoiceMediaSession(
+                        context = null,
+                        origin = server.url("/"),
+                        authenticatedClient = http,
+                        captureFactory = { fakeCapture },
+                        playbackFactory = { fakePlayback },
+                        audioRouterFactory = { fakeRouter },
+                    )
+                val callScope =
+                    kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+                    )
+                try {
+                    mediaSession.start(
+                        grant = grant,
+                        profile = "rose",
+                        scope = callScope,
+                        onEnded = { ended.set(true) },
+                    )
+                    val deadline = System.currentTimeMillis() + 5_000L
+                    while (!ended.get() && System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(20L)
+                    }
+                    assertTrue("onEnded must run after remote error event", ended.get())
+                    val snap = mediaSession.state.value
+                    assertEquals(LiveVoiceCallPhase.ERROR, snap.phase)
+                    assertTrue(snap.lastError.orEmpty().contains("quota"))
+                    assertFalse(snap.transportConnected)
+                } finally {
+                    mediaSession.close()
+                    callScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test
+    fun checkLiveVoicePreSendNetworkExemptsLoopbackChainedButBlocksExternalAndRemote() {
+        val blockedRoute = MutableStateFlow(NetworkEnvironment(kind = RouteKind.WIFI, blocked = true))
+        val offlineRoute = MutableStateFlow(NetworkEnvironment(kind = RouteKind.NONE))
+
+        val loopbackBlocked = ServiceAvailability(local = true, routes = blockedRoute)
+        assertNull(checkLiveVoicePreSendNetwork(loopbackBlocked, "default", LiveVoiceChatMode.CHAINED))
+        assertNotNull(checkLiveVoicePreSendNetwork(loopbackBlocked, "default", LiveVoiceChatMode.GPT_LIVE))
+        assertNotNull(checkLiveVoicePreSendNetwork(loopbackBlocked, "default", LiveVoiceChatMode.GROK_LIVE))
+
+        val loopbackOffline = ServiceAvailability(local = true, routes = offlineRoute)
+        assertNull(checkLiveVoicePreSendNetwork(loopbackOffline, "default", LiveVoiceChatMode.CHAINED))
+        assertNotNull(checkLiveVoicePreSendNetwork(loopbackOffline, "default", LiveVoiceChatMode.GEMINI_LIVE))
+
+        val remoteBlocked = ServiceAvailability(local = false, routes = blockedRoute)
+        assertNotNull(checkLiveVoicePreSendNetwork(remoteBlocked, "default", LiveVoiceChatMode.CHAINED))
+        assertNotNull(checkLiveVoicePreSendNetwork(remoteBlocked, "default", LiveVoiceChatMode.GPT_LIVE))
+    }
 }

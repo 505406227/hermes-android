@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
@@ -2446,6 +2447,31 @@ private fun ParityGatewayConnectionsRoute(
     )
 }
 
+internal fun checkLiveVoicePreSendNetwork(
+    services: ServiceAvailability,
+    profile: String,
+    targetEngine: LiveVoiceChatMode,
+): String? {
+    val isLoopback = services.instancePath == ServicePath.LOOPBACK
+    val route = services.network
+    val externalVendor = targetEngine != LiveVoiceChatMode.CHAINED
+    if (route.blocked && (!isLoopback || externalVendor)) {
+        return "系统限制了应用网络访问，无法发起实时语音"
+    }
+    if (!isLoopback && route.disconnected) {
+        return "当前网络已断开，无法发起实时语音；联网后不会自动重拨"
+    }
+    if (externalVendor && route.disconnected) {
+        return "当前设备离线，无法直连外部实时语音服务；联网后不会自动重拨"
+    }
+    val target = services.rest("/api/audio/voice-live/session", "POST", profile)
+    val state = services.state(target)
+    if (state.issue == ServiceIssue.RATE_LIMITED && state.retryAtMs != null) {
+        return serverRetryHint(state.retryAtMs)?.let { "语音服务限流中。$it。" } ?: "语音服务请求过于频繁，请稍后再试"
+    }
+    return null
+}
+
 @Composable
 private fun ParityLiveVoiceRoute(
     api: Api,
@@ -2558,21 +2584,12 @@ private fun ParityLiveVoiceRoute(
         releaseActiveHandleAsync()
     }
 
-    fun checkPreSendNetworkAllowed(targetEngine: LiveVoiceChatMode): String? {
-        val isLoopback = api.services.instancePath == ServicePath.LOOPBACK
-        val route = api.services.network
-        if (route.blocked) return "系统限制了应用网络访问，无法发起实时语音"
-        if (!isLoopback && route.disconnected) return "当前网络已断开，无法发起实时语音；联网后不会自动重拨"
-        val target = api.services.rest("/api/audio/voice-live/session", "POST", profile)
-        val state = api.services.state(target)
-        if (state.issue == ServiceIssue.RATE_LIMITED && state.retryAtMs != null) {
-            return serverRetryHint(state.retryAtMs)?.let { "语音服务限流中。$it。" } ?: "语音服务请求过于频繁，请稍后再试"
-        }
-        if (targetEngine != LiveVoiceChatMode.CHAINED && route.disconnected) {
-            return "当前设备离线，无法直连外部实时语音服务；联网后不会自动重拨"
-        }
-        return null
-    }
+    fun checkPreSendNetworkAllowed(targetEngine: LiveVoiceChatMode): String? =
+        checkLiveVoicePreSendNetwork(
+            services = api.services,
+            profile = profile,
+            targetEngine = targetEngine,
+        )
 
     fun persistVoiceSelection(next: LiveVoiceCallUiState) {
         prefsStore.save(
@@ -2582,7 +2599,13 @@ private fun ParityLiveVoiceRoute(
             geminiModel = next.selectedGeminiModel,
             elevenLabsVoiceId = next.selectedElevenLabsVoiceId,
         )
+        val isLoopback = api.services.instancePath == ServicePath.LOOPBACK
+        val route = api.services.network
+        if (!expectedOwner.matches(currentOwnerScope()) || (!isLoopback && (route.blocked || route.disconnected))) {
+            return
+        }
         scope.launch {
+            if (!expectedOwner.matches(currentOwnerScope())) return@launch
             runCatching {
                 client.updateVoiceConfig(
                     mode = next.selectedMode,
@@ -2598,6 +2621,10 @@ private fun ParityLiveVoiceRoute(
 
     fun launchConfirmedPlan(plan: LiveVoiceStartPlan.Ready) {
         if (creatingSession) return
+        if (!expectedOwner.matches(currentOwnerScope())) {
+            uiState = uiState.copy(error = "当前账号或连接已切换，请重新发起通话")
+            return
+        }
         val netProblem = checkPreSendNetworkAllowed(plan.targetEngine)
         if (netProblem != null) {
             uiState = uiState.copy(error = netProblem)
@@ -2642,7 +2669,13 @@ private fun ParityLiveVoiceRoute(
                                 releaseActiveHandleAsync()
                                 return@launch
                             }
-                            mediaSession.start(outcome.grant, profile = profile, chatSessionId = sessionId, scope = scope)
+                            mediaSession.start(
+                                grant = outcome.grant,
+                                profile = profile,
+                                chatSessionId = sessionId,
+                                scope = scope,
+                                onEnded = { releaseActiveHandleAsync() },
+                            )
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -2657,38 +2690,43 @@ private fun ParityLiveVoiceRoute(
         startJobRef.set(job)
     }
 
+    val hasActivityResultRegistry = LocalActivityResultRegistryOwner.current != null
     val micPermissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            micRequestedOnce = true
-            micGranted = granted
-            if (granted) {
-                micPermanentlyDenied = false
-                uiState = uiState.copy(error = null)
-                val queued = pendingConfirmedPlan
-                pendingConfirmedPlan = null
-                if (queued != null) {
-                    launchConfirmedPlan(queued)
+        if (hasActivityResultRegistry) {
+            rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                micRequestedOnce = true
+                micGranted = granted
+                if (granted) {
+                    micPermanentlyDenied = false
+                    uiState = uiState.copy(error = null)
+                    val queued = pendingConfirmedPlan
+                    pendingConfirmedPlan = null
+                    if (queued != null) {
+                        launchConfirmedPlan(queued)
+                    }
+                } else {
+                    pendingConfirmedPlan = null
+                    val activity = context as? Activity
+                    val showRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+                    micPermanentlyDenied =
+                        classifyRuntimePermissionState(
+                            granted = false,
+                            shouldShowRationale = showRationale,
+                            previouslyRequested = micRequestedOnce,
+                        ) == RuntimePermissionState.PERMANENTLY_DENIED
+                    uiState =
+                        uiState.copy(
+                            error =
+                                if (micPermanentlyDenied) {
+                                    "麦克风权限已被拒绝且不再弹窗，请前往系统设置开启后返回"
+                                } else {
+                                    "需要麦克风权限才能发起实时语音通话"
+                                },
+                        )
                 }
-            } else {
-                pendingConfirmedPlan = null
-                val activity = context as? Activity
-                val showRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
-                micPermanentlyDenied =
-                    classifyRuntimePermissionState(
-                        granted = false,
-                        shouldShowRationale = showRationale,
-                        previouslyRequested = micRequestedOnce,
-                    ) == RuntimePermissionState.PERMANENTLY_DENIED
-                uiState =
-                    uiState.copy(
-                        error =
-                            if (micPermanentlyDenied) {
-                                "麦克风权限已被拒绝且不再弹窗，请前往系统设置开启后返回"
-                            } else {
-                                "需要麦克风权限才能发起实时语音通话"
-                            },
-                    )
             }
+        } else {
+            null
         }
 
     fun requestMicAndLaunch(plan: LiveVoiceStartPlan.Ready) {
@@ -2703,9 +2741,16 @@ private fun ParityLiveVoiceRoute(
             uiState = uiState.copy(error = "麦克风权限已被拒绝且不再弹窗，请前往系统设置开启后返回")
             return
         }
+        val launcher = micPermissionLauncher
+        if (launcher == null) {
+            pendingConfirmedPlan = null
+            micPermanentlyDenied = true
+            uiState = uiState.copy(error = "无法拉起麦克风权限授权界面，请前往系统设置开启权限")
+            return
+        }
         pendingConfirmedPlan = plan
         safeLaunchActivityContract(
-            onLaunch = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            onLaunch = { launcher.launch(Manifest.permission.RECORD_AUDIO) },
             onUnavailable = {
                 pendingConfirmedPlan = null
                 micPermanentlyDenied = true

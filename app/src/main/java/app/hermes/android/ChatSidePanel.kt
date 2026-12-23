@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,12 +50,16 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesWallpaperArea
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesEdgeSwipeDrawer
 import app.hermes.android.designsystem.tabular
@@ -198,7 +204,7 @@ internal fun ChatSidePanel(
     val active = chosen?.takeIf { it in pageOrder } ?: pageOrder.firstOrNull()
     val available = enabled && active != null
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
-        val panelWidth = minOf(420.dp, maxWidth - 32.dp).coerceAtLeast(1.dp)
+        val panelWidth = minOf(HermesDesign.windowProfile.metrics.drawerWidth, maxWidth - 32.dp).coerceAtLeast(1.dp)
         val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
         val target = if (available) rememberGuidanceTarget(GuidanceCue.Activity, owner to widthPx) else null
         val supportsTasks = SplitSecondaryPane.SUBAGENT in pageOrder
@@ -282,7 +288,18 @@ internal fun ChatSidePanel(
                     shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
                     color = MaterialTheme.colorScheme.surface,
                 ) {
-                    Column {
+                    Column(Modifier.fillMaxSize().readingWallpaper(HermesWallpaperArea.Workbench)) {
+                        Text(
+                            text = "当前会话",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+                                    .semantics { heading() },
+                        )
                         if (contextSummary != null) {
                             ChatSidePanelContextCard(
                                 summary = contextSummary,
@@ -294,7 +311,7 @@ internal fun ChatSidePanel(
                                             compact()
                                         }
                                     },
-                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 6.dp),
                             )
                         }
                         Box(Modifier.weight(1f)) {
@@ -327,7 +344,7 @@ private fun ChatSidePanelContextCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
-    val slices = listOf(colors.primary, colors.tertiary, semantic.warning, colors.secondary)
+    val slices = listOf(colors.primary, semantic.success, colors.tertiary, colors.outline)
 
     fun fmt(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
     val usedLabel =
@@ -337,6 +354,14 @@ private fun ChatSidePanelContextCard(
             else -> fmt(summary.usedTokens)
         }
     val maxLabel = summary.maxTokens.takeIf { it > 0 }?.let(::fmt) ?: "—"
+    val percent = summary.percent.coerceIn(0, 100)
+    val percentTone =
+        when {
+            !summary.usageKnown -> HermesBadgeTone.Neutral
+            percent >= 90 -> HermesBadgeTone.Danger
+            percent >= 75 -> HermesBadgeTone.Warning
+            else -> HermesBadgeTone.Neutral
+        }
     val cardShape = RoundedCornerShape(16.dp)
     Column(
         modifier =
@@ -355,12 +380,20 @@ private fun ChatSidePanelContextCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "上下文用量",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
-                )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "上下文用量",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    if (summary.usageKnown) {
+                        HermesTonalBadge(text = "$percent%", tone = percentTone)
+                    }
+                }
                 Text(
                     text = "$usedLabel / $maxLabel",
                     style = MaterialTheme.typography.titleSmall.tabular(),
@@ -396,6 +429,64 @@ private fun ChatSidePanelContextCard(
                     )
                 }
             }
+        }
+        val visibleCategories = summary.categories.withIndex().filter { it.value.tokens >= 0 }
+        if (visibleCategories.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                visibleCategories.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        pair.forEach { (index, category) ->
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .background(slices[index % slices.size], CircleShape),
+                                )
+                                Text(
+                                    text = category.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = fmt(category.tokens),
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+        val footerMeta =
+            buildList {
+                summary.cacheReadTokens?.takeIf { it > 0 }?.let { add("缓存 ${fmt(it)}") }
+                summary.tokensPerSecond?.takeIf { it.isFinite() && it > 0 }?.let {
+                    add(String.format(Locale.US, "%.1f tok/s", it))
+                }
+            }.joinToString(" · ")
+        if (footerMeta.isNotEmpty()) {
+            Text(
+                text = footerMeta,
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

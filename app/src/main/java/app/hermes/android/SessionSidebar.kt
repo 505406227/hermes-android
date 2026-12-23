@@ -97,6 +97,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -1355,12 +1356,6 @@ private fun SessionSidebar(
                 onNewChat = onNewChat,
                 onClose = onClose,
             )
-            if (!editingSearch && !serverSwitcherOpen && destinations != null && !destinations.minimal) {
-                SidebarWorkbenchStrip(
-                    destinations = destinations,
-                    onClose = onClose,
-                )
-            }
             AnimatedVisibility(
                 visible = serverSwitcherOpen && canExpandServers,
                 enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(160)),
@@ -1394,13 +1389,15 @@ private fun SessionSidebar(
                 cloudSearchEnabled = remoteSearch?.remoteAvailable == true && !isOffline,
             )
             if (showScopeTabs && !editingSearch && !serverSwitcherOpen && !showArchived) {
+                val openProjects = destinations.onOpenProjects
+                val scopeOptions = if (openProjects != null) listOf("私聊", "群聊", "项目") else listOf("私聊", "群聊")
                 HermesSegmentedControl(
-                    options = listOf("私聊", "群聊", "项目"),
+                    options = scopeOptions,
                     selectedIndex = sidebarScopeTab.coerceIn(0, 1),
                     onSelect = { idx ->
-                        if (idx == 2) {
+                        if (openProjects != null && idx == 2) {
                             onClose()
-                            destinations.onOpenProjects?.invoke()
+                            openProjects()
                         } else {
                             sidebarScopeTab = idx
                         }
@@ -1565,6 +1562,23 @@ private fun SessionSidebar(
                 )
             }
         }
+        val bottomDestinations =
+            destinations?.takeIf {
+                !multiSelectDeleteMode &&
+                    !editingSearch &&
+                    !serverSwitcherOpen &&
+                    !it.minimal
+            }
+        if (bottomDestinations != null) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                color = scheme.outlineVariant.copy(alpha = 0.45f),
+            )
+            SidebarWorkbenchStrip(
+                destinations = bottomDestinations,
+                onClose = onClose,
+            )
+        }
         if (multiSelectDeleteMode) {
             Row(
                 modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1633,50 +1647,67 @@ private fun SidebarServerHeader(
                         onClose()
                         true
                     }
-                }.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                }.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        Text(
+            text = "历史",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.semantics { heading() },
+        )
+        Box(
             modifier =
                 Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable(enabled = canExpand, role = Role.Button, onClick = onToggleExpand)
                     .semantics {
                         contentDescription = "切换服务器：$serverName"
                         stateDescription = if (expanded) "已展开" else "已收起"
-                    }.padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    }.padding(vertical = 4.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            AppIcon(name = AppIconName.Server, size = 24.dp, tint = scheme.primary)
-            Box(
+            Row(
                 modifier =
                     Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(statusDotColor, CircleShape)
-                        .clearAndSetSemantics {},
-            )
-            Text(
-                text = serverName,
-                modifier = Modifier.weight(1f, fill = false),
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (canExpand) {
-                AppIcon(
-                    name = AppIconName.ChevronDown,
-                    size = 16.dp,
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.hermesChevron(open = expanded, closedDegrees = 0f, openDegrees = 180f),
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(scheme.surfaceContainer, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor, CircleShape)
+                            .clearAndSetSemantics {},
                 )
+                Text(
+                    text = serverName,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (canExpand) {
+                    AppIcon(
+                        name = AppIconName.ChevronDown,
+                        size = 15.dp,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.hermesChevron(open = expanded, closedDegrees = 0f, openDegrees = 180f),
+                    )
+                }
             }
         }
         HermesIconButton(
@@ -2294,7 +2325,12 @@ internal fun SidebarSessionRow(
     val waitingForInput = displayStatus != null && displayStatus == NativeSessionActivity.Waiting.directoryStatus()
     val isGroupRow = effectiveItem?.key?.startsWith("group:") == true
     val localShelf = if (effectiveItem != null) organization?.entries?.firstOrNull { it.matches(effectiveItem) }?.shelf else null
+    val actionPolicy = resolveSidebarRowActionPolicy(effectiveItem, organization != null, mutations, localShelf)
     val swipePolicy = resolveSidebarRowSwipePolicy(effectiveItem, organization != null, mutations, localShelf)
+    val canOpenContextMenu =
+        !multiSelectMode &&
+            effectiveItem != null &&
+            (actionPolicy.canPin || actionPolicy.canRename || actionPolicy.canArchive || actionPolicy.showDeleteMenuItem)
     val isPinned = effectiveItem != null && (effectiveItem.cloudPinned || localShelf == SessionShelf.Pinned)
     val isArchived = effectiveItem != null && (effectiveItem.cloudArchived || localShelf == SessionShelf.Archived)
     val showLocalOnlyPill = effectiveItem != null && isLocalOnlyShelfEntry(effectiveItem, localShelf)
@@ -2314,6 +2350,9 @@ internal fun SidebarSessionRow(
             if (multiSelectMode && effectiveItem != null) assessBulkDeleteEligibility(effectiveItem, localShelf) else null
         }
 
+    var contextMenuOpen by remember(row.key) { mutableStateOf(false) }
+    var renameEditingId by remember(row.key) { mutableStateOf<Pair<String, String>?>(null) }
+    val pressSide = remember(row.key) { MenuPressSide() }
     var deleteDialogOpen by remember(row.key) { mutableStateOf(false) }
     var mutationBusy by remember(row.key) { mutableStateOf(false) }
     var mutationError by remember(row.key) { mutableStateOf<String?>(null) }
@@ -2401,6 +2440,14 @@ internal fun SidebarSessionRow(
                         },
                     )
                 }
+                if (actionPolicy.canRename) {
+                    add(
+                        CustomAccessibilityAction("重命名") {
+                            renameEditingId = resolveSidebarPhysicalSessionId(effectiveItem)
+                            true
+                        },
+                    )
+                }
                 if (swipePolicy.canPin) {
                     add(
                         CustomAccessibilityAction(if (isPinned) "取消置顶" else "置顶") {
@@ -2478,6 +2525,7 @@ internal fun SidebarSessionRow(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(rowShape)
+                .then(if (canOpenContextMenu) pressSide.track() else Modifier)
                 .then(swipeGestureModifier),
     ) {
         // Underlying start-side swipe action rail (Archive tonal + optional Delete danger)
@@ -2591,15 +2639,19 @@ internal fun SidebarSessionRow(
                             }
                         },
                         onLongClick =
-                            if (!multiSelectMode && swipePolicy.canPin) {
+                            if (canOpenContextMenu) {
                                 {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    performPinAction()
+                                    if (displayedOffsetPx > 1f) {
+                                        animateSwipeTo(0f)
+                                        latestOnRevealChanged(false)
+                                    }
+                                    contextMenuOpen = true
                                 }
                             } else {
                                 null
                             },
-                        onLongClickLabel = if (!multiSelectMode && swipePolicy.canPin) (if (isPinned) "取消置顶" else "置顶") else null,
+                        onLongClickLabel = if (canOpenContextMenu) "更多会话操作" else null,
                     ).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2747,6 +2799,61 @@ internal fun SidebarSessionRow(
                 )
             }
         }
+        if (contextMenuOpen && effectiveItem != null && canOpenContextMenu) {
+            PressedActionMenu(side = pressSide, close = { contextMenuOpen = false }) {
+                if (actionPolicy.canPin) {
+                    ContextActionItem(
+                        label = if (isPinned) "取消置顶" else "置顶",
+                        icon = simpleIcon(AppIconName.Pin),
+                    ) {
+                        contextMenuOpen = false
+                        performPinAction()
+                    }
+                }
+                if (actionPolicy.canRename) {
+                    ContextActionItem(
+                        label = "重命名",
+                        icon = simpleIcon(AppIconName.Edit),
+                    ) {
+                        contextMenuOpen = false
+                        renameEditingId = resolveSidebarPhysicalSessionId(effectiveItem)
+                    }
+                }
+                if (actionPolicy.canArchive) {
+                    ContextActionItem(
+                        label = if (isArchived) "取消归档" else "归档会话",
+                        icon = simpleIcon(AppIconName.Archive),
+                    ) {
+                        contextMenuOpen = false
+                        performArchiveAction()
+                    }
+                }
+                if (actionPolicy.showDeleteMenuItem && mutations.onDelete != null) {
+                    ContextActionItem(
+                        label = "删除会话",
+                        icon = simpleIcon(AppIconName.Trash),
+                        destructive = true,
+                        enabled = actionPolicy.canDelete,
+                    ) {
+                        contextMenuOpen = false
+                        mutationError = null
+                        deleteDialogOpen = true
+                    }
+                }
+            }
+        }
+    }
+
+    if (renameEditingId != null && effectiveItem != null) {
+        SessionEditDialog(
+            operation = ChatEdit.Rename,
+            item = effectiveItem,
+            editingId = renameEditingId,
+            mutations = mutations,
+            policy = actionPolicy,
+            initialTitle = row.title,
+            dismiss = { renameEditingId = null },
+        )
     }
 
     if (deleteDialogOpen && effectiveItem != null && swipePolicy.showDelete && mutations.onDelete != null) {
