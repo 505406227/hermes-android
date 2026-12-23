@@ -1437,7 +1437,8 @@ class LiveVoiceHandshakeTest {
             val answerSdp = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
             val firstMuteEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
             val releaseFirstMute = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var micMutedState = false
+            val secondMuteDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val micMutedState = AtomicBoolean(false)
             val callCount = AtomicInteger(0)
             lateinit var capturedListener: GptLiveWebRtcListener
             val fakeRtc =
@@ -1448,7 +1449,7 @@ class LiveVoiceHandshakeTest {
                     override val dataChannelLabel: String = GPT_LIVE_DATA_CHANNEL_LABEL
                     override var isAudioCaptureActive: Boolean = false
                     override var isAudioPlaybackActive: Boolean = false
-                    override val isMicrophoneMuted: Boolean get() = micMutedState
+                    override val isMicrophoneMuted: Boolean get() = micMutedState.get()
                     override var isPlaybackMuted: Boolean = false
                     override val audioDiagnostics: GptLiveAudioDiagnostics = GptLiveAudioDiagnostics()
 
@@ -1471,7 +1472,10 @@ class LiveVoiceHandshakeTest {
                             firstMuteEntered.complete(Unit)
                             releaseFirstMute.await()
                         }
-                        micMutedState = muted
+                        micMutedState.set(muted)
+                        if (n == 2) {
+                            secondMuteDone.complete(Unit)
+                        }
                     }
 
                     override suspend fun setPlaybackMuted(muted: Boolean) = Unit
@@ -1573,11 +1577,7 @@ class LiveVoiceHandshakeTest {
                     mediaSession.setMuted(false)
                     releaseFirstMute.complete(Unit)
 
-                    val waitEnd = System.currentTimeMillis() + 3_000L
-                    while (callCount.get() < 2 && System.currentTimeMillis() < waitEnd) {
-                        kotlinx.coroutines.delay(20L)
-                    }
-                    kotlinx.coroutines.delay(50L)
+                    kotlinx.coroutines.withTimeout(3_000L) { secondMuteDone.await() }
                     assertFalse(mediaSession.state.value.muted)
                     assertFalse(fakeRtc.isMicrophoneMuted)
                 } finally {

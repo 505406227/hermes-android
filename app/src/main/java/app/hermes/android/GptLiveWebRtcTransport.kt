@@ -349,6 +349,19 @@ internal class GptLiveWebRtcTransport private constructor(
             }
 
             override fun onRemoteAudioTrack(track: GptLiveRtcAudioTrackHandle) {
+                val allowPlayNow =
+                    !isClosingOrClosed() &&
+                        !disposed.get() &&
+                        audioPlaybackActiveRef.get() &&
+                        !playbackMutedRef.get()
+                if (!allowPlayNow) {
+                    runCatching {
+                        if (!track.isDisposed()) {
+                            track.setEnabled(false)
+                            track.setVolume(0.0)
+                        }
+                    }
+                }
                 if (isClosingOrClosed()) return
                 postToRtcThread {
                     if (isClosingOrClosed() || disposed.get()) {
