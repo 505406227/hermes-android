@@ -10,6 +10,7 @@ import sys
 import zipfile
 
 import apk_stream
+import device
 
 HERE = Path(__file__).resolve().parent
 SDK = "/opt/android-sdk"
@@ -151,19 +152,45 @@ test "$(realpath -e {self.base})" = "{self.private}"
     def capacity(self):
         # Operators check existing application services independently. No host network changes.
         status = self.call("""
+for p in cpu memory io; do
+  test -r "/proc/pressure/$p"
+done
 read -r idle wait swapin swapout <<<"$(vmstat -w 1 3 | tail -1 | awk '{print $15,$16,$7,$8}')"
 mem=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
 free=$(df -Pk /var/cache | awk 'NR==2 {print $4}')
 test "$mem" -gt 18874368 && test "$free" -gt 20971520
 test "$idle" -ge 40 && test "$wait" -le 5 && test "$swapin" -lt 256 && test "$swapout" -lt 2048
-echo "$idle $wait $swapin $swapout $mem $free"
+echo "METRICS $idle $wait $swapin $swapout $mem $free"
+for p in cpu memory io; do
+  echo "PSI $p"
+  cat "/proc/pressure/$p"
+done
 """)
-        values = list(map(int, status.split()))
+        metrics_line = None
+        psi_raw = {}
+        current_psi = None
+        for line in status.splitlines():
+            if line.startswith("METRICS "):
+                metrics_line = line[8:]
+                current_psi = None
+            elif line.startswith("PSI "):
+                current_psi = line[4:].strip()
+                psi_raw[current_psi] = []
+            elif current_psi is not None:
+                psi_raw[current_psi].append(line)
+        check(metrics_line is not None and set(psi_raw) == {"cpu", "memory", "io"},
+              "incomplete host capacity or PSI report")
+        values = list(map(int, metrics_line.split()))
         idle, wait, si, so, mem, free = values
         check(idle >= 40 and wait <= 5 and si < 256 and so < 2048 and mem > 18874368
               and free > 20971520, "host busy, avoid adding work")
+        try:
+            psi = {name: device.parse_psi("\n".join(rows)) for name, rows in psi_raw.items()}
+        except RuntimeError as exc:
+            raise ValueError(f"invalid host PSI report: {exc}") from exc
+        check(device.host_psi_admitted(psi), "host PSI busy, avoid adding work")
         return dict(idle=idle, io_wait=wait, swap_in=si, swap_out=so,
-                    available_kib=mem, disk_available_kib=free)
+                    available_kib=mem, disk_available_kib=free, psi=psi)
 
     def init(self):
         self.capacity()

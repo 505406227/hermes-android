@@ -7,7 +7,7 @@
 先只读核对内存余量、活动换页、CPU 空闲率、磁盘空间与队列，以及已有服务、容器、AVD 和端口。不得读取无关业务数据。负载异常时等现有业务恢复。脚本的资源检查不能代替对业务状态的判断。
 
 - 使用已授权的 Linux 主机，在受信任的 SSH 配置中指定别名和本机密钥。先独立核验主机身份。不要把地址、私钥、口令或个人配置写入仓库或验证记录。
-- 需要 systemd、cgroup v2、KVM、Python 3.11+、`ip`、`ss`、`ps`、`cmp` 和 `vmstat`。预装只读 `/opt/android-sdk`，含平台工具、模拟器及 Android 14 Google APIs x86_64 镜像。本机需要 Python 3.11+、OpenSSH 与 Android Build Tools。
+- 需要 systemd、cgroup v2、KVM、Linux PSI（`psi=1`，`/proc/pressure/{cpu,memory,io}` 与 cgroup v2 `*.pressure`）、Python 3.11+、`ip`、`ss`、`ps`、`cmp` 和 `vmstat`。预装只读 `/opt/android-sdk`，含平台工具、模拟器及 Android 14 Google APIs x86_64 镜像。本机需要 Python 3.11+、OpenSSH 与 Android Build Tools。
 - SSH 账号须获准管理本项目的临时 systemd 单元。项目任务在独立低权限动态用户下执行，仅有回环网络、专属 ADB 和私有可写目录。无需调整 SDK、路由、防火墙、证书或主机服务。
 - 首次只启动一台。为既有业务预留至少 12 GiB 可用内存，按波动增加。脚本起步检查更保守。先用低 CPU 配额，结合实际等待、吞吐和业务状态调整。配额是上限，单个等待指标不能说明磁盘是否饱和。
 - 发现争用时先停本项目的重任务。不要重启共享 ADB、执行全局 Gradle 停止命令或清理他人的目录。工具会在换页、内存或持续负载触发保护时尝试停止本次模拟器。需要确认主机稳定后再继续。测试过程中另行观察主机已有服务的健康状态。

@@ -158,6 +158,74 @@ def install(inputs):
     return inputs
 
 
+def parse_psi(text):
+    """Parse Linux PSI /proc/pressure/* or cgroup v2 *.pressure output."""
+    parsed = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts or parts[0] not in ("some", "full"):
+            continue
+        kind = parts[0]
+        fields = {}
+        for token in parts[1:]:
+            key, sep, val = token.partition("=")
+            if not sep or key not in ("avg10", "avg60", "avg300", "total"):
+                raise RuntimeError(f"unexpected PSI token: {token}")
+            fields[key] = int(val) if key == "total" else float(val)
+        require({"avg10", "avg60", "avg300", "total"} <= fields.keys(), f"incomplete PSI {kind} row")
+        parsed[kind] = fields
+    require("some" in parsed, "missing PSI some row")
+    return parsed
+
+
+def read_psi_sources(root, cgroup=False):
+    result = {}
+    for resource in ("cpu", "memory", "io"):
+        path = Path(root) / (f"{resource}.pressure" if cgroup else resource)
+        require(path.is_file(), f"PSI unavailable: {path}")
+        result[resource] = parse_psi(path.read_text())
+    return result
+
+
+def host_psi_admitted(psi):
+    """Pre-flight admission gate before adding emulator load to a shared host."""
+    cpu = psi["cpu"]["some"]
+    mem_some, mem_full = psi["memory"]["some"], psi["memory"].get("full") or {}
+    io_some, io_full = psi["io"]["some"], psi["io"].get("full") or {}
+    return (
+        cpu["avg10"] <= 25.0
+        and cpu["avg60"] <= 15.0
+        and mem_some["avg10"] <= 5.0
+        and mem_full.get("avg10", 0.0) <= 1.0
+        and mem_full.get("avg60", 0.0) <= 0.5
+        and io_some["avg10"] <= 15.0
+        and io_full.get("avg10", 0.0) <= 5.0
+        and io_full.get("avg60", 0.0) <= 3.0
+    )
+
+
+def _psi_interval(before, after, elapsed_usec):
+    def pct(res, kind):
+        if kind not in after[res] or kind not in before[res]:
+            return 0.0
+        delta = max(0, after[res][kind]["total"] - before[res][kind]["total"])
+        return round(min(100.0, 100.0 * delta / elapsed_usec), 2)
+
+    return {
+        "cpu_some_pct": pct("cpu", "some"),
+        "cpu_some_avg10": round(after["cpu"]["some"]["avg10"], 2),
+        "cpu_some_avg60": round(after["cpu"]["some"]["avg60"], 2),
+        "mem_some_pct": pct("memory", "some"),
+        "mem_full_pct": pct("memory", "full"),
+        "mem_some_avg10": round(after["memory"]["some"]["avg10"], 2),
+        "mem_full_avg10": round(after["memory"].get("full", {}).get("avg10", 0.0), 2),
+        "io_some_pct": pct("io", "some"),
+        "io_full_pct": pct("io", "full"),
+        "io_some_avg10": round(after["io"]["some"]["avg10"], 2),
+        "io_full_avg10": round(after["io"].get("full", {}).get("avg10", 0.0), 2),
+    }
+
+
 def probe():
     """Read cumulative counts without touching another task's files or process state."""
     def values(path):
@@ -176,6 +244,8 @@ def probe():
             disks[device.name] = int(values(device / "stat")[0].split()[9])
     return {
         "disks": disks,
+        "psi_host": read_psi_sources("/proc/pressure", cgroup=False),
+        "psi_cgroup": read_psi_sources(GROUP, cgroup=True),
         "time": time.monotonic(),
         "idle": cpu[3],
         "wait": cpu[4],
@@ -191,10 +261,11 @@ def probe():
 
 
 def interval(before, after):
-    delta = {k: after[k] - before[k] for k in before if k != "disks"}
+    skip = {"disks", "psi_host", "psi_cgroup"}
+    delta = {k: after[k] - before[k] for k in before if k not in skip}
     elapsed = max(0.001, delta["time"])
     used = [after["disks"][k] - before["disks"][k] for k in before["disks"].keys() & after["disks"].keys()]
-    return {
+    row = {
         "disk_busy": round(max(used) / (10 * elapsed), 1) if used else None,
         "elapsed": round(elapsed, 3),
         "cores": round(delta["usage_usec"] / 1e6 / elapsed, 3),
@@ -209,6 +280,59 @@ def interval(before, after):
         "ram_mib": round(after["ram_mib"]),
         "project_swap": after["project_swap"],
     }
+    if "psi_host" in before and "psi_host" in after and "psi_cgroup" in before and "psi_cgroup" in after:
+        elapsed_usec = elapsed * 1e6
+        row["psi"] = {
+            "host": _psi_interval(before["psi_host"], after["psi_host"], elapsed_usec),
+            "cgroup": _psi_interval(before["psi_cgroup"], after["psi_cgroup"], elapsed_usec),
+        }
+    return row
+
+
+def psi_triggers(row):
+    """Return exceeded Linux PSI guardrail names (empty when within budget)."""
+    psi = row.get("psi")
+    if not psi:
+        return []
+    reasons = []
+    host = psi.get("host") or {}
+    cgroup = psi.get("cgroup") or {}
+    if host.get("cpu_some_avg10", 0.0) > 45.0 or host.get("cpu_some_pct", 0.0) > 55.0:
+        reasons.append("host_cpu_psi")
+    if (
+        host.get("mem_some_avg10", 0.0) > 10.0
+        or host.get("mem_full_avg10", 0.0) > 3.0
+        or host.get("mem_full_pct", 0.0) > 5.0
+    ):
+        reasons.append("host_mem_psi")
+    if (
+        host.get("io_some_avg10", 0.0) > 25.0
+        or host.get("io_full_avg10", 0.0) > 10.0
+        or host.get("io_full_pct", 0.0) > 15.0
+    ):
+        reasons.append("host_io_psi")
+    # Cgroup CPU PSI reflects our own CPUQuota and is recorded for telemetry, not treated as host contention.
+    if cgroup.get("mem_full_avg10", 0.0) > 5.0 or cgroup.get("mem_full_pct", 0.0) > 10.0:
+        reasons.append("cgroup_mem_psi")
+    if cgroup.get("io_full_avg10", 0.0) > 20.0 or cgroup.get("io_full_pct", 0.0) > 30.0:
+        reasons.append("cgroup_io_psi")
+    return reasons
+
+
+def psi_severe(row):
+    """Severe PSI stalls that require immediate emulator shutdown without waiting a second window."""
+    psi = row.get("psi")
+    if not psi:
+        return False
+    host = psi.get("host") or {}
+    cgroup = psi.get("cgroup") or {}
+    return (
+        host.get("mem_full_avg10", 0.0) > 10.0
+        or host.get("mem_full_pct", 0.0) > 20.0
+        or host.get("io_full_avg10", 0.0) > 30.0
+        or host.get("io_full_pct", 0.0) > 45.0
+        or cgroup.get("mem_full_pct", 0.0) > 25.0
+    )
 
 
 def busy(row):
@@ -216,7 +340,8 @@ def busy(row):
     return (row["idle"] < 22 or row["available_mib"] < 16384
             or row["wait"] > 17 or (row["wait"] > 8 and (disk is None or disk > 30))
             or (disk is not None and disk > 75)
-            or row["swap_in_mib"] > 4 or row["swap_out_mib"] > 12)
+            or row["swap_in_mib"] > 4 or row["swap_out_mib"] > 12
+            or bool(psi_triggers(row)))
 
 
 def supervise(serial, port, gpu):
@@ -246,7 +371,7 @@ def supervise(serial, port, gpu):
         old = now
         count = count + 1 if busy(row) else 0
         if count == 1 and time.monotonic() < boot_window and proc.poll() is None and not (
-            row["project_swap"] or row["available_mib"] < 16384
+            row["project_swap"] or row["available_mib"] < 16384 or psi_severe(row)
         ):
             # A cold image read can cause a short write-back burst. Pause only this child.
             proc.send_signal(signal.SIGSTOP)
@@ -259,15 +384,17 @@ def supervise(serial, port, gpu):
                     if not busy(row):
                         count = 0
                         break
-                    if row["swap_out_mib"] > 12 or row["available_mib"] < 16384:
+                    if row["swap_out_mib"] > 12 or row["available_mib"] < 16384 or psi_severe(row):
                         count = 2
                         break
                 else:
                     count = 2
             finally:
                 proc.send_signal(signal.SIGCONT)
-        if count >= 2 or row["project_swap"] or row["available_mib"] < 13312:
-            (ROOT / "pressure-stop.json").write_text(json.dumps(row))
+        if count >= 2 or row["project_swap"] or row["available_mib"] < 13312 or psi_severe(row):
+            reasons = psi_triggers(row)
+            stop_record = {**row, "psi_triggers": reasons} if reasons else row
+            (ROOT / "pressure-stop.json").write_text(json.dumps(stop_record))
             adb("emu", "kill", timeout=8, check=False)
             return
     require(proc.returncode == 0, "emulator stopped abnormally")

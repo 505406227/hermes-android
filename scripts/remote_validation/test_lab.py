@@ -162,6 +162,169 @@ class LabTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertTrue(device.busy({**base, field: value}))
 
+    def test_psi_parsing_interval_delta_and_thresholds(self):
+        sample = {
+            "cpu": device.parse_psi("some avg10=1.20 avg60=0.80 avg300=0.50 total=1000000\n"),
+            "memory": device.parse_psi(
+                "some avg10=0.10 avg60=0.05 avg300=0.01 total=20000\n"
+                "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            ),
+            "io": device.parse_psi(
+                "some avg10=0.40 avg60=0.20 avg300=0.10 total=50000\n"
+                "full avg10=0.10 avg60=0.05 avg300=0.02 total=10000\n"
+            ),
+        }
+        self.assertTrue(device.host_psi_admitted(sample))
+        with self.assertRaises(RuntimeError):
+            device.parse_psi("full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+
+        before = {
+            "disks": {}, "time": 100.0, "idle": 1000, "wait": 0, "total": 2000,
+            "available_mib": 32000, "swap_in": 0.0, "swap_out": 0.0, "ram_mib": 512,
+            "project_swap": 0, "usage_usec": 0, "nr_throttled": 0, "nr_periods": 10, "throttled_usec": 0,
+            "psi_host": sample, "psi_cgroup": sample,
+        }
+        after = {
+            **before,
+            "time": 105.0, "idle": 1800, "total": 3000, "usage_usec": 4_000_000,
+            "psi_host": {
+                "cpu": device.parse_psi("some avg10=2.00 avg60=1.00 avg300=0.50 total=1250000\n"),
+                "memory": device.parse_psi(
+                    "some avg10=0.20 avg60=0.10 avg300=0.05 total=25000\n"
+                    "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                ),
+                "io": device.parse_psi(
+                    "some avg10=1.00 avg60=0.40 avg300=0.20 total=100000\n"
+                    "full avg10=0.20 avg60=0.10 avg300=0.05 total=20000\n"
+                ),
+            },
+            "psi_cgroup": {
+                # High cgroup CPU PSI from our own CPUQuota must be recorded without falsely tripping busy().
+                "cpu": device.parse_psi("some avg10=80.00 avg60=60.00 avg300=30.00 total=5000000\n"),
+                "memory": sample["memory"],
+                "io": sample["io"],
+            },
+        }
+        row = device.interval(before, after)
+        self.assertEqual(5.0, row["psi"]["host"]["cpu_some_pct"])
+        self.assertEqual(1.0, row["psi"]["host"]["io_some_pct"])
+        self.assertEqual(80.0, row["psi"]["cgroup"]["cpu_some_avg10"])
+        self.assertEqual([], device.psi_triggers(row))
+        self.assertFalse(device.busy(row))
+        self.assertFalse(device.psi_severe(row))
+
+        # Trigger host CPU, host memory, host I/O, cgroup memory, and cgroup I/O PSI guardrails individually.
+        cases = [
+            ("host", "cpu_some_avg10", 50.0, "host_cpu_psi", False),
+            ("host", "mem_some_avg10", 12.0, "host_mem_psi", False),
+            ("host", "mem_full_avg10", 4.0, "host_mem_psi", False),
+            ("host", "mem_full_pct", 25.0, "host_mem_psi", True),
+            ("host", "io_some_avg10", 30.0, "host_io_psi", False),
+            ("host", "io_full_avg10", 35.0, "host_io_psi", True),
+            ("cgroup", "mem_full_avg10", 7.0, "cgroup_mem_psi", False),
+            ("cgroup", "mem_full_pct", 30.0, "cgroup_mem_psi", True),
+            ("cgroup", "io_full_pct", 35.0, "cgroup_io_psi", False),
+        ]
+        for scope, metric, val, expected_tag, expected_severe in cases:
+            with self.subTest(scope=scope, metric=metric):
+                mutated = {
+                    **row,
+                    "psi": {
+                        "host": dict(row["psi"]["host"]),
+                        "cgroup": dict(row["psi"]["cgroup"]),
+                    },
+                }
+                mutated["psi"][scope][metric] = val
+                self.assertIn(expected_tag, device.psi_triggers(mutated))
+                self.assertTrue(device.busy(mutated))
+                self.assertEqual(expected_severe, device.psi_severe(mutated))
+
+    def test_lab_capacity_enforces_and_records_host_psi(self):
+        args = SimpleNamespace(host="lab.invalid", identity=None, session="a012bcde", port=5582, adb=5072)
+        client = lab.Lab(args)
+        ok_report = (
+            "METRICS 85 0 0 0 50000000 500000000\n"
+            "PSI cpu\nsome avg10=1.50 avg60=0.80 avg300=0.40 total=1000\n"
+            "PSI memory\nsome avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+            "PSI io\nsome avg10=0.50 avg60=0.20 avg300=0.10 total=200\n"
+            "full avg10=0.10 avg60=0.05 avg300=0.01 total=50\n"
+        )
+        client.call = Mock(return_value=ok_report)
+        cap = client.capacity()
+        self.assertEqual(85, cap["idle"])
+        self.assertEqual(1.5, cap["psi"]["cpu"]["some"]["avg10"])
+        self.assertIn("/proc/pressure/$p", client.call.call_args.args[0])
+
+        # Busy host PSI must refuse admission even when vmstat idle and free RAM look healthy.
+        for bad_line in (
+            "some avg10=30.00 avg60=0.80 avg300=0.40 total=1000",
+            "full avg10=2.50 avg60=0.00 avg300=0.00 total=100",
+            "full avg10=8.00 avg60=0.05 avg300=0.01 total=500",
+        ):
+            with self.subTest(bad_line=bad_line):
+                target = (
+                    "some avg10=1.50 avg60=0.80 avg300=0.40 total=1000"
+                    if "30.00" in bad_line
+                    else "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+                    if "2.50" in bad_line
+                    else "full avg10=0.10 avg60=0.05 avg300=0.01 total=50"
+                )
+                client.call = Mock(return_value=ok_report.replace(target, bad_line, 1))
+                with self.assertRaisesRegex(ValueError, "host PSI busy"):
+                    client.capacity()
+
+        # Missing PSI section must fail closed.
+        client.call = Mock(return_value="METRICS 85 0 0 0 50000000 500000000\n")
+        with self.assertRaisesRegex(ValueError, "incomplete host capacity"):
+            client.capacity()
+
+    def test_supervise_immediately_stops_on_severe_psi_and_records_triggers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            calm = {
+                "disks": {}, "time": 10.0, "idle": 1000, "wait": 0, "total": 2000,
+                "available_mib": 32000, "swap_in": 0.0, "swap_out": 0.0, "ram_mib": 512,
+                "project_swap": 0, "usage_usec": 0, "nr_throttled": 0, "nr_periods": 10, "throttled_usec": 0,
+                "psi_host": {
+                    "cpu": device.parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+                    "memory": device.parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+                    "io": device.parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+                },
+                "psi_cgroup": {
+                    "cpu": device.parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+                    "memory": device.parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+                    "io": device.parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+                },
+            }
+            severe = {
+                **calm, "time": 15.0, "idle": 1800, "total": 3000,
+                "psi_host": {
+                    **calm["psi_host"],
+                    "memory": device.parse_psi(
+                        "some avg10=15.00 avg60=5.00 avg300=1.00 total=1500000\n"
+                        "full avg10=12.00 avg60=4.00 avg300=1.00 total=1200000\n"
+                    ),
+                },
+            }
+            fake_proc = Mock()
+            fake_proc.poll.return_value = None
+            adb_mock = Mock()
+            cmd_mock = Mock(side_effect=["Hermes_a012bcde", "", ""])
+            with patch.multiple(
+                device, create=True, ROOT=root, INSTANCE=root / ".hermes-avd-instance",
+                NAME="Hermes_a012bcde", command=cmd_mock, adb=adb_mock,
+                probe=Mock(side_effect=[calm, severe]),
+            ), patch.dict(device.os.environ, {"INVOCATION_ID": "a" * 32}), \
+                 patch.object(device.subprocess, "Popen", return_value=fake_proc), \
+                 patch.object(device.time, "sleep"):
+                device.supervise(5582, 5072, "swiftshader")
+            adb_mock.assert_called_once_with("emu", "kill", timeout=8, check=False)
+            fake_proc.send_signal.assert_not_called()
+            stop_data = device.json.loads((root / "pressure-stop.json").read_text())
+            self.assertIn("host_mem_psi", stop_data["psi_triggers"])
+            self.assertEqual(24.0, stop_data["psi"]["host"]["mem_full_pct"])
+
     def test_moved_members_are_reused_and_corruption_preserves_previous_file(self):
         with tempfile.TemporaryDirectory() as directory:
             old = Path(directory) / apk_stream.NAMES[0]

@@ -45,6 +45,7 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 
 | 项目及版本 | 用途 | 声明 |
 |---|---|---|
+| [WebRTC Android SDK 150.7871.10](https://github.com/webrtc-sdk/android/releases/tag/v150.7871.10)（[Maven Central](https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android-prefixed-stripped/150.7871.10/)） | GPT Live 实时语音和数据通道 | Android 打包工程采用 MIT，[WebRTC 引擎](https://github.com/livekit/libwebrtc/tree/45da21b2e48019b9b7c4ef158e73aad7cfb7793e)采用 BSD-3-Clause。见[许可、专利声明与依赖署名](gateway/notices/WebRTC.txt) |
 | [CommonMark Java 0.33.0](https://github.com/commonmark/commonmark-java/tree/commonmark-parent-0.33.0) 及表格、删除线、任务列表扩展 | Markdown 消息 | BSD-2-Clause，分别保留 [JAR 内 Atlassian 署名](./app/src/main/assets/licenses/commonmark.txt)和[源码 Robin Stocker 署名](./app/src/main/assets/licenses/commonmark-source.txt) |
 | [Reorderable 3.1.0](https://github.com/Calvin-LL/Reorderable/tree/v3.1.0) | Compose 拖放排序 | Calvin-LL 及贡献者，Apache 2.0 |
 | [ML Kit 中文文字识别 16.0.1](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) | 在获准的应用缺少可读控件时识别窗口中的文字 | Google，[服务条款和隐私说明](https://developers.google.com/ml-kit/terms) |
@@ -58,6 +59,8 @@ APK 内的 `assets/notices` 存放[许可文本](gateway/notices)。`assets/runt
 | [AndroidX WorkManager 2.12.0](https://developer.android.com/jetpack/androidx/releases/work#2.12.0) | 后台中继同步、定时更新与唤醒任务调度 | Android Open Source Project 及贡献者，Apache 2.0 |
 | [AndroidX Health Connect 1.1.0](https://developer.android.com/jetpack/androidx/releases/health) | 在授权范围内读取与写入健康数据 | Android Open Source Project 及贡献者，Apache 2.0（传递依赖 `connect-client-external-protobuf` 采用 BSD-3-Clause，随包保留于 `META-INF`） |
 | [Kotlin 2.5.0](https://github.com/JetBrains/kotlin/tree/v2.5.0) 和[协程 1.11.0](https://github.com/Kotlin/kotlinx.coroutines/tree/1.11.0) | Kotlin 运行环境、异步任务 | JetBrains 及贡献者，Apache 2.0 |
+
+WebRTC 的[媒体、传输与基础库声明](gateway/notices/WebRTC-Dependencies.txt)及 [Android 与 LLVM 声明](gateway/notices/WebRTC-Android.txt)根据同版[依赖锁](https://github.com/livekit/libwebrtc/blob/45da21b2e48019b9b7c4ef158e73aad7cfb7793e/DEPS)、构建配置和[许可脚本](https://github.com/livekit/libwebrtc/blob/45da21b2e48019b9b7c4ef158e73aad7cfb7793e/tools_webrtc/libs/generate_licenses.py)汇集。上游 AAR 未附逐架构生成的许可清单，补文涵盖头文件及可能被链接器移除的代码。This software is based in part on the work of the Independent JPEG Group.
 
 OkHttp 的 [Android 域名后缀数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/androidMain/assets/PublicSuffixDatabase.list)随包原样提供。对应的[可读数据](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/public_suffix_list.dat)及[来源声明](https://github.com/lysine-dev/okhttp/blob/parent-5.5.1/okhttp/src/jvmTest/resources/okhttp3/internal/publicsuffix/NOTICE)可在同一版本查阅。见[随包 MPL 2.0 全文](./app/src/main/assets/licenses/public-suffix-list-mpl-2.0.txt)。
 

@@ -62,6 +62,14 @@ https://developer.android.com/studio/terms.html
 Guava JDK5、Guava JDK7、J2ObjC、JSR 250、JSpecify、Jakarta Inject、
 Kotlin coroutines、SafeParcelable library、gsfclient 和 kotlinx_atomicfu。
 
+实时语音
+
+WebRTC Android SDK 150.7871.10 · WebRTC SDKs 与 WebRTC 项目贡献者
+io.github.webrtc-sdk:android-prefixed-stripped:150.7871.10
+Android 打包工程采用 MIT，WebRTC 引擎采用 BSD-3-Clause。
+许可全文与专利声明见 WebRTC，依赖署名见 WebRTC-Dependencies 和 WebRTC-Android。
+https://github.com/webrtc-sdk/android/releases/tag/v150.7871.10
+
 内置浏览器与 CommonMark
 
 GeckoView 162.0.20261218144139（MPL 2.0）

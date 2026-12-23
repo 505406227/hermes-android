@@ -2,7 +2,7 @@
 # Hermes Android — Release R8 / ProGuard Keep Rules (Android 14 / API 34+)
 #
 # Audited against all app components, persisted enums, WorkManager workers,
-# GeckoView WebExtension delegates, Health Connect, Firebase/ML Kit, AndroidSVG,
+# WebRTC, GeckoView WebExtension delegates, Health Connect, Firebase/ML Kit, AndroidSVG,
 # CommonMark, OkHttp/Okio, and Jetpack Compose.
 #
 # Designed for R8 full mode (`proguard-android-optimize.txt`) once
@@ -50,6 +50,11 @@
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
+
+# The prefixed WebRTC AAR has no consumer rules. Native code also looks up
+# Java callbacks, constructor descriptors and JNI Zero helpers by name.
+-keep class livekit.org.webrtc.** { *; }
+-keep class livekit.org.jni_zero.** { *; }
 
 # ------------------------------------------------------------------------------
 # 3. AndroidX WorkManager 2.12.0 Workers (Upgrade-Safe Persisted FQCNs)

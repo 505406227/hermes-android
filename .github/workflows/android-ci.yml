@@ -88,7 +88,7 @@ jobs:
           -PgatewayAbi=arm64-v8a
           --no-daemon
 
-      - name: Verify ARM64 APK ELF architecture & 16 KiB page alignment
+      - name: Verify ARM64 APK ELF architecture, 16 KiB alignment and WebRTC
         run: |
           mkdir -p build/ci-reports
           python gateway/runtime/verify_abi.py \
@@ -162,3 +162,10 @@ jobs:
             -PgatewayAbi=x86_64
             -Pandroid.testInstrumentationRunnerArguments.class=app.hermes.android.InstallationTest
             --no-daemon
+
+      - name: Verify x86_64 APK architecture, WebRTC library and 16 KiB alignment
+        run: |
+          mkdir -p build/ci-reports
+          python gateway/runtime/verify_abi.py \
+            app/build/outputs/apk/debug/app-debug.apk \
+            build/ci-reports/abi-x86_64.json
