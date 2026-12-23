@@ -1,5 +1,8 @@
+import org.gradle.api.attributes.Usage
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateBaselineTask
 import org.jlleitschuh.gradle.ktlint.tasks.GenerateReportsTask
+import java.io.OutputStream
+import java.security.DigestInputStream
 import java.security.MessageDigest
 
 plugins {
@@ -129,7 +132,34 @@ val embedRuntime =
         }
     }
 
-tasks.named("preBuild") { dependsOn(embedRuntime) }
+// Check the published prefixed AAR before packaging. This task can also warm
+// an offline build without provisioning Hermes, signing or compiling the app.
+val webRtcVersion = libs.versions.webrtc.get()
+val webRtcAar =
+    configurations
+        .detachedConfiguration(libs.webrtc.get())
+        .apply {
+            isTransitive = false
+            attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME))
+        }.elements
+        .map { it.single().asFile }
+val verifyWebRtcAar =
+    tasks.register("verifyWebRtcAar") {
+        group = "verification"
+        description = "Verify the WebRTC Android SDK archive from Maven Central"
+        inputs.file(webRtcAar)
+        doLast {
+            val aar = webRtcAar.get()
+            val digest = MessageDigest.getInstance("SHA-256")
+            DigestInputStream(aar.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            check(actual == "9032a662101426b384b2a24c4badb2a6706cf53486591c6de00e0e2f033d21a6") {
+                "Unexpected SHA-256 for ${aar.name}: $actual"
+            }
+        }
+    }
+
+tasks.named("preBuild") { dependsOn(embedRuntime, verifyWebRtcAar) }
 
 val releaseKeystoreFile: String? =
     providers
@@ -241,6 +271,7 @@ android {
         }
         release {
             isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
         // A local side-by-side installation keeps the normal APK, its credentials and release signing untouched.
@@ -319,6 +350,7 @@ dependencies {
     implementation(libs.androidx.health.connect.client)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.okhttp)
+    implementation(libs.webrtc) { version { strictly(webRtcVersion) } }
     implementation(if (abi == "arm64-v8a") libs.geckoview.arm64 else libs.geckoview.x8664)
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)

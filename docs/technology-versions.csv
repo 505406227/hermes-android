@@ -229,6 +229,7 @@ Android 直引,com.google.mlkit:text-recognition-chinese,16.0.1,16.0.1,,16.0.1,1
 Android 直引,com.squareup.okhttp3:mockwebserver,5.5.1,5.5.1,,,,,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/mockwebserver/maven-metadata.xml
 Android 直引,com.squareup.okhttp3:okhttp,5.5.1,5.5.1,,5.5.1,5.5.1,5.5.1,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp/maven-metadata.xml
 Android 直引,com.squareup.okhttp3:okhttp-tls,5.5.1,5.5.1,,,,,5.5.1,5.5.1,https://repo.maven.apache.org/maven2/com/squareup/okhttp3/okhttp-tls/maven-metadata.xml
+Android 直引,io.github.webrtc-sdk:android-prefixed-stripped,150.7871.10,150.7871.10,,,,,,,https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android-prefixed-stripped/maven-metadata.xml
 Android 直引,junit:junit,4.13.2,4.13.2,,,,,4.13.2,4.13.2,https://repo.maven.apache.org/maven2/junit/junit/maven-metadata.xml
 Android 直引,org.commonmark:commonmark,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark/maven-metadata.xml
 Android 直引,org.commonmark:commonmark-ext-gfm-strikethrough,0.33.0,0.33.0,,0.33.0,0.33.0,0.33.0,0.33.0,,https://repo.maven.apache.org/maven2/org/commonmark/commonmark-ext-gfm-strikethrough/maven-metadata.xml

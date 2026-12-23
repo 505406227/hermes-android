@@ -1,4 +1,4 @@
-"""Validate the combined Android client, Hermes runtime and Gecko in one installable package."""
+"""Validate the Android client, native WebRTC, Hermes runtime and Gecko in one APK."""
 
 import argparse
 import hashlib
@@ -13,6 +13,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_payload import STAMP, verify_stamp
+
+ANDROID_ARCH = {"arm64-v8a": 183, "x86_64": 62}
+WEBRTC_LIB = "liblkjingle_peerconnection_so.so"
+# Unmodified JNI payloads in Maven Central's android-prefixed-stripped 150.7871.10.
+WEBRTC_SHA256 = {
+    "arm64-v8a": "68e139f640c3f2fd2ea05018fd9941365b8e2bbd3eb8c1405fd67e71fcbbd59a",
+    "x86_64": "d6e9ebb2b08ad9d03c15131710c37ffdb2c099782eb6db836a33eef45564cc3d",
+}
 
 
 def examine(prefix, name, data, rows):
@@ -33,6 +41,44 @@ def examine(prefix, name, data, rows):
             consistent = False
     if aligns:
         rows.append(dict(path=prefix + name, arch=arch, alignment=min(aligns), offsets16K=consistent))
+
+
+def scan_android(apk, rows):
+    libs = [name for name in apk.namelist() if name.startswith("lib/") and name.endswith(".so")]
+    native_dirs = {name.split("/")[1] for name in libs}
+    if len(native_dirs) != 1 or not native_dirs <= ANDROID_ARCH.keys():
+        raise ValueError("ship one complete ABI per APK")
+    abi = next(iter(native_dirs))
+    for lib in (
+        "libxul.so", "libmozglue.so", "libproot.so", "libtalloc.so", "libloader.so", "libandroid-shmem.so", WEBRTC_LIB,
+    ):
+        if f"lib/{abi}/{lib}" not in libs:
+            raise ValueError("missing native component " + lib)
+    for path in libs:
+        with apk.open(path) as stream:
+            examine("", path, stream.read(65536), rows)
+    path = f"lib/{abi}/{WEBRTC_LIB}"
+    webrtc = next((row for row in rows if row["path"] == path), None)
+    if not webrtc or webrtc["arch"] != ANDROID_ARCH[abi]:
+        raise ValueError(f"expected {abi} WebRTC ELF")
+    if not webrtc["offsets16K"] or webrtc["alignment"] < 16384:
+        raise ValueError(f"{abi} WebRTC not aligned for 16 KB pages")
+    with apk.open(path) as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != WEBRTC_SHA256[abi]:
+        raise ValueError(f"unexpected {abi} WebRTC library digest")
+    return abi, dict(webrtc, sha256=digest)
+
+
+def verify_webrtc_notices(apk):
+    notices = Path(__file__).resolve().parents[1] / "notices"
+    expected = {"assets/notices/" + path.name: path for path in notices.glob("WebRTC*.txt")}
+    actual = {name for name in apk.namelist() if name.startswith("assets/notices/WebRTC") and name.endswith(".txt")}
+    if "assets/notices/WebRTC.txt" not in expected or actual != expected.keys():
+        raise ValueError("missing or unexpected WebRTC notice")
+    for name, source in expected.items():
+        if not source.stat().st_size or apk.read(name) != source.read_bytes():
+            raise ValueError("stale WebRTC notice " + name)
 
 
 def scan_tar(tf, rows):
@@ -80,17 +126,8 @@ def main():
         required = {"classes.dex", "assets/runtime.tgz", "assets/runtime.sha256", "assets/omni.ja", "AndroidManifest.xml"}
         if required - names:
             raise ValueError("incomplete APK " + str(sorted(required - names)))
-        native_dirs = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
-        if len(native_dirs) != 1 or not native_dirs <= {"arm64-v8a", "x86_64"}:
-            raise ValueError("ship one complete ABI per APK")
-        abi = next(iter(native_dirs))
-        for lib in ("libxul.so", "libmozglue.so", "libproot.so", "libtalloc.so", "libloader.so", "libandroid-shmem.so"):
-            if f"lib/{abi}/{lib}" not in names:
-                raise ValueError("missing native component " + lib)
-        for file in f.namelist():
-            if file.startswith("lib/") and file.endswith(".so"):
-                with f.open(file) as stream:
-                    examine("", file, stream.read(65536), rows)
+        verify_webrtc_notices(f)
+        abi, webrtc = scan_android(f, rows)
         with f.open("assets/runtime.tgz") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii") != f.read("assets/runtime.sha256"):
                 raise ValueError("runtime digest mismatch")
@@ -98,7 +135,7 @@ def main():
             scan_tar(tar, rows)
     with a.apk.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    d = {"bytes": a.apk.stat().st_size, "sha256": digest, "checks": {}}
+    d = {"bytes": a.apk.stat().st_size, "sha256": digest, "webrtc": webrtc, "checks": {}}
     for name, prefix in [
         ("android", "lib/arm64-v8a/"),
         ("android-x64", "lib/x86_64/"),
@@ -118,11 +155,11 @@ def main():
             }
     d["all"] = len(rows)
     d["example4K"] = [r["path"] for r in rows if r["alignment"] < 16384][:8]
-    expected_arch = 183 if "android" in d["checks"] else 62
+    expected_arch = ANDROID_ARCH[abi]
     assert (
         {r["arch"] for r in rows} == {expected_arch}
         and len(rows) > 60
-        and sum(r["path"].startswith("lib/" + abi + "/") for r in rows) >= 6
+        and sum(r["path"].startswith("lib/" + abi + "/") for r in rows) >= 7
     )
     if expected_arch == 183 and any(not row["offsets16K"] or row["alignment"] < 16384 for row in rows):
         raise ValueError("ARM64 library not aligned for 16 KB pages")
