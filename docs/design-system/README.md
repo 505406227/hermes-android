@@ -43,7 +43,7 @@
 | [`01-foundations.md`](./01-foundations.md) | 色彩体系与 72 组 WCAG 2.1 对比度矩阵、全新单一 `HermesThemePackSpec`（`D-05`）、CJK+Latin 排版与 `tabular-nums`、4dp 网格 / 48dp 触控热区 / 5 类窗口形态、圆角/海拔/遮罩、全量图标审计 |
 | [`02-components-and-states.md`](02-components-and-states.md) | 控件、状态、极端内容和气泡规格。旧引导层次已由 [guidance.md](guidance.md) 更新。 |
 | [`03-motion-gestures-responsive.md`](03-motion-gestures-responsive.md) | 动效、减弱动效、返回、手势与多窗口。旧向导的返回顺序只对应原型。 |
-| [`04-conflict-audit-and-resolutions.md`](./04-conflict-audit-and-resolutions.md) | 18 项双向冲突深度审计（`C-01`–`C-18`：`10 P0 / 7 P1 / 1 P2`）、13 个生产子模块的逐模块设计系统接入蓝图、初版六项决议（`6 Locked / 0 Pending` 为当时统计）。`D-02` 与 `D-06` 的入口已调整，当前规则见第 5 节 |
+| [`04-conflict-audit-and-resolutions.md`](./04-conflict-audit-and-resolutions.md) | 18 项双向冲突深度审计（`C-01`–`C-18`：`10 P0 / 7 P1 / 1 P2`）、13 个生产子模块的逐模块设计系统接入蓝图、初版六项决议（`6 Locked / 0 Pending`）。`D-02` 已按 Option A 恢复聊天优先单栏主屏，`D-06` 入口见第 5 节 |
 | [`plain-language.md`](plain-language.md) | 首次使用、关于页与操作文案 |
 | [`guidance.md`](guidance.md) | 使用帮助、按需提示、桌面端请求和复验入口 |
 
@@ -85,8 +85,8 @@
 3. 按已拍板 **`D-04`** 保持 `UsageMode.Minimal` 中文名称为 `极简`，并将 `foldedHeader` 约束为 `≤10%` 极淡点缀（减弱动效/极简模式自动关闭，`C-05`）。
 4. 核对 `PhoneContextPrompt.kt` 与 `MobileReadingPreset.kt`：沿用原单 Bot 真相源与预览一致性硬性约束，仅升级编辑器与预览卡视觉层（`C-15`）。
 
-### Phase C · 导航壳层、聊天核心、12 种弹性态与 9 类极端内容（`D-02` 入口已调整，见第 5 节）
-1. `D-02` 原方案优先从聊天抽屉进入其他功能。当前按对话、动态、资料、管理四栏检查窄屏导航、会话侧栏和宽屏布局，保留未读、更新和任务入口。
+### Phase C · 导航壳层、聊天核心、12 种弹性态与 9 类极端内容（`D-02` 已恢复，见第 5 节）
+1. 按已拍板并恢复的 `D-02`（Option A）检查窄屏（`<600dp`）聊天优先单栏主屏（零底部 Tab 栏）、左抽屉「历史」（服务器下拉、搜索、私聊/群聊/项目分段、Bot 筛选、底部工作台快捷栏、默认 Bot 与设置）、纯左滑右抽屉「当前会话」（4 色上下文与 `/compact`、子任务、产出与定时任务），以及中宽屏（`>=600dp`）纯哑光导航轨与分栏布局，保留未读、更新和任务入口。
 2. 在 `ChatScreen.kt`、`ChatComposer.kt`、`InlineRewrite.kt`、`ChatPromptDock.kt`、`AssistantCodeFence.kt`、`AssistantTableView.kt` 接入 `HermesTopBar`、`HermesStateBanner`、`HermesPartialBatchCard`、`HermesBoundedCodeBlock`、`HermesWideTableContainer`、`HermesPeekHorizontalRow` 与 `HermesGestures`（9 层 `HermesPredictiveBackHandler`、`hermesUnreadDragToRead`、`hermesEdgeSwipeDrawer`）。
 3. 严格保留 `DraftReplacement` (`R01`)、`TargetedReplacement` (`U15`)、`ImageSteerDialog` (`R13`/`U05`)、`ServerQueueDialog` (`U02`)、`EditApprovalPreview`、`ClarificationConflict`、`ManagedSave` (`R22`) 与 `ReportExports` (`U10`) 全部安全协议（`C-07`–`C-11`）。
 

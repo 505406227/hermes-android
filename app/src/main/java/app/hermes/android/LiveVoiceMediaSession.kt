@@ -385,6 +385,7 @@ internal class LiveVoiceMediaSession(
         profile: String,
         chatSessionId: String? = null,
         scope: CoroutineScope,
+        onEnded: () -> Unit = {},
     ) {
         stopResourcesOnly()
         closed.set(false)
@@ -428,6 +429,16 @@ internal class LiveVoiceMediaSession(
                     } else {
                         runChainedVoiceLoop(grant, profile, chatSessionId, capture)
                     }
+                    if (!closed.get()) {
+                        synchronized(controllerLock) {
+                            if (controller.phase != LiveVoiceCallPhase.ERROR &&
+                                controller.phase != LiveVoiceCallPhase.ENDED
+                            ) {
+                                controller.endSession("通话已结束")
+                                publishLocked()
+                            }
+                        }
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: SecurityException) {
@@ -443,6 +454,7 @@ internal class LiveVoiceMediaSession(
                     transportConnectedFlag.set(false)
                     closeMediaHandlesOnly()
                     synchronized(controllerLock) { publishLocked() }
+                    onEnded()
                 }
             }
         activeJob.set(job)
@@ -566,6 +578,7 @@ internal class LiveVoiceMediaSession(
                         controller.endSession("通话已取消")
                         publishLocked()
                     }
+                    onEnded()
                     return handshakeResult
                 }
                 activeWireProtocolRef.set(handshakeResult.grant.wireProtocol)
@@ -876,7 +889,7 @@ internal class LiveVoiceMediaSession(
                     bytes: ByteString,
                 ) {
                     if (closed.get() || bytes.size == 0) return
-                    handleInboundEvent(LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()), playback)
+                    handleInboundEvent(LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()), playback, closedSignal)
                 }
 
                 override fun onMessage(
@@ -886,7 +899,7 @@ internal class LiveVoiceMediaSession(
                     if (closed.get()) return
                     val events = parseLiveVoiceInboundTextFrame(text)
                     for (ev in events) {
-                        handleInboundEvent(ev, playback)
+                        handleInboundEvent(ev, playback, closedSignal)
                     }
                 }
 
@@ -967,6 +980,7 @@ internal class LiveVoiceMediaSession(
     private fun handleInboundEvent(
         event: LiveVoiceInboundEvent,
         playback: LiveVoiceAudioPlayback,
+        closedSignal: CompletableDeferred<Throwable?>? = null,
     ) {
         if (closed.get() || playbackRef.get() !== playback) return
         when (event) {
@@ -1015,11 +1029,14 @@ internal class LiveVoiceMediaSession(
             }
             is LiveVoiceInboundEvent.Error -> {
                 failSession(event.message)
+                closedSignal?.complete(null)
+            }
+            is LiveVoiceInboundEvent.SessionClosed -> {
+                closedSignal?.complete(null)
             }
             LiveVoiceInboundEvent.SetupComplete,
             LiveVoiceInboundEvent.SessionUpdated,
             is LiveVoiceInboundEvent.SessionStarted,
-            is LiveVoiceInboundEvent.SessionClosed,
             is LiveVoiceInboundEvent.DelegationCreated,
             is LiveVoiceInboundEvent.ToolCall,
             is LiveVoiceInboundEvent.ToolCallCancelled,

@@ -10,11 +10,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +27,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -199,24 +200,57 @@ class OptionADesignVisualDeviceTest {
     }
 
     @Test
-    fun shot03LeftDrawerHasScopeTabsWorkbenchStripAndZeroCloseButton() {
-        val state =
-            ChatState().apply {
-                val s1 = newChatFor("alpha")
-                s1.title = "明天下午学习计划"
-                s1.input = "待发草稿"
-            }
+    fun shot03LeftDrawerHasScopeTabsWorkbenchStripFooterAndLongClickRename() {
+        val state = ChatState()
+        val now = System.currentTimeMillis()
+        val privateSession1 =
+            SessionSidebarItem(
+                key = "session:alpha:sess-alpha-1",
+                title = "明天下午学习计划",
+                status = null,
+                selected = true,
+                lastActiveAt = now,
+                onSelect = {},
+                sessionIds = setOf(profileSessionKey("alpha", "sess-alpha-1")),
+                profileName = "alpha",
+                sourceChannel = "gateway",
+                hasLocalDraft = true,
+            )
+        val privateSession2 =
+            SessionSidebarItem(
+                key = "session:beta:sess-beta-2",
+                title = "周五版本发布核对",
+                status = "运行中",
+                selected = false,
+                lastActiveAt = now - 60_000L,
+                onSelect = {},
+                sessionIds = setOf(profileSessionKey("beta", "sess-beta-2")),
+                profileName = "beta",
+                sourceChannel = "gateway",
+            )
         val extraGroup =
             SessionSidebarItem(
                 key = "group:5:alpha:room1",
                 title = "前端设计评审群",
                 status = "群聊",
                 selected = false,
-                lastActiveAt = System.currentTimeMillis(),
+                lastActiveAt = now - 120_000L,
                 onSelect = {},
                 profileName = "alpha",
             )
+        val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("offline") },
+                { NativeProfileDirectory("alpha", listOf("alpha", "beta")) },
+            )
         var projectOpened = 0
+        val mutations =
+            SidebarMutationCallbacks(
+                onCloudPin = { _, _ -> },
+                onRename = { _, _ -> Result.success(Unit) },
+                onCloudArchive = { _, _ -> },
+                onDelete = { Result.success(Unit) },
+            )
         ui.setContent {
             HermesTheme(HermesThemePackSpec(themePack = HermesThemePack.Window, themeMode = HermesThemeMode.Light)) {
                 Box(Modifier.fillMaxSize().testTag("shot-root")) {
@@ -229,19 +263,34 @@ class OptionADesignVisualDeviceTest {
                         onNewChat = {},
                         onRefresh = {},
                         drawer = drawer,
-                        extraItems = listOf(extraGroup),
+                        extraItems = listOf(privateSession1, privateSession2, extraGroup),
                         serverName = "本机 Hermes",
-                        serverHealth = ServerHealthSnapshot(originKey = "local", state = ServerHealthState.HEALTHY, latencyMs = 18L),
+                        serverHealth =
+                            ServerHealthSnapshot(
+                                originKey = "local",
+                                state = ServerHealthState.HEALTHY,
+                                latencyMs = 18L,
+                            ),
                         botFilterOptions =
                             listOf(
                                 SidebarBotFilterOption("alpha", "研发助手"),
                                 SidebarBotFilterOption("beta", "日程管家"),
                                 SidebarBotFilterOption("gamma", "文档助理"),
                             ),
+                        mutations = mutations,
+                        footer = { visible, _ ->
+                            BotProfileFooter(
+                                store = profiles,
+                                profile = "alpha",
+                                visible = visible,
+                                onSelect = {},
+                                onOpenSettings = {},
+                            )
+                        },
                         destinations =
                             DrawerDestinations(
                                 total = UnreadSnapshot(setOf("r1", "r2")),
-                                rows = emptyMap(),
+                                rows = mapOf(sidebarCanonicalDedupKey(privateSession2) to UnreadSnapshot(setOf("r1", "r2"))),
                                 prepareMark = { null },
                                 select = {},
                                 minimal = false,
@@ -257,11 +306,24 @@ class OptionADesignVisualDeviceTest {
             }
         }
         ui.waitForIdle()
+        ui.onNodeWithText("历史").assertIsDisplayed()
         ui.onNodeWithTag("sidebar-scope-tabs").assertIsDisplayed()
         ui.onNodeWithTag("sidebar-workbench-strip").assertIsDisplayed()
+        ui.onNodeWithContentDescription("切换 Bot").assertIsDisplayed()
+        ui.onNodeWithText("明天下午学习计划").assertIsDisplayed()
+        ui.onNodeWithText("周五版本发布核对").assertIsDisplayed()
         ui.onNodeWithText("私聊").assertIsSelected()
         ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
         saveShot("03_left_drawer_light")
+        ui.onNodeWithText("明天下午学习计划").performTouchInput { longClick() }
+        ui.waitForIdle()
+        ui.onNodeWithText("重命名").assertIsDisplayed()
+        ui.onNodeWithText("置顶").assertIsDisplayed()
+        ui.onNodeWithText("重命名").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("重命名会话").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        ui.waitForIdle()
         ui.onNodeWithText("群聊").performClick()
         ui.onNodeWithText("前端设计评审群").assertIsDisplayed()
         ui.onNodeWithText("项目").performClick()
@@ -313,7 +375,13 @@ class OptionADesignVisualDeviceTest {
         ui.onNodeWithTag("chat-swipe-surface").performTouchInput { swipeLeft() }
         ui.waitForIdle()
         ui.onNodeWithTag("chat-side-panel").assertIsDisplayed()
+        ui.onNodeWithText("当前会话").assertIsDisplayed()
         ui.onNodeWithTag("side-panel-context-card").assertIsDisplayed()
+        ui.onNodeWithText("38%").assertIsDisplayed()
+        ui.onNodeWithText("系统提示").assertIsDisplayed()
+        ui.onNodeWithText("历史消息").assertIsDisplayed()
+        ui.onNodeWithText("工具结果").assertIsDisplayed()
+        ui.onNodeWithText("附件").assertIsDisplayed()
         ui.onNodeWithTag("side-panel-compact").assertIsDisplayed()
         ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
         saveShot("04_right_drawer_light")
@@ -323,56 +391,41 @@ class OptionADesignVisualDeviceTest {
 
     @Test
     fun shot05ApprovalDockWithDeviceBadgeAndCrispButtons() {
+        val part =
+            ApprovalInfo(
+                requestId = "req-cal-1",
+                command = "calendar.create(title=\"学习\", date=\"2026-12-24\", start=\"14:30\", end=\"16:30\")",
+                description = "将在「个人与工作日程」新建 12 月 24 日 14:30–16:30「学习」，范围仅限本次写入。",
+                choices = listOf("once", "session", "deny"),
+                kind = "command",
+                toolName = "calendar.create",
+                device = ToolDevice.Phone,
+            ).toPart()
+        val reviewContext =
+            ApprovalReviewContext(
+                botName = "日程管家",
+                botProfile = "beta",
+                sessionLabel = "明天下午学习计划",
+                sessionId = "sess-cal-1",
+                countdownText = "45 秒内有效",
+            )
         ui.setContent {
             HermesTheme(HermesThemePackSpec(themePack = HermesThemePack.Window, themeMode = HermesThemeMode.Light)) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(16.dp)
-                        .testTag("shot-root"),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    val cardShape = RoundedCornerShape(22.dp)
-                    Column(
+                CompositionLocalProvider(LocalApprovalReviewContext provides reviewContext) {
+                    Box(
                         Modifier
-                            .fillMaxWidth()
-                            .matteTonalSurface(
-                                shape = cardShape,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                elevation = 3.dp,
-                            ).padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(16.dp)
+                            .testTag("shot-root"),
+                        contentAlignment = Alignment.BottomCenter,
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "需要审批 · 写入手机日历",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = LocalHermesSemanticColors.current.warning,
-                                modifier = Modifier.weight(1f),
-                            )
-                            DeviceBadge(LocalPalette.current, ToolDevice.Phone)
-                        }
-                        Text(
-                            "将在「个人与工作日程」新建 12 月 24 日 14:30–16:30「学习」，范围仅限本次写入。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        ApprovalDecisionButtons(
-                            hasDeny = true,
-                            hasOnce = true,
-                            hasSession = true,
-                            hasAlways = false,
-                            enabled = true,
-                            denyEnabled = true,
-                            onDeny = {},
-                            onOnce = {},
-                            onExpand = {},
+                        ApprovalCard(
+                            p = LocalPalette.current,
+                            part = part,
+                            busy = false,
+                            allowSession = true,
+                            onSubmit = {},
                         )
                     }
                 }
@@ -381,6 +434,12 @@ class OptionADesignVisualDeviceTest {
         ui.waitForIdle()
         ui.onNodeWithText("允许一次").assertIsDisplayed()
         ui.onNodeWithText("拒绝").assertIsDisplayed()
+        val isEn =
+            InstrumentationRegistry
+                .getInstrumentation()
+                .targetContext.resources.configuration.locales[0]
+                .language == "en"
+        ui.onNodeWithText(if (isEn) "This phone" else "这台手机").assertIsDisplayed()
         saveShot("05_approval_dock_light")
     }
 

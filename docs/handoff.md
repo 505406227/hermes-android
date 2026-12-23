@@ -17,14 +17,14 @@
 
 1. **静态分析、格式与构建门禁（L01–L02）**：
    - **Android Lint（`:app:lintDebug`，`-Xmx4g`）**：**0 错误**（已修复 8c4 遗留的 `BotManagementScreen.kt` `SuspiciousIndentation` 与 `NetworkEnvironment.kt` `StateFlowValueCalledInComposition`；`gradle.properties` 堆内存已调优至 `-Xmx4g -XX:MaxMetaspaceSize=1g`）。
-   - **ktlint（`:app:ktlintCheck`，与 GitHub CI 完全一致）**：**0 错误**（仅格式化与修正改动/非基线文件，175 份未改动历史基线文件与只读 `app/ktlint-baseline.sha256` 保持字节不变）。
+   - **ktlint（`:app:ktlintCheck`，与 GitHub CI 完全一致）**：**0 错误**（仅格式化与修正改动/非基线文件，历史基线文件与只读 `app/ktlint-baseline.sha256` 保持字节不变；`ChatSidePanel.kt` 已随本次复核修正脱离基线且零告警）。
    - **ABI 与 16 KiB 页对齐**：`x86_64` Debug APK 通过 `gateway/runtime/verify_abi.py`（`RC=0`，含 `liblkjingle_peerconnection_so.so` 23/23 原生库全满足 16 KiB 对齐与 M150 声明）；`arm64-v8a` Release APK 将在目标提交完成后单独以 `verify_abi.py` 与 `release_assets.py --verify` 核验。
 2. **自动化单元测试（L03–L04）**：
-   - **JVM 单元测试（`:app:testDebugUnitTest`）**：**272 个套件 / 2,013 项测试全部通过（0 失败 / 0 报错 / 0 跳过）**（含新增的 `LiveVoiceHandshakeTest`、`CapabilityOwnershipTest`、`ScheduledTaskRecoveryTest` 回归覆盖）。
+   - **JVM 单元测试（`:app:testDebugUnitTest`）**：**272 个套件 / 2,016 项测试全部通过（0 失败 / 0 报错 / 0 跳过）**（含新增的 `LiveVoiceHandshakeTest` [含直连 WebSocket `session.closed`/`error` 收尾与 `checkLiveVoicePreSendNetwork` 回环豁免回归]、`CapabilityOwnershipTest`、`ScheduledTaskRecoveryTest` 覆盖）。
    - **Python 全套单测**：**170 / 170 通过（0 失败）** — `gateway/runtime/tests` 71 项（在注入 Hermes `v1.0.8` 源码时 71/71 无跳过，`uv run` 离线常规跑 70 通过 / 1 跳过 `test_bundled_parser`）、`relay/test_relay.py` **30 / 30**、`scripts/remote_validation/test_lab.py` **16 / 16**（含 PSI 护栏测试）、`scripts/feature_audit` **53 / 53**（`matrix_test` 23 + `service_test` 21 + `ui_test` 9）。
 3. **L05 Android 14（API 34）全量模拟器实跑与 Option A 视觉核验**：
    - 在本机 WHPX 加速干净 Android 14（API 34，`x86_64`）模拟器上逐套实跑 **全部 92 个 `androidTest` 套件共 437 项测试**：初跑 78/92 通过，定位并修复全部 14 套中的真实缺陷与 Option A 对齐项后重跑全绿，累计 **92 / 92 套件、437 / 437 项测试全部 PASS（0 失败）**（含真 GeckoView 162 `WebCommentModeDeviceTest` 1/1 & `BrowserDeviceTest` 5/5、`EmbeddedGatewayDeviceTest`、`GptLiveWebRtcDeviceTest` 4/4、`R15StreamingPerformanceDeviceTest` 2/2、`MobileActionDeviceTest` 8/8、`BatchReviewDeviceTest` 8/8、`ComposerViewportDeviceTest` 4/4、`ProjectIntroductionDeviceTest` 22/22、`ThemeArchiveDeviceTest` 8/8、`WorkspaceNavigationDeviceTest` 12/12、`OptionADesignVisualDeviceTest` 7/7）。
-   - 捕获并人工目视逐帧核对 **8 张 API 34 实机渲染截图**（首次欢迎、对话主页、左历史抽屉、右当前会话抽屉、审批停靠栏、深色设置、纸页浅色、森林深色）：确认零玻璃反光、窄屏零底部导航栏、按钮/卡片几何克制、深色分段控件选中态对比清晰、核心判断信息在 1–2 秒内可读。模拟器实测不能替代 L09 物理 ARM64 真机验证。
+   - 复核轮在本机 WHPX 加速干净 Android 14（API 34，`x86_64`）模拟器重跑受影响核心 14 个 `androidTest` 套件共 **110 / 110 项测试全部 PASS（0 失败）**（含更新后的 `OptionADesignVisualDeviceTest` 7/7、真 `ApprovalCard` + `DeviceBadge`、真实会话列表 + 长按重命名菜单、`BotProfileFooter` 底栏、右抽屉「当前会话」标题 + 4 色上下文图例与百分比、以及 `WorkspaceNavigationDeviceTest`、`AquaInteractionDeviceTest`、`GlassTrackDeviceTest`、`GuidanceDeviceTest`、`GptLiveWebRtcDeviceTest`、`FoldMotionDeviceTest`、`ProjectIntroductionDeviceTest`、`SessionLookupDeviceTest`、`MobileActionDeviceTest`、`BatchReviewDeviceTest`、`ComposerViewportDeviceTest`、`ParityModulesDeviceTest`、`ThemeArchiveDeviceTest`），并重新逐帧目视核对 **8 张 API 34 实机渲染截图**（首次欢迎、对话主页、左历史抽屉、右当前会话抽屉、真审批卡、深色设置、纸页浅色、森林深色）：确认零玻璃反光、窄屏零底部导航栏、按钮/卡片几何克制、深色分段控件选中态对比清晰、核心判断信息在 1–2 秒内可读。模拟器实测不能替代 L09 物理 ARM64 真机验证。
 4. **L07 真实云端大模型端到端自主执行验收（隔离原版 Hermes `v1.0.8` + 官方连接器 `2.0.4` + `deepseek-v4.1-flash:1214`）**：
    - 严格遵守 `docs/mobile-task-acceptance.md` 与 `AGENTS.md`（未修改原版 Hermes、零输出 token 截断、系统提示词仅含客观 `<device>` XML 事实、零硬编码步骤/回读/调用次数指令）：
      - **`V4-01`（PASS，额外交互 0 次）**：8 次工具调用（23.1s），准确新建 14:30–16:30 学习日程与 14:15 提醒，零冲突，自主回读核对。
@@ -49,7 +49,7 @@
 **本轮重点功能与边界收口**
 
 - **Option A（`design/frontend` `50ad32f` 严格回归）**：彻底删除 `GlassTrack.kt` 及全部 `glassSurface`/`HomeNavigationBar`/`foldedAccent` 调用；还原纯哑光 `HermesSegmentedControl`（支持点击、1:1 外部拖动与 LTR/RTL 水平滑动切换，深浅色对比度清晰）；`HermesButton` / `HermesFilterChip` 采用 48dp 触控热区包裹 40dp/32dp 克制视觉体；恢复窄屏 `D-02` 对话优先单栏根布局（无底部 Tab 栏），左历史抽屉（无 `×` 关闭键、含服务器切换、搜索、`私聊/群聊/项目` 分段、Bot 边沿露头轨、132dp 滑出归档/删除、`>=52dp` 绿色勾选未读徽章、四项工作台快链与含 `UpdateDot` 的底栏）与右当前会话抽屉（纯左滑手势、四色上下文占比与 `/compact`）。
-- **边界缺陷修复**：修复 WebRTC 实时语音媒体会话接线与麦克风设置直跳、技能/插件/MCP 预发送网络策略与 429/epoch 门控、定时任务 `jitter_seconds`（0..3600）与 `paused_reason` 排除 PUT；以及 API 34 全量压测抓出的 9 项真实问题（永久授权横幅撤权即时关闭、缺 `LocalActivityResultRegistryOwner` 防崩、批量删除权限漂移锁存、Android 14 非线性字号缩放下输入栏参数行堆叠、`ConnectionHeader` 大字号宽度测量、搜索结果置顶防输入法遮挡、定时收件箱详情状态标签语义合并、操作面板键盘 Escape 关闭）。
+- **边界缺陷修复**：修复 WebRTC 实时语音媒体会话接线、直连 WebSocket `session.closed`/`error` 收尾与 `onEnded` 句柄释放、本机回环串联模式网络策略豁免、`LocalActivityResultRegistryOwner` 防崩及麦克风设置直跳；修复技能/插件/MCP 预发送网络策略与 429/epoch 门控；修复定时任务 `jitter_seconds`（0..3600）与 `paused_reason` 排除 PUT；补齐左抽屉「历史」标题、底部工作台快链落位、无项目入口隐藏「项目」分段与会话长按上下文菜单（置顶/重命名/归档/删除），补齐右抽屉 `drawerWidth` 宽度、壁纸、「当前会话」标题与 4 色图例+百分比；以及 API 34 全量压测抓出的 9 项真实问题（永久授权横幅撤权即时关闭、缺 `LocalActivityResultRegistryOwner` 防崩、批量删除权限漂移锁存、Android 14 非线性字号缩放下输入栏参数行堆叠、`ConnectionHeader` 大字号宽度测量、搜索结果置顶防输入法遮挡、定时收件箱详情状态标签语义合并、操作面板键盘 Escape 关闭）。
 - **H07 更新检查已定案**：自动检查新版本并及时提醒用户，「自动下载更新」默认关闭且独立可控。
 
 **工作区与后续接手约束**

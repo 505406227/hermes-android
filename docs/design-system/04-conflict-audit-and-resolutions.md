@@ -1,6 +1,6 @@
 # 04 · Product & Codebase Conflict Audit and Engineering Resolutions
 
-> **适用范围**　本文记录 `50ad32f` 对构建 47 候选的设计审计。旧页面、行号、阶段计划和决策状态仅用于追溯。现在的四栏入口、引导和权限以[设计索引](README.md)、[按需提示](guidance.md)及[产品规则](../product-philosophy.md)为准。`C-14`、`C-17` 已按本轮入口校正，验收另见[覆盖矩阵](../feature-coverage.md)。
+> **适用范围**　本文记录 `50ad32f` 对构建 47 候选的设计审计。旧页面、行号与阶段计划仅用于追溯。当前已按 2026-12-23 Option A 恢复 `D-02` 聊天优先单栏主屏与纯哑光层次（无窄屏底部栏），引导和权限以[设计索引](README.md)、[按需提示](guidance.md)及[产品规则](../product-philosophy.md)为准。`C-14`、`C-17` 已按本轮入口校正，验收另见[覆盖矩阵](../feature-coverage.md)。
 >
 > **Core Dual-Baseline Mandate**:
 > - **Visual & Interaction Baseline**: Finalized mobile design system (Material 3 Expressive tokens, gesture-native drawers, zero visible scrollbars, calm surfaces, inline rewrite, titleless approval dock, minimal bubble geometry, 4-layer onboarding).
@@ -493,7 +493,7 @@
 
 ## 3. Product Decisions Tracker (6 Locked · 0 Pending)
 
-以下六项保留原始决策编号。`D-02` 的抽屉首页已由四栏入口替代，`D-06` 的首次配置改为连接后按需帮助。各项实际验收依据见[覆盖矩阵](../feature-coverage.md)。
+以下六项保留原始决策编号。2026-12-23 Option A 已恢复并锁定 `D-02` 聊天优先抽屉主屏（无窄屏底部 Tab 栏），`D-06` 的首次配置改为连接后按需帮助。各项实际验收依据见[覆盖矩阵](../feature-coverage.md)。
 
 - [x] **D-01 · 【已拍板 (Locked)】 Execution Device Labeling (`R20`/`R27` vs. `stripDeviceSuffix` Minimalism — see `C-13`)**
   - **Status**: **已拍板 (Locked)**
