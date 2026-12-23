@@ -84,12 +84,17 @@ class PhoneGatewayTest {
 
         val customUrl = checkNotNull(PhoneProtocol.endpoint("https://model.invalid/v1"))
         assertNull(phoneAddressProblem(customUrl, "", reuse = false))
-        val notices = listOf(
-            Triple(phoneReceiverNotice(ollamaUrl, null, "Ollama Cloud", sendsKey = true), "Ollama Cloud", true),
-            Triple(phoneReceiverNotice(customUrl, null, null, sendsKey = false), "model.invalid", false),
-            Triple(phoneReceiverNotice(customUrl, null, null, sendsKey = true), "model.invalid", true),
-            Triple(phoneReceiverNotice(AccountProvider.Nous.url, AccountProvider.Nous, null, sendsKey = false), AccountProvider.Nous.label, false),
-        )
+        val notices =
+            listOf(
+                Triple(phoneReceiverNotice(ollamaUrl, null, "Ollama Cloud", sendsKey = true), "Ollama Cloud", true),
+                Triple(phoneReceiverNotice(customUrl, null, null, sendsKey = false), "model.invalid", false),
+                Triple(phoneReceiverNotice(customUrl, null, null, sendsKey = true), "model.invalid", true),
+                Triple(
+                    phoneReceiverNotice(AccountProvider.Nous.url, AccountProvider.Nous, null, sendsKey = false),
+                    AccountProvider.Nous.label,
+                    false,
+                ),
+            )
         for ((notice, recipient, expectsKey) in notices) {
             assertTrue(notice, notice.contains("本机") && notice.contains(recipient))
             assertEquals(notice, expectsKey, notice.contains("密钥"))
@@ -122,9 +127,15 @@ class PhoneGatewayTest {
 
         // Rotation snapshots keep non-sensitive manual drafts during incomplete URL entry, never persist raw/secret URLs.
         for (incompleteUrl in listOf("https://", "https://model.invalid:", "model.invalid/v1")) {
-            val incompleteDraft = PhoneEntryDraft(
-                defaultOllama.toggleDetails().editLabel("自建").editModel("qwen3:8b").editAddress(incompleteUrl, selected = null).first,
-            )
+            val incompleteDraft =
+                PhoneEntryDraft(
+                    defaultOllama
+                        .toggleDetails()
+                        .editLabel("自建")
+                        .editModel("qwen3:8b")
+                        .editAddress(incompleteUrl, selected = null)
+                        .first,
+                )
             val snap = incompleteDraft.snapshot()
             assertEquals(incompleteUrl, listOf("", "自建", "", "qwen3:8b", Provider.API_MODE_CHAT_COMPLETIONS, "true", "true", "true"), snap)
             val restoredIncomplete = requireNotNull(PhoneEntryDraft.restore(snap).form)
@@ -134,15 +145,22 @@ class PhoneGatewayTest {
         }
 
         // Legacy 6-field snapshots infer Ollama system default so a subsequent origin change still clears it.
-        val legacyOllama = requireNotNull(
-            PhoneEntryDraft.restore(listOf("", "", PhoneProtocol.OLLAMA, PhoneProtocol.SUGGESTED_MODEL, Provider.API_MODE_CHAT_COMPLETIONS, "false")).form,
-        )
+        val legacyOllama =
+            requireNotNull(
+                PhoneEntryDraft
+                    .restore(
+                        listOf("", "", PhoneProtocol.OLLAMA, PhoneProtocol.SUGGESTED_MODEL, Provider.API_MODE_CHAT_COMPLETIONS, "false"),
+                    ).form,
+            )
         assertFalse(legacyOllama.manualModel)
         assertEquals("", legacyOllama.editAddress("https://model.invalid/v1", selected = null).first.model)
 
         for (badUrl in listOf("http://secret@example.com", "https://example.com/?key=sk-123", "https://localhost/v1")) {
             assertTrue(badUrl, PhoneEntryDraft(PhoneSetupForm(base = badUrl)).snapshot().isEmpty())
-            val dirtyCustom = PhoneEntryDraft(PhoneSetupForm(base = badUrl, details = true, model = "qwen3:8b", manualModel = true)).snapshot()
+            val dirtyCustom =
+                PhoneEntryDraft(
+                    PhoneSetupForm(base = badUrl, details = true, model = "qwen3:8b", manualModel = true),
+                ).snapshot()
             assertTrue(badUrl, dirtyCustom.none { it.contains("secret") || it.contains("sk-123") || it.contains("localhost") })
             assertEquals("", dirtyCustom[2])
         }
@@ -150,21 +168,23 @@ class PhoneGatewayTest {
 
     @Test
     fun savedProfilesAndAccountsEnforceExactEndpointCredentialBoundaries() {
-        val accountSaved = SavedService(
-            id = "c".repeat(32),
-            label = AccountProvider.Nous.label,
-            address = AccountProvider.Nous.url.toString(),
-            model = "hermes-3",
-            hasKey = false,
-            account = AccountProvider.Nous,
-        )
-        val proxySaved = SavedService(
-            id = "b".repeat(32),
-            label = "Team A",
-            address = "https://proxy.invalid/team-a/v1",
-            model = "team-a-model",
-            hasKey = true,
-        )
+        val accountSaved =
+            SavedService(
+                id = "c".repeat(32),
+                label = AccountProvider.Nous.label,
+                address = AccountProvider.Nous.url.toString(),
+                model = "hermes-3",
+                hasKey = false,
+                account = AccountProvider.Nous,
+            )
+        val proxySaved =
+            SavedService(
+                id = "b".repeat(32),
+                label = "Team A",
+                address = "https://proxy.invalid/team-a/v1",
+                model = "team-a-model",
+                hasKey = true,
+            )
         val otherUrl = checkNotNull(PhoneProtocol.endpoint("https://model.invalid/v1"))
 
         // OAuth accounts have hasKey == false yet still require profile ID for exact-URL discovery and in-place save.

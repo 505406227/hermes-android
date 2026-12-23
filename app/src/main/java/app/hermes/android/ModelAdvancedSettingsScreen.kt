@@ -17,16 +17,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal enum class ModelAdvancedTab(val label: String, val icon: AppIconName) {
+internal enum class ModelAdvancedTab(
+    val label: String,
+    val icon: AppIconName,
+) {
     PREFERENCES("对话偏好", AppIconName.Settings),
     FALLBACK("备用模型", AppIconName.Branch),
     AUXILIARY("辅助任务", AppIconName.Tool),
@@ -108,35 +111,42 @@ internal class AdvancedModelWorkspace(
         if (local) client.access?.verifyLocal() else client.access?.verify()
     }
 
-    fun read(local: Boolean = false, action: suspend () -> Unit) {
+    fun read(
+        local: Boolean = false,
+        action: suspend () -> Unit,
+    ) {
         if (revoked || writing || editor != null) return
         val revision = ++ticket
         reading?.cancel()
         issue = null
         notice = null
         loading = true
-        reading = scope.launch {
-            try {
-                verify(local)
-                action()
-                client.access?.verifyLocal()
-                needsReview = false
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (ticket == revision && !revokeIfNeeded(error)) {
-                    needsReview = true
-                    issue = providerOperationProblem(error, "读取失败。请重试。")
+        reading =
+            scope.launch {
+                try {
+                    verify(local)
+                    action()
+                    client.access?.verifyLocal()
+                    needsReview = false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (ticket == revision && !revokeIfNeeded(error)) {
+                        needsReview = true
+                        issue = providerOperationProblem(error, "读取失败。请重试。")
+                    }
+                } finally {
+                    if (ticket == revision) loading = false
                 }
-            } finally {
-                if (ticket == revision) loading = false
             }
-        }
     }
 
     /** Keep the draft when saving fails. The next attempt is always a user's
      * decision. A missing receipt requires re-reading the actual configuration. */
-    fun submit(local: Boolean = false, action: suspend () -> String?) {
+    fun submit(
+        local: Boolean = false,
+        action: suspend () -> String?,
+    ) {
         if (!writable) return
         issue = null
         notice = null
@@ -183,8 +193,12 @@ internal class AdvancedModelWorkspace(
         }
 
     fun confirm(
-        title: String, message: String, button: String, danger: Boolean = false,
-        local: Boolean = false, action: suspend () -> String,
+        title: String,
+        message: String,
+        button: String,
+        danger: Boolean = false,
+        local: Boolean = false,
+        action: suspend () -> String,
     ) {
         open {
             ModelEditorPane(title, ::close) {
@@ -196,42 +210,57 @@ internal class AdvancedModelWorkspace(
         }
     }
 
-    suspend fun replaceFallback(original: FallbackConfigSnapshot, next: FallbackConfigSnapshot): String {
+    suspend fun replaceFallback(
+        original: FallbackConfigSnapshot,
+        next: FallbackConfigSnapshot,
+    ): String {
         guard(client.getFallbackConfig(profile) == original)
         client.saveFallbackConfig(next.fallbackProviders, next.minSwitchResetSeconds, profile, baseline = original)
         fallback = readBack { client.getFallbackConfig(profile).also { check(it == next) } }
         return "已更新备用模型。"
     }
 
-    suspend fun replaceRoutes(original: DelegationRoutingSnapshot, next: DelegationModelMap): String {
+    suspend fun replaceRoutes(
+        original: DelegationRoutingSnapshot,
+        next: DelegationModelMap,
+    ): String {
         guard(original.modelMap.canReplaceRoutes && client.getDelegationRouting(profile).modelMap == original.modelMap)
         val saved = client.saveDelegationModelMap(next.options, next.defaultRoute, profile = profile)
         val expected = next.copy(options = next.options.map { it.copy(originalName = it.name) })
-        routing = readBack {
-            check(saved == expected)
-            client.getDelegationRouting(profile).also { check(it.modelMap == expected) }
-        }
+        routing =
+            readBack {
+                check(saved == expected)
+                client.getDelegationRouting(profile).also { check(it.modelMap == expected) }
+            }
         return "已更新模型路由。"
     }
 
-    suspend fun replaceBots(original: DelegationRoutingSnapshot, next: DelegationProfileRoutes): String {
+    suspend fun replaceBots(
+        original: DelegationRoutingSnapshot,
+        next: DelegationProfileRoutes,
+    ): String {
         val latest = client.getDelegationRouting(profile)
         guard(latest.profileRoutes == original.profileRoutes && latest.availableProfiles == original.availableProfiles)
         val saved = client.saveDelegationProfileRoutes(next.profiles, next.defaultProfile, profile)
-        routing = readBack {
-            check(saved == next)
-            client.getDelegationRouting(profile).also { check(it.profileRoutes == next) }
-        }
+        routing =
+            readBack {
+                check(saved == next)
+                client.getDelegationRouting(profile).also { check(it.profileRoutes == next) }
+            }
         return "已更新可委派的 Bot。"
     }
 
-    suspend fun replaceMix(original: MoaConfigSnapshot, next: MoaConfigSnapshot): String {
+    suspend fun replaceMix(
+        original: MoaConfigSnapshot,
+        next: MoaConfigSnapshot,
+    ): String {
         guard(!original.readOnly && client.getMoaWorkspace(profile) == original)
         val saved = client.saveMoaConfig(next, profile)
-        moa = readBack {
-            check(saved == next)
-            client.getMoaWorkspace(profile).also { check(it == next) }
-        }
+        moa =
+            readBack {
+                check(saved == next)
+                client.getMoaWorkspace(profile).also { check(it == next) }
+            }
         return "已更新多模型协作。"
     }
 }
@@ -252,8 +281,11 @@ internal fun ModelAdvancedSettingsScreen(
         val scroll = rememberScrollState()
         LaunchedEffect(active) { state.load(active) }
         val reload = { state.load(active) }
-        val canRefresh = (page.remote || active == ModelAdvancedTab.PREFERENCES) &&
-            !state.writing && !state.revoked && !state.loading
+        val canRefresh =
+            (page.remote || active == ModelAdvancedTab.PREFERENCES) &&
+                !state.writing &&
+                !state.revoked &&
+                !state.loading
         ProfileSettingsLayout(
             title = "模型与路由",
             onBack = onBack,
@@ -265,7 +297,10 @@ internal fun ModelAdvancedSettingsScreen(
             },
         ) {
             ModelWorkspaceSections(
-                client.access, ModelAdvancedTab.entries.map { it.icon to it.label }, active.ordinal, !state.writing && !state.revoked,
+                client.access,
+                ModelAdvancedTab.entries.map { it.icon to it.label },
+                active.ordinal,
+                !state.writing && !state.revoked,
             ) { next ->
                 if (active.ordinal != next && !state.writing) {
                     active = ModelAdvancedTab.entries[next]
@@ -284,12 +319,14 @@ internal fun ModelAdvancedSettingsScreen(
                 }
             }
             state.notice?.let { ModelFeedback(it) }
-            if (!state.revoked) when (active) {
-                ModelAdvancedTab.PREFERENCES -> ModelDefaults(state, page.remote)
-                ModelAdvancedTab.FALLBACK -> state.fallback?.let { FallbackChain(state, it) }
-                ModelAdvancedTab.AUXILIARY -> state.auxiliary?.let { AuxiliaryTasks(state, it) }
-                ModelAdvancedTab.DELEGATION -> state.routing?.let { DelegationRoutes(state, it) }
-                ModelAdvancedTab.MOA -> state.moa?.let { ModelMixtures(state, it) }
+            if (!state.revoked) {
+                when (active) {
+                    ModelAdvancedTab.PREFERENCES -> ModelDefaults(state, page.remote)
+                    ModelAdvancedTab.FALLBACK -> state.fallback?.let { FallbackChain(state, it) }
+                    ModelAdvancedTab.AUXILIARY -> state.auxiliary?.let { AuxiliaryTasks(state, it) }
+                    ModelAdvancedTab.DELEGATION -> state.routing?.let { DelegationRoutes(state, it) }
+                    ModelAdvancedTab.MOA -> state.moa?.let { ModelMixtures(state, it) }
+                }
             }
         }
         state.editor?.invoke()
@@ -318,7 +355,10 @@ internal fun ModelSettingActions(
     if (state.needsReview && !canRecheck) ModelSettingNote("请关闭编辑器，刷新后核对。")
     ModelActions {
         HermesButton(
-            button, action, enabled = state.writable && valid && (if (local) page.permission.local else page.remote), maxLines = 3,
+            button,
+            action,
+            enabled = state.writable && valid && (if (local) page.permission.local else page.remote),
+            maxLines = 3,
             style = if (danger) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
         )
         TextButton(onClick = state::close, enabled = !state.writing) { Text("取消") }
@@ -327,8 +367,12 @@ internal fun ModelSettingActions(
 
 @Composable
 internal fun ModelSettingField(
-    label: String, value: String, editable: Boolean, number: Boolean = false,
-    multi: Boolean = false, change: (String) -> Unit,
+    label: String,
+    value: String,
+    editable: Boolean,
+    number: Boolean = false,
+    multi: Boolean = false,
+    change: (String) -> Unit,
 ) {
     // Avoid clipping a floating label when the field is narrower than its
     // translated name. Announce it once, as part of the field.
@@ -346,8 +390,12 @@ internal fun ModelSettingField(
 
 @Composable
 internal fun ModelSettingChoices(
-    title: String, options: List<String>, value: String?, enabled: Boolean,
-    describe: (String) -> String, change: (String) -> Unit,
+    title: String,
+    options: List<String>,
+    value: String?,
+    enabled: Boolean,
+    describe: (String) -> String,
+    change: (String) -> Unit,
 ) {
     SettingsSectionHeader(title)
     ModelActions {
@@ -358,17 +406,30 @@ internal fun ModelSettingChoices(
 }
 
 @Composable
-internal fun ModelEffortChoices(value: String?, enabled: Boolean, change: (String?) -> Unit) {
-    ModelSettingChoices("思考等级", listOf("") + MODEL_PREF_REASONING_EFFORTS, value, enabled,
+internal fun ModelEffortChoices(
+    value: String?,
+    enabled: Boolean,
+    change: (String?) -> Unit,
+) {
+    ModelSettingChoices(
+        "思考等级",
+        listOf("") + MODEL_PREF_REASONING_EFFORTS,
+        value,
+        enabled,
         { if (it.isEmpty()) "跟随默认" else reasoningEffortLabel(it) },
     ) { change(it.ifBlank { null }) }
 }
 
-internal fun <T> List<T>.replacingModelAt(index: Int, value: T): List<T> =
-    if (index == size) this + value else toMutableList().apply { this[index] = value }
+internal fun <T> List<T>.replacingModelAt(
+    index: Int,
+    value: T,
+): List<T> = if (index == size) this + value else toMutableList().apply { this[index] = value }
 
 @Composable
-private fun ModelDefaults(state: AdvancedModelWorkspace, remote: Boolean) {
+private fun ModelDefaults(
+    state: AdvancedModelWorkspace,
+    remote: Boolean,
+) {
     ModelSettingNote("偏好只保存在本机，按账号和 Bot 分开。切回模型时只应用它支持的选项。当前对话的选择优先。")
     val busy = state.writing || state.loading
     SettingsControlSection("新对话的主模型") {
@@ -378,11 +439,12 @@ private fun ModelDefaults(state: AdvancedModelWorkspace, remote: Boolean) {
             } else {
                 Text("${info.provider} / ${info.model}", style = MaterialTheme.typography.titleMedium)
                 if (info.effectiveContextLength > 0) Text("上下文上限 ${info.effectiveContextLength} 个词元")
-                val extras = buildList {
-                    if (info.capabilities.supportsTools == true) add("工具")
-                    if (info.capabilities.supportsVision == true) add("图像")
-                    if (info.capabilities.supportsReasoning == true) add("思考")
-                }
+                val extras =
+                    buildList {
+                        if (info.capabilities.supportsTools == true) add("工具")
+                        if (info.capabilities.supportsVision == true) add("图像")
+                        if (info.capabilities.supportsReasoning == true) add("思考")
+                    }
                 if (extras.isNotEmpty()) ModelSettingNote(extras.joinToString(" · "))
                 state.suggestion?.let { suggested ->
                     if (suggested.provider == info.provider.lowercase()) {
@@ -391,7 +453,8 @@ private fun ModelDefaults(state: AdvancedModelWorkspace, remote: Boolean) {
                 }
                 ModelActions {
                     TextButton(
-                        onClick = { state.editPreferences(info.provider, info.model) }, enabled = !busy,
+                        onClick = { state.editPreferences(info.provider, info.model) },
+                        enabled = !busy,
                     ) { Text("设置偏好") }
                     TextButton(onClick = {
                         state.read { state.suggestion = state.client.getRecommendedDefault(info.provider, state.profile) }
@@ -408,7 +471,9 @@ private fun ModelDefaults(state: AdvancedModelWorkspace, remote: Boolean) {
                     state.suggestion = null
                 }
             },
-            enabled = remote && !busy, leadingIcon = AppIconName.Search, maxLines = 2,
+            enabled = remote && !busy,
+            leadingIcon = AppIconName.Search,
+            maxLines = 2,
         )
     }
     SettingsSectionHeader("本机偏好 · ${state.remembered.size}")
@@ -434,14 +499,18 @@ private fun ModelDefaults(state: AdvancedModelWorkspace, remote: Boolean) {
                             state.remembered = state.preferences.listAll()
                             "已清除本机偏好。"
                         }
-                    }, enabled = !busy,
+                    },
+                    enabled = !busy,
                 ) { Text("清除") }
             }
         }
     }
 }
 
-private fun AdvancedModelWorkspace.editPreferences(provider: String, model: String) {
+private fun AdvancedModelWorkspace.editPreferences(
+    provider: String,
+    model: String,
+) {
     if (client.access?.permission?.local == false) return
     needsReview = false
     val initial = preferences.get(provider, model)
@@ -456,7 +525,8 @@ private fun AdvancedModelWorkspace.editPreferences(provider: String, model: Stri
                 tier = it.ifBlank { null }
             }
             ModelSettingActions(
-                this@editPreferences, local = true,
+                this@editPreferences,
+                local = true,
                 valid = effort != initial?.reasoningEffort || tier != initial?.fastMode,
             ) {
                 submit(local = true) {

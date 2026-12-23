@@ -460,25 +460,35 @@ class CommandPaletteTest {
     @Test
     fun repeatedActionIdCannotRebindAStopOrSteerAfterTheReviewedTurnOrGrantChanges() {
         val fired = mutableListOf<CommandPaletteTarget>()
-        val controller = CommandPaletteController(
-            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
-            onDispatchTarget = { target, _ -> fired.add(target) },
-        )
+        val controller =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { target, _ -> fired.add(target) },
+            )
         val base = sampleSnapshot()
         val owner = TaskOwner("https://hermes.example.test", "acct-alpha", 1, 2, "default", 3, 4L to 5L)
-        fun session() = SessionState("same-local-key").apply {
-            botProfile = owner.profile
-            sessionId = "sess-1"
-            live = LiveTurn()
-        }
-        fun snapshot(session: SessionState, grant: Long) = base.copy(
+
+        fun session() =
+            SessionState("same-local-key").apply {
+                botProfile = owner.profile
+                sessionId = "sess-1"
+                live = LiveTurn()
+            }
+
+        fun snapshot(
+            session: SessionState,
+            grant: Long,
+        ) = base.copy(
             activeRun = base.activeRun.copy(location = TaskLocation.capture(owner.copy(grant = grant), session, 7)),
         )
+
         fun item(action: CommandPaletteActiveRunAction) =
-            controller.currentHits(limit = 250).single {
-                it.item.category == CommandPaletteCategory.ACTIVE_RUN &&
-                    (it.item.target as? CommandPaletteTarget.RunActiveRunAction)?.action == action
-            }.item
+            controller
+                .currentHits(limit = 250)
+                .single {
+                    it.item.category == CommandPaletteCategory.ACTIVE_RUN &&
+                        (it.item.target as? CommandPaletteTarget.RunActiveRunAction)?.action == action
+                }.item
 
         controller.updateSnapshot(snapshot(session(), 3))
         controller.open()
@@ -513,22 +523,35 @@ class CommandPaletteTest {
     @Test
     fun anApprovalShortcutCannotFollowAReusedRequestIntoAnotherSession() {
         val selected = mutableListOf<CommandPaletteTarget>()
-        val controller = CommandPaletteController(
-            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
-            onDispatchTarget = { target, _ -> selected.add(target) },
-        )
-        val first = CommandCenterSource(
-            "server", "同名", "bot", "同名", sessionId = "A", sessionTitle = "旧会话", requestId = "reused",
-        )
+        val controller =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { target, _ -> selected.add(target) },
+            )
+        val first =
+            CommandCenterSource(
+                "server",
+                "同名",
+                "bot",
+                "同名",
+                sessionId = "A",
+                sessionTitle = "旧会话",
+                requestId = "reused",
+            )
         val other = first.copy(sessionId = "B", sessionTitle = "另一会话")
         val base = sampleSnapshot()
+
         fun show(source: CommandCenterSource) {
             controller.updateSnapshot(base.copy(activeRun = base.activeRun.copy(pendingApprovalCount = 1, approval = source)))
         }
-        fun choice() = controller.currentHits(limit = 250).single {
-            (it.item.target as? CommandPaletteTarget.RunActiveRunAction)?.action ==
-                CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL
-        }.item
+
+        fun choice() =
+            controller
+                .currentHits(limit = 250)
+                .single {
+                    (it.item.target as? CommandPaletteTarget.RunActiveRunAction)?.action ==
+                        CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL
+                }.item
         show(first)
         controller.open()
         val original = choice()
@@ -545,19 +568,23 @@ class CommandPaletteTest {
     @Test
     fun anUnavailableTurnActionNeverDispatchesAnUnrelatedNavigationOrMutation() {
         val base = sampleSnapshot()
-        val controller = CommandPaletteController(
-            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
-            onDispatchTarget = { _, _ -> error("ineligible action") },
-        )
+        val controller =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { _, _ -> error("ineligible action") },
+            )
         controller.updateSnapshot(
             base.copy(activeRun = base.activeRun.copy(stopUnavailable = "待核对", steerUnavailable = "请先审批")),
         )
         controller.open()
-        val unavailable = controller.currentHits(limit = 250).filter {
-            (it.item.target as? CommandPaletteTarget.RunActiveRunAction)?.action in setOf(
-                CommandPaletteActiveRunAction.STOP_CURRENT_TURN, CommandPaletteActiveRunAction.STEER_ACTIVE_RUN,
-            )
-        }
+        val unavailable =
+            controller.currentHits(limit = 250).filter {
+                (it.item.target as? CommandPaletteTarget.RunActiveRunAction)?.action in
+                    setOf(
+                        CommandPaletteActiveRunAction.STOP_CURRENT_TURN,
+                        CommandPaletteActiveRunAction.STEER_ACTIVE_RUN,
+                    )
+            }
         assertEquals(2, unavailable.size)
         for (hit in unavailable) {
             assertTrue(controller.submit(hit.item) is CommandPaletteDispatchResult.BlockedUnavailable)
@@ -714,11 +741,7 @@ internal class SectionGhFakeSharedPreferences : SharedPreferences {
             }
         }
 
-    override fun registerOnSharedPreferenceChangeListener(
-        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
-    ) = Unit
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
-    override fun unregisterOnSharedPreferenceChangeListener(
-        listener: SharedPreferences.OnSharedPreferenceChangeListener?,
-    ) = Unit
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 }

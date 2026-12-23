@@ -38,8 +38,7 @@ internal fun storageChannelGuidance(channel: StorageDistributionChannel): Storag
                 allFilesAccessAllowed = true,
                 recommendedPrimaryMode = StorageGrantMode.SAF_TREE_PERSISTED,
                 explanation =
-                    "支持多目录持久化 SAF 授权，也支持按需跳转系统“所有文件访问权限”" +
-                        "(MANAGE_EXTERNAL_STORAGE) 以获得广泛存储访问。",
+                    "可按需授权一个或多个指定文件夹，仅当前 Bot 可访问；也可前往系统设置开启“所有文件访问权限”。",
             )
         StorageDistributionChannel.GOOGLE_PLAY_STORE ->
             StorageChannelGuidance(
@@ -47,7 +46,7 @@ internal fun storageChannelGuidance(channel: StorageDistributionChannel): Storag
                 allFilesAccessAllowed = false,
                 recommendedPrimaryMode = StorageGrantMode.SAF_TREE_PERSISTED,
                 explanation =
-                    "Google Play 渠道受所有文件权限审核约束，默认优先使用多目录 SAF 持久化授权与 MediaStore。",
+                    "当前渠道默认使用指定文件夹与媒体库访问，不开放全局所有文件权限。",
             )
     }
 
@@ -96,11 +95,12 @@ internal data class PersistedFolderGrant(
                 treeUri = json.getString("tree_uri"),
                 label = json.getString("label"),
                 writable = json.optBoolean("writable", false),
-                maxFileBytes = if (json.has("max_file_bytes") && !json.isNull("max_file_bytes")) {
-                    json.getLong("max_file_bytes")
-                } else {
-                    null
-                },
+                maxFileBytes =
+                    if (json.has("max_file_bytes") && !json.isNull("max_file_bytes")) {
+                        json.getLong("max_file_bytes")
+                    } else {
+                        null
+                    },
                 allowBatchWrites = json.optBoolean("allow_batch_writes", true),
                 revision = json.optString("revision", UUID.randomUUID().toString()),
                 grantedAt = Instant.parse(json.getString("granted_at")),
@@ -264,14 +264,31 @@ internal class MultiFolderStorageManager(
             true
         }
 
-    fun revokeAllForProfile(owner: String, profile: String): Int =
-        removeMatching { it.owner == owner && it.profile == profile }
+    fun revokeAllForProfile(
+        owner: String,
+        profile: String,
+    ): Int = removeMatching { it.owner == owner && it.profile == profile }
 
-    fun retainProfiles(owner: String, roster: Set<String>): Int =
-        removeMatching { it.owner == owner && it.profile !in roster }
+    fun revokeMatchingProfiles(
+        owner: String,
+        removes: (String) -> Boolean,
+    ): Set<String> =
+        synchronized(lock) {
+            val all = loadAllStrict().toMutableList()
+            val removed = all.filter { it.owner == owner && removes(it.profile) }
+            if (removed.isEmpty()) return@synchronized emptySet()
+            all.removeAll { it.owner == owner && removes(it.profile) }
+            check(saveAll(all)) { "Failed to persist folder revocation" }
+            removed.map { it.treeUri }.distinct().forEach { uri -> releaseUnusedPermission(all, uri) }
+            removed.mapTo(linkedSetOf()) { it.profile }
+        }
 
-    fun revokeAllForSite(siteKey: String): Int =
-        removeMatching { it.siteKey.trimEnd('/') == siteKey.trimEnd('/') }
+    fun retainProfiles(
+        owner: String,
+        roster: Set<String>,
+    ): Int = removeMatching { it.owner == owner && it.profile !in roster }
+
+    fun revokeAllForSite(siteKey: String): Int = removeMatching { it.siteKey.trimEnd('/') == siteKey.trimEnd('/') }
 
     private fun removeMatching(matches: (PersistedFolderGrant) -> Boolean): Int =
         synchronized(lock) {
@@ -284,9 +301,10 @@ internal class MultiFolderStorageManager(
             removed.size
         }
 
-    internal fun referencesForTree(uri: String): List<Boolean>? = synchronized(lock) {
-        runCatching { loadAllStrict().filter { it.treeUri == uri }.map { it.writable } }.getOrNull()
-    }
+    internal fun referencesForTree(uri: String): List<Boolean>? =
+        synchronized(lock) {
+            runCatching { loadAllStrict().filter { it.treeUri == uri }.map { it.writable } }.getOrNull()
+        }
 
     /** Reconciles stored grants against live OS persisted URI permissions and All-Files state. */
     fun reconcile(
@@ -409,17 +427,21 @@ internal class MultiFolderStorageManager(
     }
 }
 
-internal data class FolderRelease(val read: Boolean, val write: Boolean)
+internal data class FolderRelease(
+    val read: Boolean,
+    val write: Boolean,
+)
 
 internal fun unusedFolderPermissions(
     single: List<Boolean>,
     multiple: List<Boolean>,
     read: Boolean,
     write: Boolean,
-): FolderRelease = FolderRelease(
-    read = read && single.isEmpty() && multiple.isEmpty(),
-    write = write && single.none { it } && multiple.none { it },
-)
+): FolderRelease =
+    FolderRelease(
+        read = read && single.isEmpty() && multiple.isEmpty(),
+        write = write && single.none { it } && multiple.none { it },
+    )
 
 internal enum class PendingStorageSettingsAction {
     ALL_FILES_ACCESS,
@@ -519,8 +541,7 @@ internal class AndroidStorageGrantBackend(
 
     override fun loadRawJson(): String? = prefs.getString(KEY_GRANTS, null)
 
-    override fun saveRawJson(serialized: String): Boolean =
-        prefs.commitOrRestore(mapOf(KEY_GRANTS to serialized))
+    override fun saveRawJson(serialized: String): Boolean = prefs.commitOrRestore(mapOf(KEY_GRANTS to serialized))
 
     internal fun releaseUnused(uri: String) {
         PhoneFolders(app).releaseUnused(Uri.parse(uri))

@@ -50,8 +50,12 @@ private val subagentEventTypes =
 internal fun NativeEvent.isNativeSubagentEvent(): Boolean = type in subagentEventTypes
 
 internal fun JSONObject.nativeSubagentTarget(): NativeSubagentTarget =
-    NativeSubagentTarget(clean("subagent_id"), clean("delegation_id"), optInt("task_index", -1).takeIf { it >= 0 },
-        clean("child_session_id").takeIf(String::isNotBlank))
+    NativeSubagentTarget(
+        clean("subagent_id"),
+        clean("delegation_id"),
+        optInt("task_index", -1).takeIf { it >= 0 },
+        clean("child_session_id").takeIf(String::isNotBlank),
+    )
 
 /** A confirmed background dispatch may reach the viewer before the child registers or emits a start. */
 internal fun NativeEvent.nativeSubagentDispatch(): List<NativeSubagentDispatch> {
@@ -203,6 +207,7 @@ internal suspend fun NativeGateway.followSubagents(
     require(sessionId.isNotBlank())
     val profile = requireNotNull(routeProfile)
     val feed = NativeSubagentFeed(sessionId, cursor, tracked, onEvent, onCursor, onSnapshot)
+
     fun guard() {
         if (expectedAuthentication != authenticationGeneration || !feed.hasTargets()) throw NativeTurnUnconfirmed()
         if (!mayRead("session.events.since") || !mayRead("subagent.list")) throw NativeReconnectNeeded()
@@ -225,10 +230,11 @@ internal suspend fun NativeGateway.followSubagents(
                     withReadOnlySessionProbe(profile, sessionId, expectedAuthentication, ::guard) { read ->
                         var quiet = 0
                         while (feed.hasTargets() && mayRead("session.events.since") && mayRead("subagent.list")) {
-                            val matched = feed.pollChildren(profile, read) {
-                                guard()
-                                callParityTool(profile, "subagent.list", JSONObject().put("session_id", sessionId), ::guard)
-                            }
+                            val matched =
+                                feed.pollChildren(profile, read) {
+                                    guard()
+                                    callParityTool(profile, "subagent.list", JSONObject().put("session_id", sessionId), ::guard)
+                                }
                             if (!feed.hasTargets()) return@withReadOnlySessionProbe
                             quiet = if (matched) 0 else quiet + 1
                             if (quiet >= QUIET_ROSTER_LIMIT) break
@@ -278,16 +284,17 @@ internal suspend fun NativeSubagentFeed.pollChildren(
     val epoch = reply.requireReplayIdentity(profile, sessionId)
     val next = requireNotNull(reply.nativeInteger("latest_seq"))
     if (next < 0 || reply.has("last_sequence") && reply.nativeInteger("last_sequence") != next) throw NativeTurnUnconfirmed()
-    val replayed = if (!exact || from.epoch != epoch || reply.optBoolean("snapshot_required") || reply.optBoolean("truncated")) {
-        align(NativeSubagentCursor(epoch, next))
-        false
-    } else {
-        if (next < from.sequence) throw NativeTurnUnconfirmed()
-        val entries = reply.optJSONArray("events") ?: throw NativeTurnUnconfirmed()
-        val delivered = replay(entries)
-        if (hasTargets() && cursor.sequence != next) throw NativeReconnectNeeded()
-        delivered
-    }
+    val replayed =
+        if (!exact || from.epoch != epoch || reply.optBoolean("snapshot_required") || reply.optBoolean("truncated")) {
+            align(NativeSubagentCursor(epoch, next))
+            false
+        } else {
+            if (next < from.sequence) throw NativeTurnUnconfirmed()
+            val entries = reply.optJSONArray("events") ?: throw NativeTurnUnconfirmed()
+            val delivered = replay(entries)
+            if (hasTargets() && cursor.sequence != next) throw NativeReconnectNeeded()
+            delivered
+        }
     if (!hasTargets()) return replayed
     val rows = roster()
     if (!hasTargets()) return false
@@ -295,10 +302,18 @@ internal suspend fun NativeSubagentFeed.pollChildren(
     return snapshot(rows) || replayed
 }
 
-internal fun JSONObject.requireReplayIdentity(profile: String, sessionId: String): String {
+internal fun JSONObject.requireReplayIdentity(
+    profile: String,
+    sessionId: String,
+): String {
     val epoch = nativeText("replay_epoch")
-    if (!matchesActionOwner(profile, sessionId) || !actionSignalsAgree() ||
-        !epoch.matches(Regex("[a-f0-9]{32}")) || has("epoch") && opt("epoch") != epoch
-    ) throw NativeTurnUnconfirmed()
+    if (!matchesActionOwner(profile, sessionId) ||
+        !actionSignalsAgree() ||
+        !epoch.matches(Regex("[a-f0-9]{32}")) ||
+        has("epoch") &&
+        opt("epoch") != epoch
+    ) {
+        throw NativeTurnUnconfirmed()
+    }
     return epoch
 }

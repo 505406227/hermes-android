@@ -1115,8 +1115,7 @@ internal object ProviderCatalog {
         }
     }
 
-    fun hasOfficialQuotaApi(providerId: String): Boolean =
-        providerId.trim().lowercase() in QUOTA_SUPPORTED_PROVIDERS
+    fun hasOfficialQuotaApi(providerId: String): Boolean = providerId.trim().lowercase() in QUOTA_SUPPORTED_PROVIDERS
 
     /** Dynamic Google Cloud Vertex AI OpenAI-compatible endpoint builder. */
     fun buildVertexOpenAiEndpoint(

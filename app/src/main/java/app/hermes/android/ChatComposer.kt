@@ -2,7 +2,6 @@ package app.hermes.android
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -186,8 +185,13 @@ internal fun ChatComposer(
             !native.steering &&
             session.feedback.pendingStop() == null
     val canSteer =
-        writable && running && nativeCanAct && !needsAnswer && !session.sessionId.isNullOrBlank() &&
-            !session.directoryViewOnly && slashCapabilities?.canSteerRunning != false
+        writable &&
+            running &&
+            nativeCanAct &&
+            !needsAnswer &&
+            !session.sessionId.isNullOrBlank() &&
+            !session.directoryViewOnly &&
+            slashCapabilities?.canSteerRunning != false
     // History access can be revoked while the old turn is still attached. Offline chat, on the
     // other hand, still permits pausing the local queue and asking to check the original turn.
     val canStop = allowDraft && live != null && session.canRequestStop(live)
@@ -221,9 +225,15 @@ internal fun ChatComposer(
     }
 
     val slashOverlayVisible =
-        writable && commandDraft != null && slashCapabilities != null && onSlashCommand != null && !btwModeActive &&
-            voiceState !is VoiceDictationState.Recording && voiceState !is VoiceDictationState.Transcribing &&
-            !dismissedSuggestions && remember(input, slashCapabilities) { filterSlashCommands(input, slashCapabilities).isNotEmpty() }
+        writable &&
+            commandDraft != null &&
+            slashCapabilities != null &&
+            onSlashCommand != null &&
+            !btwModeActive &&
+            voiceState !is VoiceDictationState.Recording &&
+            voiceState !is VoiceDictationState.Transcribing &&
+            !dismissedSuggestions &&
+            remember(input, slashCapabilities) { filterSlashCommands(input, slashCapabilities).isNotEmpty() }
 
     val isGroupChat = locationSharingRoom != null
     val mentionOverlayVisible =
@@ -380,11 +390,9 @@ internal fun ChatComposer(
     val scheme = MaterialTheme.colorScheme
     val composerShape = MaterialTheme.shapes.large
     val reduced = rememberReducedMotion()
-    LaunchedEffect(session.key, reduced) {
-        if (reduced) {
-            split.snapTo(1f)
-            return@LaunchedEffect
-        }
+    LaunchedEffect(session, session.composerSlot, reduced) {
+        split.snapTo(1f)
+        if (reduced) return@LaunchedEffect
         var previous = currentEntries.mapTo(mutableSetOf()) { it.id }
         snapshotFlow { currentEntries.map { it.id } }.collect { ids ->
             if (ids.any { it !in previous }) {
@@ -403,7 +411,10 @@ internal fun ChatComposer(
         return true
     }
 
-    fun command(spec: SlashCommandSpec, selected: Boolean) {
+    fun command(
+        spec: SlashCommandSpec,
+        selected: Boolean,
+    ) {
         if (holdUnsettledInput()) return
         if (commandDraft == null || slashCapabilities == null || onSlashCommand == null) {
             blockedNotice = "请在标准模式下使用指令。原稿已保留。"
@@ -420,9 +431,13 @@ internal fun ChatComposer(
         }
         val now = SystemClock.uptimeMillis()
         if (now - lastSend < PREVENT_SECOND_SEND_MS) return
-        val composeMore = spec.surfaceKind == SlashSurfaceKind.ComposerPrefix ||
-            spec.surfaceKind == SlashSurfaceKind.WorkflowDispatch
-        if (selected && composeMore || request.argument.isBlank() && !hasAttachments &&
+        val composeMore =
+            spec.surfaceKind == SlashSurfaceKind.ComposerPrefix ||
+                spec.surfaceKind == SlashSurfaceKind.WorkflowDispatch
+        if (selected &&
+            composeMore ||
+            request.argument.isBlank() &&
+            !hasAttachments &&
             spec.surfaceKind == SlashSurfaceKind.ComposerPrefix
         ) {
             if (request.prefix()) {
@@ -444,16 +459,21 @@ internal fun ChatComposer(
             }
             spec.id == SlashCommandId.Discard -> discard = commandDraft
             spec.id == SlashCommandId.Queue -> {
-                if (nativeActions?.queueCommand(request) == true) dock.close()
-                else blockedNotice = "未能排队。请核对会话和手机存储。"
+                if (nativeActions?.queueCommand(request) == true) {
+                    dock.close()
+                } else {
+                    blockedNotice = "未能排队。请核对会话和手机存储。"
+                }
             }
             spec.id == SlashCommandId.Steer -> {
                 if (nativeActions == null || live == null) {
                     blockedNotice = "请先核对本轮任务。"
                 } else if (hasAttachments) {
                     if (session.draftAttachments.onlyImages()) {
-                        reviewImages = ImageSteerRequest.capture(session, live, nativeActions.access.locate(session))
-                            .copy(caption = request.argument)
+                        reviewImages =
+                            ImageSteerRequest
+                                .capture(session, live, nativeActions.access.locate(session))
+                                .copy(caption = request.argument)
                     } else {
                         blockedNotice = "插话只能附图片。其他文件可排队发送。"
                     }
@@ -470,8 +490,11 @@ internal fun ChatComposer(
                 }
             }
             sideInput != null && !sideInput.slash -> {
-                if (nativeActions == null || needsAnswer) blockedNotice = "请先处理待答问题并核对会话。"
-                else nativeActions.sendSideText(sideInput)
+                if (nativeActions == null || needsAnswer) {
+                    blockedNotice = "请先处理待答问题并核对会话。"
+                } else {
+                    nativeActions.sendSideText(sideInput)
+                }
             }
             spec.id == SlashCommandId.Review -> blockedNotice = "请先添加要审阅的附件。"
             spec.surfaceKind == SlashSurfaceKind.WorkflowDispatch -> {
@@ -490,13 +513,27 @@ internal fun ChatComposer(
         }
     }
 
-    val historyPreview = rememberHistoryPreview(
-        session,
-        enabled = editorFocused && allowDraft && !isGroupChat && !session.directoryViewOnly &&
-            !needsAnswer && !importing && !dock.open && !hasAttachments && !queue.hasSources &&
-            !slashOverlayVisible && !mentionOverlayVisible && sessionChoices?.menu == null &&
-            voiceState is VoiceDictationState.Idle && replacement == null && !retainedReplacement && !inline,
-    )
+    val historyPreview =
+        rememberHistoryPreview(
+            session,
+            enabled =
+                editorFocused &&
+                    allowDraft &&
+                    !isGroupChat &&
+                    !session.directoryViewOnly &&
+                    !needsAnswer &&
+                    !importing &&
+                    !dock.open &&
+                    !hasAttachments &&
+                    !queue.hasSources &&
+                    !slashOverlayVisible &&
+                    !mentionOverlayVisible &&
+                    sessionChoices?.menu == null &&
+                    voiceState is VoiceDictationState.Idle &&
+                    replacement == null &&
+                    !retainedReplacement &&
+                    !inline,
+        )
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
     ComposerViewportLayout(
         viewport = viewport,
@@ -545,7 +582,8 @@ internal fun ChatComposer(
                         if (request.caption == request.input) {
                             actions.enqueue(request.input)
                             dock.close()
-                        } else if (commandDraft != null && typedCommand?.id == SlashCommandId.Steer &&
+                        } else if (commandDraft != null &&
+                            typedCommand?.id == SlashCommandId.Steer &&
                             nativeActions?.queueCommand(ComposerCommand(commandDraft, typedCommand, selected = false)) == true
                         ) {
                             dock.close()
@@ -592,7 +630,12 @@ internal fun ChatComposer(
             }
 
             if (action in setOf(ComposerAction.Queue, ComposerAction.Interject) &&
-                running && canSteer && !queue.hasSources && !hasAttachments && !paused && queue.steering == null
+                running &&
+                canSteer &&
+                !queue.hasSources &&
+                !hasAttachments &&
+                !paused &&
+                queue.steering == null
             ) {
                 val interject = action == ComposerAction.Interject
                 Row(
@@ -649,8 +692,10 @@ internal fun ChatComposer(
                     onDismissRequest = { discard = null },
                     title = { Text("清空手机待发消息？") },
                     text = {
-                        Text("将移除这段对话的 " + reviewed.queue.clearableCount +
-                            " 条待发消息。保留草稿、待核对消息和服务器队列。")
+                        Text(
+                            "将移除这段对话的 " + reviewed.queue.clearableCount +
+                                " 条待发消息。保留草稿、待核对消息和服务器队列。",
+                        )
                     },
                     confirmButton = {
                         TextButton(onClick = {
@@ -755,8 +800,7 @@ internal fun ChatComposer(
                                     .onGloballyPositioned {
                                         frame = it.boundsInRoot()
                                         photoDrag?.composerBounds = frame
-                                    }
-                                    .testTag("composer-surface"),
+                                    }.testTag("composer-surface"),
                         )
                     }
                 }
@@ -804,8 +848,7 @@ internal fun ChatComposer(
                                 .graphicsLayer {
                                     scaleX = scale
                                     scaleY = scale
-                                }.composerMembrane(scheme.surfaceContainerHigh) { split.value }
-                                .then(if (reduced) Modifier else Modifier.animateContentSize(alignment = Alignment.BottomCenter)),
+                                }.composerMembrane(scheme.surfaceContainerHigh) { split.value },
                         ) {
                             // Tap and hardware submission share every queue, authorization,
                             // command-review, attachment and draft check below.
@@ -813,18 +856,28 @@ internal fun ChatComposer(
                             val capturedAccess = session.accessRevision
                             val capturedSlot = session.composerSlot
                             val ownsEditor = {
-                                session.accessRevision == capturedAccess && session.composerSlot == capturedSlot &&
-                                    !session.stale && !session.directoryViewOnly && !session.previewUnavailable && keyboardOwnerCurrent()
+                                session.accessRevision == capturedAccess &&
+                                    session.composerSlot == capturedSlot &&
+                                    !session.stale &&
+                                    !session.directoryViewOnly &&
+                                    !session.previewUnavailable &&
+                                    keyboardOwnerCurrent()
                             }
                             val performComposerAction: () -> Unit = dispatch@{
                                 val now = SystemClock.uptimeMillis()
                                 val sendsInput = action.isDraftSubmission
                                 if (sendsInput && holdUnsettledInput()) return@dispatch
-                                if (!enabled || now - lastSend < PREVENT_SECOND_SEND_MS ||
-                                    session.live !== live || queue !== session.queue ||
-                                    session.composerEditor.text !== edit || session.draftAttachments !== capturedFiles ||
-                                    session.accessRevision != capturedAccess || session.composerSlot != capturedSlot
-                                ) return@dispatch
+                                if (!enabled ||
+                                    now - lastSend < PREVENT_SECOND_SEND_MS ||
+                                    session.live !== live ||
+                                    queue !== session.queue ||
+                                    session.composerEditor.text !== edit ||
+                                    session.draftAttachments !== capturedFiles ||
+                                    session.accessRevision != capturedAccess ||
+                                    session.composerSlot != capturedSlot
+                                ) {
+                                    return@dispatch
+                                }
                                 val trimmed = input.trim()
                                 if (sendsInput && locationSharingRoom == null) {
                                     blockedCommandNotice(trimmed)?.let {
@@ -881,18 +934,26 @@ internal fun ChatComposer(
                                                     session.keyboardEdits,
                                                     allowed = { ownsEditor() && allowDraft && (!needsAnswer || native != null) },
                                                     onUnsettledSend = { holdUnsettledInput() },
-                                                )
-                                                .historyKeys(historyPreview)
+                                                ).historyKeys(historyPreview)
                                                 .hermesExternalKeyboardShortcuts(composerFocused = editorFocused) {
                                                     if (it != ExternalShortcutAction.SendMessage ||
                                                         !editorFocused ||
                                                         session.composerEditor.composition != null
-                                                    ) return@hermesExternalKeyboardShortcuts false
-                                                    if (enabled && action.isDraftSubmission && keyboardSubmissionAllowed() &&
-                                                        !session.stale && !session.directoryViewOnly && !session.previewUnavailable &&
-                                                        session.composerSlot == capturedSlot && session.accessRevision == capturedAccess &&
-                                                        input == session.input && capturedFiles === session.draftAttachments &&
-                                                        session.live === live && running == (live != null && !live.finished) &&
+                                                    ) {
+                                                        return@hermesExternalKeyboardShortcuts false
+                                                    }
+                                                    if (enabled &&
+                                                        action.isDraftSubmission &&
+                                                        keyboardSubmissionAllowed() &&
+                                                        !session.stale &&
+                                                        !session.directoryViewOnly &&
+                                                        !session.previewUnavailable &&
+                                                        session.composerSlot == capturedSlot &&
+                                                        session.accessRevision == capturedAccess &&
+                                                        input == session.input &&
+                                                        capturedFiles === session.draftAttachments &&
+                                                        session.live === live &&
+                                                        running == (live != null && !live.finished) &&
                                                         SystemClock.uptimeMillis() - lastSend >= PREVENT_SECOND_SEND_MS
                                                     ) {
                                                         performComposerAction()

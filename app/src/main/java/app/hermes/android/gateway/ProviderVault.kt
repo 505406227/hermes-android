@@ -86,7 +86,13 @@ internal class ProviderVault(
     @Synchronized
     fun store(entries: List<Provider>) {
         require(entries.map { it.id }.distinct().size == entries.size)
-        val edit = prefs.edit().remove("provider").remove("model").remove("base").remove("hasKey")
+        val edit =
+            prefs
+                .edit()
+                .remove("provider")
+                .remove("model")
+                .remove("base")
+                .remove("hasKey")
         if (entries.isEmpty()) {
             check(edit.remove("providers").commit())
             KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
@@ -131,20 +137,25 @@ internal class ProviderVault(
                 config.getString("key").trim()
             }
         require(PhoneProtocol.validKey(secret) && (base.host != "ollama.com" || secret.isNotEmpty()))
-        val mode = when {
-            config.has("apiMode") -> config.getString("apiMode").also { require(it in Provider.VALID_API_MODES) }
-            original != null && original.url == base -> original.apiMode
-            else -> Provider.detectApiMode(base)
-        }
+        val mode =
+            when {
+                config.has("apiMode") -> config.getString("apiMode").also { require(it in Provider.VALID_API_MODES) }
+                original != null && original.url == base -> original.apiMode
+                else -> Provider.detectApiMode(base)
+            }
         return original?.edit(base, model, secret, name, mode) ?: Provider(base, model, secret, label = name, apiMode = mode)
     }
 
     @Synchronized
-    fun rememberAccount(provider: AccountProvider, model: String): String {
+    fun rememberAccount(
+        provider: AccountProvider,
+        model: String,
+    ): String {
         val saved = read()
-        val entry = saved.firstOrNull { it.account == provider }?.let {
-            it.copy(model = model.ifEmpty { it.model })
-        } ?: Provider(provider.url, model, "", label = provider.label, account = provider)
+        val entry =
+            saved.firstOrNull { it.account == provider }?.let {
+                it.copy(model = model.ifEmpty { it.model })
+            } ?: Provider(provider.url, model, "", label = provider.label, account = provider)
         store(listOf(entry) + saved.filterNot { it.account == provider })
         return entry.id
     }

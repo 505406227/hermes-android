@@ -6,6 +6,12 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Compose observes the owner change even if the old and new library are both empty. */
+internal fun LibraryArtifactIndex.observedOwner(profile: String): String? {
+    change
+    return sourceOwner(profile)
+}
+
 internal class LibraryActions(
     val owner: String,
     val canRead: (SafeLibraryArtifact) -> Boolean,
@@ -27,28 +33,40 @@ internal class LibraryActions(
     val editor: (SafeLibraryArtifact) -> LibraryFileLink? = { null },
     val services: ServiceAvailability? = null,
     val host: String? = null,
-    val matchesReplyOwner: (SafeLibraryArtifact) -> Boolean = { it.indexOwner.isEmpty() },
+    val sourceOwner: (String) -> String? = { "" },
     val networkGrant: () -> DeliveryPermission = { { true } },
 ) {
+    fun matchesReplyOwner(item: SafeLibraryArtifact) = sourceOwner(item.profile) == item.indexOwner
+
     /** Capture before the chooser, the first coroutine suspension or a thumbnail queue.
      * A fresh grant after revocation cannot finish a previously authorized operation. */
-    fun captureItem(item: SafeLibraryArtifact, transfer: Boolean = false): DeliveryPermission {
+    fun captureItem(
+        item: SafeLibraryArtifact,
+        transfer: Boolean = false,
+    ): DeliveryPermission {
         if (!canRead(item)) return { false }
         val prior = capture(item.profile, item.sessionId) ?: return { false }
         val generated = transfer && item.deliveryReference() != null
         val original = if (generated) editor(item) else null
         if (original?.edited == true) return { false }
         val route = if (generated || transfer && item.group?.file != null) networkGrant() else null
-        val version = if (generated) {
-            try {
-                deliveries?.lease(item) { prior() && canRead(item) } ?: return { false }
-            } catch (_: ApiException) {
-                return { false }
+        val version =
+            if (generated) {
+                try {
+                    deliveries?.lease(item) { prior() && canRead(item) } ?: return { false }
+                } catch (_: ApiException) {
+                    return { false }
+                }
+            } else {
+                null
             }
-        } else null
         return {
-            prior() && route?.invoke() != false && version?.current() != false &&
-                original?.retained?.invoke() != false && canRead(item)
+            prior() &&
+                route?.invoke() != false &&
+                version?.current() != false &&
+                original?.retained?.invoke() != false &&
+                (!generated || editor(item)?.edited != true) &&
+                canRead(item)
         }
     }
 }
@@ -64,6 +82,11 @@ internal class AccountLibrary(
     private val photos: SentPhotoStore? = null,
 ) {
     private val index = controller.libraryIndex
+
+    init {
+        groups.deliveryOwner = index::observedOwner
+    }
+
     private val rooms by derivedStateOf { groups.rooms.filter { it.created && canDisplay(it.profile) && groups.canReadRoom(it) } }
 
     fun room(item: SafeLibraryArtifact): HostedGroupRoom? = item.sourceRoom(rooms, groups::canReadRoom)
@@ -83,8 +106,18 @@ internal class AccountLibrary(
     }
 
     fun canRead(item: SafeLibraryArtifact): Boolean =
-        authorized(item) && index.sourceOwner(item.profile) == item.indexOwner &&
+        authorized(item) &&
+            index.sourceOwner(item.profile) == item.indexOwner &&
             visible.any { it.id == item.id && it.copy(kept = item.kept) == item }
+
+    fun detailFor(
+        item: SafeLibraryArtifact,
+        access: TaskAccess,
+    ): HermesWorkspace.Library? {
+        val owner = access.owner(item.profile) ?: return null
+        if (!canRead(item)) return null
+        return HermesWorkspace.Library(item.profile, item.id, owner, item)
+    }
 
     fun forgetRoom(room: HostedGroupRoom) {
         index.removeSession(room.profile, room.key)
@@ -95,7 +128,10 @@ internal class AccountLibrary(
         var previous = emptyMap<Pair<String, String>, List<HostedGroupEvent>>()
         snapshotFlow {
             rooms.associateWith { room ->
-                groups.history(room).events.filter { it.memberReply && !it.notice && !it.mine }
+                val owner = index.observedOwner(room.profile)
+                groups.history(room).events.filter {
+                    it.memberReply && !it.notice && !it.mine && it.sourceOwner.orEmpty() == owner
+                }
             }
         }.collect { history ->
             for ((room, events) in history) {
@@ -114,7 +150,7 @@ internal class AccountLibrary(
                 val matched =
                     prepared.filter { item ->
                         val source = item.group ?: return@filter false
-                        now[source.eventId]?.let(source::matches) == true
+                        now[source.eventId]?.let { it.sourceOwner.orEmpty() == item.indexOwner && source.matches(it) } == true
                     }
                 if (index.recordDeliveries(matched)) controller.refreshLibraryArtifacts()
             }
@@ -134,7 +170,7 @@ internal class AccountLibrary(
     ): Boolean {
         if (!current() || room !in rooms || !groups.canReadRoom(room)) return false
         val original = groups.history(room).events.singleOrNull { it.id == event.id && it.seq == event.seq }
-        if (original != event) return false
+        if (original != event || event.sourceOwner.orEmpty() != index.sourceOwner(room.profile)) return false
         return changed(index.keepGroupMessage(room, event, file, setOf(room.profile)))
     }
 
@@ -159,6 +195,8 @@ internal class AccountLibrary(
         }
         val original = conversation.messages.singleOrNull { it.role == message.role && it.serverId == row } ?: return false
         if (original.plainText != message.plainText || original.attachmentNames != message.attachmentNames) return false
+        val history = profileSessionKey(profile, session)
+        if (!original.matchesArtifactSource(history, owner) || !message.matchesArtifactSource(history, owner)) return false
         val title = conversation.displayTitle
         val item =
             if (photo != null) {
@@ -184,7 +222,7 @@ internal class AccountLibrary(
         if (room != null) {
             if (room !in rooms || !groups.canReadRoom(room)) return null
             val event = groups.history(room).events.singleOrNull { it.id == entry.groupEvent && it.seq == entry.sequence } ?: return null
-            if (event.excerptOnly || event.notice || event.scheduled) return null
+            if (event.excerptOnly || event.notice || event.scheduled || !groups.ownsDelivery(room, event)) return null
             val file = event.files.getOrNull(index) ?: return null
             if (file.id.isBlank() ||
                 file.name != entry.files[index] ||
@@ -196,8 +234,12 @@ internal class AccountLibrary(
             }
 
             val read = groups.captureDownload(room)
+
             fun available() =
-                current() && currentSource() && read() &&
+                current() &&
+                    currentSource() &&
+                    read() &&
+                    groups.ownsDelivery(room, event) &&
                     room in rooms &&
                     groups.canReadRoom(room) &&
                     groups.supports(room.profile, "groups.attachment.download") &&
@@ -212,29 +254,36 @@ internal class AccountLibrary(
         }
         val store = photos ?: return null
         val profile = conversation.botProfile ?: return null
+        val owner = this.index.sourceOwner(profile) ?: return null
         val id = conversation.historySessionId ?: return null
+        val history = profileSessionKey(profile, id)
         val row = entry.row?.server ?: return null
         if (!entry.mine || conversation.directoryLegacy || conversation.showingPreview) return null
         val original = conversation.messages.singleOrNull { it.serverId == row && it.role == "user" } ?: return null
         if (original.nativeFailure != null ||
             !original.completedReply ||
+            !original.matchesArtifactSource(history, owner) ||
             original.attachmentNames.getOrNull(index) != entry.files[index]
         ) {
             return null
         }
         val photo = attachments(original).getOrNull(index) ?: return null
         val source = store.source(profile, id, original, photo) ?: return null
-        val lookingAt = keptPrivatePicture(profile, id, "", row, original.sentAt, photo.name, source) ?: return null
+        val lookingAt =
+            keptPrivatePicture(profile, id, "", row, original.sentAt, photo.name, source)?.copy(indexOwner = owner) ?: return null
 
         fun available() =
-            currentSource() && conversation.botProfile == profile &&
+            currentSource() &&
+                conversation.botProfile == profile &&
                 conversation.historySessionId == id &&
                 !conversation.directoryLegacy &&
                 !conversation.showingPreview &&
+                this.index.sourceOwner(profile) == owner &&
                 authorized(lookingAt) &&
                 store.available(lookingAt) &&
                 conversation.messages.singleOrNull { it.role == "user" && it.serverId == row }?.let {
-                    it.attachmentNames == original.attachmentNames &&
+                    it.matchesArtifactSource(history, owner) &&
+                        it.attachmentNames == original.attachmentNames &&
                         it.attachmentIds == original.attachmentIds &&
                         it.plainText == original.plainText
                 } == true
@@ -254,10 +303,14 @@ internal class AccountLibrary(
             groups.supports(item.profile, "groups.attachment.download")
     }
 
-    private suspend fun download(item: SafeLibraryArtifact): ByteArray {
+    private suspend fun download(
+        item: SafeLibraryArtifact,
+        original: DeliveryPermission,
+    ): ByteArray {
         val grant = checkNotNull(capture(item.profile, item.sessionId))
         val route = if (item.picture == null) controller.captureFileRoute() else null
-        fun permitted() = grant() && route?.invoke() != false && downloadable(item)
+
+        fun permitted() = grant() && route?.invoke() != false && downloadable(item) && original()
         check(permitted()) { "当前无法读取原件" }
         if (item.deliveryReference() != null) return controller.serverDeliveries.download(item, ::permitted)
         if (item.picture != null) {
@@ -268,7 +321,7 @@ internal class AccountLibrary(
         val room = checkNotNull(room(item))
         val source = requireNotNull(item.group)
         val event = groups.sourceEvent(room, GroupEventLocation(room.key, source.eventId), source.sequence)
-        check(source.matches(event) && permitted()) { "原始附件已变化或不可访问" }
+        check(event.sourceOwner.orEmpty() == item.indexOwner && source.matches(event) && permitted()) { "原始附件已变化或不可访问" }
         val bytes = groups.download(room, event, requireNotNull(source.file), ::permitted)
         check(permitted()) { "文件来源已不可访问" }
         return bytes
@@ -305,39 +358,50 @@ internal class AccountLibrary(
         fileLink: (LibraryEditProof) -> LibraryFileLink? = { null },
         forward: ((LibraryDraft) -> Unit)? = null,
         open: (SafeLibraryArtifact) -> Unit,
-    ) = LibraryActions(
-        owner = controller.accountKey,
-        canRead = ::canRead,
-        jump = { if (canRead(it)) open(it) },
-        setKept = { item, kept -> canRead(item) && changed(index.setKept(item, kept)) },
-        dismiss = { canRead(it) && changed(index.dismiss(it)) },
-        undo = { authorized(it) && changed(index.restoreDismissed(it)) },
-        downloadable = ::downloadable,
-        download = ::download,
-        forward = forward,
-        current = current,
-        deliveries = controller.serverDeliveries,
-        confirmed = controller.confirmedDeliveries::get,
-        reportExports = controller.reportExports,
-        capture = ::capture,
-        accessId = this,
-        resolveGenerated = ::resolveGenerated,
-        editor = { item ->
+    ): LibraryActions {
+        fun editorFor(item: SafeLibraryArtifact): LibraryFileLink? {
             val ref = item.deliveryReference()
-            if (ref?.canEditPreview != true || !canRead(item) || !index.currentReceipt(item)) {
-                null
-            } else capture(item.profile, item.sessionId)?.let { grant ->
-                fileLink(LibraryEditProof(item, controller.serverDeliveries) {
-                    grant() && canRead(item) && index.currentReceipt(item)
-                })
+            if (ref?.canEditPreview != true || !authorized(item) || index.sourceOwner(item.profile) != item.indexOwner) return null
+            if (!canRead(item) || !index.currentReceipt(item)) {
+                val probe = fileLink(LibraryEditProof(item, controller.serverDeliveries) { false })
+                return if (probe?.edited == true) LibraryFileLink(true, { false }, { false }) else null
             }
-        },
-        services = controller.libraryServices,
-        host = controller.libraryHost,
-        matchesReplyOwner = { index.sourceOwner(it.profile) == it.indexOwner },
-        networkGrant = controller::captureFileRoute,
-        privateAllowed = { profile, session ->
-            current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
-        },
-    )
+            return capture(item.profile, item.sessionId)?.let { grant ->
+                fileLink(
+                    LibraryEditProof(item, controller.serverDeliveries) {
+                        grant() && canRead(item) && index.currentReceipt(item)
+                    },
+                )
+            }
+        }
+        return LibraryActions(
+            owner = controller.accountKey,
+            canRead = ::canRead,
+            jump = { if (canRead(it)) open(it) },
+            setKept = { item, kept -> canRead(item) && changed(index.setKept(item, kept)) },
+            dismiss = { canRead(it) && changed(index.dismiss(it)) },
+            undo = { authorized(it) && changed(index.restoreDismissed(it)) },
+            downloadable = { item -> downloadable(item) && editorFor(item)?.edited != true },
+            download = { item ->
+                check(editorFor(item)?.edited != true) { "原文件已在手机上更新" }
+                download(item) { editorFor(item)?.edited != true }
+            },
+            forward = forward,
+            current = current,
+            deliveries = controller.serverDeliveries,
+            confirmed = controller.confirmedDeliveries::get,
+            reportExports = controller.reportExports,
+            capture = ::capture,
+            accessId = this,
+            resolveGenerated = ::resolveGenerated,
+            editor = ::editorFor,
+            services = controller.libraryServices,
+            host = controller.libraryHost,
+            sourceOwner = index::observedOwner,
+            networkGrant = controller::captureFileRoute,
+            privateAllowed = { profile, session ->
+                current() && canDisplay(profile) && privateLibrarySourceAllowed(profile, session, denied, aliases)
+            },
+        )
+    }
 }

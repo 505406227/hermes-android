@@ -2,10 +2,10 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.util.concurrent.ConcurrentHashMap
 import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 private const val RECENT_RECEIPTS = 256
 
@@ -79,8 +79,10 @@ internal class MobileReceiptLog(
     private val epochKey = "current:$profile:receipt_epoch"
     private val epoch = prefs.getString(epochKey, null)
 
-    private fun current() = prefs.getString(epochKey, null) == epoch &&
-        prefs.getString("current:$profile:state", null) !in setOf("retired", "repairing")
+    private fun current() =
+        prefs.getString(epochKey, null) == epoch &&
+            prefs.getString("current:$profile:state", null) !in setOf("retired", "repairing")
+
     val hasPending get() = prefs.contains(open)
 
     fun pending(binding: MobileBinding): MobileReceipt? = outstanding(binding).firstOrNull()
@@ -95,7 +97,10 @@ internal class MobileReceiptLog(
         }
 
     /** Lease rotation does not authorize running an interrupted or already completed device task twice. */
-    fun reserve(binding: MobileBinding, task: MobileTask): String? =
+    fun reserve(
+        binding: MobileBinding,
+        task: MobileTask,
+    ): String? =
         synchronized(prefs) {
             if (!current() || outstanding(binding).any { it.id == task.id } || previous(binding, task) != null) return null
             binding.effectKey(profile, task).takeIf { executing.add(it) }

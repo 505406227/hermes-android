@@ -15,15 +15,25 @@ internal fun JSONObject.steerDelivery(
     if (!queued && status != "rejected" || has("ref") && optJSONObject("ref") == null) return SteerDelivery.Unknown
     for (row in listOfNotNull(this, optJSONObject("ref"))) {
         if (row.has("error") ||
-            row.has("status") && row.opt("status") != status ||
-            row.has("session_id") && row.opt("session_id") != sessionId ||
-            row.has("text") && row.opt("text") != text ||
-            row.has("execution_generation") && row.nativeInteger("execution_generation") != generation ||
-            row.has("authority_epoch") && row.nativeInteger("authority_epoch")?.let { it >= 0 } != true ||
-            row.has("authority_epoch") && has("authority_epoch") && row.nativeInteger("authority_epoch") != nativeInteger("authority_epoch") ||
-            row.has("ok") && row.opt("ok") != queued ||
+            row.has("status") &&
+            row.opt("status") != status ||
+            row.has("session_id") &&
+            row.opt("session_id") != sessionId ||
+            row.has("text") &&
+            row.opt("text") != text ||
+            row.has("execution_generation") &&
+            row.nativeInteger("execution_generation") != generation ||
+            row.has("authority_epoch") &&
+            row.nativeInteger("authority_epoch")?.let { it >= 0 } != true ||
+            row.has("authority_epoch") &&
+            has("authority_epoch") &&
+            row.nativeInteger("authority_epoch") != nativeInteger("authority_epoch") ||
+            row.has("ok") &&
+            row.opt("ok") != queued ||
             listOf("accepted", "success", "delivered").any { row.has(it) && row.opt(it) != queued }
-        ) return SteerDelivery.Unknown
+        ) {
+            return SteerDelivery.Unknown
+        }
     }
     return when {
         queued && nativeInteger("execution_generation") == generation -> SteerDelivery.Accepted
@@ -33,14 +43,22 @@ internal fun JSONObject.steerDelivery(
 }
 
 /** v1.0.8 echoes text even for image-only steering. Validate both response scopes against the original run. */
-internal fun JSONObject.steerDelivery(target: RunningTarget, text: String): SteerDelivery {
+internal fun JSONObject.steerDelivery(
+    target: RunningTarget,
+    text: String,
+): SteerDelivery {
     val expected = target.admission
     if (opt("text") != text || nativeInteger("execution_generation") != expected.generation) return SteerDelivery.Unknown
     for (row in listOfNotNull(this, optJSONObject("ref"))) {
-        if (row.has("profile") && row.opt("profile") != target.profile ||
-            row.has("admission_id") && row.opt("admission_id") != expected.id ||
-            row.has("replay_epoch") && row.opt("replay_epoch") != target.epoch
-        ) return SteerDelivery.Unknown
+        if (row.has("profile") &&
+            row.opt("profile") != target.profile ||
+            row.has("admission_id") &&
+            row.opt("admission_id") != expected.id ||
+            row.has("replay_epoch") &&
+            row.opt("replay_epoch") != target.epoch
+        ) {
+            return SteerDelivery.Unknown
+        }
     }
     return steerDelivery(target.sessionId, expected.generation, text)
 }
@@ -190,20 +208,31 @@ internal suspend fun LocalQueueAction.dispatch(
     val changed = TaskReceipt.Refused("会话或队列已变化。请核对后再操作。")
     val unavailable = TaskReceipt.Refused("无法保存。请检查手机存储。")
     val session = access.actionable(target) ?: return changed
+
     fun blocked() = sprint.serverQueueHeld[session.key] == true || sprint.serverQueueResuming[session.key] == true
     if (state.current !== session || !active(access, session, blocked())) return changed
     when (operation) {
         LocalQueueOperation.Pause -> return if (session.saveComposer(queue.pauseWaiting())) {
             TaskReceipt.Completed("手机队列已暂停。")
-        } else unavailable
+        } else {
+            unavailable
+        }
         LocalQueueOperation.Remove -> return if (session.saveComposer(queue.remove(requireNotNull(entry).id))) {
             TaskReceipt.Completed("已移除这条消息。")
-        } else unavailable
+        } else {
+            unavailable
+        }
         LocalQueueOperation.Continue -> {
             if (state.composer !== session || !session.sessionId.isNullOrBlank()) {
                 val snapshot = server
-                val confirmedIdle = snapshot != null && snapshot.verified && snapshot.sessionId == session.sessionId &&
-                    !snapshot.isPausedOrHeld && snapshot.running == null && snapshot.rows.isEmpty() && snapshot.hidden.isEmpty()
+                val confirmedIdle =
+                    snapshot != null &&
+                        snapshot.verified &&
+                        snapshot.sessionId == session.sessionId &&
+                        !snapshot.isPausedOrHeld &&
+                        snapshot.running == null &&
+                        snapshot.rows.isEmpty() &&
+                        snapshot.hidden.isEmpty()
                 return if (session.resumeQueue(requireNotNull(entry).id)) {
                     // An explicit continuation can use the exact reviewed idle queue. The
                     // dispatcher must never attach to a session merely to find out if it is idle.
@@ -212,32 +241,50 @@ internal suspend fun LocalQueueAction.dispatch(
                         session.queueIdleConfirmed = true
                     }
                     TaskReceipt.Completed("手机队列已恢复。")
-                } else changed
+                } else {
+                    changed
+                }
             }
         }
-        LocalQueueOperation.SendOne -> if (
-            server?.running != null || !server?.rows.isNullOrEmpty() || !server?.hidden.isNullOrEmpty()
-        ) return changed
+        LocalQueueOperation.SendOne ->
+            if (
+                server?.running != null || !server?.rows.isNullOrEmpty() || !server?.hidden.isNullOrEmpty()
+            ) {
+                return changed
+            }
     }
 
     val item = entry ?: return changed
     val finished = session.live?.takeIf { it.finished }
-    val selection = if (finished == null) this else {
-        finish(session, finished)
-        val updated = access.locate(session) ?: return changed
-        if (updated.owner != target.owner || updated.sessionEpoch != target.sessionEpoch ||
-            !target.identifies(session) || session.live != null || state.current !== session
-        ) return changed
-        copy(target = updated)
-    }
+    val selection =
+        if (finished == null) {
+            this
+        } else {
+            finish(session, finished)
+            val updated = access.locate(session) ?: return changed
+            if (updated.owner != target.owner ||
+                updated.sessionEpoch != target.sessionEpoch ||
+                !target.identifies(session) ||
+                session.live != null ||
+                state.current !== session
+            ) {
+                return changed
+            }
+            copy(target = updated)
+        }
     if (!selection.active(access, session, blocked())) return changed
     val result = kotlinx.coroutines.CompletableDeferred<TaskReceipt>()
-    val started = start(session, item, selection.takeIf { operation == LocalQueueOperation.SendOne }) { response ->
-        val current = access.retains(target.owner, target.sessionId) && state.sessions[session.key] === session &&
-            session.accessRevision == target.accessRevision && session.lastCreateKey == item.id &&
-            session.botProfile == target.owner.profile && sprint.isSessionEpochCurrent(session.key, target.sessionEpoch)
-        result.complete(admission(response, current))
-    }
+    val started =
+        start(session, item, selection.takeIf { operation == LocalQueueOperation.SendOne }) { response ->
+            val current =
+                access.retains(target.owner, target.sessionId) &&
+                    state.sessions[session.key] === session &&
+                    session.accessRevision == target.accessRevision &&
+                    session.lastCreateKey == item.id &&
+                    session.botProfile == target.owner.profile &&
+                    sprint.isSessionEpochCurrent(session.key, target.sessionEpoch)
+            result.complete(admission(response, current))
+        }
     return if (started) result.await() else TaskReceipt.Refused("发送未开始。请检查会话和原稿。")
 }
 
@@ -386,10 +433,13 @@ internal fun steerPrompt(
     val login = state.authGeneration
     val route = DeviceNetwork.state.value.epoch
     val index = cardId?.let { id -> previous.entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return }
-    if (commandInput != null && (
+    if (commandInput != null &&
+        (
             !separateDraft || index != null || session.input != commandInput || session.draftAttachments.isNotEmpty() || previous.hasSources
         )
-    ) return
+    ) {
+        return
+    }
     val consumesInput = index == null && !separateDraft
     val item = index?.let(previous.entries::get) ?: QueuedPrompt(Api.newIdempotencyKey(), raw, separateDraft = separateDraft)
     if (item.uncertain || item.draftOnly || item.hasSources || (consumesInput && previous.hasSources)) return
@@ -398,23 +448,34 @@ internal fun steerPrompt(
     val remaining = if (index == null) previous else previous.remove(item.id)
     // Move only the reviewed command to the durable transfer. Recovery must never
     // drain this text into a new turn or overwrite a draft typed after staging.
-    val draft = when {
-        commandInput != null -> ""
-        consumesInput -> draftWithoutQueuedText(session.input, raw)
-        else -> session.input
-    }
+    val draft =
+        when {
+            commandInput != null -> ""
+            consumesInput -> draftWithoutQueuedText(session.input, raw)
+            else -> session.input
+        }
     if (!session.saveComposer(remaining.copy(steering = staged), draft)) return
     val afterRow = session.messages.maxOfOrNull { it.serverId ?: 0L }
     native.steering = true
+
     fun ownsStage(): Boolean =
-        state.logged && state.authGeneration == login && state.sessions[session.key] === session &&
-            session.accessRevision == access && session.botProfile == target.profile && session.sessionId == sessionId &&
+        state.logged &&
+            state.authGeneration == login &&
+            state.sessions[session.key] === session &&
+            session.accessRevision == access &&
+            session.botProfile == target.profile &&
+            session.sessionId == sessionId &&
             session.queue.steering === staged
 
     fun activeTarget(): Boolean =
-        ownsStage() && allowSend() && DeviceNetwork.state.value.epoch == route && turn.native === native &&
-            proof.verifiedExecution(session, turn, connection) == target && !native.stopping &&
-            session.feedback.pendingStop() == null && turn.promptParts.none(Part::pendingQuestionOrApproval)
+        ownsStage() &&
+            allowSend() &&
+            DeviceNetwork.state.value.epoch == route &&
+            turn.native === native &&
+            proof.verifiedExecution(session, turn, connection) == target &&
+            !native.stopping &&
+            session.feedback.pendingStop() == null &&
+            turn.promptParts.none(Part::pendingQuestionOrApproval)
 
     onStaged()
     state.appScope.launch {

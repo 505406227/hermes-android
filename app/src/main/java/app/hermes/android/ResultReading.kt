@@ -1,17 +1,17 @@
 package app.hermes.android
 
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -95,9 +95,16 @@ internal fun ResultReading(
                 }
             matched.map { it.key } to ids
         }.collect { (keys, ids) ->
-            if (session.previewUnavailable || session.botProfile != profile || session.historySessionId != sid ||
-                session.accessRevision != access || session.stale || session.showingPreview || !lock.unlocked()
-            ) return@collect
+            if (session.previewUnavailable ||
+                session.botProfile != profile ||
+                session.historySessionId != sid ||
+                session.accessRevision != access ||
+                session.stale ||
+                session.showingPreview ||
+                !lock.unlocked()
+            ) {
+                return@collect
+            }
             keys.forEach(store::read)
             if (profile != null && sid != null && ids.isNotEmpty()) {
                 store.seeRelay(profile, sid, false, ids.map { "row:$it" })
@@ -126,8 +133,12 @@ internal fun VisibleRequestCard(
     if (visible && store != null && request != null && permitted()) {
         val context = LocalContext.current
         WhileReaderFocused(store, request.key, onVisible != null) {
-            fun foreground() = visible && currentStore === store && window.isWindowFocused &&
-                lifecycle.currentState == Lifecycle.State.RESUMED && latestPermission()
+            fun foreground() =
+                visible &&
+                    currentStore === store &&
+                    window.isWindowFocused &&
+                    lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    latestPermission()
             if (!foreground()) return@WhileReaderFocused
             store.read(listOf(request.key))
             if (request.profile != null && request.session != null && foreground()) {

@@ -1,12 +1,15 @@
 package app.hermes.android
 
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -26,10 +29,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -64,6 +68,21 @@ private class TimelinePlan(
 private val eventTime = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 private val eventDay = DateTimeFormatter.ofPattern("MM月dd日 E", Locale.CHINA)
 
+internal fun timelineDocumentRunLabel(run: ScheduledRun): Pair<String, HermesBadgeTone> {
+    val upper = run.title.trim().uppercase(Locale.ROOT)
+    return when {
+        run.active -> "执行中" to HermesBadgeTone.Waiting
+        upper.startsWith("FAILED") -> "失败" to HermesBadgeTone.Danger
+        upper.startsWith("CANCELLED") || upper.startsWith("CANCELED") -> "已取消" to HermesBadgeTone.Warning
+        upper.startsWith("MISSED") -> "已错过" to HermesBadgeTone.Warning
+        upper.startsWith("COMPLETED") -> "已完成" to HermesBadgeTone.Success
+        run.document -> "脚本/账本" to HermesBadgeTone.Secondary
+        run.confirmedSession -> "已结束" to HermesBadgeTone.Success
+        else -> "状态待确认" to HermesBadgeTone.Neutral
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ScheduledTimeline(
     rows: List<ScheduledTaskRowItem>,
@@ -75,6 +94,7 @@ internal fun ScheduledTimeline(
     onInquiry: (ScheduledInquiry) -> Boolean,
     onUnauthorized: () -> Unit,
     modifier: Modifier = Modifier,
+    onManageAll: (() -> Unit)? = null,
 ) {
     val owner = LocalActivity.current as? LifecycleOwner
     var day by rememberSaveable { mutableLongStateOf(LocalDate.now().toEpochDay()) }
@@ -105,7 +125,10 @@ internal fun ScheduledTimeline(
             val id = plan.task.id
             DisposableEffect(plan.key, cache) {
                 if (cache != null && !cache.cannotReadRuns(id)) {
-                    (cache.cachedRuns(id, limit) ?: cache.cachedRuns(id, 20))?.let { history[plan.key] = it }
+                    (cache.cachedRuns(id, limit, plan.source.client.profile) ?: cache.cachedRuns(id, 20, plan.source.client.profile))?.let {
+                        history[plan.key] =
+                            it
+                    }
                 }
                 onDispose {
                     history.remove(plan.key)
@@ -154,13 +177,43 @@ internal fun ScheduledTimeline(
             plans.filter { onlyProfile == null || it.source.client.profile == onlyProfile }
         }
     val byKey = remember(visible) { visible.associateBy { it.key } }
+    val runsByEventKey = remember { mutableMapOf<String, ScheduledRun>() }
+    runsByEventKey.clear()
     val events =
         visible
             .flatMap { plan ->
-                val runs = history[plan.key]?.rows.orEmpty()
-                scheduledEvents(plan.task, plan.source.client.profile, runs, now, zone)
+                val read = history[plan.key]
+                val ownerProfile = plan.source.client.profile
+                val combined = read?.rows.orEmpty().filter { it.profile == ownerProfile }
+                for (run in combined) {
+                    runsByEventKey["$ownerProfile:${plan.task.id}:run:${run.id}"] = run
+                }
+                scheduledEvents(plan.task, ownerProfile, combined, now, zone)
             }.filter { it.time.atZone(zone).toLocalDate() == selected }
             .sortedBy { it.time }
+    val today = LocalDate.now(zone)
+    val isToday = selected == today
+    val shownPlanKeys = events.mapTo(mutableSetOf()) { "${it.profile}:${it.job}" }
+    val runningPlans =
+        if (isToday) {
+            visible.filter { it.task.isRunning && it.key !in shownPlanKeys }
+        } else {
+            emptyList()
+        }
+    val pausedPlans =
+        visible.filter { it.task.paused || (!it.task.enabled && !it.task.terminal) }
+    val pausedKeys = pausedPlans.mapTo(mutableSetOf()) { it.key }
+    val runningKeys = runningPlans.mapTo(mutableSetOf()) { it.key }
+    val otherDayPlans =
+        visible
+            .filter { it.key !in shownPlanKeys && it.key !in pausedKeys && it.key !in runningKeys }
+            .sortedWith(
+                compareBy<TimelinePlan>(
+                    { !it.task.scheduleEnabled },
+                    { taskInstant(it.task.next)?.toEpochMilli() ?: Long.MAX_VALUE },
+                    { it.task.name.lowercase(Locale.ROOT) },
+                ),
+            )
     val loading = visible.any { pending[it.key] == true }
     val scheme = MaterialTheme.colorScheme
     var checking by remember(visible, day, revision, limit) { mutableStateOf<String?>(null) }
@@ -214,17 +267,17 @@ internal fun ScheduledTimeline(
     }
 
     Column(modifier) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            TextButton(onClick = { day-- }) { Text("前一天") }
-            TextButton(onClick = { day = LocalDate.now().toEpochDay() }) {
+            TextButton(onClick = { day-- }, modifier = Modifier.heightIn(min = 48.dp)) { Text("前一天") }
+            TextButton(onClick = { day = LocalDate.now().toEpochDay() }, modifier = Modifier.heightIn(min = 48.dp)) {
                 val prefix = if (selected == LocalDate.now()) "今天 · " else ""
                 Text(prefix + eventDay.format(selected), Modifier.semantics { contentDescription = "回到今天" })
             }
-            TextButton(onClick = { day++ }) { Text("后一天") }
+            TextButton(onClick = { day++ }, modifier = Modifier.heightIn(min = 48.dp)) { Text("后一天") }
         }
         if (problem.isNotEmpty()) {
             Text(
@@ -234,65 +287,251 @@ internal fun ScheduledTimeline(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
         }
+        if (visible.any { history[it.key]?.withheld == true }) {
+            Text(
+                "部分记录无法核实所属 Bot，已隐藏。",
+                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
         key(day, onlyProfile) {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().testTag("scheduled-timeline-list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
             ) {
-                if (events.isEmpty() && loaded && !loading) {
+                if (visible.isEmpty() && loaded && !loading) {
                     item("empty") {
-                        val label = if (visible.isEmpty()) "还没有定时任务" else "这一天没有安排"
-                        WorkbenchEmpty(label, schedule = true, modifier = Modifier.fillParentMaxSize())
+                        WorkbenchEmpty("还没有定时任务", schedule = true, modifier = Modifier.fillParentMaxSize())
                     }
-                }
-                for ((profile, group) in events.groupBy { it.profile }) {
-                    if (onlyProfile == null) {
-                        item(key = "bot:$profile") {
-                            val first = group.first()
-                            ScheduledBotHeading(byKey.getValue("$profile:${first.job}").bot ?: profile)
+                } else {
+                    if (runningPlans.isNotEmpty()) {
+                        item(key = "section:running") {
+                            SettingsSectionHeader("正在执行（${runningPlans.size}）")
+                        }
+                        itemsIndexed(runningPlans, key = { _, plan -> "running:${plan.key}" }) { index, plan ->
+                            TimelineSupplementalPlanRow(
+                                plan = plan,
+                                showBot = onlyProfile == null,
+                                index = index,
+                                count = runningPlans.size,
+                                subtitle = plan.task.schedule.label(timezone = plan.task.timezone),
+                                onClick = { onOpen(plan.task, plan.source.client.profile) },
+                            )
                         }
                     }
-                    itemsIndexed(group, key = { _, event -> event.key }) { index, event ->
-                        val plan = byKey.getValue("${event.profile}:${event.job}")
-                        val action = if (event.inquiry != null) "到会话问询" else "管理计划"
-                        val time = eventTime.withZone(zone).format(event.time)
-                        val converted =
-                            event.planZone?.takeIf { raw ->
-                                runCatching { ZoneId.of(raw).rules.getOffset(event.time) != zone.rules.getOffset(event.time) }
-                                    .getOrDefault(false)
+                    if (events.isEmpty() && loaded && !loading && runningPlans.isEmpty()) {
+                        item(key = "empty-day") {
+                            SettingsNoticeCard(
+                                text =
+                                    if (pausedPlans.isNotEmpty() || otherDayPlans.isNotEmpty()) {
+                                        "这一天没有安排，下方可查看已暂停或其他日期的计划。"
+                                    } else {
+                                        "这一天没有安排"
+                                    },
+                                tone = HermesBadgeTone.Neutral,
+                                modifier = Modifier.testTag("timeline-empty-day"),
+                            )
+                        }
+                    }
+                    for ((profile, group) in events.groupBy { it.profile }) {
+                        if (onlyProfile == null) {
+                            item(key = "bot:$profile") {
+                                val first = group.first()
+                                ScheduledBotHeading(byKey.getValue("$profile:${first.job}").bot ?: profile)
                             }
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index, group.size)
-                                    .combinedClickable(
-                                        enabled = checking == null,
-                                        onClickLabel = action,
-                                        onLongClickLabel = "管理计划",
-                                        onLongClick = { onOpen(plan.task, event.profile) },
-                                        onClick = { open(event) },
-                                    ).padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(time, style = MaterialTheme.typography.bodyMedium.tabular(), color = scheme.onSurfaceVariant)
-                            Column(Modifier.weight(1f)) {
-                                Text(event.name, style = MaterialTheme.typography.titleSmall)
+                        }
+                        itemsIndexed(group, key = { _, event -> event.key }) { index, event ->
+                            val plan = byKey.getValue("${event.profile}:${event.job}")
+                            val matchedRun = runsByEventKey[event.key]
+                            val action = if (event.inquiry != null) "到会话问询" else "管理计划"
+                            val time = eventTime.withZone(zone).format(event.time)
+                            val converted =
+                                event.planZone?.takeIf { raw ->
+                                    runCatching { ZoneId.of(raw).rules.getOffset(event.time) != zone.rules.getOffset(event.time) }
+                                        .getOrDefault(false)
+                                }
+                            val (statusText, statusTone) =
+                                if (matchedRun != null && matchedRun.document) {
+                                    timelineDocumentRunLabel(matchedRun)
+                                } else {
+                                    event.status to if (event.inquiry != null) HermesBadgeTone.Secondary else HermesBadgeTone.Neutral
+                                }
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .hermesSegmentedCard(index, group.size)
+                                        .combinedClickable(
+                                            enabled = checking == null,
+                                            onClickLabel = action,
+                                            onLongClickLabel = "管理计划",
+                                            onLongClick = { onOpen(plan.task, event.profile) },
+                                            onClick = { open(event) },
+                                        ).padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = time,
+                                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                    HermesTonalBadge(
+                                        text = statusText,
+                                        tone = statusTone,
+                                        tabular = false,
+                                    )
+                                }
+                                Text(
+                                    text = event.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = scheme.onSurface,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 if (converted != null) {
-                                    Text("已从 $converted 换算", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                    Text(
+                                        text = "已从 $converted 换算",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (matchedRun != null && matchedRun.document && matchedRun.preview.isNotBlank()) {
+                                    Text(
+                                        text = matchedRun.preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            Text(
-                                text = event.status,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (event.inquiry != null) scheme.primary else scheme.onSurfaceVariant,
+                        }
+                    }
+                    if (pausedPlans.isNotEmpty()) {
+                        item(key = "section:paused") {
+                            SettingsSectionHeader("已暂停 / 未启用（${pausedPlans.size}）")
+                        }
+                        itemsIndexed(pausedPlans, key = { _, plan -> "paused:${plan.key}" }) { index, plan ->
+                            val scheduleText = plan.task.schedule.label(timezone = plan.task.timezone)
+                            TimelineSupplementalPlanRow(
+                                plan = plan,
+                                showBot = onlyProfile == null,
+                                index = index,
+                                count = pausedPlans.size,
+                                subtitle = "$scheduleText · 点击查看或启用",
+                                onClick = { onOpen(plan.task, plan.source.client.profile) },
+                                tag = "timeline-paused:${plan.task.id}",
+                            )
+                        }
+                    }
+                    if (otherDayPlans.isNotEmpty()) {
+                        item(key = "section:other-days") {
+                            SettingsSectionHeader("其他日期的计划（${otherDayPlans.size}）")
+                        }
+                        itemsIndexed(otherDayPlans, key = { _, plan -> "other:${plan.key}" }) { index, plan ->
+                            val scheduleText = plan.task.schedule.label(timezone = plan.task.timezone)
+                            val nextText =
+                                if (plan.task.scheduleEnabled && plan.task.next.isNotBlank()) {
+                                    "下次 ${taskTimestamp(plan.task.next, zone)}"
+                                } else {
+                                    listOf(taskTimestamp(plan.task.last, zone), taskResultStatus(plan.task.lastStatus))
+                                        .filter(String::isNotBlank)
+                                        .joinToString(" · ")
+                                }
+                            TimelineSupplementalPlanRow(
+                                plan = plan,
+                                showBot = onlyProfile == null,
+                                index = index,
+                                count = otherDayPlans.size,
+                                subtitle = listOf(scheduleText, nextText).filter(String::isNotBlank).joinToString("\n"),
+                                onClick = { onOpen(plan.task, plan.source.client.profile) },
+                                tag = "timeline-other:${plan.task.id}",
+                            )
+                        }
+                    }
+                    if (onManageAll != null && visible.isNotEmpty()) {
+                        item(key = "manage-all") {
+                            HermesButton(
+                                text = "查看全部计划（${visible.size}）",
+                                onClick = onManageAll,
+                                style = HermesButtonStyle.Tonal,
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("timeline-manage-all"),
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TimelineSupplementalPlanRow(
+    plan: TimelinePlan,
+    showBot: Boolean,
+    index: Int,
+    count: Int,
+    subtitle: String,
+    onClick: () -> Unit,
+    tag: String? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val job = plan.task
+    val tone =
+        when {
+            job.isRunning -> HermesBadgeTone.Waiting
+            job.paused -> HermesBadgeTone.Warning
+            job.state == "completed" -> HermesBadgeTone.Success
+            job.state == "failed" || job.state == "error" -> HermesBadgeTone.Danger
+            !job.enabled -> HermesBadgeTone.Neutral
+            else -> HermesBadgeTone.Success
+        }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .hermesSegmentedCard(index, count)
+                .let { if (tag != null) it.testTag(tag) else it }
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (showBot) {
+                Text(
+                    text = plan.bot?.takeIf(String::isNotBlank) ?: plan.source.client.profile,
+                    color = scheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            HermesTonalBadge(text = job.stateLabel, tone = tone, tabular = false)
+        }
+        Text(
+            text = job.name,
+            color = scheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+            )
         }
     }
 }

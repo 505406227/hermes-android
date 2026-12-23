@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
 import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesThemePack
 
 @Composable
 internal fun rememberTabPosition(index: Int): State<Float> =
@@ -48,7 +49,7 @@ internal fun Modifier.foldedHeader(
     behindStatusBar: Boolean = false,
     centeredTitle: Boolean = false,
 ): Modifier {
-    if (!visible || rememberReducedMotion()) return this
+    if (!visible || rememberReducedMotion() || LocalHermesAppearance.current.themePack != HermesThemePack.Window) return this
     val top = if (behindStatusBar) WindowInsets.statusBars.getTop(LocalDensity.current).toFloat() else 0f
     val palette = MaterialTheme.colorScheme
     val entrance = remember { Animatable(0f) }

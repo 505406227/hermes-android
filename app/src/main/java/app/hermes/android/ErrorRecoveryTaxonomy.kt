@@ -344,8 +344,9 @@ internal object ErrorRecoveryClassifier {
                 buildCredible(nowMs + ceil(retryAfterMs).toLong(), RetryAfterSource.ERROR_SURFACE_RETRY_AFTER)
                     ?.let { return it }
             }
-            val retryAfterSec = (surface.opt("retry_after_seconds") as? Number)?.toDouble()
-                ?: (surface.opt("retry_after") as? Number)?.toDouble()
+            val retryAfterSec =
+                (surface.opt("retry_after_seconds") as? Number)?.toDouble()
+                    ?: (surface.opt("retry_after") as? Number)?.toDouble()
             if (retryAfterSec != null && retryAfterSec.isFinite() && retryAfterSec > 0.0) {
                 buildCredible(
                     nowMs + ceil(retryAfterSec * 1_000.0).toLong(),
@@ -395,8 +396,14 @@ internal object ErrorRecoveryClassifier {
             val candidates =
                 buildList {
                     quota.last?.retry?.let(::add)
-                    quota.accounts.filter { it.state == "limited" }.mapNotNull { it.reset }.let(::addAll)
-                    quota.windows.filter { it.used >= 99.9 }.mapNotNull { it.reset }.let(::addAll)
+                    quota.accounts
+                        .filter { it.state == "limited" }
+                        .mapNotNull { it.reset }
+                        .let(::addAll)
+                    quota.windows
+                        .filter { it.used >= 99.9 }
+                        .mapNotNull { it.reset }
+                        .let(::addAll)
                 }.filter { it > nowMs }
             candidates.minOrNull()?.let { earliest ->
                 buildCredible(earliest, RetryAfterSource.QUOTA_WINDOW_RESET)?.let { return it }
@@ -455,20 +462,27 @@ internal object ErrorRecoveryClassifier {
 
         // This upstream message identifies when the interruption happened, not what caused it.
         // Never infer a broken gateway, a model outage, or a safely repeatable request.
-        val interrupted = providerWaitInterrupted(rawDetail) &&
-            classified.category in setOf(ErrorRecoveryCategory.GATEWAY, ErrorRecoveryCategory.PROVIDER)
-        val classification = if (interrupted) {
-            CoreClassification(
-                category = ErrorRecoveryCategory.PROVIDER,
-                sourceKind = ErrorAttributionSource.MODEL_API,
-                title = "任务已中断",
-                cause = "中断前，Hermes 正在等待模型服务恢复。",
-                deterministicNonRetryable = false,
-            )
-        } else classified
-        val inferredPartialState = if (interrupted && !observedPartialState.hasPossibleSideEffects) {
-            observedPartialState.copy(deliveryState = ErrorDeliveryState.MAYBE_ACCEPTED)
-        } else observedPartialState
+        val interrupted =
+            providerWaitInterrupted(rawDetail) &&
+                classified.category in setOf(ErrorRecoveryCategory.GATEWAY, ErrorRecoveryCategory.PROVIDER)
+        val classification =
+            if (interrupted) {
+                CoreClassification(
+                    category = ErrorRecoveryCategory.PROVIDER,
+                    sourceKind = ErrorAttributionSource.MODEL_API,
+                    title = "任务已中断",
+                    cause = "中断前，Hermes 正在等待模型服务恢复。",
+                    deterministicNonRetryable = false,
+                )
+            } else {
+                classified
+            }
+        val inferredPartialState =
+            if (interrupted && !observedPartialState.hasPossibleSideEffects) {
+                observedPartialState.copy(deliveryState = ErrorDeliveryState.MAYBE_ACCEPTED)
+            } else {
+                observedPartialState
+            }
         val retryAfter = if (interrupted) null else extractCredibleRetryAfter(signal, signal.nowMs)
         val policy =
             buildRetryPolicy(
@@ -645,13 +659,13 @@ internal object ErrorRecoveryClassifier {
         // 5. Auth errors
         if (layer == "auth" ||
             code in
-                setOf(
-                    "auth",
-                    "auth_permanent",
-                    "invalid_api_key",
-                    "token_expired",
-                    "launch_credentials_unavailable",
-                ) ||
+            setOf(
+                "auth",
+                "auth_permanent",
+                "invalid_api_key",
+                "token_expired",
+                "launch_credentials_unavailable",
+            ) ||
             httpStatus == 401 ||
             throwable is NativeSignInException ||
             "invalid_api_key" in detailLower ||
@@ -676,13 +690,13 @@ internal object ErrorRecoveryClassifier {
         // 6. Account errors
         if (layer == "account" ||
             code in
-                setOf(
-                    "account_suspended",
-                    "account_locked",
-                    "account_mismatch",
-                    "account_unverified",
-                    "device_unpaired",
-                ) ||
+            setOf(
+                "account_suspended",
+                "account_locked",
+                "account_mismatch",
+                "account_unverified",
+                "device_unpaired",
+            ) ||
             "account suspended" in detailLower ||
             "account locked" in detailLower ||
             "账号已变更" in detailLower
@@ -699,16 +713,17 @@ internal object ErrorRecoveryClassifier {
         // 7. Billing / Payment errors
         if ((layer == "billing" && code !in setOf("usage_window", "free_plan_limit")) ||
             code in
-                setOf(
-                    "billing",
-                    "billing_unverified",
-                    "payment_required",
-                    "insufficient_balance",
-                    "spend_cap_reached",
-                ) ||
+            setOf(
+                "billing",
+                "billing_unverified",
+                "payment_required",
+                "insufficient_balance",
+                "spend_cap_reached",
+            ) ||
             httpStatus == 402 ||
             "payment required" in detailLower ||
-            "insufficient_quota" in detailLower && "billing" in detailLower ||
+            "insufficient_quota" in detailLower &&
+            "billing" in detailLower ||
             "credit balance" in detailLower ||
             "账单" in detailLower ||
             "余额不足" in detailLower
@@ -725,13 +740,13 @@ internal object ErrorRecoveryClassifier {
         // 8. Quota exhausted errors
         if (layer == "quota" ||
             code in
-                setOf(
-                    "usage_window",
-                    "free_plan_limit",
-                    "quota_exceeded",
-                    "daily_quota_exceeded",
-                    "monthly_quota_exceeded",
-                ) ||
+            setOf(
+                "usage_window",
+                "free_plan_limit",
+                "quota_exceeded",
+                "daily_quota_exceeded",
+                "monthly_quota_exceeded",
+            ) ||
             "quota exceeded" in detailLower ||
             "usage_window" in detailLower ||
             "free_plan_limit" in detailLower ||
@@ -767,17 +782,18 @@ internal object ErrorRecoveryClassifier {
         // 10. Model-specific errors (checked before generic endpoint/provider fallback so
         // gateway `layer="endpoint", code="model_not_found"` classifies accurately as MODEL)
         val isModelCode =
-            code in setOf(
-                "model_not_found",
-                "context_overflow",
-                "content_policy_blocked",
-                "guardrail_blocked",
-                "reasoning_configuration",
-                "empty_response",
-                "invalid_response",
-                "truncated",
-                "unsupported_media",
-            )
+            code in
+                setOf(
+                    "model_not_found",
+                    "context_overflow",
+                    "content_policy_blocked",
+                    "guardrail_blocked",
+                    "reasoning_configuration",
+                    "empty_response",
+                    "invalid_response",
+                    "truncated",
+                    "unsupported_media",
+                )
         if (layer == "model" ||
             isModelCode ||
             httpStatus in setOf(413, 422) ||
@@ -812,22 +828,24 @@ internal object ErrorRecoveryClassifier {
 
         // 11. Endpoint errors (SSL, bad custom URL, 404/405 endpoint path mismatch)
         val isNonEndpointCode =
-            code in setOf(
-                "timeout",
-                "overloaded",
-                "server_error",
-                "free_tier_at_capacity",
-                "free_tier_outage",
-                "invalid_provider",
-                "provider_policy_blocked",
-                "data_policy_denied",
-                "region_blocked",
-            )
+            code in
+                setOf(
+                    "timeout",
+                    "overloaded",
+                    "server_error",
+                    "free_tier_at_capacity",
+                    "free_tier_outage",
+                    "invalid_provider",
+                    "provider_policy_blocked",
+                    "data_policy_denied",
+                    "region_blocked",
+                )
         if ((layer == "endpoint" && !isNonEndpointCode) ||
             throwable is SSLException ||
             code in setOf("ssl_cert_verification", "invalid_endpoint", "endpoint_not_found", "method_not_allowed") ||
             (signal.isCustomEndpoint && httpStatus in setOf(404, 405, 410)) ||
-            "ssl" in detailLower && "cert" in detailLower ||
+            "ssl" in detailLower &&
+            "cert" in detailLower ||
             "certificate" in detailLower
         ) {
             val isSsl = throwable is SSLException || code == "ssl_cert_verification" || "cert" in detailLower
@@ -862,7 +880,8 @@ internal object ErrorRecoveryClassifier {
 
         // 13. Provider-level errors
         if (layer == "provider" ||
-            code in setOf(
+            code in
+            setOf(
                 "invalid_provider",
                 "provider_policy_blocked",
                 "data_policy_denied",
@@ -873,7 +892,8 @@ internal object ErrorRecoveryClassifier {
                 "server_error",
             ) ||
             "overloaded" in detailLower ||
-            "provider" in detailLower && httpStatus in 500..599
+            "provider" in detailLower &&
+            httpStatus in 500..599
         ) {
             val nonRetryable =
                 code in setOf("invalid_provider", "provider_policy_blocked", "data_policy_denied", "region_blocked")
@@ -897,7 +917,8 @@ internal object ErrorRecoveryClassifier {
             throwable is NativeReconnectNeeded ||
             throwable is NativeTurnUnconfirmed ||
             throwable is DesktopDeliveryUnknown ||
-            code in setOf(
+            code in
+            setOf(
                 "session_busy",
                 "workspace_unavailable",
                 "gateway_connection",
@@ -967,14 +988,14 @@ internal object ErrorRecoveryClassifier {
                 layer == "streaming" ||
                 layer == "stream" ||
                 code in
-                    setOf(
-                        "stream_drop",
-                        "truncated",
-                        "gateway_connection",
-                        "host_error",
-                        "interpreter_shutdown",
-                        "loop_error",
-                    )
+                setOf(
+                    "stream_drop",
+                    "truncated",
+                    "gateway_connection",
+                    "host_error",
+                    "interpreter_shutdown",
+                    "loop_error",
+                )
         val delivery =
             when {
                 partial -> ErrorDeliveryState.PARTIAL_OUTPUT_OR_TOOLS_RAN
@@ -996,7 +1017,8 @@ internal object ErrorRecoveryClassifier {
         retryAfter: CredibleRetryAfter?,
     ): ErrorRetryPolicy {
         if (deterministicNonRetryable ||
-            category in setOf(
+            category in
+            setOf(
                 ErrorRecoveryCategory.AUTH,
                 ErrorRecoveryCategory.ACCOUNT,
                 ErrorRecoveryCategory.BILLING_PAYMENT,
@@ -1025,11 +1047,13 @@ internal object ErrorRecoveryClassifier {
         }
 
         val supportsRetryAfter =
-            category in setOf(
-                ErrorRecoveryCategory.RATE_LIMIT,
-                ErrorRecoveryCategory.QUOTA,
-                ErrorRecoveryCategory.PROVIDER,
-            ) || code in setOf("overloaded", "free_tier_at_capacity", "free_tier_outage")
+            category in
+                setOf(
+                    ErrorRecoveryCategory.RATE_LIMIT,
+                    ErrorRecoveryCategory.QUOTA,
+                    ErrorRecoveryCategory.PROVIDER,
+                ) ||
+                code in setOf("overloaded", "free_tier_at_capacity", "free_tier_outage")
 
         if (supportsRetryAfter && retryAfter != null && retryAfter.autoRetryEligible) {
             return ErrorRetryPolicy(

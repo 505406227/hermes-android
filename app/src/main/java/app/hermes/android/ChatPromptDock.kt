@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
@@ -82,14 +83,30 @@ internal fun ChatWithPrompts(
                 ) {
                     if (requests.size > 1) {
                         TextButton(
-                            modifier = Modifier.align(Alignment.End),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.End)
+                                    .heightIn(min = HandTarget)
+                                    .semantics {
+                                        contentDescription = "切换待处理请求，当前第 ${index + 1} 项，共 ${requests.size} 项"
+                                    },
                             enabled = busy == null,
                             onClick = { onSelect(requests[(index + 1) % requests.size].promptSection()) },
                         ) { Text("请求 ${index + 1} / ${requests.size} · 切换") }
                     }
                     val notice = notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
                     TargetPromptCard(
-                        p, live, part, readState, notice, allowSessionApproval, busy, limit, header, onApproval, onClarify,
+                        p,
+                        live,
+                        part,
+                        readState,
+                        notice,
+                        allowSessionApproval,
+                        busy,
+                        limit,
+                        header,
+                        onApproval,
+                        onClarify,
                     )
                 }
             }
@@ -113,48 +130,91 @@ internal fun TargetPromptCard(
 ) {
     val native = live.native
     val connected = native?.canAnswer(part) == true
-    PromptTiming(part)
+    val timing = rememberPromptTiming(live, part)
+    if (part !is Part.Approval && timing.label.isNotEmpty()) {
+        Text(timing.label, style = MaterialTheme.typography.labelMedium)
+    }
     val guard = LocalPromptGuard.current
     val connection = native?.connection
     val generation = native?.generation
     val admission = native?.admissionId
     val epoch = native?.epoch
+    val authorized = guard()
+
     fun sameQuestion(): Boolean =
-        guard() && !live.finished && live.native === native && native?.connection === connection &&
-            native?.generation == generation && native?.admissionId == admission && native?.epoch == epoch &&
+        guard() &&
+            !live.finished &&
+            !part.promptExpired() &&
+            live.native === native &&
+            native?.connection === connection &&
+            native?.generation == generation &&
+            native?.admissionId == admission &&
+            native?.epoch == epoch &&
             live.parts.singleOrNull { it.promptSection() == part.promptSection() } === part
 
     val seen: (suspend (() -> Boolean) -> Unit)? =
-        if (part is Part.Approval && connected && native.connection?.contract == NativeChatContract.PlainDesktop) {
+        if (part is Part.Approval && connected && !timing.expired && native.connection?.contract == NativeChatContract.PlainDesktop) {
             { visible -> live.acknowledgeVisibleApproval(part) { visible() && sameQuestion() } }
-        } else null
+        } else {
+            null
+        }
     VisibleRequestCard(readState, notice, seen, ::sameQuestion) {
         when (part) {
             is Part.Approval ->
                 key(connection, generation, admission, epoch, part) {
                     val approvalWithReason = LocalNativeApprovalWithReason.current
-                    ApprovalCard(
-                        p = p,
-                        part = part,
-                        compact = limit < 320.dp,
-                        busy = busy == part.requestId,
-                        available = connected,
-                        blocked = busy != null || native?.stopping == true,
-                        feedback = live.promptFeedback[part.requestId],
-                        allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
-                        onSubmitWithReason = if (approvalWithReason == null ||
-                            !part.offersDenialReason(connection?.contract)
-                        ) null else { choice, reason ->
-                            if (sameQuestion()) {
-                                approvalWithReason(live, part, choice, reason)
-                            }
-                        },
-                        onSubmit = { choice ->
-                            if (sameQuestion()) {
-                                onApproval(live, part, choice)
-                            }
-                        },
-                    )
+                    val inherited = LocalApprovalReviewContext.current
+                    val activeProfile = if (connected && authorized) connection?.profile?.takeIf(String::isNotBlank) else null
+                    val activeSessionId =
+                        if (connected && authorized) connection?.subscription?.sessionId?.takeIf(String::isNotBlank) else null
+                    val reviewContext =
+                        ApprovalReviewContext(
+                            botName =
+                                inherited
+                                    ?.botName
+                                    ?.takeIf { activeProfile != null && inherited.botProfile == activeProfile && it.isNotBlank() }
+                                    ?: activeProfile,
+                            botProfile = activeProfile,
+                            sessionLabel =
+                                inherited
+                                    ?.sessionLabel
+                                    ?.takeIf { activeSessionId != null && inherited.sessionId == activeSessionId && it.isNotBlank() }
+                                    ?: activeSessionId,
+                            sessionId = activeSessionId,
+                            contract = connection?.contract,
+                            countdownText = timing.label.takeIf(String::isNotEmpty),
+                        )
+                    val available = connected && authorized && !timing.expired
+                    CompositionLocalProvider(LocalApprovalReviewContext provides reviewContext) {
+                        ApprovalCard(
+                            p = p,
+                            part = part,
+                            compact = limit < 320.dp,
+                            busy = busy == part.requestId,
+                            available = available,
+                            blocked = busy != null || native?.stopping == true,
+                            feedback = live.promptFeedback[part.requestId],
+                            allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
+                            allowPermanent = part.canRespond("always", connection?.contract),
+                            onSubmitWithReason =
+                                if (approvalWithReason == null ||
+                                    !part.offersDenialReason(connection?.contract)
+                                ) {
+                                    null
+                                } else {
+                                    { choice, reason ->
+                                        if (sameQuestion()) {
+                                            approvalWithReason(live, part, choice, reason)
+                                        }
+                                    }
+                                },
+                            onSubmit = { choice ->
+                                if (sameQuestion()) {
+                                    onApproval(live, part, choice)
+                                }
+                            },
+                        )
+                    }
                 }
             is Part.Clarify -> {
                 val id = part.requestId
@@ -189,27 +249,47 @@ internal fun TargetPromptCard(
     }
 }
 
+private data class PromptTimingState(
+    val label: String,
+    val expired: Boolean,
+)
+
 @Composable
-private fun PromptTiming(part: Part) {
+private fun rememberPromptTiming(
+    live: LiveTurn,
+    part: Part,
+): PromptTimingState {
     val deadline = part.promptExpiry()
     val restored = part is Part.Clarify && part.restored
-    if (deadline == null && !restored) return
-    val left by produceState("", deadline) {
-        if (deadline == null) return@produceState
+    val state by produceState(
+        initialValue = PromptTimingState(label = "", expired = part.promptExpired()),
+        live,
+        part,
+        deadline,
+    ) {
+        if (deadline == null) {
+            value = PromptTimingState(label = "", expired = false)
+            return@produceState
+        }
         while (true) {
             val ms = deadline - System.currentTimeMillis()
-            if (ms <= 0L) break
+            if (ms <= 0L) {
+                value = PromptTimingState(label = "", expired = true)
+                live.expirePrompts()
+                break
+            }
             val seconds = (ms - 1L) / 1000L + 1L
-            value = if (seconds > 60) "剩余约 ${(seconds + 59) / 60} 分钟" else "还剩 $seconds 秒"
+            val left = if (seconds > 60) "剩余约 ${(seconds + 59) / 60} 分钟" else "还剩 $seconds 秒"
+            value = PromptTimingState(label = left, expired = false)
             delay(if (seconds > 60) (ms - 1L) % 60_000L + 1L else (ms - 1L) % 1_000L + 1L)
         }
     }
     val text =
         listOfNotNull(
             "服务已恢复，回答将作为下一条消息排队".takeIf { restored },
-            left.takeIf { it.isNotEmpty() },
+            state.label.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
-    if (text.isNotEmpty()) Text(text, style = MaterialTheme.typography.labelMedium)
+    return PromptTimingState(label = text, expired = state.expired)
 }
 
 @Composable
@@ -228,7 +308,11 @@ private fun JumpToLatest(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(38.dp).glassSurface(CircleShape, 3.dp),
+            Modifier.size(38.dp).matteTonalSurface(
+                shape = CircleShape,
+                containerColor = scheme.surfaceContainerHigh,
+                elevation = 3.dp,
+            ),
             contentAlignment = Alignment.Center,
         ) {
             HermesIconGlyph(HermesIcon.ArrowDown, null, size = 21.dp, tint = scheme.primary)

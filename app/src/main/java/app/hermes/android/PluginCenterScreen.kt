@@ -106,9 +106,10 @@ private fun ToolsetsPane(
     var notice by remember(profile) { mutableStateOf<String?>(null) }
     var inspecting by remember(profile) { mutableStateOf<ToolsetItem?>(null) }
     var filter by remember(profile, initial) { mutableStateOf(initial) }
-    val shown = toolsets.filter { row ->
-        filter?.let { row.name == it.name && row.platformLabel.ifBlank { row.platform } == it.server } != false
-    }
+    val shown =
+        toolsets.filter { row ->
+            filter?.let { row.name == it.name && row.platformLabel.ifBlank { row.platform } == it.server } != false
+        }
 
     fun load() {
         scope.launch {
@@ -156,7 +157,11 @@ private fun ToolsetsPane(
         filter?.let { target ->
             item {
                 TextButton(onClick = { filter = null }) { Text("${target.name} · 查看全部工具集") }
-                shown.singleOrNull()?.tools?.takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" · ")) }
+                shown
+                    .singleOrNull()
+                    ?.tools
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { Text(it.joinToString(" · ")) }
             }
         }
         if (loading && toolsets.isEmpty()) {
@@ -401,7 +406,13 @@ private fun ToolsetConfigSheet(
                                                     busy = true
                                                     error = null
                                                     try {
-                                                        val res = client.selectToolsetProvider(profile, toolset.name, prov.name, capability = cap)
+                                                        val res =
+                                                            client.selectToolsetProvider(
+                                                                profile,
+                                                                toolset.name,
+                                                                prov.name,
+                                                                capability = cap,
+                                                            )
                                                         notice =
                                                             if (res.needsNousAuth) {
                                                                 "已选择 ${prov.name}（$cap），但当前账号需要 Nous 订阅权限"
@@ -495,7 +506,11 @@ private fun ToolsetConfigSheet(
                         }
                     }
 
-                    val allEnvKeys = cfg.providers.flatMap { it.envVars }.map { it.key }.distinct()
+                    val allEnvKeys =
+                        cfg.providers
+                            .flatMap { it.envVars }
+                            .map { it.key }
+                            .distinct()
                     if (allEnvKeys.isNotEmpty()) {
                         HermesButton(
                             text = if (busy) "保存中…" else "保存密钥到 .env",
@@ -806,7 +821,13 @@ private fun PluginsHubPane(
                                         error = null
                                         try {
                                             val outcome =
-                                                if (enable) client.enableAgentPlugin(plugin.name) else client.disableAgentPlugin(plugin.name)
+                                                if (enable) {
+                                                    client.enableAgentPlugin(
+                                                        plugin.name,
+                                                    )
+                                                } else {
+                                                    client.disableAgentPlugin(plugin.name)
+                                                }
                                             notice =
                                                 if (outcome.restartRequired) {
                                                     "已${if (enable) "启用" else "停用"} ${plugin.name}（重启 Gateway 后生效）"
@@ -955,7 +976,14 @@ private fun PluginsHubPane(
                                         entry.installed -> "已安装"
                                         else -> "安装"
                                     },
-                                style = if (entry.installed && !entry.updateAvailable) HermesButtonStyle.Tonal else HermesButtonStyle.Primary,
+                                style =
+                                    if (entry.installed &&
+                                        !entry.updateAvailable
+                                    ) {
+                                        HermesButtonStyle.Tonal
+                                    } else {
+                                        HermesButtonStyle.Primary
+                                    },
                                 enabled = !busy && (!entry.installed || entry.updateAvailable),
                                 onClick = {
                                     scope.launch {
@@ -1006,7 +1034,12 @@ private fun PluginsHubPane(
         var identifier by remember { mutableStateOf(requestedInstall?.let { it.repo ?: it.name }.orEmpty()) }
         var ref by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { if (!busy) { showInstallDialog = false; requestedInstall = null } },
+            onDismissRequest = {
+                if (!busy) {
+                    showInstallDialog = false
+                    requestedInstall = null
+                }
+            },
             title = { Text("安装 Agent 插件") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1031,7 +1064,12 @@ private fun PluginsHubPane(
                     )
                 }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { showInstallDialog = false; requestedInstall = null }) { Text("取消") } },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = {
+                    showInstallDialog = false
+                    requestedInstall = null
+                }) { Text("取消") }
+            },
             confirmButton = {
                 TextButton(
                     enabled = !busy && identifier.isNotBlank(),
@@ -1118,7 +1156,7 @@ private fun PluginsHubPane(
                             if (outcome.scanBlocked) {
                                 "该插件${verb}触发了安全扫描告警，请确认信任来源后再强制应用。"
                             } else {
-                                "该插件请求扩展新权限或变更固定版本签名，确认后继续${verb}。"
+                                "该插件请求扩展新权限或变更固定版本签名，确认后继续$verb。"
                             },
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -1262,7 +1300,7 @@ private fun ConnectorsPane(
             } else if (activeRows.isEmpty()) {
                 item { SettingsNoticeCard(if (showCatalog) "连接器目录暂无条目" else "当前 Bot 暂无已配置的托管连接器") }
             } else {
-                itemsIndexed(activeRows, key = { _, c -> "${showCatalog}:${c.id}" }) { index, connector ->
+                itemsIndexed(activeRows, key = { _, c -> "$showCatalog:${c.id}" }) { index, connector ->
                     HermesListRow(
                         title = connector.name,
                         subtitle = "${connector.description.ifBlank { connector.authKind }} · ${connector.accounts.size} 个账号",

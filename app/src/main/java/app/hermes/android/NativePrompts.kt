@@ -9,23 +9,159 @@ internal enum class NativePromptStatus { Open, Review, Resolved, AlreadyResolved
 
 internal val nativePromptEventTypes = setOf("approval.request", "approval.settled", "clarify.request", "clarify.settled")
 
+private val canonicalApprovalChoices = setOf("once", "deny", "session", "always")
+
+internal fun approvalHasConcreteAction(
+    command: String,
+    edit: ApprovalEditPreview?,
+    kind: String?,
+    path: String?,
+    host: String?,
+): Boolean =
+    when {
+        edit != null -> true
+        kind.equals("access", ignoreCase = true) -> !path.isNullOrBlank()
+        kind.equals("network", ignoreCase = true) -> !host.isNullOrBlank()
+        else -> command.isNotBlank() || !path.isNullOrBlank() || !host.isNullOrBlank()
+    }
+
+private fun JSONObject.verifiedApprovalDevice(
+    toolName: String?,
+    onConflict: () -> Unit,
+): ToolDevice? {
+    if (toolName == null || ToolRoute.forTool(toolName) == null) return null
+    val candidateKeys = listOf("args", "args_text", "arguments", "input")
+    val present =
+        candidateKeys.mapNotNull { key ->
+            if (!has(key) || isNull(key)) return@mapNotNull null
+            val args =
+                when (val raw = opt(key)) {
+                    is JSONObject -> raw
+                    is String ->
+                        raw
+                            .trim()
+                            .takeIf { it.startsWith('{') && it.endsWith('}') }
+                            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    else -> null
+                }
+            args?.takeIf { it.has("device") }
+        }
+    if (present.isEmpty()) return null
+    // Compare explicit declarations first. Mapping to ToolDevice drops non-user destinations.
+    val distinct = present.map { it.opt("device") }.distinct()
+    if (distinct.size > 1) {
+        onConflict()
+        return null
+    }
+    return deviceFromArguments(toolName, present.first())
+}
+
 internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
     // Only questions survive an owner restart. Consent never transfers to a new owner.
     if (payload.has("restored") && payload.opt("restored") != false) return null
-    val requestId = payload.clean("prompt_id")
+    val requestId = (payload.opt("prompt_id") as? String)?.trim().orEmpty()
     if (requestId.isBlank()) return null
+    if (payload.has("request_id") && !payload.isNull("request_id")) {
+        val rawRequestId = (payload.opt("request_id") as? String)?.trim()
+        if (rawRequestId != requestId) return null
+    }
     val carriesEdit = payload.has("edit")
     val edit = payload.optJSONObject("edit")?.editPreview()
     val editUnavailable = carriesEdit && edit == null
-    val choices =
-        payload.optJSONArray("choices").promptStrings().let { offered ->
-            when {
-                !carriesEdit -> offered
-                edit != null -> offered.filter { it in setOf("once", "deny") }
-                else -> offered.filter { it == "deny" }
+    if (!payload.has("choices") || payload.isNull("choices")) return null
+    val rawChoicesArray = payload.optJSONArray("choices") ?: return null
+    var choiceTypeIssue = false
+    val offered =
+        buildList {
+            for (index in 0 until rawChoicesArray.length()) {
+                val entry = rawChoicesArray.opt(index)
+                if (entry !is String || entry.isBlank()) {
+                    choiceTypeIssue = true
+                    continue
+                }
+                if (entry in canonicalApprovalChoices && entry !in this) {
+                    add(entry)
+                }
             }
         }
-    if (choices.isEmpty()) return null
+    if (offered.isEmpty()) return null
+
+    var fieldConflict = false
+    var booleanTypeIssue = false
+    val sandboxObj = payload.optJSONObject("sandbox")
+    if (payload.has("sandbox") && !payload.isNull("sandbox") && sandboxObj == null) {
+        fieldConflict = true
+    }
+    if (payload.has("command") && !payload.isNull("command") && payload.opt("command") !is String) {
+        fieldConflict = true
+    }
+    if (payload.has("description") && !payload.isNull("description") && payload.opt("description") !is String) {
+        fieldConflict = true
+    }
+
+    fun readStrictString(
+        obj: JSONObject?,
+        key: String,
+    ): String? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        val raw = obj.opt(key)
+        if (raw !is String) {
+            fieldConflict = true
+            return null
+        }
+        return raw.trim().takeIf(String::isNotEmpty)
+    }
+
+    fun scopedText(
+        key: String,
+        ignoreCaseCompare: Boolean = false,
+        ignoreTopLevelEnvelope: String? = null,
+    ): String? {
+        val topRaw = readStrictString(payload, key)
+        val top = topRaw?.takeUnless { ignoreTopLevelEnvelope != null && it.equals(ignoreTopLevelEnvelope, ignoreCase = true) }
+        val sub = readStrictString(sandboxObj, key)
+        return when {
+            top != null && sub != null -> {
+                if (top.equals(sub, ignoreCase = ignoreCaseCompare)) {
+                    top
+                } else {
+                    fieldConflict = true
+                    null
+                }
+            }
+            else -> top ?: sub
+        }
+    }
+
+    fun readStrictBoolean(
+        obj: JSONObject?,
+        key: String,
+    ): Boolean? {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null
+        val raw = obj.opt(key)
+        if (raw !is Boolean) {
+            booleanTypeIssue = true
+            return null
+        }
+        return raw
+    }
+
+    fun scopedBoolean(key: String): Boolean? {
+        val top = readStrictBoolean(payload, key)
+        val sub = readStrictBoolean(sandboxObj, key)
+        return when {
+            top != null && sub != null -> {
+                if (top == sub) {
+                    top
+                } else {
+                    fieldConflict = true
+                    null
+                }
+            }
+            else -> top ?: sub
+        }
+    }
+
     val safeCommand = if (carriesEdit) "" else sanitizeApprovalFreeText(payload.nativeText("command"))
     val safeDescription =
         if (carriesEdit) {
@@ -33,22 +169,58 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         } else {
             sanitizeApprovalFreeText(payload.nativeText("description"))
         }
-    val allowPermanent = !carriesEdit && payload.optBoolean("allow_permanent", false)
-    val sandboxObj = payload.optJSONObject("sandbox")
 
-    fun fieldText(key: String): String? =
-        (payload.opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
-            ?: (sandboxObj?.opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+    // PendingControls stamps envelope kind="approval" on SessionAuthority requests; treat it as the envelope type.
+    val kind = scopedText("kind", ignoreCaseCompare = true, ignoreTopLevelEnvelope = "approval")?.take(64)
+    val path = scopedText("path")?.take(2048)?.let(::sanitizeApprovalFreeText)
+    val access = scopedText("access", ignoreCaseCompare = true)?.take(64)?.let(::redactApprovalCredentials)
+    val host = scopedText("host", ignoreCaseCompare = true)?.take(512)?.let(::sanitizeApprovalHost)
+    val risk = scopedText("risk")?.take(256)?.let(::sanitizeApprovalFreeText)
+    var toolName = scopedText("tool_name")?.take(128)?.let(::redactApprovalCredentials)
+    if (carriesEdit && edit != null && toolName != null) {
+        val editTool = payload.optJSONObject("edit")?.opt("tool_name") as? String
+        if (editTool != null && !toolName.equals(editTool, ignoreCase = false)) {
+            fieldConflict = true
+            toolName = null
+        }
+    }
 
-    val kind = fieldText("kind")?.take(64)
-    val path = fieldText("path")?.take(512)?.let(::sanitizeApprovalFreeText)
-    val access = fieldText("access")?.take(64)
-    val host = fieldText("host")?.take(256)
-    val risk = fieldText("risk")?.take(256)?.let(::sanitizeApprovalFreeText)
-    val toolName = fieldText("tool_name")?.take(128)
     // Per v1.0.8 OpenRPC ApprovalRequestParams: access requires path and network requires host.
     if (kind.equals("access", ignoreCase = true) && path.isNullOrBlank()) return null
     if (kind.equals("network", ignoreCase = true) && host.isNullOrBlank()) return null
+
+    // Never infer a destination from command text, paths, hostnames or a prompt id.
+    val device = payload.verifiedApprovalDevice(toolName) { fieldConflict = true }
+
+    val allowPermanentFlag = scopedBoolean("allow_permanent")
+    val allowSessionFlag = scopedBoolean("allow_session")
+    val smartDeniedFlag = scopedBoolean("smart_denied")
+    if (allowPermanentFlag == false && "always" in offered) fieldConflict = true
+    if (allowSessionFlag == false && "session" in offered) fieldConflict = true
+    if (smartDeniedFlag == true && ("session" in offered || "always" in offered)) fieldConflict = true
+
+    val hasAction = approvalHasConcreteAction(safeCommand, edit, kind, path, host)
+    val expansionBlocked =
+        carriesEdit ||
+            fieldConflict ||
+            booleanTypeIssue ||
+            choiceTypeIssue ||
+            !hasAction ||
+            smartDeniedFlag == true
+    val allowPermanent = !expansionBlocked && allowPermanentFlag == true
+    val allowSession = !expansionBlocked && allowSessionFlag != false
+    val choices =
+        offered.filter { choice ->
+            when (choice) {
+                "deny" -> true
+                "once" -> !editUnavailable
+                "session" -> allowSession
+                "always" -> allowPermanent
+                else -> false
+            }
+        }
+    if (choices.isEmpty()) return null
+
     return ApprovalInfo(
         requestId = requestId,
         command = safeCommand,
@@ -64,8 +236,7 @@ internal fun nativeApproval(payload: JSONObject): ApprovalInfo? {
         host = host,
         risk = risk,
         toolName = toolName,
-        // Never infer a destination from command text, paths, hostnames or a prompt id.
-        device = toolName?.let { deviceFromArguments(it, payload.toolArguments()) },
+        device = device,
     )
 }
 
@@ -123,19 +294,25 @@ internal fun Part.Approval.safeSummary(): String = approvalSafeSummary(command, 
 internal fun ApprovalInfo.safeSummary(): String = approvalSafeSummary(command, description, edit, editUnavailable)
 
 internal fun desktopApproval(payload: JSONObject): ApprovalInfo? {
-    val id = payload.nativeText("request_id").takeIf(String::isNotBlank) ?: return null
+    val id = (payload.opt("request_id") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    if (payload.has("prompt_id") && !payload.isNull("prompt_id")) {
+        val existingPromptId = (payload.opt("prompt_id") as? String)?.trim()
+        if (existingPromptId != id) return null
+    }
     val card = JSONObject(payload.toString()).put("prompt_id", id)
-    val choices = card.optJSONArray("choices")?.promptStrings() ?: listOf("once", "deny")
-    val permitted =
-        if (payload.optBoolean(
-                "allow_permanent",
-            )
-        ) {
-            setOf("once", "session", "always", "deny")
+    val rawChoices =
+        if (!card.has("choices") || card.isNull("choices")) {
+            JSONArray(listOf("once", "deny"))
         } else {
-            setOf("once", "session", "deny")
+            card.optJSONArray("choices") ?: return null
         }
-    card.put("choices", JSONArray(choices.filter { it in permitted }))
+    val filtered = JSONArray()
+    for (index in 0 until rawChoices.length()) {
+        val value = rawChoices.opt(index)
+        if (value == "session") continue
+        filtered.put(value)
+    }
+    card.put("choices", filtered)
     return nativeApproval(card)
 }
 
@@ -184,12 +361,17 @@ internal fun JSONObject.acknowledgesInterrupt(
 ): Boolean {
     if (!matchesActionOwner(profile, sessionId) ||
         listOf("accepted", "success", "interrupted").any { has(it) && opt(it) != true } ||
-        has("status") && opt("status") == "not_interrupted"
-    ) return false
+        has("status") &&
+        opt("status") == "not_interrupted"
+    ) {
+        return false
+    }
     return when (contract) {
         NativeChatContract.PlainDesktop -> opt("status") == "interrupted"
         NativeChatContract.SessionAuthority ->
-            generation != null && generation >= 0 && optJSONObject("ref")?.opt("session_id") == sessionId &&
+            generation != null &&
+                generation >= 0 &&
+                optJSONObject("ref")?.opt("session_id") == sessionId &&
                 nativeInteger("execution_generation") == generation
     }
 }
@@ -214,8 +396,128 @@ internal suspend fun NativeGatewayConnection.interruptTurn(
 }
 
 private val windowsDrivePrefix = Regex("^[A-Za-z]:[\\\\/].*")
+private val approvalSpoofOrControlChars =
+    Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\u061C]")
+private val pemPrivateKeyRegex =
+    Regex("-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----|$)")
+private val urlUserInfoRegex =
+    Regex(
+        """(?i)\b((?:https?|ftps?|sftp|ssh|postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqps?|wss?)://)[^/\s:@]{1,128}:[^/\s@]{1,256}@([^/\s?#"'`<>]*)(/[^\s?#"'`<>]*)?(\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?""",
+    )
+private val bareUserInfoRegex = Regex("^([^/\\s:@]{1,128}):([^/\\s@]{1,256})@(.+)$")
+private val authHeaderRegex =
+    Regex("(?i)\\b(Authorization\\s*:\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)([^\\s\"'`,;]{4,})")
+private val apiKeyHeaderRegex =
+    Regex("(?i)\\b((?:X-API-Key|X-Auth-Token|X-Access-Token|Api-Key)\\s*:\\s*)([^\\s\"'`,;]{4,})")
+private val bearerTokenRegex =
+    Regex("(?i)\\b(Bearer|Basic)\\s+([A-Za-z0-9._~+/=-]{8,})")
+private val sensitiveQueryParamRegex =
+    Regex(
+        "(?i)([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|token|secret|client[_-]?secret|private[_-]?key|password|passwd|pwd|session[_-]?key|sig|signature)=)([^&\\s\"'`]+)",
+    )
+private val sensitiveEqualsAssignRegex =
+    Regex(
+        "(?i)(^|[\\s;,({])((?:--?)?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))(\\s*=\\s*)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\"'`;|&)]+))",
+    )
+private val sensitiveFlagSpaceRegex =
+    Regex(
+        "(?i)(^|[\\s;,({])(--?(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|session[_-]?key|password|passwd|token|secret|credential))(\\s+)(?:\"([^\"\\r\\n]*)\"|'([^'\\r\\n]*)'|([^\\s\"'`;|&)]+))",
+    )
+private val sensitiveJsonSecretRegex =
+    Regex(
+        "(?i)(\"(?:[A-Za-z0-9_-]{0,32}[-_])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|secret[_-]?key|password|passwd|token|secret)\"\\s*:\\s*)\"([^\"\\r\\n]+)\"",
+    )
+private val knownSecretTokenRegex =
+    Regex(
+        "\\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b",
+    )
 
-internal fun sanitizeApprovalFreeText(raw: String): String = sanitizeFreeTextHostPaths(raw)
+private fun isSafeSecretPlaceholder(value: String): Boolean = value.isEmpty() || value == "[REDACTED]" || value.startsWith("$")
+
+internal fun redactApprovalCredentials(raw: String): String {
+    if (raw.isEmpty()) return raw
+    var text = approvalSpoofOrControlChars.replace(raw, "")
+    text = pemPrivateKeyRegex.replace(text) { "[REDACTED]" }
+    text =
+        urlUserInfoRegex.replace(text) { m ->
+            // Remove the complete userinfo and private path before the generic URL
+            // scrubber. Leave query fields for the credential filters below.
+            val path = if (m.groups[3] == null) "" else "/[路径已隐藏]"
+            "${m.groupValues[1]}[REDACTED]@${m.groupValues[2]}$path${m.groupValues[4]}"
+        }
+    text =
+        authHeaderRegex.replace(text) { m ->
+            val secret = m.groupValues[2]
+            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]}[REDACTED]"
+        }
+    text =
+        apiKeyHeaderRegex.replace(text) { m ->
+            val secret = m.groupValues[2]
+            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]}[REDACTED]"
+        }
+    text =
+        bearerTokenRegex.replace(text) { m ->
+            val secret = m.groupValues[2]
+            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]} [REDACTED]"
+        }
+    text =
+        sensitiveQueryParamRegex.replace(text) { m ->
+            val secret = m.groupValues[2]
+            if (isSafeSecretPlaceholder(secret)) m.value else "${m.groupValues[1]}[REDACTED]"
+        }
+    text =
+        sensitiveEqualsAssignRegex.replace(text) { m ->
+            val doubleQuoted = m.groups[4]?.value
+            val singleQuoted = m.groups[5]?.value
+            val bare = m.groups[6]?.value
+            val value = doubleQuoted ?: singleQuoted ?: bare.orEmpty()
+            if (isSafeSecretPlaceholder(value)) {
+                m.value
+            } else {
+                val redacted =
+                    when {
+                        doubleQuoted != null -> "\"[REDACTED]\""
+                        singleQuoted != null -> "'[REDACTED]'"
+                        else -> "[REDACTED]"
+                    }
+                "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}$redacted"
+            }
+        }
+    text =
+        sensitiveFlagSpaceRegex.replace(text) { m ->
+            val doubleQuoted = m.groups[4]?.value
+            val singleQuoted = m.groups[5]?.value
+            val bare = m.groups[6]?.value
+            val value = doubleQuoted ?: singleQuoted ?: bare.orEmpty()
+            if (isSafeSecretPlaceholder(value) || (bare != null && bare.startsWith("-"))) {
+                m.value
+            } else {
+                val redacted =
+                    when {
+                        doubleQuoted != null -> "\"[REDACTED]\""
+                        singleQuoted != null -> "'[REDACTED]'"
+                        else -> "[REDACTED]"
+                    }
+                "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}$redacted"
+            }
+        }
+    text =
+        sensitiveJsonSecretRegex.replace(text) { m ->
+            val value = m.groupValues[2]
+            if (isSafeSecretPlaceholder(value)) m.value else "${m.groupValues[1]}\"[REDACTED]\""
+        }
+    text = knownSecretTokenRegex.replace(text) { "[REDACTED]" }
+    return text
+}
+
+internal fun sanitizeApprovalHost(raw: String): String {
+    val redacted = redactApprovalCredentials(raw).trim()
+    return bareUserInfoRegex.replace(redacted) { m ->
+        "[REDACTED]@${m.groupValues[3]}"
+    }
+}
+
+internal fun sanitizeApprovalFreeText(raw: String): String = sanitizeFreeTextHostPaths(redactApprovalCredentials(raw))
 
 internal fun sanitizeEditPreviewSinglePath(raw: String): String? {
     val trimmed = raw.trim()
@@ -790,6 +1092,10 @@ internal fun LiveTurn.showClarification(prompt: Part.Clarify) {
     }
 }
 
+internal fun Part.Approval.hasConcreteAction(): Boolean = approvalHasConcreteAction(command, edit, kind, path, host)
+
+internal fun Part.Approval.canExpandScope(): Boolean = edit == null && !editUnavailable && hasConcreteAction()
+
 // The gateway supplies choices, but no reliable tool or device ID. Never infer scope from text.
 internal fun Part.Approval.canRespond(
     choice: String,
@@ -801,8 +1107,8 @@ internal fun Part.Approval.canRespond(
         when (choice) {
             "deny" -> true
             "once" -> !editUnavailable
-            "session" -> contract == NativeChatContract.SessionAuthority && edit == null && !editUnavailable
-            "always" -> allowPermanent && edit == null && !editUnavailable
+            "session" -> contract == NativeChatContract.SessionAuthority && canExpandScope()
+            "always" -> contract != null && allowPermanent && canExpandScope()
             else -> false
         }
 
@@ -831,29 +1137,52 @@ private fun JSONObject.checkPromptReceipt(
     question: String? = null,
 ) {
     val ref = optJSONObject("ref")
-    if (!matchesActionOwner(profile, session) || !actionSignalsAgree() ||
-        has("ref") && ref?.opt("session_id") != session || ref?.has("ref") == true
-    ) throw invalidPromptReply()
-    val resolved = when (status) {
-        "resolved", "already_resolved" -> true
-        "expired" -> false
-        "ok" -> question != null && optJSONArray("remaining")?.length() == 0
-        else -> throw invalidPromptReply()
+    if (!matchesActionOwner(profile, session) ||
+        !actionSignalsAgree() ||
+        has("ref") &&
+        ref?.opt("session_id") != session ||
+        ref?.has("ref") == true
+    ) {
+        throw invalidPromptReply()
     }
+    val resolved =
+        when (status) {
+            "resolved", "already_resolved" -> true
+            "expired" -> false
+            "ok" -> question != null && optJSONArray("remaining")?.length() == 0
+            else -> throw invalidPromptReply()
+        }
     for (row in listOfNotNull(this, ref)) {
-        if (row.has("execution_generation") && (generation == null || row.nativeInteger("execution_generation") != generation) ||
-            row.has("request_id") && row.opt("request_id") != id ||
-            row.has("prompt_id") && row.opt("prompt_id") != id ||
-            row.has("question_id") && (question == null || row.opt("question_id") != question) ||
-            row.has("acknowledged") && row.opt("acknowledged") != true ||
-            row.has("status") && row.opt("status") != status ||
-            row.has("resolved") && row.resolvedFlag() != resolved ||
-            row.has("choice") && (choice == null || row.opt("choice") != choice) ||
-            row.has("reason") && row.opt("reason") != reason ||
-            row.has("answer") && (answer == null || row.opt("answer") != answer) ||
-            row.has("remaining") && (question == null ||
-                row.optJSONArray("remaining")?.toString() != optJSONArray("remaining")?.toString())
-        ) throw invalidPromptReply()
+        if (row.has("execution_generation") &&
+            (generation == null || row.nativeInteger("execution_generation") != generation) ||
+            row.has("request_id") &&
+            row.opt("request_id") != id ||
+            row.has("prompt_id") &&
+            row.opt("prompt_id") != id ||
+            row.has("question_id") &&
+            (question == null || row.opt("question_id") != question) ||
+            row.has("acknowledged") &&
+            row.opt("acknowledged") != true ||
+            row.has("status") &&
+            row.opt("status") != status ||
+            row.has("resolved") &&
+            row.resolvedFlag() != resolved ||
+            row.has("choice") &&
+            (choice == null || row.opt("choice") != choice) ||
+            row.has("reason") &&
+            row.opt("reason") != reason ||
+            row.has("all") &&
+            row.opt("all") != false ||
+            row.has("answer") &&
+            (answer == null || row.opt("answer") != answer) ||
+            row.has("remaining") &&
+            (
+                question == null ||
+                    row.optJSONArray("remaining")?.toString() != optJSONArray("remaining")?.toString()
+            )
+        ) {
+            throw invalidPromptReply()
+        }
     }
 }
 
@@ -883,8 +1212,13 @@ internal suspend fun NativeGatewayConnection.respondNativeApproval(
         val result = call("approval.respond", params, beforeSend)
         val resolved = result.resolvedFlag()
         result.checkPromptReceipt(
-            profile, sessionId, prompt.requestId, generation, if (resolved) "resolved" else "expired",
-            choice = choice, reason = cleanReason,
+            profile,
+            sessionId,
+            prompt.requestId,
+            generation,
+            if (resolved) "resolved" else "expired",
+            choice = choice,
+            reason = cleanReason,
         )
         return if (resolved) NativePromptStatus.Resolved else NativePromptStatus.Expired
     }
@@ -917,8 +1251,13 @@ internal suspend fun NativeGatewayConnection.submitNativeClarification(
         val answer = if (skipAll) null else question.normalizeAnswer(answers[question.qid])
         val status =
             respondToPrompt(
-                "clarify.respond", sessionId, generation, prompt.requestId, "answer",
-                question.encodeAnswer(answer).orEmpty(), beforeSend = beforeLock,
+                "clarify.respond",
+                sessionId,
+                generation,
+                prompt.requestId,
+                "answer",
+                question.encodeAnswer(answer).orEmpty(),
+                beforeSend = beforeLock,
             )
         if (status == NativePromptStatus.Resolved) onLocked(question.qid, answer)
         return status
@@ -993,7 +1332,11 @@ private suspend fun NativeGatewayConnection.respondToPrompt(
     val status = reply.opt("status") as? String ?: throw invalidPromptReply()
     if (reply.opt("prompt_id") != id) throw invalidPromptReply()
     reply.checkPromptReceipt(
-        profile, sessionId, id, generation, status,
+        profile,
+        sessionId,
+        id,
+        generation,
+        status,
         choice = value.takeIf { field == "choice" },
         answer = value.takeIf { field == "answer" },
     )

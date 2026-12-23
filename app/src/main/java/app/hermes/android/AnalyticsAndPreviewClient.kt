@@ -38,6 +38,7 @@ private val githubOwnerPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-
 private val githubRepoPattern = Regex("^[A-Za-z0-9._-]{1,100}$")
 private val linearWorkspacePattern = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
 private val linearIdentifierPattern = Regex("^[A-Za-z][A-Za-z0-9]{0,9}-[1-9][0-9]{0,9}$")
+
 internal fun isValidGitHubPrParams(
     owner: String,
     repo: String,
@@ -163,8 +164,10 @@ internal class AnalyticsAndPreviewClient(
                         .build()
                 executeStrictGetObject(url, profile)
             }
-        val detail = (modelsProbe as? CachedProbeResult.Available)?.value
-            ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
+        val detail =
+            (modelsProbe as? CachedProbeResult.Available)
+                ?.value
+                ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
         return CachedProbeResult.Available(if (detail == null) usage else projectAnalyticsDashboard(days, usageJson, detail))
     }
 
@@ -222,8 +225,10 @@ internal class AnalyticsAndPreviewClient(
                         .build()
                 executeStrictGetObject(url, profile)
             }
-        val detail = (modelsProbe as? CachedProbeResult.Available)?.value
-            ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
+        val detail =
+            (modelsProbe as? CachedProbeResult.Available)
+                ?.value
+                ?.takeIf { !it.has("period_days") || it.nativeInteger("period_days") == days.toLong() }
         return CachedProbeResult.Available(
             if (detail == null) partial else projectEnhancedAnalytics(days, usageJson, detail, profile = profile, agentLabel = agentLabel),
         )
@@ -238,23 +243,31 @@ internal class AnalyticsAndPreviewClient(
         guard()
         validateProfile(profile)
         require(parseExternalPreviewUrl(ref.canonicalUrl) == ref)
-        val url = when (ref) {
-            is ExternalPreviewRef.GitHubPr -> githubPrEndpoint.newBuilder()
-                .addQueryParameter("owner", ref.owner)
-                .addQueryParameter("repo", ref.repo)
-                .addQueryParameter("number", ref.number.toString())
-            is ExternalPreviewRef.LinearIssue -> linearIssueEndpoint.newBuilder()
-                .addQueryParameter("workspace", ref.workspace)
-                .addQueryParameter("identifier", ref.identifier)
-        }.addQueryParameter("profile", profile).build()
+        val url =
+            when (ref) {
+                is ExternalPreviewRef.GitHubPr ->
+                    githubPrEndpoint
+                        .newBuilder()
+                        .addQueryParameter("owner", ref.owner)
+                        .addQueryParameter("repo", ref.repo)
+                        .addQueryParameter("number", ref.number.toString())
+                is ExternalPreviewRef.LinearIssue ->
+                    linearIssueEndpoint
+                        .newBuilder()
+                        .addQueryParameter("workspace", ref.workspace)
+                        .addQueryParameter("identifier", ref.identifier)
+            }.addQueryParameter("profile", profile).build()
         val json = executeStrictGetObject(url, profile, guard)
         guard()
-        val data = when (ref) {
-            is ExternalPreviewRef.GitHubPr -> projectGitHubPrPreview(json, ref.owner, ref.repo, ref.number, requireIdentity = true)
-                ?.let { ExternalIssuePreviewData.GitHub(it) }
-            is ExternalPreviewRef.LinearIssue -> projectLinearIssuePreview(json, ref.workspace, ref.identifier)
-                ?.let { ExternalIssuePreviewData.Linear(it) }
-        }
+        val data =
+            when (ref) {
+                is ExternalPreviewRef.GitHubPr ->
+                    projectGitHubPrPreview(json, ref.owner, ref.repo, ref.number, requireIdentity = true)
+                        ?.let { ExternalIssuePreviewData.GitHub(it) }
+                is ExternalPreviewRef.LinearIssue ->
+                    projectLinearIssuePreview(json, ref.workspace, ref.identifier)
+                        ?.let { ExternalIssuePreviewData.Linear(it) }
+            }
         return data?.takeIf { it.cacheKey == ref.cacheKey && it.url == ref.canonicalUrl }
             ?: throw ApiException("无法核对链接预览。", 502)
     }
@@ -283,8 +296,9 @@ internal class AnalyticsAndPreviewClient(
                         call: Call,
                         e: IOException,
                     ) {
-                        val cause = (e as? NativeWriteGuardAbortedException)?.originalCause
-                            ?: ApiException("网络或服务暂不可用", retryable = true)
+                        val cause =
+                            (e as? NativeWriteGuardAbortedException)?.originalCause
+                                ?: ApiException("网络或服务暂不可用", retryable = true)
                         continuation.resumeWith(Result.failure(cause))
                     }
 
@@ -406,10 +420,12 @@ internal fun projectAnalyticsDashboard(
     val topSkills = projectNameCountList(usageJson.optJSONObject("skills")?.optJSONArray("top_skills") ?: usageJson.opt("skills"))
     val input = totals.optNonNegLong("total_input", "input_tokens")
     val output = totals.optNonNegLong("total_output", "output_tokens")
-    val totalTokens = totals.optNonNegLong("total_tokens")
-        ?: if (input != null || output != null) (input ?: 0L) + (output ?: 0L) else daily.sumOf { it.inputTokens + it.outputTokens }
-    val totalCostUsd = totals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "total_cost_usd", "cost_usd")
-        ?: daily.sumOf { it.estimatedCostUsd }
+    val totalTokens =
+        totals.optNonNegLong("total_tokens")
+            ?: if (input != null || output != null) (input ?: 0L) + (output ?: 0L) else daily.sumOf { it.inputTokens + it.outputTokens }
+    val totalCostUsd =
+        totals.optNonNegDouble("total_estimated_cost", "estimated_cost_usd", "total_cost_usd", "cost_usd")
+            ?: daily.sumOf { it.estimatedCostUsd }
     val totalSessions = totals.nonNegInt("total_sessions", "sessions")
     val apiCalls = totals.optNonNegLong("total_api_calls", "api_calls") ?: models.sumOf { it.apiCalls.toLong() }
     return AnalyticsDashboardSnapshot(
@@ -527,7 +543,9 @@ internal fun projectLinearIssuePreview(
     val row = json.optJSONObject("issue") ?: json
     if (!workspace.equals(row.opt("workspace") as? String, ignoreCase = true) ||
         !identifier.equals(row.opt("identifier") as? String, ignoreCase = true)
-    ) return null
+    ) {
+        return null
+    }
     val title = sanitizeFreeTextHostPaths((row.opt("title") as? String).orEmpty()).take(240)
     if (title.isEmpty()) return null
     val stateName =
@@ -1071,7 +1089,12 @@ internal fun projectEnhancedAnalytics(
         actualCostUsd = actualCost,
         totalSessions = sessions,
         totalApiCalls = apiCalls,
-        distinctModels = totals.optNonNegInt("distinct_models") ?: models.map { it.model }.distinct().size.takeIf { it > 0 },
+        distinctModels =
+            totals.optNonNegInt("distinct_models") ?: models
+                .map { it.model }
+                .distinct()
+                .size
+                .takeIf { it > 0 },
         avgTokensPerSecond = avgTps,
         contextUsedTokens = usageTotals.optNonNegLong("context_used_tokens", "context_tokens"),
         contextWindowTokens = usageTotals.optNonNegLong("context_window_tokens", "context_window"),

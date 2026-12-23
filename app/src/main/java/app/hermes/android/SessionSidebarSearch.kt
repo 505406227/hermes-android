@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesDesign
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 
@@ -142,8 +144,9 @@ internal fun mergeSidebarSearchResults(
         if (!profileAllowed(hit.profile) || !channelAllowed(hit.source)) continue
         val compositeId = profileSessionKey(hit.profile, hit.sessionId)
         val compositeRoot = profileSessionKey(hit.profile, hit.lineageRootId.ifBlank { hit.sessionId })
-        val known = (identities[compositeId] ?: identities[compositeRoot])
-            ?.takeIf { it.resolvedProfileName() == hit.profile }
+        val known =
+            (identities[compositeId] ?: identities[compositeRoot])
+                ?.takeIf { it.resolvedProfileName() == hit.profile }
         val mergedSource =
             resolveSessionSourceChannel(hit.source, known?.sourceChannel, known?.directoryEntry?.source)
         val entry =
@@ -194,14 +197,16 @@ internal fun mergeSidebarSearchResults(
     }
 
     // 2) Local SQLite full-text hits (deduplicated against cloud hits by item key)
-    val localIndexed = linkedMapOf<String, SidebarSearchMatchRow>()
+    val localIndexed = linkedMapOf<String, Pair<Int, SidebarSearchMatchRow>>()
     for (hit in localHits) {
         val entry = hit.entry
         val profile = entry.sessionId.sessionProfile()
         if (!profileAllowed(profile)) continue
         val known =
-            identities[entry.storedSessionId] ?: identities[entry.sessionId] ?: identities[entry.lineageRootId]
-                ?: entry.aliases.firstNotNullOfOrNull(identities::get)
+            (
+                identities[entry.storedSessionId] ?: identities[entry.sessionId] ?: identities[entry.lineageRootId]
+                    ?: entry.aliases.firstNotNullOfOrNull(identities::get)
+            )?.takeIf { it.resolvedProfileName() == profile }
         val localSource = resolveSessionSourceChannel(entry.source, known?.sourceChannel, known?.directoryEntry?.source)
         if (!channelAllowed(localSource)) continue
         if (known != null &&
@@ -211,6 +216,12 @@ internal fun mergeSidebarSearchResults(
         ) {
             continue
         }
+        val fallbackKey =
+            if (!profile.isNullOrBlank() && entry.lineageRootId.sessionProfile() == null) {
+                "session:$profile:${entry.lineageRootId}"
+            } else {
+                "session:${entry.lineageRootId}"
+            }
         val item =
             known?.copy(
                 onSelect = { onLocalHit(hit) },
@@ -221,7 +232,7 @@ internal fun mergeSidebarSearchResults(
                     },
                 status = if (isExternalChannelSource(localSource)) "仅查看" else known.status,
             ) ?: SessionSidebarItem(
-                key = "session:${entry.lineageRootId}",
+                key = fallbackKey,
                 title = entry.title,
                 status = if (entry.isExternalChannel) "仅查看" else null,
                 selected = false,
@@ -237,10 +248,18 @@ internal fun mergeSidebarSearchResults(
             mergedByKey.remove(item.key)
         }
         if (item.key !in mergedByKey) {
-            localIndexed.putIfAbsent(
-                item.key,
-                SidebarSearchMatchRow(item = item, snippet = hit.snippet, fromCloud = false, archived = item.cloudArchived),
-            )
+            val priority =
+                when {
+                    hit.messageId != null -> 3
+                    hit.source != null -> 2
+                    hit.snippet != null -> 1
+                    else -> 0
+                }
+            val current = localIndexed[item.key]
+            if (current == null || priority > current.first) {
+                localIndexed[item.key] =
+                    priority to SidebarSearchMatchRow(item = item, snippet = hit.snippet, fromCloud = false, archived = item.cloudArchived)
+            }
         }
     }
 
@@ -250,7 +269,7 @@ internal fun mergeSidebarSearchResults(
         val seenKeys = mergedByKey.keys.toMutableSet()
         for (item in filteredVisible) {
             if (item.key in seenKeys) continue
-            val stored = localIndexed.remove(item.key)
+            val stored = localIndexed.remove(item.key)?.second
             if (stored != null) {
                 add(stored)
                 seenKeys.add(item.key)
@@ -259,7 +278,7 @@ internal fun mergeSidebarSearchResults(
                 seenKeys.add(item.key)
             }
         }
-        localIndexed.values.forEach { row ->
+        localIndexed.values.forEach { (_, row) ->
             if (seenKeys.add(row.item.key)) add(row)
         }
     }
@@ -275,23 +294,11 @@ internal fun highlightSearchSnippet(
             append(snippet)
             return@buildAnnotatedString
         }
-        val lower = snippet.lowercase()
-        val ranges = mutableListOf<IntRange>()
-        for (term in terms.filter { it.isNotBlank() }) {
-            val t = term.lowercase()
-            var start = 0
-            while (start < lower.length) {
-                val found = lower.indexOf(t, start)
-                if (found < 0) break
-                ranges += found until (found + t.length)
-                start = found + t.length
-            }
-        }
+        val ranges = findFoldedTermRanges(snippet, terms)
         if (ranges.isEmpty()) {
             append(snippet)
             return@buildAnnotatedString
         }
-        ranges.sortBy { it.first }
         var cursor = 0
         for (range in ranges) {
             val s = range.first.coerceAtLeast(cursor)
@@ -429,17 +436,24 @@ internal fun SidebarSearchResults(
     isOffline: Boolean = false,
     botLabels: Map<String, String> = emptyMap(),
     showInlineBotBadge: Boolean = false,
+    onSearchEarlier: ((String) -> Unit)? = null,
+    earlierMessageSearch: EarlierMessageSearchHost? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val scaled = HermesDesign.windowProfile.metrics.isFontScaled
     var localHits by remember(source, query, remoteSearch) { mutableStateOf(emptyList<LocalSessionSearchHit>()) }
-    var localLoaded by remember(source, query, remoteSearch) { mutableStateOf(source == null) }
+    var localHitsRevision by remember(source, query, remoteSearch) { mutableStateOf<Long?>(null) }
+    var localLoaded by remember(source, query, remoteSearch) { mutableStateOf(source == null || query.isBlank()) }
     var localFailed by remember(source, query, remoteSearch) { mutableStateOf(false) }
 
-    var remoteHits by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels) { mutableStateOf(emptyList<RemoteSessionSearchHit>()) }
+    var remoteHits by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels) {
+        mutableStateOf(emptyList<RemoteSessionSearchHit>())
+    }
     var remoteLoading by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels) { mutableStateOf(false) }
     var remoteFailed by remember(remoteSearch, query, selectedBotProfile, includeExternalChannels) { mutableStateOf(false) }
     var localRetryTick by remember(query, selectedBotProfile) { mutableIntStateOf(0) }
+    val localGuard = remember { SidebarSearchRequestGuard() }
     val requestGuard = remember { SidebarSearchRequestGuard() }
 
     val queryAllowed = query.fitsRemoteSessionSearch()
@@ -451,13 +465,28 @@ internal fun SidebarSearchResults(
         mutableIntStateOf(0)
     }
     LaunchedEffect(source, query, remoteSearch, localRetryTick) {
-        source?.revision?.collectLatest {
+        if (source == null || query.isBlank()) {
+            localGuard.invalidate()
+            localHits = emptyList()
+            localHitsRevision = null
+            localFailed = false
+            localLoaded = true
+            return@LaunchedEffect
+        }
+        source.revision.collectLatest { rev ->
+            val scopeKey = "$rev:$localRetryTick"
+            val token = localGuard.begin(query, scopeKey)
             try {
-                localHits = source.search(query).filter { remoteSearch?.canRead(it) != false }
+                val results = source.search(query).filter { remoteSearch?.canRead(it) != false }
+                if (!localGuard.isCurrent(token, query, scopeKey)) return@collectLatest
+                localHits = results
+                localHitsRevision = rev
                 localFailed = false
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
+                if (!localGuard.isCurrent(token, query, scopeKey)) return@collectLatest
+                if (localHitsRevision != rev) localHits = emptyList()
                 localFailed = true
             }
             localLoaded = true
@@ -472,10 +501,11 @@ internal fun SidebarSearchResults(
             remoteFailed = false
             return@LaunchedEffect
         }
-        val token = requestGuard.begin(query, selectedBotProfile)
+        val filterKey = "${selectedBotProfile.orEmpty()}:$includeExternalChannels:$remoteRetryTick"
+        val token = requestGuard.begin(query, filterKey)
         remoteLoading = true
         remoteFailed = false
-        if (!requestGuard.isCurrent(token, query, selectedBotProfile)) return@LaunchedEffect
+        if (!requestGuard.isCurrent(token, query, filterKey)) return@LaunchedEffect
         val outcome =
             try {
                 remoteSearch.search(query, selectedBotProfile, includeExternalChannels, manual = true)
@@ -484,7 +514,7 @@ internal fun SidebarSearchResults(
             } catch (e: Exception) {
                 Result.failure(e)
             }
-        if (!requestGuard.isCurrent(token, query, selectedBotProfile)) return@LaunchedEffect
+        if (!requestGuard.isCurrent(token, query, filterKey)) return@LaunchedEffect
         remoteLoading = false
         outcome
             .onSuccess { list ->
@@ -537,6 +567,32 @@ internal fun SidebarSearchResults(
                 },
             )
         }
+    val duplicateBotLabels =
+        remember(botLabels) {
+            botLabels.values
+                .filter(String::isNotBlank)
+                .groupingBy { it }
+                .eachCount()
+                .filterValues { it > 1 }
+                .keys
+        }
+    val messageHits =
+        remember(readableLocal, selectedBotProfile, includeExternalChannels) {
+            val seen = mutableSetOf<String>()
+            readableLocal.filter { hit ->
+                val profile = hit.entry.sessionId.sessionProfile()
+                val profileOk = selectedBotProfile == null || profile == selectedBotProfile
+                val channelOk = includeExternalChannels || !isExternalChannelSource(hit.entry.source)
+                hit.isMessageHit() && profileOk && channelOk && seen.add(hit.stableKey())
+            }
+        }
+    val multiHistoryLineages =
+        remember(messageHits) {
+            messageHits
+                .groupBy { "${it.entry.sessionId.sessionProfile().orEmpty()}\u0000${it.entry.lineageRootId}" }
+                .filterValues { hits -> hits.map { it.entry.storedSessionId }.distinct().size > 1 }
+                .keys
+        }
     val mode =
         when {
             !serverReady -> SidebarSearchMode.LocalOfflineFallback
@@ -559,7 +615,8 @@ internal fun SidebarSearchResults(
             item(key = "search:range") {
                 Text(
                     "实例搜索范围 · $range · $channels，含已归档",
-                    style = typography.bodySmall, color = scheme.onSurfaceVariant,
+                    style = typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
                 )
             }
         } else if (queryAllowed) {
@@ -583,6 +640,32 @@ internal fun SidebarSearchResults(
                 }
             }
         }
+        if (earlierMessageSearch != null && query.isNotBlank()) {
+            item(key = "search:earlier") {
+                EarlierMessageSearchPanel(
+                    host = earlierMessageSearch,
+                    query = query,
+                    localHits = readableLocal,
+                    selectedBotProfile = selectedBotProfile,
+                    includeExternalChannels = includeExternalChannels,
+                )
+            }
+        } else if (onSearchEarlier != null && query.isNotBlank()) {
+            item(key = "search:earlier") {
+                TextButton(
+                    onClick = { onSearchEarlier(query) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("查找更早消息")
+                }
+            }
+        }
+
+        if (matched.isNotEmpty() && messageHits.isNotEmpty()) {
+            item(key = "search:header-sessions") {
+                SettingsSectionHeader("会话 · ${matched.size}")
+            }
+        }
 
         items(matched, key = { it.item.key }) { row ->
             val annotatedSnippet =
@@ -601,28 +684,114 @@ internal fun SidebarSearchResults(
             )
         }
 
+        if (messageHits.isNotEmpty()) {
+            item(key = "search:header-messages") {
+                SettingsSectionHeader("消息 · ${messageHits.size}")
+            }
+            items(messageHits, key = { it.stableKey() }) { hit ->
+                val profile = hit.entry.sessionId.sessionProfile()
+                val label = profile?.let { botLabels[it]?.ifBlank { it } ?: it }
+                val botDisplay =
+                    if (profile != null && label != null) {
+                        if (label != profile && label in duplicateBotLabels) "$label ($profile)" else label
+                    } else {
+                        null
+                    }
+                val lineageKey = "${profile.orEmpty()}\u0000${hit.entry.lineageRootId}"
+                val physicalTag =
+                    if (lineageKey in multiHistoryLineages) {
+                        "历史 ${hit.entry.storedSessionId.rawSessionId().takeLast(6)}"
+                    } else {
+                        null
+                    }
+                val roleLabel =
+                    when (hit.role) {
+                        "user" -> "我"
+                        "assistant" -> "助手"
+                        else -> null
+                    }
+                val summary =
+                    listOfNotNull(
+                        roleLabel,
+                        botDisplay,
+                        hit.entry.title.takeIf(String::isNotBlank),
+                        physicalTag,
+                        "已归档".takeIf { hit.entry.archived },
+                        "仅本机".takeIf { hit.messageId == null },
+                    ).joinToString(" · ")
+                val snippetText = hit.snippet ?: hit.entry.title
+                val annotatedBody =
+                    remember(snippetText, terms, scheme.primary) {
+                        highlightSearchSnippet(snippetText, terms, scheme.primary)
+                    }
+                val annotatedSummary =
+                    remember(summary, terms, scheme.primary) {
+                        highlightSearchSnippet(summary, terms, scheme.primary)
+                    }
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(role = Role.Button) {
+                                if (remoteSearch?.canRead(hit) != false) onHit(hit)
+                            }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = annotatedBody,
+                        color = scheme.onSurface,
+                        style = typography.bodyMedium,
+                        maxLines = if (scaled) 4 else 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = annotatedSummary,
+                        color = scheme.onSurfaceVariant,
+                        style = typography.bodySmall,
+                        maxLines = if (scaled) 3 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         val finished = localLoaded && !remoteLoading
         if (localFailed) {
             item(key = "search:local-error") {
-                Text(
-                    text = "本机记录暂时无法读取。",
-                    modifier = Modifier.padding(20.dp),
-                    color = scheme.onSurfaceVariant,
-                    style = typography.bodySmall,
-                )
-                TextButton(onClick = { localRetryTick++ }) { Text("重新搜索本机") }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "本机记录暂时无法读取。",
+                        color = scheme.onSurfaceVariant,
+                        style = typography.bodySmall,
+                    )
+                    Text(
+                        text = "请重试读取本机索引，或检查手机存储空间。",
+                        color = scheme.onSurfaceVariant,
+                        style = typography.bodySmall,
+                    )
+                    TextButton(
+                        onClick = { localRetryTick++ },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("重新搜索本机") }
+                }
             }
-        } else if (finished && matched.isEmpty()) {
+        } else if (finished && matched.isEmpty() && messageHits.isEmpty()) {
             item(key = "search:empty") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val empty = when (mode) {
-                        SidebarSearchMode.CloudFullText -> "没有匹配的会话"
-                        SidebarSearchMode.LocalErrorFallback -> "已读取的记录中没有匹配项"
-                        else -> "本机没有匹配的会话"
-                    }
+                    val empty =
+                        when (mode) {
+                            SidebarSearchMode.CloudFullText -> "没有匹配的会话"
+                            SidebarSearchMode.LocalErrorFallback -> "已读取的记录中没有匹配项"
+                            else -> "本机没有匹配的会话"
+                        }
                     Text(text = empty, color = scheme.onSurfaceVariant, style = typography.bodySmall)
                     if (selectedBotProfile != null && onClearBotFilter != null) {
                         OutlinedButton(

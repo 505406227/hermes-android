@@ -74,27 +74,69 @@ class AgentAndSubagentWiringTest {
 
         val quickActions =
             AgentQuickPanelNavigationActions(
-                onNewChat = { log.add("quick:chat:${it.profile}"); null },
-                onSwitchModel = { log.add("quick:model:${it.profile}"); null },
-                onOpenTasks = { log.add("quick:tasks:${it.profile}"); null },
-                onOpenMemory = { log.add("quick:memory:${it.profile}"); null },
-                onOpenCapabilities = { log.add("quick:caps:${it.profile}"); null },
-                onOpenStats = { log.add("quick:stats:${it.profile}"); null },
+                onNewChat = {
+                    log.add("quick:chat:${it.profile}")
+                    null
+                },
+                onSwitchModel = {
+                    log.add("quick:model:${it.profile}")
+                    null
+                },
+                onOpenTasks = {
+                    log.add("quick:tasks:${it.profile}")
+                    null
+                },
+                onOpenMemory = {
+                    log.add("quick:memory:${it.profile}")
+                    null
+                },
+                onOpenCapabilities = {
+                    log.add("quick:caps:${it.profile}")
+                    null
+                },
+                onOpenStats = {
+                    log.add("quick:stats:${it.profile}")
+                    null
+                },
             )
         val resolved =
             resolveBotManagementCallbacks(
                 quickActions = quickActions,
-                explicitOnOpenTasks = { log.add("explicit:tasks:${it.profile}"); null },
-                explicitOnOpenMemory = { log.add("explicit:memory:${it.profile}"); null },
-                explicitOnOpenStats = { log.add("explicit:stats:${it.profile}"); null },
+                explicitOnOpenTasks = {
+                    log.add("explicit:tasks:${it.profile}")
+                    null
+                },
+                explicitOnOpenMemory = {
+                    log.add("explicit:memory:${it.profile}")
+                    null
+                },
+                explicitOnOpenStats = {
+                    log.add("explicit:stats:${it.profile}")
+                    null
+                },
                 explicitOnSaveExportedArchive = { name, mime, bytes ->
                     savedPayload = Triple(name, mime, bytes)
                 },
-                defaultOnNewChat = { log.add("default:chat:${it.profile}"); null },
-                defaultOnSwitchModel = { log.add("default:model:${it.profile}"); null },
-                defaultOnOpenMemory = { log.add("default:memory:${it.profile}"); null },
-                defaultOnOpenCapabilities = { log.add("default:caps:${it.profile}"); null },
-                defaultOnOpenStats = { log.add("default:stats:${it.profile}"); null },
+                defaultOnNewChat = {
+                    log.add("default:chat:${it.profile}")
+                    null
+                },
+                defaultOnSwitchModel = {
+                    log.add("default:model:${it.profile}")
+                    null
+                },
+                defaultOnOpenMemory = {
+                    log.add("default:memory:${it.profile}")
+                    null
+                },
+                defaultOnOpenCapabilities = {
+                    log.add("default:caps:${it.profile}")
+                    null
+                },
+                defaultOnOpenStats = {
+                    log.add("default:stats:${it.profile}")
+                    null
+                },
                 defaultOnSaveExportedArchive = { _, _, _ -> log.add("default:save") },
             )
 
@@ -130,11 +172,26 @@ class AgentAndSubagentWiringTest {
         val resolved =
             resolveBotManagementCallbacks(
                 quickActions = null,
-                defaultOnNewChat = { log.add("default:chat:${it.profile}"); null },
-                defaultOnSwitchModel = { log.add("default:model:${it.profile}"); null },
-                defaultOnOpenMemory = { log.add("default:memory:${it.profile}"); null },
-                defaultOnOpenCapabilities = { log.add("default:caps:${it.profile}"); null },
-                defaultOnOpenStats = { log.add("default:stats:${it.profile}"); null },
+                defaultOnNewChat = {
+                    log.add("default:chat:${it.profile}")
+                    null
+                },
+                defaultOnSwitchModel = {
+                    log.add("default:model:${it.profile}")
+                    null
+                },
+                defaultOnOpenMemory = {
+                    log.add("default:memory:${it.profile}")
+                    null
+                },
+                defaultOnOpenCapabilities = {
+                    log.add("default:caps:${it.profile}")
+                    null
+                },
+                defaultOnOpenStats = {
+                    log.add("default:stats:${it.profile}")
+                    null
+                },
                 defaultOnSaveExportedArchive = { name, _, _ -> log.add("default:save:$name") },
             )
 
@@ -167,28 +224,53 @@ class AgentAndSubagentWiringTest {
         val opened = mutableListOf<Triple<TaskOwner, ParityRoute, RouteFocus?>>()
         val edits = mutableListOf<Pair<TaskOwner, BotProfileField?>>()
         val direct = mutableListOf<TaskOwner>()
-        val actions = agentPanelActions(
-            ownerForBot = { if (it == "a") conversation else current },
-            modelFor = { agentPanelModel(it, null, null, emptyList(), false, "a") },
-            avatarFor = { null },
-            openPage = { page, owner, focus -> opened.add(Triple(owner, page, focus)) },
-            openProfile = { owner, field -> edits.add(owner to field); null },
-            openSchedule = { direct.add(it); null },
-            openDraft = { direct.add(it); null },
-            review = { _, _ -> error("Unexpected task") },
-        )
+        val actions =
+            agentPanelActions(
+                ownerForBot = { if (it == "a") conversation else current },
+                modelFor = { agentPanelModel(it, null, null, emptyList(), false, "a") },
+                avatarFor = { null },
+                openPage = { page, owner, focus -> opened.add(Triple(owner, page, focus)) },
+                openProfile = { owner, field ->
+                    edits.add(owner to field)
+                    null
+                },
+                openSchedule = {
+                    direct.add(it)
+                    null
+                },
+                openDraft = {
+                    direct.add(it)
+                    null
+                },
+                review = { _, _ -> error("Unexpected task") },
+            )
         val menu = requireNotNull(actions.ownerForBot("b"))
         assertEquals("b", actions.model(menu)?.profileId)
-        val choices = listOf(
-            actions.onOpenMemory, actions.onOpenCapabilities, actions.onOpenStats, actions.onOpenTasks,
-            actions.onModelPreferences, actions.onImport, actions.onExport, actions.onOpenSettings,
-            actions.onSwitchModel, actions.onOpenPersona, actions.onOpenSchedule, actions.onNewChat,
-        ).map { requireNotNull(it) }
+        val choices =
+            listOf(
+                actions.onOpenMemory,
+                actions.onOpenCapabilities,
+                actions.onOpenStats,
+                actions.onOpenTasks,
+                actions.onModelPreferences,
+                actions.onImport,
+                actions.onExport,
+                actions.onOpenSettings,
+                actions.onSwitchModel,
+                actions.onOpenPersona,
+                actions.onOpenSchedule,
+                actions.onNewChat,
+            ).map { requireNotNull(it) }
         choices.forEach { assertNull(actions.open(menu, it)) }
         assertEquals(
             listOf(
-                ParityRoute.MemoryEditor, ParityRoute.Plugins, ParityRoute.Analytics, ParityRoute.CommandCenter,
-                ParityRoute.ModelAdvanced, ParityRoute.BotDistribution(importing = true), ParityRoute.BotDistribution(importing = false),
+                ParityRoute.MemoryEditor,
+                ParityRoute.Plugins,
+                ParityRoute.Analytics,
+                ParityRoute.CommandCenter,
+                ParityRoute.ModelAdvanced,
+                ParityRoute.BotDistribution(importing = true),
+                ParityRoute.BotDistribution(importing = false),
             ),
             opened.map { it.second },
         )
@@ -198,16 +280,17 @@ class AgentAndSubagentWiringTest {
         assertEquals(listOf(null, BotProfileField.Model, BotProfileField.Soul), edits.map { it.second })
         assertTrue(edits.all { it.first === selected })
         assertEquals(listOf(selected, selected), direct)
-        val refused = listOf(
-            null,
-            selected.copy(server = "https://remote.invalid"),
-            selected.copy(account = "other"),
-            selected.copy(login = 5),
-            selected.copy(authentication = 8L),
-            selected.copy(profileEpoch = 2L to 4L),
-            selected.copy(grant = 2L),
-            selected.copy(peerRevision = 2),
-        )
+        val refused =
+            listOf(
+                null,
+                selected.copy(server = "https://remote.invalid"),
+                selected.copy(account = "other"),
+                selected.copy(login = 5),
+                selected.copy(authentication = 8L),
+                selected.copy(profileEpoch = 2L to 4L),
+                selected.copy(grant = 2L),
+                selected.copy(peerRevision = 2),
+            )
         for (other in refused) {
             current = other
             assertNull(actions.model(menu))
@@ -221,18 +304,27 @@ class AgentAndSubagentWiringTest {
     @Test
     fun matchingNamesCannotBringAnotherBotsStatusIntoThePanelOrItsTaskBoard() {
         val target = agent("b")
-        fun item(id: String, actor: TaskOwner, category: CommandCenterCategory) = CommandCenterItem(
-            id, id,
+
+        fun item(
+            id: String,
+            actor: TaskOwner,
+            category: CommandCenterCategory,
+        ) = CommandCenterItem(
+            id,
+            id,
             CommandCenterSource(actor.server, "same", actor.profile, "same", owner = actor),
-            category, CommandCenterStage.RUNNING, id,
+            category,
+            CommandCenterStage.RUNNING,
+            id,
         )
-        val items = listOf(
-            item("other", agent("a"), CommandCenterCategory.APPROVAL),
-            item("old", target.copy(grant = 0L), CommandCenterCategory.APPROVAL),
-            item("peer", target.copy(server = "https://other.invalid"), CommandCenterCategory.ACTIVE_RUN),
-            item("child", target, CommandCenterCategory.SUBAGENT),
-            item("question", target, CommandCenterCategory.CLARIFICATION),
-        )
+        val items =
+            listOf(
+                item("other", agent("a"), CommandCenterCategory.APPROVAL),
+                item("old", target.copy(grant = 0L), CommandCenterCategory.APPROVAL),
+                item("peer", target.copy(server = "https://other.invalid"), CommandCenterCategory.ACTIVE_RUN),
+                item("child", target, CommandCenterCategory.SUBAGENT),
+                item("question", target, CommandCenterCategory.CLARIFICATION),
+            )
         val a = BotProfileSummary("a", "same", "", false, null, null)
         val b = a.copy(name = "b")
         val panel = agentPanelModel(target, b, BotProfileDetails(a, "sensitive", "sensitive", "sensitive", "sensitive"), items, false, "a")
@@ -354,10 +446,11 @@ class AgentAndSubagentWiringTest {
         assertFalse(isSubagentControlUnsupportedError(IllegalStateException("network reset")))
     }
 
-    private fun activeChild(id: String): JSONObject = JSONObject().put(
-        "subagents",
-        JSONArray().put(JSONObject().put("started_at", 42.3).put("status", "running").put("subagent_id", id)),
-    )
+    private fun activeChild(id: String): JSONObject =
+        JSONObject().put(
+            "subagents",
+            JSONArray().put(JSONObject().put("started_at", 42.3).put("status", "running").put("subagent_id", id)),
+        )
 
     @Test
     fun controllerExecutesSubagentSteerInterruptTailAndProcessLifecycleRpcs() =

@@ -184,4 +184,56 @@ class MobileContactsExecutorTest {
             )
         assertEquals(0, wildcardProbe.getInt("count"))
     }
+
+    @Test
+    fun preflightRejectsBadFieldTypesControlCharsAndNeverEchoesArbitraryFieldInput() {
+        var queriesRun = 0
+        val countingBackend =
+            object : ContactsProviderBackend {
+                override fun hasReadPermission(): Boolean = true
+
+                override fun searchContacts(
+                    query: String,
+                    limit: Int,
+                    fields: Set<String>,
+                ): List<ContactRecord> {
+                    queriesRun++
+                    return emptyList()
+                }
+            }
+        val executor = MobileContactsExecutor(countingBackend)
+
+        // Empty fields array defaults strictly to allowedFields.
+        val defaulted =
+            executor.preflightWireSearch(
+                arguments = JSONObject().put("query", "Alex").put("fields", JSONArray()),
+                allowedFields = setOf("phone"),
+            )
+        assertEquals(setOf("phone"), defaulted.fields)
+
+        // Invalid field types and ISO control chars in query fail before touching provider.
+        for (badArgs in listOf(
+            JSONObject().put("query", "Alex").put("fields", "phone"),
+            JSONObject().put("query", "Alex").put("fields", JSONArray(listOf(123))),
+            JSONObject().put("query", "Alex\u0000Inject"),
+        )) {
+            try {
+                executor.executeWireSearch(badArgs, allowedFields = setOf("phone"))
+                fail("Expected strict input validation failure")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+
+        // Unshared field rejection uses generic wording without echoing raw caller input.
+        try {
+            executor.executeWireSearch(
+                JSONObject().put("query", "Alex").put("fields", JSONArray(listOf("sensitive_custom_token"))),
+                allowedFields = setOf("phone"),
+            )
+            fail("Expected unshared field rejection")
+        } catch (error: IllegalArgumentException) {
+            assertFalse(error.message.orEmpty().contains("sensitive_custom_token"))
+        }
+        assertEquals(0, queriesRun)
+    }
 }

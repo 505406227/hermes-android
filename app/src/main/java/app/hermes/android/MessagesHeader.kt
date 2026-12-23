@@ -198,7 +198,11 @@ internal fun MessagesHeader(
                 shape = RoundedCornerShape(16.dp),
             ) {
                 @Composable
-                fun action(label: String, icon: HermesIcon, open: () -> Unit) {
+                fun action(
+                    label: String,
+                    icon: HermesIcon,
+                    open: () -> Unit,
+                ) {
                     DropdownMenuItem(
                         text = { Text(label) },
                         leadingIcon = { HermesIconGlyph(icon, null) },
@@ -252,7 +256,11 @@ internal fun MessagesHeader(
         ) {
             Text(
                 filter.project.name,
-                Modifier.weight(1f).clickable(role = Role.Button) { menu = true }.heightIn(min = 48.dp).padding(vertical = 10.dp),
+                Modifier
+                    .weight(1f)
+                    .clickable(role = Role.Button) { menu = true }
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 10.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = typography.labelLarge,

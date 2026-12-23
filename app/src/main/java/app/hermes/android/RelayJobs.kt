@@ -73,8 +73,7 @@ internal object RelayJobs {
         )
     }
 
-    suspend fun drain(context: Context): Boolean =
-        DeviceNetwork.duringWork(context) { drainPending(context) }
+    suspend fun drain(context: Context): Boolean = DeviceNetwork.duringWork(context) { drainPending(context) }
 
     private suspend fun drainPending(context: Context): Boolean {
         repeat(3) {

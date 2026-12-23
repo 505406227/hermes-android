@@ -17,6 +17,8 @@ private fun replyKey(
     run: ScheduledRun,
 ) = jobPrefix(id) + "history/reply/" + run.id
 
+internal fun ScheduledTask.toCacheJson(): JSONObject = json()
+
 private fun ScheduledTask.json() =
     JSONObject()
         .put("id", id)
@@ -28,14 +30,59 @@ private fun ScheduledTask.json() =
         .put("schedule", JSONObject().put("kind", schedule.kind).put(if (schedule.kind == "once") "run_at" else "expr", schedule.value))
         .put("schedule_form_locked", schedule.preserveOriginal)
         .put("schedule_display", schedule.display)
-        .put("next_run_at", next)
-        .put("last_run_at", last)
+        .put("next_run_at", if (next.isEmpty()) JSONObject.NULL else next)
+        .put("last_run_at", if (last.isEmpty()) JSONObject.NULL else last)
         .put("last_status", lastStatus)
         .put("last_error", lastError)
         .put("last_delivery_error", deliveryError)
         .apply {
             timezone?.let { put("timezone", it) }
             deliver?.let { put("deliver", it) }
+            model?.let { put("model", it) }
+            provider?.let { put("provider", it) }
+            reasoningEffort?.let { put("reasoning_effort", it) }
+            repeat?.let { put("repeat", it) }
+            catchUp?.let { put("catch_up", it) }
+            graceMinutes?.let { put("grace_minutes", it) }
+            if (skills.isNotEmpty()) put("skills", JSONArray(skills))
+            skill?.let { put("skill", it) }
+            baseUrl?.let { put("base_url", it) }
+            script?.let { put("script", it) }
+            if (noAgent) put("no_agent", true)
+            monitorScript?.let { put("monitor_script", it) }
+            monitorUrl?.let { put("monitor_url", it) }
+            if (contextFrom.isNotEmpty()) put("context_from", JSONArray(contextFrom))
+            originSummary?.let { put("origin", it) }
+            enabledToolsets?.let { put("enabled_toolsets", JSONArray(it)) }
+            workdir?.let { put("workdir", it) }
+            attachToSession?.let { put("attach_to_session", it) }
+            failureDeliver?.let { put("failure_deliver", it) }
+            jitterSeconds?.let { put("jitter_seconds", it) }
+            wrapResponse?.let { put("wrap_response", it) }
+            notepad?.let { put("notepad", it) }
+            if (incidents.isNotEmpty()) {
+                put(
+                    "incidents",
+                    JSONArray(
+                        incidents.map { inc ->
+                            JSONObject()
+                                .put("id", inc.id)
+                                .put("status", inc.status)
+                                .put("summary", inc.message)
+                                .put("started_at", inc.startedAt)
+                                .put("resolved_at", inc.resolvedAt)
+                                .put("count", inc.count)
+                        },
+                    ),
+                )
+            }
+            pausedDraft?.takeIf { it.pristine }?.let { receipt ->
+                put("paused_draft", JSONObject().put("id", receipt.id.toString()).put("digest", receipt.digest))
+                receipt.install?.let { put("install_id", it) }
+                put("created_at", receipt.created)
+                put("paused_at", if (receipt.unchanged) receipt.created else JSONObject.NULL)
+                if (!receipt.plain && isPlainCronPlan()) put("monitor_state", true)
+            }
             when (liveRunning) {
                 true -> put("live_execution", JSONObject().put("status", "running"))
                 false -> put("live_execution", JSONObject.NULL)
@@ -78,12 +125,22 @@ internal fun WorkspaceReadCache.cachedJob(id: String): ScheduledTask? =
 
 internal fun WorkspaceReadCache.expireJob(id: String?) = expireWhere { it == JOBS || (id != null && it.startsWith(jobPrefix(id))) }
 
-internal fun WorkspaceReadCache.removeCachedJob(id: String) {
+internal fun WorkspaceReadCache.removeCachedJob(
+    id: String,
+    ownerProfile: String? = null,
+) {
+    val cleanOwner = ownerProfile?.trim()?.takeIf(String::isNotEmpty)
     rewriteCached(JOBS) { raw ->
-        val filtered = objects(raw, ScheduledTask::decode).filterNot { it.id == id }
+        val filtered =
+            objects(raw, ScheduledTask::decode).filterNot {
+                it.id == id && (cleanOwner == null || it.profile == cleanOwner)
+            }
         JSONArray(filtered.map { it.json() }).toString()
     }
-    removeWhere { it.startsWith(jobPrefix(id)) }
+    val cachedOwner = if (cleanOwner != null) cachedJob(id)?.profile?.trim()?.takeIf(String::isNotEmpty) else null
+    if (cleanOwner == null || cachedOwner == null || cachedOwner == cleanOwner) {
+        removeWhere { it.startsWith(jobPrefix(id)) }
+    }
 }
 
 internal fun WorkspaceReadCache.cannotReadJob(id: String?) = isBlocked("tasks/") || (id != null && isBlocked(jobPrefix(id)))
@@ -139,23 +196,43 @@ internal suspend fun ScheduledTaskClient.jobDetail(
 internal data class ScheduledHistoryRead(
     val rows: List<ScheduledRun>?,
     val withheld: Boolean = false,
-)
+) {
+    fun displayRuns(owner: String): List<ScheduledRun> =
+        rows
+            .orEmpty()
+            .filter { it.profile == owner }
+            .distinctBy { it.key }
+            .sortedByDescending { taskInstant(it.started)?.toEpochMilli() ?: Long.MIN_VALUE }
+}
 
 private fun historyRead(
     id: String,
     raw: String,
+    owner: String,
 ): ScheduledHistoryRead {
     val data = JSONObject(raw)
-    return ScheduledHistoryRead(
-        data.optJSONArray("runs")?.let { array -> List(array.length()) { ScheduledRun.decode(id, array.getJSONObject(it)) } },
-        data.optBoolean("withheld"),
-    )
+    // Earlier previews stored unverified output separately. Never decode or assign it.
+    var withheld = data.optBoolean("withheld") || (data.optJSONArray("unscoped_outputs")?.length() ?: 0) > 0
+    val rows =
+        data.optJSONArray("runs")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                val row = array.getJSONObject(index)
+                if (row.opt("profile") == owner) {
+                    ScheduledRun.decode(id, row)
+                } else {
+                    withheld = true
+                    null
+                }
+            }
+        }
+    return ScheduledHistoryRead(rows, withheld)
 }
 
 internal fun WorkspaceReadCache.cachedRuns(
     id: String,
     limit: Int,
-): ScheduledHistoryRead? = peek(historyKey(id, limit))?.let { runCatching { historyRead(id, it) }.getOrNull() }
+    owner: String,
+): ScheduledHistoryRead? = peek(historyKey(id, limit))?.let { runCatching { historyRead(id, it, owner) }.getOrNull() }
 
 internal suspend fun ScheduledTaskClient.jobRuns(
     id: String,
@@ -180,7 +257,7 @@ internal suspend fun ScheduledTaskClient.jobRuns(
                 .put("withheld", history.withheld)
                 .toString()
         }
-    return historyRead(id, raw)
+    return historyRead(id, raw, profile)
 }
 
 internal fun WorkspaceReadCache.cachedRunReply(

@@ -55,12 +55,17 @@ internal data class ProjectLinkHandlers(
         if (browsers.isEmpty()) return null
         // Keep the choice with the user when several browsers are installed and no default is set.
         val options = browsers.map { webPage(url).setPackage(it) }
-        return Intent.createChooser(options.first(), null)
+        return Intent
+            .createChooser(options.first(), null)
             .putExtra(Intent.EXTRA_INITIAL_INTENTS, options.drop(1).toTypedArray())
     }
 
-    fun open(url: String, launch: (Intent) -> Unit): Boolean {
+    fun open(
+        url: String,
+        launch: (Intent) -> Unit,
+    ): Boolean {
         if (!isAllowedExternalBrowserUrl(url)) return false
+
         fun dispatch(intent: Intent): Boolean =
             try {
                 launch(intent)
@@ -75,21 +80,25 @@ internal data class ProjectLinkHandlers(
 
     companion object {
         fun resolve(manager: PackageManager): ProjectLinkHandlers {
-            val flags = PackageManager.ResolveInfoFlags.of(
-                (PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER).toLong(),
-            )
-            val store = runCatching {
-                val activity = manager.resolveActivity(storeListing(), flags)?.activityInfo
-                activity?.exported == true && activity.packageName == PLAY_STORE
-            }.getOrDefault(false)
+            val flags =
+                PackageManager.ResolveInfoFlags.of(
+                    (PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER).toLong(),
+                )
+            val store =
+                runCatching {
+                    val activity = manager.resolveActivity(storeListing(), flags)?.activityInfo
+                    activity?.exported == true && activity.packageName == PLAY_STORE
+                }.getOrDefault(false)
             // Ask Android for general HTTPS browsers without disclosing a project or account URL.
             val probe = webPage("https://example.invalid/")
-            val browsers = runCatching {
-                manager.queryIntentActivities(probe, flags)
-                    .filter { it.filter?.countDataAuthorities() == 0 }
-                    .mapNotNull { it.activityInfo?.takeIf { info -> info.exported }?.packageName }
-                    .distinct()
-            }.getOrDefault(emptyList())
+            val browsers =
+                runCatching {
+                    manager
+                        .queryIntentActivities(probe, flags)
+                        .filter { it.filter?.countDataAuthorities() == 0 }
+                        .mapNotNull { it.activityInfo?.takeIf { info -> info.exported }?.packageName }
+                        .distinct()
+                }.getOrDefault(emptyList())
             val preferred = runCatching { manager.resolveActivity(probe, flags)?.activityInfo?.packageName }.getOrNull()
             return ProjectLinkHandlers(store, browsers, preferred)
         }
@@ -120,11 +129,12 @@ internal fun rememberProjectLinks(): ProjectLinks {
 internal fun projectLinkTarget(url: String): ServiceTarget {
     if (url == OfficialHermesPlay.URL) return OfficialHermesPlay.target
     val page = requireNotNull(url.toHttpUrlOrNull())
-    val id = when (page.host) {
-        "github.com" -> ServiceId.LINK_GITHUB_COM
-        "nousresearch.com" -> ServiceId.LINK_NOUSRESEARCH_COM
-        else -> ServiceId.LINK_EXTERNAL
-    }
+    val id =
+        when (page.host) {
+            "github.com" -> ServiceId.LINK_GITHUB_COM
+            "nousresearch.com" -> ServiceId.LINK_NOUSRESEARCH_COM
+            else -> ServiceId.LINK_EXTERNAL
+        }
     return ServiceTarget.phone(id, ServiceAction.OPEN, ServiceScope.of(page.host, page.encodedPath))
 }
 
@@ -141,7 +151,8 @@ internal fun ProjectAction(
     val sizes = HermesDesign.dimens.sizes
     val ink = if (enabled) HermesDesign.colors.primary else HermesDesign.colors.onSurfaceVariant
     Row(
-        modifier.fillMaxWidth()
+        modifier
+            .fillMaxWidth()
             .heightIn(min = sizes.minTouchTarget)
             .clip(HermesDesign.shapes.small)
             .clickable(role = Role.Button, enabled = enabled, onClickLabel = actionLabel, onClick = onClick)
@@ -163,19 +174,21 @@ internal fun ProjectAction(
 @Composable
 internal fun OfficialMobileLink(
     links: ProjectLinks,
-    reads: OfficialPlayReads = remember(links.services) {
-        OfficialPlayReads { manual -> OfficialHermesPlay.check(links.services, manual) }
-    },
+    reads: OfficialPlayReads =
+        remember(links.services) {
+            OfficialPlayReads { manual -> OfficialHermesPlay.check(links.services, manual) }
+        },
 ) {
     var visible by remember { mutableStateOf(false) }
     val handlers = links.handlers
     val canOpen = handlers != null && (handlers.playStore || handlers.browsers.isNotEmpty())
     val state = rememberOfficialPlayState(links.services, visible && canOpen, reads)
-    val label = if (handlers != null && !handlers.playStore && handlers.browsers.isNotEmpty()) {
-        "在浏览器查看 Google Play 页面"
-    } else {
-        "在 Google Play 查看官方应用"
-    }
+    val label =
+        if (handlers != null && !handlers.playStore && handlers.browsers.isNotEmpty()) {
+            "在浏览器查看 Google Play 页面"
+        } else {
+            "在 Google Play 查看官方应用"
+        }
     Column(Modifier.fillMaxWidth().onVisibilityChanged(minFractionVisible = 0.01f) { visible = it }) {
         PublicPageLink(label, OfficialHermesPlay.URL, links, state, Modifier.testTag("official-mobile"), reads)
     }
@@ -202,20 +215,21 @@ internal fun PublicPageLink(
     // Android's app-specific network restriction says nothing about the selected external handler.
     val offline = route.kind == RouteKind.NONE || (!route.blocked && state.issue == ServiceIssue.OFFLINE)
     val unavailable = state.status == ServiceStatus.UNAVAILABLE
-    val interruption = when {
-        offline -> "手机已离线。"
-        failed || noHandler -> "没有可打开此链接的应用。"
-        route.blocked -> null
-        state.issue == ServiceIssue.CAPTIVE_PORTAL -> "先完成网络登录。"
-        state.issue == ServiceIssue.RATE_LIMITED -> "访问次数过多。请稍后重试。"
-        state.issue == ServiceIssue.TIMEOUT -> "连接超时。请检查网络。"
-        state.issue == ServiceIssue.DNS -> "找不到网站地址。请检查网络。"
-        state.issue == ServiceIssue.TLS -> "无法验证网站证书。请检查网络。"
-        state.issue == ServiceIssue.SERVER -> "网站暂时无法响应。请稍后重试。"
-        unavailable && play -> "暂时无法打开 Google Play 页面。"
-        unavailable -> "暂时无法打开此页面。"
-        else -> null
-    }
+    val interruption =
+        when {
+            offline -> "手机已离线。"
+            failed || noHandler -> "没有可打开此链接的应用。"
+            route.blocked -> null
+            state.issue == ServiceIssue.CAPTIVE_PORTAL -> "先完成网络登录。"
+            state.issue == ServiceIssue.RATE_LIMITED -> "访问次数过多。请稍后重试。"
+            state.issue == ServiceIssue.TIMEOUT -> "连接超时。请检查网络。"
+            state.issue == ServiceIssue.DNS -> "找不到网站地址。请检查网络。"
+            state.issue == ServiceIssue.TLS -> "无法验证网站证书。请检查网络。"
+            state.issue == ServiceIssue.SERVER -> "网站暂时无法响应。请稍后重试。"
+            unavailable && play -> "暂时无法打开 Google Play 页面。"
+            unavailable -> "暂时无法打开此页面。"
+            else -> null
+        }
     if (interruption == null) {
         if (route.blocked && play) {
             Text(
@@ -238,14 +252,20 @@ internal fun PublicPageLink(
             style = HermesDesign.typography.bodyMedium,
         )
         if (!offline && !noHandler) {
-            val canCheck = !checking && (failed || !play ||
-                (reads != null && services.shouldCheck(OfficialHermesPlay.target, manual = true)))
-            val retryLabel = when {
-                checking -> "正在检查「$destination」"
-                !canCheck -> "请稍后重试「$destination」"
-                failed || !play -> "重新打开「$destination」"
-                else -> "重新检查「$destination」"
-            }
+            val canCheck =
+                !checking &&
+                    (
+                        failed ||
+                            !play ||
+                            (reads != null && services.shouldCheck(OfficialHermesPlay.target, manual = true))
+                    )
+            val retryLabel =
+                when {
+                    checking -> "正在检查「$destination」"
+                    !canCheck -> "请稍后重试「$destination」"
+                    failed || !play -> "重新打开「$destination」"
+                    else -> "重新检查「$destination」"
+                }
             ProjectAction(
                 when {
                     checking -> "正在检查"

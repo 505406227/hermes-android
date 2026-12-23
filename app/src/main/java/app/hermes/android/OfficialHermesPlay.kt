@@ -101,7 +101,10 @@ internal object OfficialHermesPlay {
             )
         }
 
-    internal fun record(response: Response, observation: ServiceObservation) {
+    internal fun record(
+        response: Response,
+        observation: ServiceObservation,
+    ) {
         when {
             confirmed(response) -> observation.success()
             // The web server may support ordinary browser navigation but not HEAD.
@@ -143,20 +146,21 @@ internal class OfficialPlayReads(
         if (!retries.tryEmit(Unit)) checking = false
     }
 
-    suspend fun observe(): Unit = coroutineScope {
-        launch { check(false) }
-        try {
-            retries.collect {
-                try {
-                    check(true)
-                } finally {
-                    checking = false
+    suspend fun observe(): Unit =
+        coroutineScope {
+            launch { check(false) }
+            try {
+                retries.collect {
+                    try {
+                        check(true)
+                    } finally {
+                        checking = false
+                    }
                 }
+            } finally {
+                checking = false
             }
-        } finally {
-            checking = false
         }
-    }
 }
 
 @Composable

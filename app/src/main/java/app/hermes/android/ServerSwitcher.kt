@@ -50,7 +50,10 @@ internal class ServerSwitcher(
 )
 
 @Composable
-internal fun MessageHeading(sites: ServerSwitcher, compact: Boolean) {
+internal fun MessageHeading(
+    sites: ServerSwitcher,
+    compact: Boolean,
+) {
     var opened by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val open = {

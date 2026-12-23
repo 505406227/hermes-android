@@ -41,18 +41,23 @@ class TemplateRoutingTest {
         assertEquals("keep A", store.read(a.composerSlot))
         assertEquals("keep B\n\n$draft", store.read(b))
         assertEquals(listOf(image, pdf), store.readAttachments(b))
-        assertTrue(state.composer.queue.entries.isEmpty())
+        assertTrue(
+            state.composer.queue.entries
+                .isEmpty(),
+        )
         assertNull(state.composer.live)
     }
 
     @Test
     fun anUnwritableRecipientNeverConsumesAStagedAttachmentOrChangesTheEditor() {
         val backing = SectionGhFakeSharedPreferences()
-        val prefs = object : SharedPreferences by backing {
-            override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by backing.edit() {
-                override fun commit() = false
+        val prefs =
+            object : SharedPreferences by backing {
+                override fun edit(): SharedPreferences.Editor =
+                    object : SharedPreferences.Editor by backing.edit() {
+                        override fun commit() = false
+                    }
             }
-        }
         val state = ChatState(ComposerDraftStore(prefs)).apply { logged = true }
         val current = state.newChatFor("a", false)
         val b = state.privateDraftSlot("b")

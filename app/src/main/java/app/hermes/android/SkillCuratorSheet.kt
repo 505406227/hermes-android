@@ -914,17 +914,21 @@ internal fun SkillHubBrowseSheet(
                             error = null
                             notice = null
                             try {
-                                val result = client.searchSkillHub(
-                                    profile, requested, source = link?.hubSource() ?: "all",
-                                    limit = if (link == null) 20 else 50,
-                                )
+                                val result =
+                                    client.searchSkillHub(
+                                        profile,
+                                        requested,
+                                        source = link?.hubSource() ?: "all",
+                                        limit = if (link == null) 20 else 50,
+                                    )
                                 if (query == requested) {
                                     entries = if (link != null) result.results.filter(link::matchesSkill) else result.results
-                                    error = when {
-                                        result.timedOut.isNotEmpty() -> "部分来源超时。请稍后再搜索。"
-                                        entries.isEmpty() -> "本次结果没有匹配项。请核对名称和来源。"
-                                        else -> null
-                                    }
+                                    error =
+                                        when {
+                                            result.timedOut.isNotEmpty() -> "部分来源超时。请稍后再搜索。"
+                                            entries.isEmpty() -> "本次结果没有匹配项。请核对名称和来源。"
+                                            else -> null
+                                        }
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled

@@ -31,10 +31,15 @@ internal const val DEFAULT_AUTO_ARCHIVE_DAYS: Int = 3
 internal const val MAX_CUSTOM_AUTO_ARCHIVE_DAYS: Int = 3650
 private const val SECONDS_PER_DAY: Long = 86_400L
 
-internal fun List<DirectorySession>.autoArchiveFor(profile: String, allowed: (String) -> Boolean): List<DirectorySession> =
+internal fun List<DirectorySession>.autoArchiveFor(
+    profile: String,
+    allowed: (String) -> Boolean,
+): List<DirectorySession> =
     filter { session ->
-        session.sessionId.sessionProfile() == profile && session.storedSessionId.sessionProfile() == profile &&
-            allowed(session.sessionId.rawSessionId()) && allowed(session.storedSessionId.rawSessionId())
+        session.sessionId.sessionProfile() == profile &&
+            session.storedSessionId.sessionProfile() == profile &&
+            allowed(session.sessionId.rawSessionId()) &&
+            allowed(session.storedSessionId.rawSessionId())
     }
 
 internal enum class AutoArchiveConfigSource {
@@ -152,7 +157,12 @@ internal fun parsePositiveDays(raw: Any?): Int? =
         is Int -> raw.takeIf { it > 0 }
         is Long -> raw.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
         is Double -> raw.takeIf { it.isFinite() && it > 0.0 && it <= Int.MAX_VALUE }?.roundToInt()?.takeIf { it > 0 }
-        is Number -> raw.toDouble().takeIf { it.isFinite() && it > 0.0 && it <= Int.MAX_VALUE }?.roundToInt()?.takeIf { it > 0 }
+        is Number ->
+            raw
+                .toDouble()
+                .takeIf { it.isFinite() && it > 0.0 && it <= Int.MAX_VALUE }
+                ?.roundToInt()
+                ?.takeIf { it > 0 }
         is String -> raw.trim().toDoubleOrNull()?.let { parsePositiveDays(it) }
         else -> null
     }
@@ -234,11 +244,9 @@ internal class AutoArchivePolicyStore(
         SharedPrefsAutoArchiveStorage(context.applicationContext.accountPreferences("auto_archive_policy", accountKey)),
     )
 
-    private fun key(profile: String?): String =
-        "p:" + phoneTextDigest(profile?.trim().orEmpty().ifEmpty { "__default__" })
+    private fun key(profile: String?): String = "p:" + phoneTextDigest(profile?.trim().orEmpty().ifEmpty { "__default__" })
 
-    fun load(profile: String? = null): AutoArchivePolicy? =
-        AutoArchivePolicy.decodeCache(storage.getString(key(profile)))
+    fun load(profile: String? = null): AutoArchivePolicy? = AutoArchivePolicy.decodeCache(storage.getString(key(profile)))
 
     fun save(
         policy: AutoArchivePolicy,
@@ -289,7 +297,12 @@ internal class AutoArchiveConfigClient(
             .callTimeout(12, TimeUnit.SECONDS)
             .build()
 
-    private fun guard(profile: String?, owner: NativeAccountIdentity, gen: Long, writing: Boolean): NativeWriteGuard {
+    private fun guard(
+        profile: String?,
+        owner: NativeAccountIdentity,
+        gen: Long,
+        writing: Boolean,
+    ): NativeWriteGuard {
         val route = epoch()
         return NativeWriteGuard {
             if (identity() != owner || generation() != gen) throw ApiException("登录状态已更改", 401)
@@ -322,10 +335,14 @@ internal class AutoArchiveConfigClient(
         val sessions = json.optJSONObject("sessions") ?: json.optJSONObject("config")?.optJSONObject("sessions")
         val days = sessions?.opt("auto_archive_days")
         val positiveDays = parsePositiveDays(days)
-        if (sessions?.opt("auto_archive") !is Boolean || positiveDays == null ||
+        if (sessions?.opt("auto_archive") !is Boolean ||
+            positiveDays == null ||
             positiveDays.toDouble() != days?.toString()?.toDoubleOrNull() ||
-            json.has("profile") && json.opt("profile") != cleanProfile
-        ) throw ApiException("尚未核对这个 Bot 的自动归档设置。请重新读取。", 502)
+            json.has("profile") &&
+            json.opt("profile") != cleanProfile
+        ) {
+            throw ApiException("尚未核对这个 Bot 的自动归档设置。请重新读取。", 502)
+        }
         return parseAutoArchiveFromConfig(json)
     }
 
@@ -336,8 +353,10 @@ internal class AutoArchiveConfigClient(
         val owner = identity() ?: throw ApiException("请重新登录", 401)
         val gen = generation()
         val cleanProfile = validateProfile(profile)
-        val urlBuilder = requireNotNull(base.resolve("/api/config")).newBuilder()
-            .addQueryParameter("preserve_language", "true")
+        val urlBuilder =
+            requireNotNull(base.resolve("/api/config"))
+                .newBuilder()
+                .addQueryParameter("preserve_language", "true")
         if (cleanProfile != null) urlBuilder.addQueryParameter("profile", cleanProfile)
         val payloadBytes = buildAutoArchivePatchBody(policy, cleanProfile).toString().toByteArray(Charsets.UTF_8)
         val body = OneShotRequestBody(payloadBytes, "application/json; charset=utf-8".toMediaType())

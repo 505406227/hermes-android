@@ -47,17 +47,22 @@ internal data class PendingRewindResend(
     val targetUid: String? = null,
 ) {
     private val receiptVerified: Boolean
-        get() = rewoundRevision != null && rewoundRevision > expectedRevision &&
-            rewoundGeneration != null && rewoundGeneration > expectedGeneration &&
-            if (replacementHeadId != null) {
-                replacementHeadId == rewoundNewHeadId && replacementHeadId > targetMessageId
-            } else {
-                rewoundNewHeadId == null || rewoundNewHeadId in 1L until targetMessageId
-            }
+        get() =
+            rewoundRevision != null &&
+                rewoundRevision > expectedRevision &&
+                rewoundGeneration != null &&
+                rewoundGeneration > expectedGeneration &&
+                if (replacementHeadId != null) {
+                    replacementHeadId == rewoundNewHeadId && replacementHeadId > targetMessageId
+                } else {
+                    rewoundNewHeadId == null || rewoundNewHeadId in 1L until targetMessageId
+                }
 
     val checkRewindOnly: Boolean
-        get() = phase == RewindResendPhase.REWIND_UNCONFIRMED ||
-            phase == RewindResendPhase.REWIND_CONFIRMED && !receiptVerified
+        get() =
+            phase == RewindResendPhase.REWIND_UNCONFIRMED ||
+                phase == RewindResendPhase.REWIND_CONFIRMED &&
+                !receiptVerified
 
     val key: SessionWriteKey get() = SessionWriteKey(accountKey, profile, sessionId)
 
@@ -67,8 +72,10 @@ internal data class PendingRewindResend(
             targetMessageId = targetMessageId,
             draftText = userVisibleDraft,
             attachmentIds = attachmentIds,
-            rewoundConfirmed = phase == RewindResendPhase.SUBMIT_UNCONFIRMED ||
-                phase == RewindResendPhase.REWIND_CONFIRMED && receiptVerified,
+            rewoundConfirmed =
+                phase == RewindResendPhase.SUBMIT_UNCONFIRMED ||
+                    phase == RewindResendPhase.REWIND_CONFIRMED &&
+                    receiptVerified,
             reason =
                 lastError.ifBlank {
                     when (phase) {
@@ -222,10 +229,11 @@ internal class InMemoryRewindRecoveryStore : RewindRecoveryStore {
         return true
     }
 
-    override fun remove(key: SessionWriteKey): Boolean = synchronized(lock) {
-        records.remove(key)
-        true
-    }
+    override fun remove(key: SessionWriteKey): Boolean =
+        synchronized(lock) {
+            records.remove(key)
+            true
+        }
 
     override fun clearAccount(accountKey: String) {
         synchronized(lock) { records.keys.removeAll { it.accountKey == accountKey } }
@@ -260,18 +268,24 @@ internal class SharedPreferencesRewindRecoveryStore(
 
     // A failed commit can already have updated SharedPreferences in memory.
     // Restore the original value as well as reporting the failed durable write.
-    private fun write(key: SessionWriteKey, value: String?): Boolean = synchronized(lock) {
-        val store = prefs(key.accountKey)
-        val previous = store.getString(key.rewindSlot, null)
-        fun persist(next: String?) = runCatching {
-            val editor = store.edit()
-            if (next == null) editor.remove(key.rewindSlot) else editor.putString(key.rewindSlot, next)
-            editor.commit()
-        }.getOrDefault(false)
-        if (persist(value)) return true
-        persist(previous)
-        false
-    }
+    private fun write(
+        key: SessionWriteKey,
+        value: String?,
+    ): Boolean =
+        synchronized(lock) {
+            val store = prefs(key.accountKey)
+            val previous = store.getString(key.rewindSlot, null)
+
+            fun persist(next: String?) =
+                runCatching {
+                    val editor = store.edit()
+                    if (next == null) editor.remove(key.rewindSlot) else editor.putString(key.rewindSlot, next)
+                    editor.commit()
+                }.getOrDefault(false)
+            if (persist(value)) return true
+            persist(previous)
+            false
+        }
 
     override fun save(record: PendingRewindResend): Boolean = write(record.key, record.encode().toString())
 
@@ -407,11 +421,15 @@ internal class SessionWriteCoordinator(
     ): Boolean = synchronized(lock) { isRevocationCurrentLocked(key, snapshot) }
 
     /** Disk drops non-persistable content URIs. Every other part of the record is compared under lock. */
-    private fun recoveryMatchesLocked(key: SessionWriteKey, expected: PendingRewindResend?): Boolean {
-        return sameRecovery(recoveryStore.get(key), expected)
-    }
+    private fun recoveryMatchesLocked(
+        key: SessionWriteKey,
+        expected: PendingRewindResend?,
+    ): Boolean = sameRecovery(recoveryStore.get(key), expected)
 
-    private fun sameRecovery(current: PendingRewindResend?, expected: PendingRewindResend?): Boolean {
+    private fun sameRecovery(
+        current: PendingRewindResend?,
+        expected: PendingRewindResend?,
+    ): Boolean {
         if (current == expected) return true
         if (current == null || expected == null) return false
         return current.copy(localFiles = current.localFiles.map { it.copy(sourceUri = null) }) ==
@@ -436,15 +454,23 @@ internal class SessionWriteCoordinator(
         snapshot: RevocationSnapshot,
         expected: PendingRewindResend,
         acceptOwnAdmission: Boolean = false,
-    ): String? = synchronized(lock) {
-        if (!isRevocationCurrentLocked(key, snapshot)) return REVOKED_MUTATION_MESSAGE
-        val saved = recoveryStore.get(key)
-        val submitted = if (acceptOwnAdmission && expected.phase == RewindResendPhase.SUBMIT_UNCONFIRMED &&
-            expected.confirmedAdmissionId.isBlank() && !saved?.confirmedAdmissionId.isNullOrBlank()
-        ) saved?.copy(confirmedAdmissionId = "") else saved
-        if (!sameRecovery(submitted, expected)) return "恢复记录已变化。请重新核对。"
-        if (recoveryStore.remove(key)) null else REWIND_RECOVERY_REMOVE_FAILED
-    }
+    ): String? =
+        synchronized(lock) {
+            if (!isRevocationCurrentLocked(key, snapshot)) return REVOKED_MUTATION_MESSAGE
+            val saved = recoveryStore.get(key)
+            val submitted =
+                if (acceptOwnAdmission &&
+                    expected.phase == RewindResendPhase.SUBMIT_UNCONFIRMED &&
+                    expected.confirmedAdmissionId.isBlank() &&
+                    !saved?.confirmedAdmissionId.isNullOrBlank()
+                ) {
+                    saved?.copy(confirmedAdmissionId = "")
+                } else {
+                    saved
+                }
+            if (!sameRecovery(submitted, expected)) return "恢复记录已变化。请重新核对。"
+            if (recoveryStore.remove(key)) null else REWIND_RECOVERY_REMOVE_FAILED
+        }
 
     fun clearAccount(accountKey: String) {
         synchronized(lock) {
@@ -542,7 +568,10 @@ internal class SessionWriteCoordinator(
 
     fun pendingRecovery(key: SessionWriteKey): PendingRewindRecovery? = synchronized(lock) { recoveryStore.get(key)?.toUiRecovery() }
 
-    fun dismissPendingRecovery(key: SessionWriteKey, expected: PendingRewindRecovery? = null): Boolean =
+    fun dismissPendingRecovery(
+        key: SessionWriteKey,
+        expected: PendingRewindRecovery? = null,
+    ): Boolean =
         synchronized(lock) {
             val record = recoveryStore.get(key) ?: return false
             if (expected != null && record.toUiRecovery() != expected) return false
@@ -572,15 +601,16 @@ internal class SessionWriteCoordinator(
     fun completeSubmittedRecovery(
         key: SessionWriteKey,
         submissionId: String,
-    ): Boolean = synchronized(lock) {
-        val cleanSubmissionId = submissionId.trim()
-        if (cleanSubmissionId.isEmpty()) return true
-        val current = recoveryStore.get(key) ?: return true
-        if (current.phase != RewindResendPhase.SUBMIT_UNCONFIRMED || current.submitSubmissionId != cleanSubmissionId) {
-            return true
+    ): Boolean =
+        synchronized(lock) {
+            val cleanSubmissionId = submissionId.trim()
+            if (cleanSubmissionId.isEmpty()) return true
+            val current = recoveryStore.get(key) ?: return true
+            if (current.phase != RewindResendPhase.SUBMIT_UNCONFIRMED || current.submitSubmissionId != cleanSubmissionId) {
+                return true
+            }
+            recoveryStore.remove(key)
         }
-        recoveryStore.remove(key)
-    }
 
     suspend fun <T> runSerializedMutation(
         key: SessionWriteKey,
@@ -1075,11 +1105,12 @@ internal class SessionWriteCoordinator(
                     }
                     // A visible row may be stale. An absent row may have been changed by
                     // another client. Neither proves the outcome of our request.
-                    val reason = when (applied) {
-                        true -> "历史中已找不到原问题。撤回结果未确认，可取回草稿。"
-                        false -> "历史中仍有原问题。撤回结果未确认，可取回草稿。"
-                        null -> "暂时无法核对历史。原稿已保留。"
-                    }
+                    val reason =
+                        when (applied) {
+                            true -> "历史中已找不到原问题。撤回结果未确认，可取回草稿。"
+                            false -> "历史中仍有原问题。撤回结果未确认，可取回草稿。"
+                            null -> "暂时无法核对历史。原稿已保留。"
+                        }
                     val held = saved.copy(phase = RewindResendPhase.REWIND_UNCONFIRMED, lastError = reason)
                     when (saveRecoveryIfCurrent(key, revocation, held, saved)) {
                         SaveIfCurrentResult.SAVED -> SessionMutationOutcome.UnknownOutcome(reason)
@@ -1313,10 +1344,17 @@ internal class SessionWriteCoordinator(
                         }
                     }
                 }
-            val parsed = parseRewindReceipt(
-                reply, key, inFlight.rewindRequestId, inFlight.expectedRevision,
-                inFlight.expectedGeneration, inFlight.targetMessageId, inFlight.transcriptId, inFlight.targetUid,
-            )
+            val parsed =
+                parseRewindReceipt(
+                    reply,
+                    key,
+                    inFlight.rewindRequestId,
+                    inFlight.expectedRevision,
+                    inFlight.expectedGeneration,
+                    inFlight.targetMessageId,
+                    inFlight.transcriptId,
+                    inFlight.targetUid,
+                )
             if (parsed == null) {
                 val held = inFlight.copy(lastError = "历史回退回执缺少确认字段，已暂停发送，请刷新核对")
                 return if (saveRecoveryIfCurrent(key, revocation, held, inFlight) == SaveIfCurrentResult.REVOKED) {
@@ -1349,9 +1387,13 @@ internal class SessionWriteCoordinator(
         }
         val replyRow = current.reply?.message?.rowId
         val head = current.rewoundNewHeadId
-        if (current.phase != RewindResendPhase.REWIND_CONFIRMED || current.checkRewindOnly ||
-            current.replacementHeadId != null && checkExternalActivity == null
-        ) return SessionMutationOutcome.Rejected("回退结果不一致。请核对历史，原稿已保留。")
+        if (current.phase != RewindResendPhase.REWIND_CONFIRMED ||
+            current.checkRewindOnly ||
+            current.replacementHeadId != null &&
+            checkExternalActivity == null
+        ) {
+            return SessionMutationOutcome.Rejected("回退结果不一致。请核对历史，原稿已保留。")
+        }
         if (replyRow != null && (head == null || replyRow > head)) {
             return SessionMutationOutcome.Rejected("原消息引用不在本次回退保留的记录中，草稿已保留")
         }
@@ -1423,7 +1465,9 @@ internal class SessionWriteCoordinator(
                         latest.phase != RewindResendPhase.SUBMIT_UNCONFIRMED ||
                         latest.submitSubmissionId != submitting.submitSubmissionId ||
                         latest.rewindRequestId != submitting.rewindRequestId
-                    ) return SessionMutationOutcome.Rejected("恢复记录已变化，请重新核对")
+                    ) {
+                        return SessionMutationOutcome.Rejected("恢复记录已变化，请重新核对")
+                    }
                     latest
                 }
             val acceptedAdmissionId = latestRecord.confirmedAdmissionId
@@ -1475,33 +1519,67 @@ internal fun parseRewindReceipt(
     targetUid: String? = null,
 ): RewindResult? {
     val sid = expectedKey.physicalSessionId
-    if (sid.isBlank() || requestId.isBlank() || targetMessageId <= 0L || expectedRevision < 0L || expectedGeneration < 0L ||
-        reply.opt("session_id") != sid || reply.opt("operation") != "rewind" || !reply.has("new_head_id") ||
-        !reply.actionSignalsAgree() || !reply.matchesActionOwner(expectedKey.profile, sid)
-    ) return null
+    if (sid.isBlank() ||
+        requestId.isBlank() ||
+        targetMessageId <= 0L ||
+        expectedRevision < 0L ||
+        expectedGeneration < 0L ||
+        reply.opt("session_id") != sid ||
+        reply.opt("operation") != "rewind" ||
+        !reply.has("new_head_id") ||
+        !reply.actionSignalsAgree() ||
+        !reply.matchesActionOwner(expectedKey.profile, sid)
+    ) {
+        return null
+    }
     val ref = reply.optJSONObject("ref")
-    if (ref != null && (ref.has("ref") || listOf(
-            "revision", "execution_generation", "rewound_count", "new_head_id", "replacement_message_id",
-            "runtime_revision", "runtime_generation",
-        ).any { ref.has(it) && (!reply.has(it) || ref.opt(it) != reply.opt(it)) })
-    ) return null
+    if (ref != null &&
+        (
+            ref.has("ref") ||
+                listOf(
+                    "revision",
+                    "execution_generation",
+                    "rewound_count",
+                    "new_head_id",
+                    "replacement_message_id",
+                    "runtime_revision",
+                    "runtime_generation",
+                ).any { ref.has(it) && (!reply.has(it) || ref.opt(it) != reply.opt(it)) }
+        )
+    ) {
+        return null
+    }
     for (source in listOfNotNull(reply, ref)) {
-        if (source.has("request_id") && source.opt("request_id") != requestId ||
-            source.has("target_message_id") && source.nativeInteger("target_message_id") != targetMessageId ||
-            source.has("operation") && source.opt("operation") != "rewind" ||
-            source.has("status") && (source.opt("status") as? String)?.lowercase() !in setOf("applied", "ok", "rewound", "replayed") ||
+        if (source.has("request_id") &&
+            source.opt("request_id") != requestId ||
+            source.has("target_message_id") &&
+            source.nativeInteger("target_message_id") != targetMessageId ||
+            source.has("operation") &&
+            source.opt("operation") != "rewind" ||
+            source.has("status") &&
+            (source.opt("status") as? String)?.lowercase() !in setOf("applied", "ok", "rewound", "replayed") ||
             listOf("applied", "rewound").any { source.has(it) && source.opt(it) != true } ||
             listOf("profile_name", "bot_profile").any { source.has(it) && source.opt(it) != expectedKey.profile }
-        ) return null
+        ) {
+            return null
+        }
         if (source.has("target_message")) {
             // Validate identity only. Never read wire content into the user's draft.
             val message = source.optJSONObject("target_message") ?: return null
-            if (message.nativeInteger("id") != targetMessageId || message.opt("role") != "user" ||
-                message.has("session_id") && message.opt("session_id") != transcriptId ||
-                message.has("message_uid") && targetUid != null && message.opt("message_uid") != targetUid ||
-                message.has("active") && message.nativeInteger("active") != 1L ||
-                message.has("compacted") && message.nativeInteger("compacted") != 0L
-            ) return null
+            if (message.nativeInteger("id") != targetMessageId ||
+                message.opt("role") != "user" ||
+                message.has("session_id") &&
+                message.opt("session_id") != transcriptId ||
+                message.has("message_uid") &&
+                targetUid != null &&
+                message.opt("message_uid") != targetUid ||
+                message.has("active") &&
+                message.nativeInteger("active") != 1L ||
+                message.has("compacted") &&
+                message.nativeInteger("compacted") != 0L
+            ) {
+                return null
+            }
         }
     }
     val revision =
@@ -1537,18 +1615,25 @@ internal fun parseRewindReceipt(
     // Hermes _mutation._rewind can split a live question from a compaction
     // carrier, preserving only its hidden handoff above the original target.
     // Verify the carrier here and independently read the new head before use.
-    val replacement = if (reply.isNull("replacement_message_id")) {
-        if (newHeadId != null && newHeadId !in 1L until targetMessageId) return null
-        null
-    } else {
-        val id = reply.nativeInteger("replacement_message_id") ?: return null
-        val prior = reply.optJSONObject("target_message") ?: return null
-        if (id != newHeadId || id <= targetMessageId || prior.opt("session_id") != transcriptId ||
-            prior.opt("_compressed_summary") != true || prior.nativeInteger("active") != 1L ||
-            targetUid != null && prior.opt("message_uid") != targetUid
-        ) return null
-        id
-    }
+    val replacement =
+        if (reply.isNull("replacement_message_id")) {
+            if (newHeadId != null && newHeadId !in 1L until targetMessageId) return null
+            null
+        } else {
+            val id = reply.nativeInteger("replacement_message_id") ?: return null
+            val prior = reply.optJSONObject("target_message") ?: return null
+            if (id != newHeadId ||
+                id <= targetMessageId ||
+                prior.opt("session_id") != transcriptId ||
+                prior.opt("_compressed_summary") != true ||
+                prior.nativeInteger("active") != 1L ||
+                targetUid != null &&
+                prior.opt("message_uid") != targetUid
+            ) {
+                return null
+            }
+            id
+        }
     return RewindResult(
         rewoundCount = rewoundCount,
         newHeadId = newHeadId,

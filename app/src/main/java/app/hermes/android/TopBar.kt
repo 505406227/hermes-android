@@ -55,7 +55,7 @@ internal fun TopBar(
             .zIndex(1f)
             .fillMaxWidth()
             .background(scheme.surface)
-            .foldedHeader()
+            .foldedHeader(visible = !minimal)
             .testTag("chat-header"),
     ) {
         val large = LocalDensity.current.fontScale > 1.45f
@@ -89,10 +89,11 @@ internal fun TopBar(
                         showIdentity = !separateIdentity,
                         execution = execution,
                         compactHeight = compactHeight,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClickLabel = "查看完整名称和收件人") { details = true },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button, onClickLabel = "查看完整名称和收件人") { details = true },
                     )
                 },
                 trailingExtra = {

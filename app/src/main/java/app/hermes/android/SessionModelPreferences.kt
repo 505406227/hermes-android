@@ -18,7 +18,12 @@ internal class SessionModelPreferences(
     var recent by mutableStateOf<List<String>>(emptyList())
         private set
 
-    fun selected(provider: String, model: String, effort: String? = null, tier: String? = null) {
+    fun selected(
+        provider: String,
+        model: String,
+        effort: String? = null,
+        tier: String? = null,
+    ) {
         if (provider.isBlank() || model.isBlank()) return
         val key = modelFavoriteKey(provider, model)
         recent = (listOf(key) + recent.filterNot { it == key }).take(20)
@@ -35,15 +40,21 @@ internal class SessionModelPreferences(
     ): RestoredModelSelection {
         val saved = defaults.restoreForModel(provider, model, efforts, tiers)
         return overrides.restoreForModel(
-            provider, model, efforts, tiers,
+            provider,
+            model,
+            efforts,
+            tiers,
             fallbackEffort = saved.reasoningEffort,
             fallbackFastMode = saved.fastMode,
         )
     }
 
     fun labels(): Map<String, String> {
-        val defaultsByKey = defaults.listAll().filter { it.provider.isNotBlank() }
-            .associateBy { modelFavoriteKey(it.provider, it.model) }
+        val defaultsByKey =
+            defaults
+                .listAll()
+                .filter { it.provider.isNotBlank() }
+                .associateBy { modelFavoriteKey(it.provider, it.model) }
         val overridesByKey = overrides.listAll().associateBy { modelFavoriteKey(it.provider, it.model) }
         return (defaultsByKey.keys + overridesByKey.keys).associateWith { key ->
             val effort = overridesByKey[key]?.reasoningEffort ?: defaultsByKey[key]?.reasoningEffort
@@ -68,10 +79,14 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
     beforeSend()
     val current = attachNative(connection, sid, requestId = "", beforeSend = beforeSend)
     val (provider, id) = extractSessionModelAndProvider(current.snapshot)
-    if (current.sessionId != sid || current.contract != NativeChatContract.SessionAuthority ||
+    if (current.sessionId != sid ||
+        current.contract != NativeChatContract.SessionAuthority ||
         current.snapshot.opt("running") == true ||
-        !provider.equals(model.provider, true) || id != model.model
-    ) return false
+        !provider.equals(model.provider, true) ||
+        id != model.model
+    ) {
+        return false
+    }
     beforeSend()
 
     // The server can change a model's valid tiers independently of its catalog.
@@ -84,12 +99,23 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
             complete = false
         } else if (normalizeServiceTierForUi(actual.value) != tier) {
             beforeSend()
-            val reply = setServiceTier(
-                connection, profile, sid, id, tier, actual.options, connectionGeneration, beforeSend,
-            )
-            if (reply !is SessionMutationOutcome.Applied || reply.deferred ||
+            val reply =
+                setServiceTier(
+                    connection,
+                    profile,
+                    sid,
+                    id,
+                    tier,
+                    actual.options,
+                    connectionGeneration,
+                    beforeSend,
+                )
+            if (reply !is SessionMutationOutcome.Applied ||
+                reply.deferred ||
                 normalizeServiceTierForUi(reply.value.value) != tier
-            ) return false
+            ) {
+                return false
+            }
         }
     }
     val effort = wanted.reasoningEffort ?: return complete
@@ -101,15 +127,16 @@ internal suspend fun SessionControlClient.restoreSelectedModelSettings(
     val version = fetchMutationSnapshot(profile, sid, beforeSend)
     if (!version.exists || model.revision == null || version.runtimeRevision != model.revision) return false
     beforeSend()
-    val reply = mutateReasoningEffort(
-        connection = connection,
-        profile = profile,
-        sessionId = sid,
-        expectedRevision = version.runtimeRevision,
-        expectedGeneration = version.runtimeGeneration,
-        effort = effort,
-        beforeSend = beforeSend,
-    )
+    val reply =
+        mutateReasoningEffort(
+            connection = connection,
+            profile = profile,
+            sessionId = sid,
+            expectedRevision = version.runtimeRevision,
+            expectedGeneration = version.runtimeGeneration,
+            effort = effort,
+            beforeSend = beforeSend,
+        )
     if (reply !is SessionMutationOutcome.Applied || reply.deferred || reply.value) return false
     beforeSend()
     val readback = readReasoningEffort(connection, profile, sid, connectionGeneration, beforeSend)

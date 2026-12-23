@@ -11,7 +11,11 @@ internal fun libraryTable(item: SafeLibraryArtifact): AssistantTable? {
     return delimitedLibraryTable(payload, ',', bounded = false)
 }
 
-internal fun delimitedLibraryTable(payload: String, separator: Char, bounded: Boolean = true): AssistantTable? {
+internal fun delimitedLibraryTable(
+    payload: String,
+    separator: Char,
+    bounded: Boolean = true,
+): AssistantTable? {
     val rows = csvCells(payload, separator, bounded) ?: return null
     val columns = rows.first().size
 
@@ -24,7 +28,11 @@ internal fun delimitedLibraryTable(payload: String, separator: Char, bounded: Bo
     )
 }
 
-private fun csvCells(payload: String, separator: Char, bounded: Boolean): List<List<String>>? {
+private fun csvCells(
+    payload: String,
+    separator: Char,
+    bounded: Boolean,
+): List<List<String>>? {
     val result = mutableListOf<List<String>>()
     val row = mutableListOf<String>()
     val value = StringBuilder()

@@ -53,7 +53,7 @@ sealed interface AccentSelection {
         val hex: String,
     ) : AccentSelection {
         init {
-            require(isValidHexRgb(hex)) { "Custom accent must be #RRGGBB: $hex" }
+            require(hex.length == 7 && isValidHexRgb(hex)) { "Custom accent must be #RRGGBB: $hex" }
         }
     }
 
@@ -65,20 +65,23 @@ sealed interface AccentSelection {
         }
 
     companion object {
-        fun decode(raw: String?): AccentSelection {
-            if (raw.isNullOrBlank() || raw == "default") return ThemeDefault
+        internal fun parseOrNull(raw: String?): AccentSelection? {
+            if (raw == null) return null
+            if (raw == "default") return ThemeDefault
             if (raw.startsWith("preset:")) {
-                val swatch = AccentSwatch.fromId(raw.removePrefix("preset:")) ?: return ThemeDefault
+                val id = raw.removePrefix("preset:")
+                val swatch = AccentSwatch.entries.firstOrNull { it.id == id } ?: return null
                 return Preset(swatch)
             }
             if (raw.startsWith("custom:")) {
-                val hex = raw.removePrefix("custom:").trim().uppercase()
-                return if (isValidHexRgb(hex)) Custom(hex) else ThemeDefault
+                val hex = raw.removePrefix("custom:")
+                if (hex.length != 7 || !isValidHexRgb(hex)) return null
+                return Custom(hex.uppercase())
             }
-            AccentSwatch.fromId(raw)?.let { return Preset(it) }
-            if (isValidHexRgb(raw)) return Custom(raw.trim().uppercase())
-            return ThemeDefault
+            return null
         }
+
+        fun decode(raw: String?): AccentSelection = parseOrNull(raw) ?: ThemeDefault
     }
 }
 
@@ -531,6 +534,9 @@ internal fun HermesThemePackSpec.colorsOn(base: HermesThemePackSpec): HermesThem
         tintBackground = tintBackground,
         installedKey = null,
     )
+
+/** Canonical color-only projection stripped of device-local reading, motion and wallpaper preferences. */
+internal fun HermesThemePackSpec.asColorOnlyPack(): HermesThemePackSpec = colorsOn(HermesThemePackSpec())
 
 /**
  * Canonical upstream Hermes YAML Skin (`$HERMES_HOME/skins/<name>.yaml`, `gateway.ready`/`skin.changed`, `skin_etag`).

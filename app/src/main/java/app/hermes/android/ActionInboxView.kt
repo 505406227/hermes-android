@@ -47,19 +47,20 @@ internal fun rememberInboxItems(
                         add(item)
                         continue
                     }
-                    val target = when (val source = item.target) {
-                        is InboxTarget.Prompt -> {
-                            val session = taskAccess.session(source.sessionKey) ?: continue
-                            val location = taskAccess.locate(session) ?: continue
-                            val request = session.live?.promptParts?.singleOrNull { it.promptSection() == source.section } ?: continue
-                            source.copy(location = location, prompt = request)
+                    val target =
+                        when (val source = item.target) {
+                            is InboxTarget.Prompt -> {
+                                val session = taskAccess.session(source.sessionKey) ?: continue
+                                val location = taskAccess.locate(session) ?: continue
+                                val request = session.live?.promptParts?.singleOrNull { it.promptSection() == source.section } ?: continue
+                                source.copy(location = location, prompt = request)
+                            }
+                            is InboxTarget.Directory -> {
+                                val profile = source.entry.sessionId.sessionProfile() ?: continue
+                                source.copy(owner = taskAccess.owner(profile) ?: continue)
+                            }
+                            is InboxTarget.Group -> source
                         }
-                        is InboxTarget.Directory -> {
-                            val profile = source.entry.sessionId.sessionProfile() ?: continue
-                            source.copy(owner = taskAccess.owner(profile) ?: continue)
-                        }
-                        is InboxTarget.Group -> source
-                    }
                     add(item.copy(target = target))
                 }
                 for (room in groups.rooms.filter { canRead(it.profile) && groups.canReadRoom(it) }) {

@@ -150,9 +150,12 @@ internal fun MobileProjectsScreen(
     LaunchedEffect(directed) {
         if (directed != null) {
             val target = directed.listing.project
-            val allowed = target.profile in visible && directed.owner.profile == target.profile &&
-                directed.owner.grant == grants[target.profile] && directed.owner.authentication == gateway.authenticationGeneration &&
-                entries.singleOrNull { it.project.id == target.id && it.project.profile == target.profile } === directed.listing
+            val allowed =
+                target.profile in visible &&
+                    directed.owner.profile == target.profile &&
+                    directed.owner.grant == grants[target.profile] &&
+                    directed.owner.authentication == gateway.authenticationGeneration &&
+                    entries.singleOrNull { it.project.id == target.id && it.project.profile == target.profile } === directed.listing
             if (allowed) {
                 selectedId = target.id
                 selectedBot = target.profile
@@ -176,6 +179,7 @@ internal fun MobileProjectsScreen(
     val sessionState =
         androidx.compose.runtime.saveable
             .rememberSaveableStateHolder()
+
     fun back() {
         if (browser?.back() == true) return
         when {
@@ -460,9 +464,10 @@ private fun ProjectDetails(
     val project = listing.project
     var search by rememberSaveable(project.id, project.profile) { mutableStateOf("") }
     val (available, empty) = projectFeed(gateway, catalog, listing, rows, onUnauthorized)
-    val matches = available.filter { row ->
-        row.item.title.contains(search.trim(), true) || row.summary.preview.contains(search.trim(), true)
-    }
+    val matches =
+        available.filter { row ->
+            row.item.title.contains(search.trim(), true) || row.summary.preview.contains(search.trim(), true)
+        }
     RefreshableContent(catalog.loading || empty == null, catalog::refresh, Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -492,11 +497,13 @@ private fun ProjectDetails(
                 )
             }
             items(matches, key = { it.key }) { row -> ProfileSettingsRow(row.item.title, row.summary.preview) { onOpen(row) } }
-            if (matches.isEmpty()) item {
-                when {
-                    empty == null -> SettingsProgress()
-                    available.isEmpty() -> Text(empty)
-                    else -> Text("没有匹配的会话")
+            if (matches.isEmpty()) {
+                item {
+                    when {
+                        empty == null -> SettingsProgress()
+                        available.isEmpty() -> Text(empty)
+                        else -> Text("没有匹配的会话")
+                    }
                 }
             }
         }

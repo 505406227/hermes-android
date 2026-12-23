@@ -57,8 +57,7 @@ internal enum class BotScreenLeaseHolder(
     ;
 
     companion object {
-        fun fromWire(value: String?): BotScreenLeaseHolder =
-            if (value?.trim()?.lowercase() == "human") HUMAN else AGENT
+        fun fromWire(value: String?): BotScreenLeaseHolder = if (value?.trim()?.lowercase() == "human") HUMAN else AGENT
     }
 }
 
@@ -106,8 +105,7 @@ internal data class BotScreenLease(
         return holder == BotScreenLeaseHolder.HUMAN && viewerHash != null && viewerHash == botScreenViewerHash(id)
     }
 
-    fun isHeldByAnotherHuman(viewerId: String?): Boolean =
-        holder == BotScreenLeaseHolder.HUMAN && !isHeldByViewer(viewerId)
+    fun isHeldByAnotherHuman(viewerId: String?): Boolean = holder == BotScreenLeaseHolder.HUMAN && !isHeldByViewer(viewerId)
 }
 
 @Immutable
@@ -342,21 +340,31 @@ internal sealed interface RfbProtocolOutput {
 
 internal fun encodeRfbSetPixelFormat32Bgra(): ByteString =
     byteArrayOf(
-        0, 0, 0, 0, // type=0 + 3 pad
+        0,
+        0,
+        0,
+        0, // type=0 + 3 pad
         32, // bits-per-pixel
         24, // depth
         0, // big-endian = false
         1, // true-colour = true
-        0, 255.toByte(), // red-max = 255
-        0, 255.toByte(), // green-max = 255
-        0, 255.toByte(), // blue-max = 255
+        0,
+        255.toByte(), // red-max = 255
+        0,
+        255.toByte(), // green-max = 255
+        0,
+        255.toByte(), // blue-max = 255
         16, // red-shift
         8, // green-shift
         0, // blue-shift
-        0, 0, 0, // padding
+        0,
+        0,
+        0, // padding
     ).toByteString()
 
-internal fun encodeRfbSetEncodings(encodings: IntArray = intArrayOf(RFB_ENCODING_RAW, RFB_ENCODING_COPY_RECT, RFB_ENCODING_DESKTOP_SIZE)): ByteString {
+internal fun encodeRfbSetEncodings(
+    encodings: IntArray = intArrayOf(RFB_ENCODING_RAW, RFB_ENCODING_COPY_RECT, RFB_ENCODING_DESKTOP_SIZE),
+): ByteString {
     val bytes = ByteArray(4 + encodings.size * 4)
     bytes[0] = 2
     bytes[2] = ((encodings.size ushr 8) and 0xFF).toByte()
@@ -753,8 +761,7 @@ internal class RfbClientProtocol {
 
     private fun u16(offset: Int): Int = (u8(offset) shl 8) or u8(offset + 1)
 
-    private fun s32(offset: Int): Int =
-        (u8(offset) shl 24) or (u8(offset + 1) shl 16) or (u8(offset + 2) shl 8) or u8(offset + 3)
+    private fun s32(offset: Int): Int = (u8(offset) shl 24) or (u8(offset + 1) shl 16) or (u8(offset + 2) shl 8) or u8(offset + 3)
 }
 
 internal interface BotScreenStreamCallbacks {
@@ -1122,7 +1129,11 @@ internal fun parseBotDesktopStatus(json: JSONObject): BotDesktopStatus {
         buildList {
             if (missingArray != null) {
                 for (index in 0 until missingArray.length()) {
-                    missingArray.optString(index).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    missingArray
+                        .optString(index)
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let(::add)
                 }
             }
         }

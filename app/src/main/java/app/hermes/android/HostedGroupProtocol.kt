@@ -263,7 +263,8 @@ internal fun List<HostedGroupMember>.canKeepOriginalSeats(hasExternal: Boolean):
         hasExternal == any { it.isRemote } &&
         all { it.isLocal || it.isRemote && it.pin != null && nativeProfileName.matches(it.profile) } &&
         all { it.id.isNotBlank() && it.handle.isNotBlank() } &&
-        distinctBy { it.id.lowercase() }.size == size && distinctBy { it.handle.lowercase() }.size == size &&
+        distinctBy { it.id.lowercase() }.size == size &&
+        distinctBy { it.handle.lowercase() }.size == size &&
         distinctBy { it.pin?.installation to it.profile }.size == size
 
 /** Both the confirmation view and the RPC must generate the same seat ids and preserve original labels. */
@@ -277,15 +278,16 @@ internal fun buildUpdatedGroupMembers(
     val usedHandles = currentMembers.mapTo(mutableSetOf("all", "everyone")) { it.handle.lowercase() }
     val usedIds = currentMembers.mapTo(mutableSetOf()) { it.id.lowercase() }
     val additions = selected.filter { name -> retained.none { it.isLocal && it.profile == name } }
-    return retained + additions.map { profile ->
-        var memberId = profile
-        while (!usedIds.add(memberId.lowercase())) memberId = "member-$memberId"
-        var handle = profile
-        while (!usedHandles.add(handle.lowercase())) handle = "bot-$handle"
-        val label = labels[profile]?.trim().orEmpty().ifBlank { profile }
-        val end = label.offsetByCodePoints(0, minOf(200, label.codePointCount(0, label.length)))
-        HostedGroupMember(profile = profile, id = memberId, handle = handle, label = label.substring(0, end))
-    }
+    return retained +
+        additions.map { profile ->
+            var memberId = profile
+            while (!usedIds.add(memberId.lowercase())) memberId = "member-$memberId"
+            var handle = profile
+            while (!usedHandles.add(handle.lowercase())) handle = "bot-$handle"
+            val label = labels[profile]?.trim().orEmpty().ifBlank { profile }
+            val end = label.offsetByCodePoints(0, minOf(200, label.codePointCount(0, label.length)))
+            HostedGroupMember(profile = profile, id = memberId, handle = handle, label = label.substring(0, end))
+        }
 }
 
 internal fun buildUpdatedGroupMembers(
@@ -299,9 +301,14 @@ internal fun buildUpdatedGroupMembers(
     val selected = selectedProfiles.map(String::trim)
     require(
         (selected.size + room.members.count { it.isRemote }) in GROUP_MIN_MEMBERS..GROUP_MAX_MEMBERS &&
-            selected.all(nativeProfileName::matches) && selected.distinct().size == selected.size,
+            selected.all(nativeProfileName::matches) &&
+            selected.distinct().size == selected.size,
     ) { "请选择 2 至 6 位不同的成员" }
-    val kept = room.members.filter { it.isLocal }.map { it.profile }.toSet()
+    val kept =
+        room.members
+            .filter { it.isLocal }
+            .map { it.profile }
+            .toSet()
     require(selected.all { it in kept || it in seatableProfiles }) { "可邀请的成员已变化，请刷新后重试" }
     val updated = buildUpdatedGroupMembers(room.members, selected, labels)
     val lead = room.context.leadMemberId.takeIf { room.context.routing == "lead" }
@@ -611,6 +618,7 @@ internal suspend fun groupSnapshot(
     old: HostedGroupHistory,
     maxPages: Int,
     onReplies: ((Map<String, GroupReplyStatus>?) -> Unit)? = null,
+    sourceOwner: String? = null,
     call: GroupRpc,
 ): Pair<HostedGroupRoom, HostedGroupHistory> {
     require(maxPages > 0)
@@ -650,7 +658,10 @@ internal suspend fun groupSnapshot(
                 kind in setOf("room.continued", "message", "message.user", "turn.started", "room.stop_requested", "room.disbanded") ->
                     boundedDiscussionId = null
             }
-            groupEvent(current, row)?.let(delta::add)
+            // Only the newly read delta belongs to this request. Never retag the cached prefix.
+            groupEvent(current, row)?.let { event ->
+                delta += if (sourceOwner.isNullOrEmpty()) event else event.copy(sourceOwner = sourceOwner)
+            }
             activeTasks.observeTask(row, current)
             cursor = seq
         }

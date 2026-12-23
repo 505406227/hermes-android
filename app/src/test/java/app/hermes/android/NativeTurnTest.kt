@@ -54,16 +54,23 @@ class NativeTurnTest {
 
     @Test
     fun storageWarningKeepsTheAnswerButDoesNotDrainTheNextInput() {
-        val payload = JSONObject()
-            .put("status", "completed")
-            .put("text", "请保留这段文字")
-            .put("unsaved", "locked")
-            .put("warning", "private server details")
+        val payload =
+            JSONObject()
+                .put("status", "completed")
+                .put("text", "请保留这段文字")
+                .put("unsaved", "locked")
+                .put("warning", "private server details")
         val end = requireNotNull(apply(5, "message.complete", payload))
         assertEquals(ReplyStorageIssue.Unsaved, end.storageIssue)
         assertNull(end.assistantRowId)
         assertEquals("请保留这段文字", turn.streamedText)
-        assertEquals(ReplyStorageIssue.Unsaved.notice, turn.parts.filterIsInstance<Part.Note>().single().text)
+        assertEquals(
+            ReplyStorageIssue.Unsaved.notice,
+            turn.parts
+                .filterIsInstance<Part.Note>()
+                .single()
+                .text,
+        )
         assertFalse(turn.parts.toString().contains("private server details"))
         val queue = ComposerQueue(entries = listOf(QueuedPrompt("q2", "继续")))
         assertEquals(queue.copy(paused = true), queue.afterCompletion(end, "q1"))
@@ -72,78 +79,119 @@ class NativeTurnTest {
 
     @Test
     fun diskFullWithACommittedReplyMeansOnlySettlementWasLost() {
-        val payload = JSONObject().put("status", "completed").put("text", "已保存的正文")
-            .put("failure_reason", "disk_full")
-            .put("persisted_turn", JSONObject().put("final_assistant_row_id", 98))
+        val payload =
+            JSONObject()
+                .put("status", "completed")
+                .put("text", "已保存的正文")
+                .put("failure_reason", "disk_full")
+                .put("persisted_turn", JSONObject().put("final_assistant_row_id", 98))
         val end = requireNotNull(apply(5, "message.complete", payload))
         assertEquals(98L, end.assistantRowId)
         assertEquals(ReplyStorageIssue.Settlement, end.storageIssue)
         assertEquals("", end.error)
-        assertEquals(ReplyStorageIssue.Settlement.notice, turn.parts.filterIsInstance<Part.Note>().single().text)
+        assertEquals(
+            ReplyStorageIssue.Settlement.notice,
+            turn.parts
+                .filterIsInstance<Part.Note>()
+                .single()
+                .text,
+        )
         assertNull(JSONObject().put("warning", "other").replyStorageIssue(null))
         assertNull(JSONObject().put("failure_reason", "timeout").replyStorageIssue(null))
     }
 
     @Test
     fun receiptAfterAGapCarriesStorageEvidenceWithoutReplayingThePrompt() {
-        val receipt = JSONObject().put("admission_id", "admission-1").put("status", "terminal")
-            .put("outcome", "completed").put("ref", JSONObject().put("session_id", "session-1"))
-            .put("result", JSONObject().put("storage_warning", "untrusted path").put("final_response", "原文"))
+        val receipt =
+            JSONObject()
+                .put("admission_id", "admission-1")
+                .put("status", "terminal")
+                .put("outcome", "completed")
+                .put("ref", JSONObject().put("session_id", "session-1"))
+                .put("result", JSONObject().put("storage_warning", "untrusted path").put("final_response", "原文"))
         val end = stream.completeFromReceipt(turn, "session-1", receipt)
         assertEquals(ReplyStorageIssue.DiskFull, end.storageIssue)
         assertEquals("原文", turn.streamedText)
-        assertEquals(ReplyStorageIssue.DiskFull.notice, turn.parts.filterIsInstance<Part.Note>().single().text)
+        assertEquals(
+            ReplyStorageIssue.DiskFull.notice,
+            turn.parts
+                .filterIsInstance<Part.Note>()
+                .single()
+                .text,
+        )
         assertFalse(turn.parts.toString().contains("untrusted"))
     }
 
     @Test
-    fun detachedTurnOnlyChecksItsRecordedAdmissionAndRestoresExplicitQuestions() = runTest {
-        val frames = mutableListOf<JSONObject>()
-        val incoming = JSONObject().put("status", "unknown").put("execution_generation", 7L)
-            .put("admission_id", "admission-1").put("ref", JSONObject().put("session_id", "session-1"))
-        val terminal = JSONObject(incoming.toString()).put("status", "terminal").put("outcome", "completed")
-            .put("result", JSONObject().put("final_response", "已完成"))
-        val link = scriptedAuthorityConnection(incoming, frames = frames, checkReply = terminal)
-        val attached = attachNative(link, "session-1", "sub")
-        val question = JSONObject().put("execution_generation", 7).put("prompt_id", "restored-q")
-            .put("kind", "clarify").put("question", "继续吗？").put("restored", true)
-        val approval = JSONObject().put("execution_generation", 7).put("prompt_id", "old-p")
-            .put("kind", "approval").put("command", "inspect").put("choices", JSONArray(listOf("once", "deny")))
-        attached.snapshot.put("pending", JSONArray().put(incoming)).put("prompts", JSONArray().put(approval).put(question))
-            .put("replay_epoch", "after-restart").put("last_sequence", 2L)
-        assertNull(attached.heldTurn("another", 7))
-        assertNull(attached.heldTurn("admission-1", 6))
-        assertNull(attached.copy(sessionId = "other").heldTurn("admission-1", 7))
-        assertNull(requireNotNull(attached.heldTurn("admission-1", 7)).checkAfter)
-        val window = JSONObject().put("remaining_s", 10).put("check_deadline_at", 12).put("first_detected_at", 2)
-        incoming.put("detached_hold", window)
-        assertEquals(11_000L, attached.heldTurn("admission-1", 7, now = 1_000)?.checkAfter)
-        requireNotNull(attached.heldTurn("admission-1", 7)).recheck(link)
-        window.put("remaining_s", 0)
-        val saved = NativeCheckpoint("epoch-1", 4L, "admission-1", maybeAccepted = true)
-        try {
-            val result = stream.read(link, attached, turn, "hello", "sub", true, saved, onLive = {
-                assertEquals("after-restart", stream.epoch)
-                assertEquals(2L, stream.sequence)
-                assertFalse(stream.canControl)
-                assertFalse(turn.parts.any { it is Part.Approval })
-                val prompt = turn.parts.filterIsInstance<Part.Clarify>().single()
-                assertTrue(stream.canAnswer(prompt))
-                assertFalse(stream.canAnswer(prompt.copy(restored = false)))
-                assertTrue(stream.reviewHeldTurn())
-            }, save = { true })
-            assertEquals("completed", result.status)
-            assertEquals("已完成", turn.streamedText)
-            val methods = frames.map { it.getString("method") }.filterNot { it == "session.resume" }
-            assertEquals(listOf("prompt.receipt", "prompt.recheck_detached_hold", "prompt.receipt"), methods)
-            val params = frames.single { it.getString("method") == "prompt.recheck_detached_hold" }.getJSONObject("params")
-            assertEquals("session-1", params.getString("session_id"))
-            assertEquals("admission-1", params.getString("admission_id"))
-            assertEquals(7L, params.getLong("execution_generation"))
-        } finally {
-            link.close()
+    fun detachedTurnOnlyChecksItsRecordedAdmissionAndRestoresExplicitQuestions() =
+        runTest {
+            val frames = mutableListOf<JSONObject>()
+            val incoming =
+                JSONObject()
+                    .put("status", "unknown")
+                    .put("execution_generation", 7L)
+                    .put("admission_id", "admission-1")
+                    .put("ref", JSONObject().put("session_id", "session-1"))
+            val terminal =
+                JSONObject(incoming.toString())
+                    .put("status", "terminal")
+                    .put("outcome", "completed")
+                    .put("result", JSONObject().put("final_response", "已完成"))
+            val link = scriptedAuthorityConnection(incoming, frames = frames, checkReply = terminal)
+            val attached = attachNative(link, "session-1", "sub")
+            val question =
+                JSONObject()
+                    .put("execution_generation", 7)
+                    .put("prompt_id", "restored-q")
+                    .put("kind", "clarify")
+                    .put("question", "继续吗？")
+                    .put("restored", true)
+            val approval =
+                JSONObject()
+                    .put("execution_generation", 7)
+                    .put("prompt_id", "old-p")
+                    .put("kind", "approval")
+                    .put("command", "inspect")
+                    .put("choices", JSONArray(listOf("once", "deny")))
+            attached.snapshot
+                .put("pending", JSONArray().put(incoming))
+                .put("prompts", JSONArray().put(approval).put(question))
+                .put("replay_epoch", "after-restart")
+                .put("last_sequence", 2L)
+            assertNull(attached.heldTurn("another", 7))
+            assertNull(attached.heldTurn("admission-1", 6))
+            assertNull(attached.copy(sessionId = "other").heldTurn("admission-1", 7))
+            assertNull(requireNotNull(attached.heldTurn("admission-1", 7)).checkAfter)
+            val window = JSONObject().put("remaining_s", 10).put("check_deadline_at", 12).put("first_detected_at", 2)
+            incoming.put("detached_hold", window)
+            assertEquals(11_000L, attached.heldTurn("admission-1", 7, now = 1_000)?.checkAfter)
+            requireNotNull(attached.heldTurn("admission-1", 7)).recheck(link)
+            window.put("remaining_s", 0)
+            val saved = NativeCheckpoint("epoch-1", 4L, "admission-1", maybeAccepted = true)
+            try {
+                val result =
+                    stream.read(link, attached, turn, "hello", "sub", true, saved, onLive = {
+                        assertEquals("after-restart", stream.epoch)
+                        assertEquals(2L, stream.sequence)
+                        assertFalse(stream.canControl)
+                        assertFalse(turn.parts.any { it is Part.Approval })
+                        val prompt = turn.parts.filterIsInstance<Part.Clarify>().single()
+                        assertTrue(stream.canAnswer(prompt))
+                        assertFalse(stream.canAnswer(prompt.copy(restored = false)))
+                        assertTrue(stream.reviewHeldTurn())
+                    }, save = { true })
+                assertEquals("completed", result.status)
+                assertEquals("已完成", turn.streamedText)
+                val methods = frames.map { it.getString("method") }.filterNot { it == "session.resume" }
+                assertEquals(listOf("prompt.receipt", "prompt.recheck_detached_hold", "prompt.receipt"), methods)
+                val params = frames.single { it.getString("method") == "prompt.recheck_detached_hold" }.getJSONObject("params")
+                assertEquals("session-1", params.getString("session_id"))
+                assertEquals("admission-1", params.getString("admission_id"))
+                assertEquals(7L, params.getLong("execution_generation"))
+            } finally {
+                link.close()
+            }
         }
-    }
 
     @Test
     fun restampedReplayDropsOnlyTheCoveredUtf16Prefix() {
@@ -748,70 +796,101 @@ class NativeTurnTest {
             }
         }
 
-    @Test fun plainTextSubmissionNeedsAnUnambiguousReceiptBeforeRecordingOrSharingInput() = runTest {
-        fun streaming() = JSONObject().put("status", "streaming")
-        val malformed = listOf(
-            streaming().put("ok", "true"),
-            streaming().put("success", false),
-            streaming().put("accepted", false),
-            streaming().put("session_id", "another"),
-            streaming().put("profile", "peer"),
-            streaming().put("ref", JSONObject().put("profile_id", "peer").put("session_id", "a")),
-            streaming().put("ref", JSONObject().put("ok", false)),
-            streaming().put("ref", JSONObject().put("status", "rejected")),
-            streaming().put("ref", JSONObject().put("ref", JSONObject().put("profile", "peer"))),
-        )
-        for (reply in malformed) {
-            val wire = AuthoritySocketFixture { _, _ -> reply }
-            val socket = wire.attach(sessionAuthority = false)
+    @Test fun plainTextSubmissionNeedsAnUnambiguousReceiptBeforeRecordingOrSharingInput() =
+        runTest {
+            fun streaming() = JSONObject().put("status", "streaming")
+            val malformed =
+                listOf(
+                    streaming().put("ok", "true"),
+                    streaming().put("success", false),
+                    streaming().put("accepted", false),
+                    streaming().put("session_id", "another"),
+                    streaming().put("profile", "peer"),
+                    streaming().put("ref", JSONObject().put("profile_id", "peer").put("session_id", "a")),
+                    streaming().put("ref", JSONObject().put("ok", false)),
+                    streaming().put("ref", JSONObject().put("status", "rejected")),
+                    streaming().put("ref", JSONObject().put("ref", JSONObject().put("profile", "peer"))),
+                )
+            for (reply in malformed) {
+                val wire = AuthoritySocketFixture { _, _ -> reply }
+                val socket = wire.attach(sessionAuthority = false)
+                try {
+                    val attached = NativeAttachment("a", "stored", JSONObject(), NativeChatContract.PlainDesktop)
+                    assertTrue(attached.acceptsPromptEnvelope(streaming(), socket.profile))
+                    var accepted = false
+                    var checkpoint = NativeCheckpoint()
+                    val stream = NativeTurnStream(checkpoint)
+                    val failure =
+                        runCatching {
+                            stream.read(
+                                socket,
+                                attached,
+                                LiveTurn(),
+                                "synthetic",
+                                "request",
+                                false,
+                                checkpoint,
+                                onSubmitAccepted = { accepted = true },
+                                save = {
+                                    checkpoint = it
+                                    true
+                                },
+                            )
+                        }.exceptionOrNull()
+                    assertTrue(failure is DesktopDeliveryUnknown)
+                    assertFalse(accepted)
+                    assertTrue(checkpoint.maybeAccepted)
+                    assertTrue(checkpoint.plainDesktop)
+                    assertEquals(1, wire.methods.count { it == "prompt.submit" })
+                } finally {
+                    socket.close()
+                }
+            }
+        }
+
+    @Test fun anAcceptedFailureRemainsAnAdmissionButAnUnrelatedTerminalReceiptCannotSettleIt() =
+        runTest {
+            val info = JSONObject().put("profile_id", "/fixture/bot").put("profile_name", "default")
+            val attached = NativeAttachment("session-1", "session-1", JSONObject().put("info", info))
+
+            fun terminal(owner: String = "/fixture/bot") =
+                JSONObject()
+                    .put("admission_id", "adm")
+                    .put("status", "terminal")
+                    .put("outcome", "failed")
+                    .put("result", JSONObject().put("error", "synthetic error").put("success", false))
+                    .put("ref", JSONObject().put("session_id", "session-1").put("profile_id", owner))
+            assertTrue(attached.acceptsPromptEnvelope(terminal(), "default", "sub"))
+            assertFalse(attached.acceptsPromptEnvelope(terminal("/fixture/another"), "default", "sub"))
+            val socket = scriptedAuthorityConnection(submitReply = terminal(), receiptReply = terminal("/fixture/another"))
             try {
-                val attached = NativeAttachment("a", "stored", JSONObject(), NativeChatContract.PlainDesktop)
-                assertTrue(attached.acceptsPromptEnvelope(streaming(), socket.profile))
-                var accepted = false
-                var checkpoint = NativeCheckpoint()
+                var accepted = 0
+                var checkpoint = NativeCheckpoint("epoch-1", 4L)
                 val stream = NativeTurnStream(checkpoint)
-                val failure = runCatching {
-                    stream.read(socket, attached, LiveTurn(), "synthetic", "request", false, checkpoint,
-                        onSubmitAccepted = { accepted = true },
-                        save = { checkpoint = it; true })
-                }.exceptionOrNull()
-                assertTrue(failure is DesktopDeliveryUnknown)
-                assertFalse(accepted)
-                assertTrue(checkpoint.maybeAccepted)
-                assertTrue(checkpoint.plainDesktop)
-                assertEquals(1, wire.methods.count { it == "prompt.submit" })
+                val failure =
+                    runCatching {
+                        stream.read(
+                            socket,
+                            attached,
+                            LiveTurn(),
+                            "question",
+                            "sub",
+                            false,
+                            checkpoint,
+                            onSubmitAccepted = { accepted++ },
+                            save = {
+                                checkpoint = it
+                                true
+                            },
+                        )
+                    }.exceptionOrNull()
+                assertEquals(1, accepted)
+                assertTrue(failure is NativeTurnUnconfirmed)
+                assertEquals("adm", checkpoint.admissionId)
             } finally {
                 socket.close()
             }
         }
-    }
-
-    @Test fun anAcceptedFailureRemainsAnAdmissionButAnUnrelatedTerminalReceiptCannotSettleIt() = runTest {
-        val info = JSONObject().put("profile_id", "/fixture/bot").put("profile_name", "default")
-        val attached = NativeAttachment("session-1", "session-1", JSONObject().put("info", info))
-        fun terminal(owner: String = "/fixture/bot") = JSONObject()
-            .put("admission_id", "adm").put("status", "terminal")
-            .put("outcome", "failed").put("result", JSONObject().put("error", "synthetic error").put("success", false))
-            .put("ref", JSONObject().put("session_id", "session-1").put("profile_id", owner))
-        assertTrue(attached.acceptsPromptEnvelope(terminal(), "default", "sub"))
-        assertFalse(attached.acceptsPromptEnvelope(terminal("/fixture/another"), "default", "sub"))
-        val socket = scriptedAuthorityConnection(submitReply = terminal(), receiptReply = terminal("/fixture/another"))
-        try {
-            var accepted = 0
-            var checkpoint = NativeCheckpoint("epoch-1", 4L)
-            val stream = NativeTurnStream(checkpoint)
-            val failure = runCatching {
-                stream.read(socket, attached, LiveTurn(), "question", "sub", false, checkpoint,
-                    onSubmitAccepted = { accepted++ },
-                    save = { checkpoint = it; true })
-            }.exceptionOrNull()
-            assertEquals(1, accepted)
-            assertTrue(failure is NativeTurnUnconfirmed)
-            assertEquals("adm", checkpoint.admissionId)
-        } finally {
-            socket.close()
-        }
-    }
 
     @Test
     fun authoritySubmitReceiptRequiresPositiveStatusMatchingSessionRefSubmissionIdAndNonBlankAdmissionId() =
@@ -820,9 +899,21 @@ class NativeTurnTest {
 
             val rejectedReceipts =
                 listOf(
-                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("success", false).put("ref", validRef()),
-                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("profile", "peer").put("ref", validRef()),
-                    JSONObject().put("admission_id", "adm-1").put("status", "started").put("session_id", "other").put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "started")
+                        .put("success", false)
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "started")
+                        .put("profile", "peer")
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "started")
+                        .put("session_id", "other")
+                        .put("ref", validRef()),
                     JSONObject().put("admission_id", "adm-1").put("status", "started").put("ref", validRef().put("ok", false)),
                     JSONObject().put("admission_id", "adm-1").put("status", "started").put("ref", validRef().put("profile_id", "peer")),
                     JSONObject().put("admission_id", "adm-1").put("status", "started").put("ref", validRef().put("admission_id", "other")),
@@ -885,9 +976,14 @@ class NativeTurnTest {
                         .put("admission_id", "adm-1")
                         .put("status", "admitted")
                         .put("ref", validRef().put("submission_id", "other-sub")),
-                    JSONObject().put("admission_id", "adm-1").put("status", "admitted")
-                        .put("replay_epoch", "another").put("ref", validRef()),
-                    JSONObject().put("admission_id", "adm-1").put("status", "admitted")
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
+                        .put("replay_epoch", "another")
+                        .put("ref", validRef()),
+                    JSONObject()
+                        .put("admission_id", "adm-1")
+                        .put("status", "admitted")
                         .put("ref", validRef().put("replay_epoch", "another")),
                 )
 
@@ -1197,100 +1293,120 @@ class NativeTurnTest {
     fun directoryReplayStallsKeepOutage() = recoveryDelays("session.events.since", directory = true)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun recoveryDelays(stall: String, directory: Boolean) =
-        runTest {
-            val budget = NativeReconnectBudget { testScheduler.currentTime }
-            val receipt =
-                JSONObject()
-                    .put("status", "running")
-                    .put("admission_id", "adm")
-                    .put("ref", JSONObject().put("session_id", "session-1"))
-            val frames = mutableListOf<JSONObject>()
-            var saved = NativeCheckpoint("epoch-1", 0L, if (directory) "adm" else "", maybeAccepted = directory)
-            val live = LiveTurn()
-            val reader = NativeTurnStream(saved)
-            live.native = reader
-            val delays = mutableListOf<Long>()
+    private fun recoveryDelays(
+        stall: String,
+        directory: Boolean,
+    ) = runTest {
+        val budget = NativeReconnectBudget { testScheduler.currentTime }
+        val receipt =
+            JSONObject()
+                .put("status", "running")
+                .put("admission_id", "adm")
+                .put("ref", JSONObject().put("session_id", "session-1"))
+        val frames = mutableListOf<JSONObject>()
+        var saved = NativeCheckpoint("epoch-1", 0L, if (directory) "adm" else "", maybeAccepted = directory)
+        val live = LiveTurn()
+        val reader = NativeTurnStream(saved)
+        live.native = reader
+        val delays = mutableListOf<Long>()
 
-            suspend fun open(blocked: String?) =
-                scriptedAuthorityConnection(receipt, timeoutMs = 45_000L, resume = false, frames = frames, stall = blocked)
+        suspend fun open(blocked: String?) =
+            scriptedAuthorityConnection(receipt, timeoutMs = 45_000L, resume = false, frames = frames, stall = blocked)
 
-            // A fresh send can arrive with an already attached first connection.
-            val first = if (directory) null else open(null)
-            val offered = first?.let { attachNative(it, "session-1", "sub") }
-            suspend fun attempt(blocked: String?, quiet: Long = 0L, reuse: Boolean = false) {
-                budget.beginAttempt()
-                val link = if (reuse) checkNotNull(first) else open(blocked)
-                val attached = if (reuse) checkNotNull(offered) else attachNative(link, "session-1", "sub")
-                val start = testScheduler.currentTime
-                var liveCount = 0
-                val onLive = {
-                    liveCount++
-                    budget.connected()
-                }
-                val drop =
-                    if (blocked == null) {
-                        launch {
-                            while (reader.connection !== link) yield()
-                            delay(quiet)
-                            link.inbox.close()
-                        }
-                    } else {
-                        null
-                    }
-                try {
-                    val save: (NativeCheckpoint) -> Boolean = { saved = it; true }
-                    if (directory) {
-                        reader.observeAttached(link, attached, live, onLive = onLive, save = save)
-                    } else {
-                        reader.read(link, attached, live, "hello", "sub", !reuse, saved, onLive = onLive, save = save)
-                    }
-                    error("unexpected completion")
-                } catch (error: Exception) {
-                    assertTrue(error.toString(), retryableNativeFailure(error))
-                    if (blocked != null) {
-                        assertTrue(error is ApiException)
-                        assertEquals(blocked, frames.last().getString("method"))
-                    }
-                    assertEquals(if (blocked == null) 1 else 0, liveCount)
-                    assertEquals(if (blocked == null) quiet else 45_000L, testScheduler.currentTime - start)
-                    assertFalse(budget.failed(retryableNativeFailure(error)))
-                } finally {
-                    drop?.cancel()
-                    reader.connection = null
-                    link.close()
-                }
-                assertEquals("adm", saved.admissionId)
-                assertTrue(saved.maybeAccepted)
-                assertEquals("epoch-1", saved.epoch)
-                assertEquals(0L, saved.firstSequence)
-                val wait = budget.nextDelayMs()
-                delays.add(wait)
-                NativeReconnectWake.pause(wait)
+        // A fresh send can arrive with an already attached first connection.
+        val first = if (directory) null else open(null)
+        val offered = first?.let { attachNative(it, "session-1", "sub") }
+
+        suspend fun attempt(
+            blocked: String?,
+            quiet: Long = 0L,
+            reuse: Boolean = false,
+        ) {
+            budget.beginAttempt()
+            val link = if (reuse) checkNotNull(first) else open(blocked)
+            val attached = if (reuse) checkNotNull(offered) else attachNative(link, "session-1", "sub")
+            val start = testScheduler.currentTime
+            var liveCount = 0
+            val onLive = {
+                liveCount++
+                budget.connected()
             }
-            if (!directory) attempt(null, reuse = true)
-            val checkpoint = saved
-            repeat(3) {
-                attempt(stall)
-                assertEquals(checkpoint, saved)
+            val drop =
+                if (blocked == null) {
+                    launch {
+                        while (reader.connection !== link) yield()
+                        delay(quiet)
+                        link.inbox.close()
+                    }
+                } else {
+                    null
+                }
+            try {
+                val save: (NativeCheckpoint) -> Boolean = {
+                    saved = it
+                    true
+                }
+                if (directory) {
+                    reader.observeAttached(link, attached, live, onLive = onLive, save = save)
+                } else {
+                    reader.read(link, attached, live, "hello", "sub", !reuse, saved, onLive = onLive, save = save)
+                }
+                error("unexpected completion")
+            } catch (error: Exception) {
+                assertTrue(error.toString(), retryableNativeFailure(error))
+                if (blocked != null) {
+                    assertTrue(error is ApiException)
+                    assertEquals(blocked, frames.last().getString("method"))
+                }
+                assertEquals(if (blocked == null) 1 else 0, liveCount)
+                assertEquals(if (blocked == null) quiet else 45_000L, testScheduler.currentTime - start)
+                assertFalse(budget.failed(retryableNativeFailure(error)))
+            } finally {
+                drop?.cancel()
+                reader.connection = null
+                link.close()
             }
-            attempt(null, 14_999L)
-            attempt(null, 15_000L)
-            assertEquals(if (directory) 0 else 1, frames.count { it.getString("method") == "prompt.submit" })
-            val prefix = if (directory) listOf(500L, 1_000L) else listOf(500L, 1_000L, 2_000L)
-            assertEquals(prefix + listOf(30_000L, 30_000L, 500L), delays)
+            assertEquals("adm", saved.admissionId)
+            assertTrue(saved.maybeAccepted)
+            assertEquals("epoch-1", saved.epoch)
+            assertEquals(0L, saved.firstSequence)
+            val wait = budget.nextDelayMs()
+            delays.add(wait)
+            NativeReconnectWake.pause(wait)
         }
+        if (!directory) attempt(null, reuse = true)
+        val checkpoint = saved
+        repeat(3) {
+            attempt(stall)
+            assertEquals(checkpoint, saved)
+        }
+        attempt(null, 14_999L)
+        attempt(null, 15_000L)
+        assertEquals(if (directory) 0 else 1, frames.count { it.getString("method") == "prompt.submit" })
+        val prefix = if (directory) listOf(500L, 1_000L) else listOf(500L, 1_000L, 2_000L)
+        assertEquals(prefix + listOf(30_000L, 30_000L, 500L), delays)
+    }
 
     @Test fun sendReceiptTimeoutAfterCooldown() = silenceCheck(false, 5_000L)
+
     @Test fun observeReceiptTimeoutAfterCooldown() = silenceCheck(true, 5_000L)
+
     @Test fun sendReplayTimeoutAfterCooldown() = silenceCheck(false, 5_000L, replay = true)
+
     @Test fun observeReplayTimeoutAfterCooldown() = silenceCheck(true, 5_000L, replay = true)
+
     @Test fun receiptJustBeforeStable() = silenceCheck(false, 14_999L)
+
     @Test fun receiptAlreadyStable() = silenceCheck(true, 15_000L)
+
     @Test fun replayJustBeforeStable() = silenceCheck(true, 14_999L, replay = true)
+
     @Test fun replayAlreadyStable() = silenceCheck(false, 15_000L, replay = true)
+
     @Test fun successfulSlowCheckCounts() = silenceCheck(false, 5_000L, success = true)
+
     @Test fun successfulShortCheckDoesNotReset() = silenceCheck(true, 4_999L, success = true)
+
     @Test fun cancelPendingCheck() = silenceCheck(false, 5_000L, cancel = true)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -1303,37 +1419,69 @@ class NativeTurnTest {
     ) = runTest {
         val budget = NativeReconnectBudget { testScheduler.currentTime }
         val frames = mutableListOf<JSONObject>()
-        val running = JSONObject().put("status", "running").put("admission_id", "adm")
-            .put("ref", JSONObject().put("session_id", "session-1"))
+        val running =
+            JSONObject()
+                .put("status", "running")
+                .put("admission_id", "adm")
+                .put("ref", JSONObject().put("session_id", "session-1"))
         var saved = NativeCheckpoint("epoch-1", 0L, if (directory) "adm" else "", maybeAccepted = directory)
         val reader = NativeTurnStream(saved)
         val live = LiveTurn().also { it.native = reader }
-        val save: (NativeCheckpoint) -> Boolean = { saved = it; true }
-        suspend fun attempt(checkSilence: Boolean, first: Boolean = false): Long {
+        val save: (NativeCheckpoint) -> Boolean = {
+            saved = it
+            true
+        }
+
+        suspend fun attempt(
+            checkSilence: Boolean,
+            first: Boolean = false,
+        ): Long {
             budget.beginAttempt()
-            val link = scriptedAuthorityConnection(
-                running, timeoutMs = 45_000L, resume = false, frames = frames,
-                checkReply = if (replay) JSONObject(running.toString()).put("status", "terminal") else running,
-                stallCheck = if (success) null else if (replay) "session.events.since" else "prompt.receipt",
-                delayCheck = if (success) { reply -> launch { delay(10_000L); reply() } } else null,
-            )
+            val link =
+                scriptedAuthorityConnection(
+                    running,
+                    timeoutMs = 45_000L,
+                    resume = false,
+                    frames = frames,
+                    checkReply = if (replay) JSONObject(running.toString()).put("status", "terminal") else running,
+                    stallCheck =
+                        if (success) {
+                            null
+                        } else if (replay) {
+                            "session.events.since"
+                        } else {
+                            "prompt.receipt"
+                        },
+                    delayCheck =
+                        if (success) {
+                            { reply ->
+                                launch {
+                                    delay(10_000L)
+                                    reply()
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                )
             val attached = attachNative(link, "session-1", "sub")
             val start = testScheduler.currentTime
             val owner = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
-            val trigger = launch {
-                while (reader.connection !== link) yield()
-                if (checkSilence) {
-                    delay(quiet)
-                    reader.checkAfterSilence(live, live.startedAt + testScheduler.currentTime)
-                    if (cancel) {
-                        delay(1L)
-                        owner.cancel()
+            val trigger =
+                launch {
+                    while (reader.connection !== link) yield()
+                    if (checkSilence) {
+                        delay(quiet)
+                        reader.checkAfterSilence(live, live.startedAt + testScheduler.currentTime)
+                        if (cancel) {
+                            delay(1L)
+                            owner.cancel()
+                        }
+                        if (!success) return@launch
+                        delay(10_000L)
                     }
-                    if (!success) return@launch
-                    delay(10_000L)
+                    link.inbox.close()
                 }
-                link.inbox.close()
-            }
             try {
                 if (directory) {
                     reader.observeAttached(link, attached, live, onLive = budget::connected, save = save)
@@ -1369,28 +1517,35 @@ class NativeTurnTest {
         NativeReconnectWake.pause(30_000L)
         if (cancel) {
             var propagated = false
-            val pending = launch {
-                try {
-                    attempt(true)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    propagated = true
-                    throw e
+            val pending =
+                launch {
+                    try {
+                        attempt(true)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        propagated = true
+                        throw e
+                    }
                 }
-            }
             pending.join()
             assertTrue(propagated)
         } else {
             val wait = attempt(true)
             val stable = quiet >= 15_000L || (success && quiet == 5_000L)
             assertEquals(if (stable) 500L else 30_000L, wait)
-            launch { delay(100L); NativeReconnectWake.fire() }
+            launch {
+                delay(100L)
+                NativeReconnectWake.fire()
+            }
             val before = testScheduler.currentTime
             NativeReconnectWake.pause(wait)
             assertEquals(100L, testScheduler.currentTime - before)
             assertEquals(if (stable) 1_000L else 30_000L, attempt(false))
         }
         assertEquals(checkpoint, saved)
-        assertEquals(1, frames.count { it.getString("method") == "prompt.receipt" && it.getJSONObject("params").optBoolean("include_result") })
+        assertEquals(
+            1,
+            frames.count { it.getString("method") == "prompt.receipt" && it.getJSONObject("params").optBoolean("include_result") },
+        )
         assertEquals(if (directory) 0 else 1, frames.count { it.getString("method") == "prompt.submit" })
     }
 
@@ -1576,9 +1731,11 @@ class NativeTurnTest {
     }
 }
 
-private fun nativeGatewayTestSnapshot(sessionId: String, epoch: String) =
-    JSONObject()
-        .put("session_id", sessionId)
-        .put("replay_epoch", epoch)
-        .put("last_sequence", 0L)
-        .put("subscription_id", "subscription-$sessionId")
+private fun nativeGatewayTestSnapshot(
+    sessionId: String,
+    epoch: String,
+) = JSONObject()
+    .put("session_id", sessionId)
+    .put("replay_epoch", epoch)
+    .put("last_sequence", 0L)
+    .put("subscription_id", "subscription-$sessionId")

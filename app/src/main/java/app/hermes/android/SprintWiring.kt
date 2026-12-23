@@ -166,7 +166,11 @@ internal fun buildSlashCommandCapabilities(
 }
 
 /** Tool call IDs can be reused by the provider. Only an identified history row owns its full result. */
-internal data class ToolOutputKey(val row: Long?, val call: String, val name: String)
+internal data class ToolOutputKey(
+    val row: Long?,
+    val call: String,
+    val name: String,
+)
 
 internal val Part.Tool.outputKey get() = ToolOutputKey(serverMessageId, callId, name)
 
@@ -213,7 +217,10 @@ internal fun buildToolFullOutputMap(
     return out
 }
 
-internal fun findToolServerMessageId(messages: List<ChatMsg>, target: Part.Tool): Long? {
+internal fun findToolServerMessageId(
+    messages: List<ChatMsg>,
+    target: Part.Tool,
+): Long? {
     val row = target.serverMessageId?.takeIf { it > 0L } ?: return null
     val original = messages.singleOrNull { it.serverId == row } ?: return null
     val result = original.parts.singleOrNull() as? Part.Tool ?: return null
@@ -221,7 +228,10 @@ internal fun findToolServerMessageId(messages: List<ChatMsg>, target: Part.Tool)
 }
 
 internal fun SessionMessage.matchesToolResult(key: ToolOutputKey): Boolean =
-    role == "tool" && !truncated && serverId != null && serverId == key.row &&
+    role == "tool" &&
+        !truncated &&
+        serverId != null &&
+        serverId == key.row &&
         !isInternalNotification &&
         (toolCallId?.takeIf { it.isNotBlank() } ?: "msg:$serverId") == key.call &&
         (toolName.isNullOrBlank() || toolName == key.name)
@@ -534,8 +544,16 @@ internal suspend fun applyGroupMemberAndLeadUpdate(
     check(originalPeers == draft.members.filter { !it.isLocal } && originalPeers.all { it.isRemote && it.pin != null }) {
         "对端身份已变化，请刷新后重新核对"
     }
-    val selectedProfiles = draft.members.filter { it.isLocal }.map { it.profile }.distinct()
-    val currentProfiles = room.members.filter { it.isLocal }.map { it.profile }.distinct()
+    val selectedProfiles =
+        draft.members
+            .filter { it.isLocal }
+            .map { it.profile }
+            .distinct()
+    val currentProfiles =
+        room.members
+            .filter { it.isLocal }
+            .map { it.profile }
+            .distinct()
     val membersChanged = selectedProfiles.toSet() != currentProfiles.toSet()
     val currentLeadId = room.context.leadMemberId?.takeIf { it.isNotBlank() }
     val newLeadId = draft.leadMemberId?.takeIf { it.isNotBlank() }

@@ -182,7 +182,10 @@ internal class BotProfilePreferences(
         model: String,
     ): Set<String> = toggleFavoriteKey(profile, modelFavoriteKey(provider, model))
 
-    internal fun toggleFavoriteKey(profile: String, entry: String): Set<String> {
+    internal fun toggleFavoriteKey(
+        profile: String,
+        entry: String,
+    ): Set<String> {
         val current = LinkedHashSet(favoriteModels(profile))
         if (!current.remove(entry) && current.size < MAX_FAVORITE_MODELS) {
             current.add(entry)
@@ -254,13 +257,18 @@ internal class BotProfilePreferences(
             everyTurn = every,
             firstEnabled = prefs.getBoolean(scope + "firstEnabled", false),
             mobileReading = prefs.getBoolean(scope + "mobileReading", false),
-            readingOverrides = ReadingPart.entries.mapNotNull { part ->
-                prefs.getString(scope + "reading." + part.name, null)
-                    ?.takeIf { it.length <= ReadingTagLimit }?.let { part to it }
-            }.toMap(),
-            readingDisabled = ReadingPart.entries.filterTo(mutableSetOf()) {
-                prefs.getBoolean(scope + "reading.off." + it.name, false)
-            },
+            readingOverrides =
+                ReadingPart.entries
+                    .mapNotNull { part ->
+                        prefs
+                            .getString(scope + "reading." + part.name, null)
+                            ?.takeIf { it.length <= ReadingTagLimit }
+                            ?.let { part to it }
+                    }.toMap(),
+            readingDisabled =
+                ReadingPart.entries.filterTo(mutableSetOf()) {
+                    prefs.getBoolean(scope + "reading.off." + it.name, false)
+                },
             language = prefs.getBoolean(scope + "language", false),
             everyEnabled = prefs.getBoolean(scope + "everyEnabled", false),
             time = prefs.getBoolean(scope + "time", false),

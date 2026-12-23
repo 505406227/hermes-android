@@ -2,6 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +29,15 @@ internal fun HermesThemePackSpec.summary(): String =
     }.joinToString(" · ")
 
 internal fun HermesThemePackSpec.forMode(minimal: Boolean): HermesThemePackSpec =
-    if (minimal) HermesThemePackSpec(reduceMotion = true) else this
+    if (minimal) {
+        copy(
+            wallpaperKind = HermesWallpaperKind.Plain,
+            wallpaperSha256 = null,
+            reduceMotion = true,
+        )
+    } else {
+        this
+    }
 
 /** A built-in palette is independent from installed themes sharing that same palette. */
 internal fun HermesThemePackSpec.withThemePack(pack: HermesThemePack): HermesThemePackSpec =
@@ -44,9 +53,36 @@ internal fun HermesThemePackSpec.withThemePack(pack: HermesThemePack): HermesThe
         installedKey = null,
     )
 
-/** Installed items are immutable snapshots. Editing the active copy detaches it from the saved item. */
+@Immutable
+internal data class InstalledThemeEntry(
+    val spec: HermesThemePackSpec,
+    val scope: ThemeApplyScope,
+    val origin: ThemeOrigin,
+) {
+    val key: String get() = requireNotNull(spec.installedKey)
+
+    fun applyTo(base: HermesThemePackSpec): HermesThemePackSpec =
+        when (scope) {
+            ThemeApplyScope.ColorOnly -> spec.colorsOn(base).copy(installedKey = key)
+            ThemeApplyScope.FullPack -> spec
+        }
+
+    fun toLocalJson(): JSONObject =
+        spec.toManifestJson(local = true).apply {
+            put("applyScope", scope.tokenKey)
+            put("originKind", origin.kind.tokenKey)
+            origin.detail?.takeIf { it.isNotBlank() }?.let { put("originDetail", it) }
+        }
+}
+
+/** Installed items are immutable snapshots. Editing a non-color field keeps color-only items attached. */
 private fun HermesThemePackSpec.asSelection(): HermesThemePackSpec =
-    if (installedKey == null || installedKey == forInstallation().installedKey) this else copy(installedKey = null)
+    when {
+        installedKey == null -> this
+        installedKey == forInstallation(ThemeApplyScope.FullPack).installedKey -> this
+        installedKey == colorPaletteKey() -> this
+        else -> copy(installedKey = null)
+    }
 
 /** The window, settings, chat and gallery observe one native Compose theme specification. */
 class HermesThemePreferences(
@@ -115,32 +151,52 @@ class HermesThemePreferences(
 internal class ThemeLibrary(
     private val preferences: HermesThemePreferences,
 ) {
-    private val entries = MutableStateFlow(loadInstalled())
+    private val entryRecords = MutableStateFlow(loadInstalledEntries())
+    val installedEntries: StateFlow<List<InstalledThemeEntry>> = entryRecords.asStateFlow()
+
+    private val entries = MutableStateFlow(entryRecords.value.map { it.spec })
     val installed: StateFlow<List<HermesThemePackSpec>> = entries.asStateFlow()
 
-    fun select(pack: HermesThemePackSpec): Boolean = preferences.useAppearance(pack)
+    fun selectEntry(entry: InstalledThemeEntry): Boolean = preferences.useAppearance(entry.applyTo(preferences.config))
 
-    fun install(packs: List<HermesThemePackSpec>): Boolean {
-        if (packs.isEmpty()) return false
-        val additions =
+    fun select(pack: HermesThemePackSpec): Boolean {
+        val matched = pack.installedKey?.let { key -> entryRecords.value.firstOrNull { it.key == key } }
+        return preferences.useAppearance(matched?.applyTo(preferences.config) ?: pack)
+    }
+
+    fun installEntries(additions: List<InstalledThemeEntry>): Boolean {
+        if (additions.isEmpty()) return false
+        val normalized =
             runCatching {
-                packs.map { pack ->
-                    val manifest = readThemeManifest(pack.toManifestJson(includePhoto = true).toString())
-                    decodeThemeManifest(manifest, local = true).forInstallation()
+                additions.map { entry ->
+                    val manifest = readThemeManifest(entry.spec.toManifestJson(includePhoto = true).toString())
+                    val cleanSpec = decodeThemeManifest(manifest, local = true).forInstallation(entry.scope)
+                    entry.copy(spec = cleanSpec)
                 }
             }.getOrNull() ?: return false
-        val updated = (entries.value + additions).distinctBy { it.installedKey }
-        val selection = additions.first()
-        if (updated == entries.value && selection == preferences.config) return true
+        val updated = mergeEntries(entryRecords.value, normalized)
+        val selection = normalized.first().applyTo(preferences.config)
+        if (updated == entryRecords.value && selection == preferences.config) return true
         val changes = PreferenceChanges()
-        if (updated != entries.value) stageInstalled(changes, updated)
+        if (updated != entryRecords.value) stageInstalled(changes, updated)
         if (selection != preferences.config) preferences.stageTransfer(changes, selection)
         return changes.save()
     }
 
+    fun install(packs: List<HermesThemePackSpec>): Boolean =
+        installEntries(
+            packs.map {
+                InstalledThemeEntry(
+                    spec = it,
+                    scope = ThemeApplyScope.FullPack,
+                    origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+                )
+            },
+        )
+
     fun removeInstalled(key: String): Boolean {
-        val remaining = entries.value.filterNot { it.installedKey == key }
-        if (remaining.size == entries.value.size) return false
+        val remaining = entryRecords.value.filterNot { it.key == key }
+        if (remaining.size == entryRecords.value.size) return false
         val changes = PreferenceChanges()
         stageInstalled(changes, remaining)
         if (preferences.config.installedKey == key) {
@@ -149,26 +205,89 @@ internal class ThemeLibrary(
         return changes.save()
     }
 
-    private fun stageInstalled(
-        changes: PreferenceChanges,
-        updated: List<HermesThemePackSpec>,
-    ) {
-        val serialized = JSONArray().apply { updated.forEach { put(it.toManifestJson(local = true)) } }.toString()
-        changes.stage(preferences.storage, mapOf(KEY_INSTALLED to serialized)) { entries.value = updated }
+    fun restoreInstalled(
+        entry: InstalledThemeEntry,
+        activeConfig: HermesThemePackSpec? = null,
+    ): Boolean {
+        val normalized =
+            runCatching {
+                val manifest = readThemeManifest(entry.spec.toManifestJson(includePhoto = true).toString())
+                entry.copy(spec = decodeThemeManifest(manifest, local = true).forInstallation(entry.scope))
+            }.getOrNull() ?: return false
+        val updated = mergeEntries(entryRecords.value, listOf(normalized))
+        val targetConfig = activeConfig ?: preferences.config
+        if (updated == entryRecords.value && targetConfig == preferences.config) return true
+        val changes = PreferenceChanges()
+        if (updated != entryRecords.value) stageInstalled(changes, updated)
+        if (targetConfig != preferences.config) preferences.stageTransfer(changes, targetConfig)
+        return changes.save()
     }
 
-    private fun loadInstalled(): List<HermesThemePackSpec> {
+    private fun mergeEntries(
+        current: List<InstalledThemeEntry>,
+        additions: List<InstalledThemeEntry>,
+    ): List<InstalledThemeEntry> {
+        val byKey = LinkedHashMap<String, InstalledThemeEntry>()
+        for (item in current) byKey[item.key] = item
+        for (item in additions) byKey[item.key] = item
+        return byKey.values.toList()
+    }
+
+    private fun stageInstalled(
+        changes: PreferenceChanges,
+        updated: List<InstalledThemeEntry>,
+    ) {
+        val serialized = JSONArray().apply { updated.forEach { put(it.toLocalJson()) } }.toString()
+        val specs = updated.map { it.spec }
+        changes.stage(preferences.storage, mapOf(KEY_INSTALLED to serialized)) {
+            entryRecords.value = updated
+            entries.value = specs
+        }
+    }
+
+    private fun loadInstalledEntries(): List<InstalledThemeEntry> {
         val raw = preferences.storage.getString(KEY_INSTALLED, null) ?: return emptyList()
         val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
-        return (0 until array.length())
-            .mapNotNull { index ->
-                runCatching { preferences.localSpec(array.getJSONObject(index)).forInstallation() }.getOrNull()
-            }.distinctBy { it.installedKey }
+        val byKey = LinkedHashMap<String, InstalledThemeEntry>()
+        for (index in 0 until array.length()) {
+            val obj = runCatching { array.getJSONObject(index) }.getOrNull() ?: continue
+            val entry =
+                runCatching {
+                    val scope =
+                        if (obj.has("applyScope")) {
+                            requireNotNull(ThemeApplyScope.fromTokenKey(obj.opt("applyScope") as? String))
+                        } else {
+                            ThemeApplyScope.FullPack
+                        }
+                    val originKind =
+                        if (obj.has("originKind")) {
+                            requireNotNull(ThemeOriginKind.fromTokenKey(obj.opt("originKind") as? String))
+                        } else {
+                            ThemeOriginKind.LocalPack
+                        }
+                    val originDetail =
+                        (obj.opt("originDetail") as? String)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() && it.length <= 128 }
+                    val spec = preferences.localSpec(obj).forInstallation(scope)
+                    InstalledThemeEntry(spec, scope, ThemeOrigin(originKind, originDetail))
+                }.getOrNull() ?: continue
+            byKey.putIfAbsent(entry.key, entry)
+        }
+        return byKey.values.toList()
     }
 
     fun applySyncedSkin(skin: CanonicalSkinDocument): Boolean {
         if (!skin.etag.isNullOrBlank() && skin.etag == preferences.config.skinEtag) return false
-        return install(listOf(skin.toThemeSpec().colorsOn(preferences.config)))
+        return installEntries(
+            listOf(
+                InstalledThemeEntry(
+                    spec = skin.toThemeSpec(),
+                    scope = ThemeApplyScope.ColorOnly,
+                    origin = ThemeOrigin(ThemeOriginKind.SyncedSkin, skin.etag),
+                ),
+            ),
+        )
     }
 
     private companion object {

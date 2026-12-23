@@ -81,10 +81,16 @@ internal fun TranscriptToolDialog(
                     .imePadding()
                     .padding(horizontal = 16.dp),
             ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(TranscriptTool.Search.label, Modifier.weight(1f), color = LocalPalette.current.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        TextButton(onClick = onClose) { Text("关闭") }
-                    }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        TranscriptTool.Search.label,
+                        Modifier.weight(1f),
+                        color = LocalPalette.current.ink,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(onClick = onClose) { Text("关闭") }
+                }
                 if (partial && room == null && !waiting && (stalled || preview || session.historyError != null)) {
                     TextButton(onClick = {
                         if (preview || session.historyError != null) onRetryHistory()

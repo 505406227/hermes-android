@@ -211,7 +211,10 @@ class WebPreviewTabsTest {
         )
         // Isolated from other account, other origin, other permission, and private tabs
         assertEquals(SitePermissionDecision.PROMPT, policy.decisionFor("acct-2", url, SitePermissionKind.GEOLOCATION))
-        assertEquals(SitePermissionDecision.PROMPT, policy.decisionFor("acct-1", "https://other.example.com", SitePermissionKind.GEOLOCATION))
+        assertEquals(
+            SitePermissionDecision.PROMPT,
+            policy.decisionFor("acct-1", "https://other.example.com", SitePermissionKind.GEOLOCATION),
+        )
         assertEquals(SitePermissionDecision.PROMPT, policy.decisionFor("acct-1", url, SitePermissionKind.CAMERA))
         assertEquals(SitePermissionDecision.PROMPT, policy.decisionFor("acct-1", url, SitePermissionKind.GEOLOCATION, isPrivateTab = true))
 
@@ -221,9 +224,15 @@ class WebPreviewTabsTest {
 
         // DENY_SITE persists on non-private tabs and can be revoked
         policy.recordDecision("acct-1", url, SitePermissionKind.NOTIFICATIONS, SitePermissionDecision.DENY_SITE, isPrivateTab = false)
-        assertEquals(SitePermissionDecision.DENY_SITE, policy.decisionFor("acct-1", url, SitePermissionKind.NOTIFICATIONS, isPrivateTab = false))
+        assertEquals(
+            SitePermissionDecision.DENY_SITE,
+            policy.decisionFor("acct-1", url, SitePermissionKind.NOTIFICATIONS, isPrivateTab = false),
+        )
         policy.revokeAllForSite("acct-1", url)
-        assertEquals(SitePermissionDecision.PROMPT, policy.decisionFor("acct-1", url, SitePermissionKind.NOTIFICATIONS, isPrivateTab = false))
+        assertEquals(
+            SitePermissionDecision.PROMPT,
+            policy.decisionFor("acct-1", url, SitePermissionKind.NOTIFICATIONS, isPrivateTab = false),
+        )
 
         // Private tabs never persist ALLOW_SITE or DENY_SITE
         policy.recordDecision("acct-1", url, SitePermissionKind.CAMERA, SitePermissionDecision.ALLOW_SITE, isPrivateTab = true)

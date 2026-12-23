@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +112,8 @@ internal fun ScheduledTaskEditor(
     avatars: Map<String, Bitmap> = emptyMap(),
     pausedOption: PausedCronOption? = null,
     onSavePaused: ((JSONObject, PausedCronTarget) -> Unit)? = null,
+    allRoomOptions: List<CronRoomDeliveryOption> = hostedGroupTargets,
+    roomDeliveryNotice: String? = null,
     onSave: (JSONObject) -> Unit,
 ) {
     val deviceZone = ZoneId.systemDefault()
@@ -247,20 +250,45 @@ internal fun ScheduledTaskEditor(
         mutableStateOf(restored?.rawScheduleExpr ?: extDefaults.rawSchedule)
     }
     var scheduleVisualEdited by rememberSaveable(originalId) { mutableStateOf(false) }
-    var scriptText by rememberSaveable(originalId) { mutableStateOf(extDefaults.script) }
-    var noAgent by rememberSaveable(originalId) { mutableStateOf(extDefaults.noAgent) }
-    var monitorScript by rememberSaveable(originalId) { mutableStateOf(extDefaults.monitorScript) }
-    var monitorUrl by rememberSaveable(originalId) { mutableStateOf(extDefaults.monitorUrl) }
-    var skillsCsv by rememberSaveable(originalId) { mutableStateOf(extDefaults.skillsCsv) }
-    var contextFromCsv by rememberSaveable(originalId) { mutableStateOf(extDefaults.contextFromCsv) }
-    var failureDeliverText by rememberSaveable(originalId) { mutableStateOf(extDefaults.failureDeliver) }
-    var jitterSecondsText by rememberSaveable(originalId) { mutableStateOf(extDefaults.jitterSeconds) }
-    var enabledToolsetsCsv by rememberSaveable(originalId) { mutableStateOf(extDefaults.enabledToolsetsCsv) }
-    var workdirText by rememberSaveable(originalId) { mutableStateOf(extDefaults.workdir) }
-    var baseUrlText by rememberSaveable(originalId) { mutableStateOf(extDefaults.baseUrl) }
-    var attachToSessionText by rememberSaveable(originalId) { mutableStateOf(extDefaults.attachToSession) }
-    var wrapResponse by rememberSaveable(originalId) { mutableStateOf(extDefaults.wrapResponse) }
-    var wrapResponseTouched by rememberSaveable(originalId) { mutableStateOf(extDefaults.wrapResponseTouched) }
+    var scriptText by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.script.orEmpty() else extDefaults.script)
+    }
+    var noAgent by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(restored?.noAgent ?: extDefaults.noAgent)
+    }
+    var monitorScript by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.monitorScript.orEmpty() else extDefaults.monitorScript)
+    }
+    var monitorUrl by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.monitorUrl.orEmpty() else extDefaults.monitorUrl)
+    }
+    var skillsCsv by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.skillsCsv else extDefaults.skillsCsv)
+    }
+    var contextFromCsv by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.contextFromCsv else extDefaults.contextFromCsv)
+    }
+    var failureDeliverText by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.failureDeliver.orEmpty() else extDefaults.failureDeliver)
+    }
+    var enabledToolsetsCsv by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.enabledToolsetsCsv else extDefaults.enabledToolsetsCsv)
+    }
+    var workdirText by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.workdir.orEmpty() else extDefaults.workdir)
+    }
+    var baseUrlText by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.baseUrl.orEmpty() else extDefaults.baseUrl)
+    }
+    var attachToSessionText by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.attachToSession.orEmpty() else extDefaults.attachToSession)
+    }
+    var wrapResponse by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(restored?.wrapResponse ?: extDefaults.wrapResponse)
+    }
+    var wrapResponseTouched by rememberEditorValue(draftSlot, originalId) {
+        mutableStateOf(if (restored != null) restored.wrapResponse != null else extDefaults.wrapResponseTouched)
+    }
     var advancedOpen by rememberSaveable(originalId) { mutableStateOf(false) }
     var showTimezoneSheet by remember { mutableStateOf(false) }
     var showDeliverySheet by remember(selectedTargetBot, executionBot) { mutableStateOf(false) }
@@ -309,6 +337,18 @@ internal fun ScheduledTaskEditor(
             reasoningEffort = selectedReasoningEffort.takeIf { showReasoningEffort },
             pausedInstall = pausedInstall,
             rawScheduleExpr = rawScheduleExpr.trim().takeIf { useRawSchedule && it.isNotEmpty() },
+            script = scriptText.trim().takeIf(String::isNotEmpty),
+            noAgent = noAgent,
+            skillsCsv = skillsCsv.trim(),
+            contextFromCsv = contextFromCsv.trim(),
+            enabledToolsetsCsv = enabledToolsetsCsv.trim(),
+            workdir = workdirText.trim().takeIf(String::isNotEmpty),
+            baseUrl = baseUrlText.trim().takeIf(String::isNotEmpty),
+            wrapResponse = if (wrapResponseTouched) wrapResponse else null,
+            failureDeliver = failureDeliverText.trim().takeIf(String::isNotEmpty),
+            monitorScript = monitorScript.trim().takeIf(String::isNotEmpty),
+            monitorUrl = monitorUrl.trim().takeIf(String::isNotEmpty),
+            attachToSession = attachToSessionText.trim().takeIf(String::isNotEmpty),
         )
     var stale by remember(draftSlot) { mutableStateOf(false) }
     if (draftSlot != null) {
@@ -517,6 +557,7 @@ internal fun ScheduledTaskEditor(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = effectiveEditable,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 label = { Text("任务名称") },
                 placeholder = { if (original == null && prompt.isNotBlank()) Text(taskNameFromPrompt(prompt), maxLines = 1) },
                 shape = RoundedCornerShape(16.dp),
@@ -544,10 +585,10 @@ internal fun ScheduledTaskEditor(
                     .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text("重复方式", color = scheme.onSurface, style = typography.titleSmallEmphasized)
                 HermesFilterChip(
@@ -714,7 +755,8 @@ internal fun ScheduledTaskEditor(
         val normalizedSelectedDeliver = normalizeCronDeliverSelection(selectedDeliver)
         val matchedRoomOption =
             normalizedSelectedDeliver?.let { id ->
-                hostedGroupTargets.firstOrNull { it.wireTarget == id }
+                allRoomOptions.firstOrNull { it.wireTarget == id }
+                    ?: hostedGroupTargets.firstOrNull { it.wireTarget == id }
             }
         val matchedDeliverOption =
             normalizedSelectedDeliver?.let { id ->
@@ -723,7 +765,11 @@ internal fun ScheduledTaskEditor(
         val deliverDisplayLabel =
             when {
                 isLocalCronDeliver(normalizedSelectedDeliver) -> "仅保存到服务器"
-                matchedRoomOption != null -> "群聊 · ${matchedRoomOption.roomName}"
+                matchedRoomOption != null -> "群聊 · ${matchedRoomOption.roomName}（归属 ${matchedRoomOption.hostProfile}）"
+                normalizedSelectedDeliver?.startsWith("room:", ignoreCase = true) == true -> {
+                    val host = normalizedSelectedDeliver.substringAfter('@', missingDelimiterValue = "")
+                    if (host.isNotBlank()) "托管群聊（归属 $host）" else "托管群聊"
+                }
                 matchedDeliverOption != null -> matchedDeliverOption.name.ifBlank { matchedDeliverOption.id }
                 else -> normalizedSelectedDeliver.orEmpty()
             }
@@ -805,6 +851,14 @@ internal fun ScheduledTaskEditor(
                             enabled = effectiveEditable,
                             trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant) },
                             onClick = { showDeliverySheet = true },
+                        )
+                    }
+                    if (!roomDeliveryNotice.isNullOrBlank()) {
+                        Text(
+                            text = roomDeliveryNotice,
+                            color = scheme.onSurfaceVariant,
+                            style = typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
                     HermesListRow(
@@ -921,23 +975,21 @@ internal fun ScheduledTaskEditor(
                         }
                     }
 
-                    // Extended v1.0.8 26-field parity controls: jitter, failure deliver, skills, context, script/monitor
+                    // Extended v1.0.8 parity controls: failure deliver, skills, context, script/monitor.
+                    // Note: upstream Hermes v1.0.8 PUT /api/cron/jobs/{id} rejects `jitter_seconds` (400);
+                    // show it honestly as read-only and never emit it from the mobile editor.
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
-                            value = jitterSecondsText,
-                            onValueChange = {
-                                jitterSecondsText = it.filter(Char::isDigit).take(5)
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("错峰抖动（jitter_seconds，0–86400 秒）") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
+                        val jitterNotice =
+                            original?.jitterSeconds?.let { currentJitter ->
+                                "错峰抖动（jitter_seconds）：当前为 $currentJitter 秒。当前 Hermes Dashboard 接口暂不支持修改此字段，保存其他改动时将保持原值不变。"
+                            } ?: "错峰抖动（jitter_seconds）：当前 Hermes Dashboard 接口暂不支持通过手机设置此字段，如需配置请使用服务端 CLI。"
+                        Text(
+                            text = jitterNotice,
+                            color = scheme.onSurfaceVariant,
+                            style = typography.bodySmall,
                         )
                         OutlinedTextField(
                             value = failureDeliverText,
@@ -947,6 +999,7 @@ internal fun ScheduledTaskEditor(
                             },
                             enabled = effectiveEditable,
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             label = { Text("失败时投递目标（failure_deliver）") },
                             placeholder = { Text("如 local、push、telegram:123") },
                             modifier = Modifier.fillMaxWidth(),
@@ -1089,6 +1142,26 @@ internal fun ScheduledTaskEditor(
         if (original == null && pausedOption != null) {
             PausedCronPicker(pausedOption, pausedInstall, effectiveEditable && !stale) { pausedInstall = it }
         }
+        val hasPutOnlyFollowUp =
+            original == null &&
+                (
+                    (showReasoningEffort && !selectedReasoningEffort.isNullOrBlank()) ||
+                        failureDeliverText.isNotBlank() ||
+                        monitorScript.isNotBlank() ||
+                        monitorUrl.isNotBlank() ||
+                        attachToSessionText.isNotBlank()
+                )
+        if (hasPutOnlyFollowUp) {
+            SettingsNoticeCard(
+                text =
+                    if (pausedInstall != null) {
+                        "“先保存，暂不执行”暂不支持思考等级、失败投递、监控脚本/URL 或关联会话；请清空这些高级字段或保存后再编辑补充。"
+                    } else {
+                        "思考等级、失败投递、监控与关联会话会在创建后追加保存；若追加保存失败，计划已在服务端启用，请进入详情补充而勿重复创建。"
+                    },
+                tone = if (pausedInstall != null) HermesBadgeTone.Warning else HermesBadgeTone.Secondary,
+            )
+        }
         if (stale) {
             SettingsNoticeCard("草稿已变化，当前内容未保存。请返回后重新打开核对。", tone = HermesBadgeTone.Danger)
         }
@@ -1147,15 +1220,8 @@ internal fun ScheduledTaskEditor(
                         roomDeliveryTarget =
                             normalizedSelectedDeliver?.takeIf { it.startsWith("room:", ignoreCase = true) },
                     )
-                val jitterVal =
-                    if (jitterSecondsText.isNotBlank()) {
-                        jitterSecondsText.toIntOrNull()?.takeIf { it in 0..86_400 } ?: run {
-                            error = "错峰抖动秒数须在 0 至 86400 之间"
-                            return@HermesButton
-                        }
-                    } else {
-                        null
-                    }
+                // Preserve existing jitter_seconds unchanged so PUT never emits unsupported `jitter_seconds` (400).
+                val jitterVal = original?.jitterSeconds
                 val extended =
                     buildCronExtendedFieldsInput(
                         original = original,
@@ -1208,7 +1274,11 @@ internal fun ScheduledTaskEditor(
                 }
             },
             style = HermesButtonStyle.Primary,
-            enabled = effectiveSaveEnabled && !stale && (pausedInstall == null || pausedTarget != null && onSavePaused != null),
+            maxLines = 3,
+            enabled =
+                effectiveSaveEnabled &&
+                    !stale &&
+                    (pausedInstall == null || pausedTarget != null && onSavePaused != null && !hasPutOnlyFollowUp),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -1345,62 +1415,94 @@ internal fun ScheduledTaskEditor(
                 ) {
                     Text("执行 Bot · $executionBot")
                     Text(listOf(bp.key, bp.source, bp.plugin.orEmpty()).filter(String::isNotBlank).joinToString(" · "))
-                    bp.scheduleHuman.ifBlank { bp.schedule }.takeIf(String::isNotBlank)?.let { Text(it) }
+                    bp.scheduleHuman
+                        .ifBlank { bp.schedule }
+                        .takeIf(String::isNotBlank)
+                        ?.let { Text(it) }
                     if (bp.description.isNotBlank()) Text(bp.description, color = scheme.onSurfaceVariant)
+                    Text(
+                        "将在「$executionBot」直接创建并启用该模板计划（服务端模板接口不支持先保存为暂停）。",
+                        color = scheme.onSurfaceVariant,
+                        style = typography.bodySmall,
+                    )
                     if (!enabled) Text("请先联网刷新，确认有权创建任务。")
                     bp.fields.forEach { field ->
                         val currentValue = slotValues[field.name].orEmpty()
-                        OutlinedTextField(
-                            value = currentValue,
-                            onValueChange = {
-                                slotValues[field.name] = it
-                                slotError = ""
-                            },
-                            singleLine = true,
-                            isError = field.required && slotError.isNotBlank() && currentValue.trim().isEmpty(),
-                            label = { Text(if (field.required) "${field.label} *" else field.label) },
-                            placeholder = { if (field.placeholder.isNotBlank()) Text(field.placeholder) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                        )
+                        if (field.options.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = if (field.required) "${field.label} *" else field.label,
+                                    style = typography.labelMedium,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    field.options.forEach { opt ->
+                                        HermesFilterChip(
+                                            label = opt,
+                                            selected = currentValue == opt,
+                                            enabled = enabled && editable,
+                                            onClick = {
+                                                slotValues[field.name] = opt
+                                                slotError = ""
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = currentValue,
+                                onValueChange = {
+                                    slotValues[field.name] = it
+                                    slotError = ""
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                isError = field.required && slotError.isNotBlank() && currentValue.trim().isEmpty(),
+                                label = { Text(if (field.required) "${field.label} *" else field.label) },
+                                placeholder = { if (field.placeholder.isNotBlank()) Text(field.placeholder) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                        }
                     }
                     if (slotError.isNotBlank()) {
                         Text(slotError, color = scheme.error, style = typography.bodySmall)
                     }
                 }
             },
+            dismissButton = {
+                HermesButton(
+                    text = "取消",
+                    onClick = { pendingInstantiateBlueprint = null },
+                    style = HermesButtonStyle.Tonal,
+                    maxLines = 3,
+                )
+            },
             confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "取消",
-                        onClick = { pendingInstantiateBlueprint = null },
-                        style = HermesButtonStyle.Tonal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = "创建任务",
-                        enabled = enabled && editable,
-                        onClick = {
-                            if (pendingInstantiateBlueprint !== bp || blueprints.exactBlueprint(bp.key) != bp) {
-                                slotError = "模板已变化。请取消后重新选择。"
-                                return@HermesButton
-                            }
-                            val validationError = validateBlueprintInstantiateValues(bp, slotValues)
-                            if (validationError != null) {
-                                slotError = validationError
-                                return@HermesButton
-                            }
-                            val values = bp.fields.associate { field -> field.name to slotValues[field.name].orEmpty().trim() }
-                            pendingInstantiateBlueprint = null
-                            onInstantiateBlueprint?.invoke(bp.key, values)
-                        },
-                        style = HermesButtonStyle.Primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                HermesButton(
+                    text = "创建并启用",
+                    enabled = enabled && editable,
+                    maxLines = 3,
+                    onClick = {
+                        if (pendingInstantiateBlueprint !== bp || blueprints.exactBlueprint(bp.key) != bp) {
+                            slotError = "模板已变化。请取消后重新选择。"
+                            return@HermesButton
+                        }
+                        val validationError = validateBlueprintInstantiateValues(bp, slotValues)
+                        if (validationError != null) {
+                            slotError = validationError
+                            return@HermesButton
+                        }
+                        val values = bp.fields.associate { field -> field.name to slotValues[field.name].orEmpty().trim() }
+                        pendingInstantiateBlueprint = null
+                        onInstantiateBlueprint?.invoke(bp.key, values)
+                    },
+                    style = HermesButtonStyle.Primary,
+                )
             },
         )
     }
@@ -1417,34 +1519,30 @@ internal fun ScheduledTaskEditor(
                     color = scheme.onSurfaceVariant,
                 )
             },
+            dismissButton = {
+                HermesButton(
+                    text = "保留草稿",
+                    onClick = { pendingBlueprint = null },
+                    style = HermesButtonStyle.Tonal,
+                    maxLines = 3,
+                )
+            },
             confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "保留草稿",
-                        onClick = { pendingBlueprint = null },
-                        style = HermesButtonStyle.Tonal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = "确认覆盖",
-                        onClick = {
-                            applyBlueprint(blueprint)
-                            pendingBlueprint = null
-                        },
-                        style = HermesButtonStyle.Primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                HermesButton(
+                    text = "确认覆盖",
+                    onClick = {
+                        applyBlueprint(blueprint)
+                        pendingBlueprint = null
+                    },
+                    style = HermesButtonStyle.Primary,
+                    maxLines = 3,
+                )
             },
         )
     }
 }
 
-internal fun List<CronBlueprintItem>.exactBlueprint(key: String): CronBlueprintItem? =
-    singleOrNull { it.key == key && key.isNotBlank() }
+internal fun List<CronBlueprintItem>.exactBlueprint(key: String): CronBlueprintItem? = singleOrNull { it.key == key && key.isNotBlank() }
 
 internal fun validateBlueprintInstantiateValues(
     blueprint: CronBlueprintItem,
@@ -1470,7 +1568,6 @@ private data class CronExtendedFormDefaults(
     val skillsCsv: String = "",
     val contextFromCsv: String = "",
     val failureDeliver: String = "",
-    val jitterSeconds: String = "",
     val enabledToolsetsCsv: String = "",
     val workdir: String = "",
     val baseUrl: String = "",
@@ -1490,7 +1587,6 @@ private fun resolveCronExtendedFormDefaults(original: ScheduledTask?): CronExten
         skillsCsv = original.skills.joinToString(", "),
         contextFromCsv = original.contextFrom.joinToString(", "),
         failureDeliver = original.failureDeliver.orEmpty(),
-        jitterSeconds = original.jitterSeconds?.toString().orEmpty(),
         enabledToolsetsCsv = original.enabledToolsets?.joinToString(", ").orEmpty(),
         workdir = original.workdir.orEmpty(),
         baseUrl = original.baseUrl.orEmpty(),

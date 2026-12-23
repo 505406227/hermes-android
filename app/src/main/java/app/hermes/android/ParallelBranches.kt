@@ -31,7 +31,10 @@ internal fun Api.parallelBackend(gateway: NativeGateway): NativeParallelBackend 
     return NativeParallelBackend(this, route)
 }
 
-internal data class ComparisonHistory(val rows: List<BranchRow>, val observedRunning: Boolean)
+internal data class ComparisonHistory(
+    val rows: List<BranchRow>,
+    val observedRunning: Boolean,
+)
 
 internal class NativeParallelBackend(
     private val api: Api,
@@ -214,7 +217,11 @@ internal class ParallelBranches(
             val reply =
                 mutate(
                     buildBranchFromMessageParams(
-                        fence.sessionId, anchor.rowId, fence.revision, fence.generation, lane.id,
+                        fence.sessionId,
+                        anchor.rowId,
+                        fence.revision,
+                        fence.generation,
+                        lane.id,
                     ),
                 )
             guard()
@@ -223,10 +230,14 @@ internal class ParallelBranches(
             if (reply.nativeText("operation") != "branch" ||
                 reply.nativeText("session_id") != fence.sessionId ||
                 validatePhysicalSessionIdForMutation(child) != null ||
-                reply.has("ok") && reply.opt("ok") != true ||
-                reply.has("success") && reply.opt("success") != true ||
-                reply.has("error") && !reply.isNull("error") ||
-                reply.has("request_id") && reply.opt("request_id") != lane.id ||
+                reply.has("ok") &&
+                reply.opt("ok") != true ||
+                reply.has("success") &&
+                reply.opt("success") != true ||
+                reply.has("error") &&
+                !reply.isNull("error") ||
+                reply.has("request_id") &&
+                reply.opt("request_id") != lane.id ||
                 child == fence.sessionId ||
                 copied == null ||
                 copied !in 1..Int.MAX_VALUE.toLong()

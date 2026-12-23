@@ -19,14 +19,23 @@ internal val LocalNativeApprovalWithReason =
 internal val LocalPromptGuard = compositionLocalOf<() -> Boolean> { { false } }
 
 /** Start the Desktop timeout only after the actual card is visible in a focused window. */
-internal suspend fun LiveTurn.acknowledgeVisibleApproval(part: Part.Approval, allowed: () -> Boolean) {
+internal suspend fun LiveTurn.acknowledgeVisibleApproval(
+    part: Part.Approval,
+    allowed: () -> Boolean,
+) {
     val link = native?.connection ?: return
     val attachment = link.subscription ?: return
     if (link.contract != NativeChatContract.PlainDesktop) return
     val id = part.requestId
-    fun current() = allowed() && !finished && native?.stopping == false &&
-        native?.connection === link && link.subscription == attachment && parts.any { it === part } &&
-        part.pendingQuestionOrApproval()
+
+    fun current() =
+        allowed() &&
+            !finished &&
+            native?.stopping == false &&
+            native?.connection === link &&
+            link.subscription == attachment &&
+            parts.any { it === part } &&
+            part.pendingQuestionOrApproval()
     sendDesktopApprovalReceipt(id, link.profile, attachment.sessionId, ::current, link::call)
 }
 
@@ -39,24 +48,41 @@ internal suspend fun LiveTurn.sendDesktopApprovalReceipt(
 ) {
     if (id.isBlank() || !current() || id in shownDesktopApprovals) return
     try {
-        val reply = call(
-            "approval.received",
-            JSONObject().put("session_id", sessionId).put("request_id", id),
+        val reply =
+            call(
+                "approval.received",
+                JSONObject().put("session_id", sessionId).put("request_id", id),
+            ) {
+                // Only reserve the attempt after the physical socket and foreground have both been checked.
+                check(current() && shownDesktopApprovals.add(id))
+            }
+        if (current() &&
+            (
+                !reply.matchesActionOwner(profile, sessionId) ||
+                    !reply.actionSignalsAgree() ||
+                    reply.opt("acknowledged") != true ||
+                    reply.has("ref") &&
+                    reply.optJSONObject("ref") == null ||
+                    reply.optJSONObject("ref")?.has("ref") == true ||
+                    listOfNotNull(reply, reply.optJSONObject("ref")).any {
+                        it.has("request_id") &&
+                            it.opt("request_id") != id ||
+                            it.has("prompt_id") &&
+                            it.opt("prompt_id") != id ||
+                            it.has("acknowledged") &&
+                            it.opt("acknowledged") != true ||
+                            it.has("status") &&
+                            it.opt("status") !in setOf("ok", "received", "acknowledged") ||
+                            it.has("resolved") &&
+                            it.opt("resolved") !in setOf(false, 0, 0L) ||
+                            it.has("choice") ||
+                            it.has("answer") ||
+                            it.has("reason")
+                    }
+            )
         ) {
-            // Only reserve the attempt after the physical socket and foreground have both been checked.
-            check(current() && shownDesktopApprovals.add(id))
+            promptFeedback[id] = "未确认请求状态。请核对后处理。"
         }
-        if (current() && (!reply.matchesActionOwner(profile, sessionId) || !reply.actionSignalsAgree() ||
-                reply.opt("acknowledged") != true || reply.optJSONObject("ref")?.has("ref") == true ||
-                listOfNotNull(reply, reply.optJSONObject("ref")).any {
-                    it.has("request_id") && it.opt("request_id") != id ||
-                        it.has("prompt_id") && it.opt("prompt_id") != id ||
-                        it.has("acknowledged") && it.opt("acknowledged") != true ||
-                        it.has("status") && it.opt("status") !in setOf("ok", "received", "acknowledged") ||
-                        it.has("resolved") && it.opt("resolved") !in setOf(false, 0, 0L) ||
-                        it.has("choice") || it.has("answer")
-                })
-        ) promptFeedback[id] = "未确认请求状态。请核对后处理。"
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -73,8 +99,14 @@ internal fun answerNativeApproval(
     reason: String? = null,
     allowed: () -> Boolean,
 ) {
-    if (!prompt.canRespond(choice, turn.native?.connection?.contract)) return
-    if (!reason.isNullOrBlank() && !prompt.offersDenialReason(turn.native?.connection?.contract)) return
+    if (prompt.promptExpired()) {
+        turn.expirePrompts()
+        return
+    }
+    val contract = turn.native?.connection?.contract
+    if (!prompt.canRespond(choice, contract)) return
+    if (!reason.isNullOrBlank() && (choice != "deny" || !prompt.offersDenialReason(contract))) return
+    if (choice == "deny" && !reason.isNullOrBlank() && reason.trim().denialReasonIssue() != null) return
     submitNativePrompt(scope, session, turn, prompt, prompt.requestId, allowed, { connection, sid, generation, beforeSend ->
         connection.respondNativeApproval(sid, generation, prompt, choice, reason, beforeSend)
     }) { status ->
@@ -101,6 +133,7 @@ internal fun answerNativeClarification(
     if (!skipAll && answers.isEmpty()) return
     val native = turn.native ?: return
     var active = prompt
+
     fun currentCard() = turn.parts.singleOrNull { it.promptSection() == prompt.promptSection() } === active
     submitNativePrompt(
         scope,
@@ -113,7 +146,9 @@ internal fun answerNativeClarification(
             val execution = requireNotNull(generation)
 
             fun current(): Boolean =
-                allowed() && currentCard() && session.live === turn &&
+                allowed() &&
+                    currentCard() &&
+                    session.live === turn &&
                     !turn.finished &&
                     !native.stopping &&
                     !prompt.promptExpired() &&
@@ -136,7 +171,10 @@ internal fun answerNativeClarification(
                 if (latest != prompt) {
                     turn.showClarification(latest)
                     if (latest.questions == prompt.questions && latest.batch == prompt.batch) {
-                        turn.parts.filterIsInstance<Part.Clarify>().singleOrNull { it.requestId == id }?.let { active = it }
+                        turn.parts
+                            .filterIsInstance<Part.Clarify>()
+                            .singleOrNull { it.requestId == id }
+                            ?.let { active = it }
                     }
                     return@send NativePromptStatus.Review
                 }
@@ -148,7 +186,10 @@ internal fun answerNativeClarification(
                 prompt,
                 answers,
                 skipAll,
-                beforeLock = { beforeSend(); check(current()) },
+                beforeLock = {
+                    beforeSend()
+                    check(current())
+                },
             ) { qid, answer ->
                 if (current()) {
                     turn.lockClarification(id, qid, answer)
@@ -194,12 +235,22 @@ private fun submitNativePrompt(
     val token = Any()
 
     fun stillAttached() =
-        allowed() && session.live === turn && turn.native === native && !turn.finished &&
-            session.accessRevision == revision && session.lastCreateKey == submit && !session.stale &&
-            session.sessionId == sessionId && session.historySessionId == historyId && session.botProfile == profile &&
-            (profile == null || connection.profile == profile) && (sessionId == null || sessionId == sid) &&
+        allowed() &&
+            session.live === turn &&
+            turn.native === native &&
+            !turn.finished &&
+            session.accessRevision == revision &&
+            session.lastCreateKey == submit &&
+            !session.stale &&
+            session.sessionId == sessionId &&
+            session.historySessionId == historyId &&
+            session.botProfile == profile &&
+            (profile == null || connection.profile == profile) &&
+            (sessionId == null || sessionId == sid) &&
             (prompt !is Part.Approval || turn.parts.singleOrNull { it.promptSection() == prompt.promptSection() } === prompt) &&
-            native.admissionId == admission && native.epoch == epoch && connection.subscription == attachment &&
+            native.admissionId == admission &&
+            native.epoch == epoch &&
+            connection.subscription == attachment &&
             native.connection === connection &&
             native.generation == generation
 
@@ -222,9 +273,10 @@ private fun submitNativePrompt(
     scope.launch {
         try {
             if (!canDispatch() || turn.replyToken !== token) return@launch
-            val status = send(connection, sid, generation) {
-                check(canDispatch() && turn.replyToken === token && session.approvalBusy == id)
-            }
+            val status =
+                send(connection, sid, generation) {
+                    check(canDispatch() && turn.replyToken === token && session.approvalBusy == id)
+                }
             if (!stillAttached() || turn.replyToken !== token || !pending()) return@launch
             when (status) {
                 NativePromptStatus.Review -> turn.promptFeedback[id] = CLARIFY_REVIEW_FEEDBACK

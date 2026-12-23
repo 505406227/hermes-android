@@ -8,9 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
@@ -55,7 +55,11 @@ class ReaderDeliveryDeviceTest {
         ui.setContent {
             HermesTheme(darkTheme = false) {
                 TranscriptItemActions(
-                    row, keep = null, share = null, quote = null, myReaction = mine,
+                    row,
+                    keep = null,
+                    share = null,
+                    quote = null,
+                    myReaction = mine,
                     onReact = { picked ->
                         mine = picked.takeUnless { it == mine }
                         sent.add(mine)
@@ -63,6 +67,7 @@ class ReaderDeliveryDeviceTest {
                 )
             }
         }
+
         fun choose(label: String) {
             ui.onNodeWithContentDescription("更多消息操作").performClick()
             ui.onNodeWithText(label).performClick()
@@ -189,8 +194,11 @@ class ReaderDeliveryDeviceTest {
         ui.setContent {
             HermesTheme(darkTheme = false) {
                 TranscriptItemActions(
-                    row, keep = { actions.add("保留") }, share = { actions.add("分享") },
-                    quote = { actions.add("引用") }, regenerate = { actions.add("核对重发") },
+                    row,
+                    keep = { actions.add("保留") },
+                    share = { actions.add("分享") },
+                    quote = { actions.add("引用") },
+                    regenerate = { actions.add("核对重发") },
                     branches = { actions.add("分支") },
                 )
             }
@@ -217,8 +225,10 @@ class ReaderDeliveryDeviceTest {
             ui.setContent {
                 HermesTheme(darkTheme = false) {
                     UserMessagePhotoGrid(
-                        LocalPalette.current, listOf(first, second),
-                        onKeep = { kept = it }, onShare = { shares++ },
+                        LocalPalette.current,
+                        listOf(first, second),
+                        onKeep = { kept = it },
+                        onShare = { shares++ },
                     )
                 }
             }
@@ -240,28 +250,45 @@ class ReaderDeliveryDeviceTest {
 
     @Test
     fun unconfirmedRewindOffersReviewOrExplicitDraftOnlyEvenWhenAnOldRecordSaidConfirmed() {
-        val chat = SessionState("test").apply {
-            sessionId = "chat"
-            botProfile = "bot"
-        }
-        val held = PendingRewindResend(
-            "account", "bot", "chat", 3L, "request", "submission", 2L, 4L,
-            "保留原稿", emptyList(), RewindResendPhase.REWIND_CONFIRMED,
-        ).toUiRecovery()
+        val chat =
+            SessionState("test").apply {
+                sessionId = "chat"
+                botProfile = "bot"
+            }
+        val held =
+            PendingRewindResend(
+                "account",
+                "bot",
+                "chat",
+                3L,
+                "request",
+                "submission",
+                2L,
+                4L,
+                "保留原稿",
+                emptyList(),
+                RewindResendPhase.REWIND_CONFIRMED,
+            ).toUiRecovery()
         var replacing by mutableStateOf(false)
         var reviewed = 0
         var copied = 0
         ui.setContent {
             HermesTheme {
                 PendingRewindRecoveryBanner(
-                    held, onRestoreDraft = { error("no submit") }, onDismiss = { error("no discard") },
-                    onBringBackDraftOnly = { replacing = true }, onCheckProgress = { reviewed++ },
+                    held,
+                    onRestoreDraft = { error("no submit") },
+                    onDismiss = { error("no discard") },
+                    onBringBackDraftOnly = { replacing = true },
+                    onCheckProgress = { reviewed++ },
                 )
                 if (replacing) {
                     DraftReplacementDialog(
                         DraftReplacement(chat, held.draftText, held),
                         onDismiss = { replacing = false },
-                        onConfirm = { copied++; replacing = false },
+                        onConfirm = {
+                            copied++
+                            replacing = false
+                        },
                     )
                 }
             }
@@ -284,27 +311,41 @@ class ReaderDeliveryDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val account = UUID.randomUUID().toString()
         val name = accountPreferenceName("rewind_recovery", UUID.nameUUIDFromBytes(account.encodeToByteArray()))
-        val record = PendingRewindResend(
-            account, "bot", "chat", 3L, "request", "submission", 2L, 4L,
-            "原稿", emptyList(), RewindResendPhase.REWIND_UNCONFIRMED,
-        )
+        val record =
+            PendingRewindResend(
+                account,
+                "bot",
+                "chat",
+                3L,
+                "request",
+                "submission",
+                2L,
+                4L,
+                "原稿",
+                emptyList(),
+                RewindResendPhase.REWIND_UNCONFIRMED,
+            )
         val rejectNext = AtomicBoolean(false)
         // Commit to an isolated real preference file, then inject a failure status.
         // This also verifies restoration when the change has already become visible.
-        val fault = object : ContextWrapper(context) {
-            override fun getSharedPreferences(requested: String, mode: Int): SharedPreferences {
-                check(requested == name)
-                val store = context.getSharedPreferences(requested, mode)
-                return object : SharedPreferences by store {
-                    override fun edit(): SharedPreferences.Editor {
-                        val editor = store.edit()
-                        return object : SharedPreferences.Editor by editor {
-                            override fun commit(): Boolean = editor.commit() && !rejectNext.getAndSet(false)
+        val fault =
+            object : ContextWrapper(context) {
+                override fun getSharedPreferences(
+                    requested: String,
+                    mode: Int,
+                ): SharedPreferences {
+                    check(requested == name)
+                    val store = context.getSharedPreferences(requested, mode)
+                    return object : SharedPreferences by store {
+                        override fun edit(): SharedPreferences.Editor {
+                            val editor = store.edit()
+                            return object : SharedPreferences.Editor by editor {
+                                override fun commit(): Boolean = editor.commit() && !rejectNext.getAndSet(false)
+                            }
                         }
                     }
                 }
             }
-        }
         try {
             val store = SharedPreferencesRewindRecoveryStore(fault)
             val authority = SessionWriteCoordinator(store)
@@ -328,11 +369,12 @@ class ReaderDeliveryDeviceTest {
         val name = "presence-" + UUID.randomUUID()
         val owner = MessageReadState(context.getSharedPreferences(name, 0), name)
         val state = ChatState()
-        val session = state.composer.apply {
-            botProfile = "bot"
-            sessionId = "chat"
-            noMore = true
-        }
+        val session =
+            state.composer.apply {
+                botProfile = "bot"
+                sessionId = "chat"
+                noMore = true
+            }
         val intake = AttachmentIntake(state, ComposerAttachmentStore(context)) { _, _ -> false }
         val actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {})
         val reported = AtomicBoolean(false)
@@ -341,18 +383,31 @@ class ReaderDeliveryDeviceTest {
         try {
             ui.setContent {
                 HermesTheme {
-                    Box(Modifier.layout { measurable, constraints ->
-                        val content = measurable.measure(constraints)
-                        layout(content.width, content.height) { content.place(0, if (placed) 0 else content.height * 2) }
-                    }) {
+                    Box(
+                        Modifier.layout { measurable, constraints ->
+                            val content = measurable.measure(constraints)
+                            layout(content.width, content.height) { content.place(0, if (placed) 0 else content.height * 2) }
+                        },
+                    ) {
                         ChatScreen(
-                            LocalPalette.current, session, hint = null,
+                            LocalPalette.current,
+                            session,
+                            hint = null,
                             loadScope = rememberCoroutineScope(),
                             loadPage = { _, _ -> null },
-                            onSend = {}, onStop = {}, queue = ComposerQueue(), queueActions = actions,
-                            attachmentIntake = intake, onSendDroppedPhoto = { _, _ -> false },
-                            onBranch = {}, onApproval = { _, _, _ -> }, onClarify = { _, _, _ -> },
-                            onRetry = {}, onRetryHistory = {}, onTogglePart = { _, _ -> }, onSettled = {},
+                            onSend = {},
+                            onStop = {},
+                            queue = ComposerQueue(),
+                            queueActions = actions,
+                            attachmentIntake = intake,
+                            onSendDroppedPhoto = { _, _ -> false },
+                            onBranch = {},
+                            onApproval = { _, _, _ -> },
+                            onClarify = { _, _, _ -> },
+                            onRetry = {},
+                            onRetryHistory = {},
+                            onTogglePart = { _, _ -> },
+                            onSettled = {},
                             readState = owner.takeUnless { covered },
                             onConversationDisplayed = { visible ->
                                 if (visible) {

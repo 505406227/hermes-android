@@ -58,11 +58,13 @@ class MobileStorageAccessTest {
     fun removingEitherSingleOrMultipleGrantReleasesOnlyUnreferencedAndroidUriFlags() {
         for (single in listOf(emptyList(), listOf(false), listOf(true), listOf(false, true))) {
             for (multiple in listOf(emptyList(), listOf(false), listOf(true), listOf(true, false))) {
-                for (read in listOf(true, false)) for (write in listOf(true, false)) {
-                    val references = single + multiple
-                    val actual = unusedFolderPermissions(single, multiple, read, write)
-                    assertEquals(read && references.isEmpty(), actual.read)
-                    assertEquals(write && true !in references, actual.write)
+                for (read in listOf(true, false)) {
+                    for (write in listOf(true, false)) {
+                        val references = single + multiple
+                        val actual = unusedFolderPermissions(single, multiple, read, write)
+                        assertEquals(read && references.isEmpty(), actual.read)
+                        assertEquals(write && true !in references, actual.write)
+                    }
                 }
             }
         }
@@ -333,5 +335,57 @@ class MobileStorageAccessTest {
         val play = storageChannelGuidance(StorageDistributionChannel.GOOGLE_PLAY_STORE)
         assertFalse(play.allFilesAccessAllowed)
         assertEquals(StorageGrantMode.SAF_TREE_PERSISTED, play.recommendedPrimaryMode)
+    }
+
+    @Test
+    fun revokeMatchingProfilesClearsUnpairedBotFoldersWhilePreservingOtherBotsAndSharedUri() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val sharedUri = "content://docs/tree/shared"
+        val exclusiveUri = "content://docs/tree/ghost-only"
+
+        manager.grantFolder("acct-1", "ghost", sharedUri, "Shared", writable = true, siteKey = "https://srv.invalid")
+        manager.grantFolder("acct-1", "ghost", exclusiveUri, "GhostOnly", writable = true, siteKey = "https://srv.invalid")
+        manager.grantFolder("acct-1", "keeper", sharedUri, "Shared", writable = false, siteKey = "https://srv.invalid")
+        manager.grantFolder("acct-2", "ghost", sharedUri, "Shared", writable = false, siteKey = "https://srv.invalid")
+
+        val removed = manager.revokeMatchingProfiles("acct-1") { it == "ghost" }
+        assertEquals(setOf("ghost"), removed)
+        assertTrue(manager.listFolders("acct-1", "ghost").isEmpty())
+        assertEquals(1, manager.listFolders("acct-1", "keeper").size)
+        assertEquals(1, manager.listFolders("acct-2", "ghost").size)
+        // Exclusive URI released completely; shared URI downgraded to read-only while keeper & acct-2 remain active.
+        assertFalse(backend.osPermissions.containsKey(exclusiveUri))
+        assertTrue(backend.osPermissions[sharedUri]?.read == true)
+        assertFalse(backend.osPermissions[sharedUri]?.write == true)
+    }
+
+    @Test
+    fun recreatedSameNameUnpairedBotDoesNotRegainRevokedFolderWhileSiblingRetainsSharedUri() {
+        val backend = FakeStorageBackend()
+        val manager = MultiFolderStorageManager(backend)
+        val sharedUri = "content://docs/tree/team-shared"
+        val exclusiveUri = "content://docs/tree/alpha-private"
+        val site = "https://srv.invalid"
+
+        manager.grantFolder("owner-1", "alpha", sharedUri, "Team", writable = true, siteKey = site)
+        manager.grantFolder("owner-1", "alpha", exclusiveUri, "AlphaOnly", writable = true, siteKey = site)
+        manager.grantFolder("owner-1", "beta", sharedUri, "Team", writable = false, siteKey = site)
+        manager.grantFolder("owner-2", "alpha", sharedUri, "Team", writable = true, siteKey = site)
+
+        // Roster shrink removes "alpha" for owner-1 while keeping "beta" and owner-2's same-name "alpha".
+        assertEquals(2, manager.retainProfiles("owner-1", setOf("beta")))
+        assertTrue(manager.listFolders("owner-1", "alpha").isEmpty())
+        assertEquals(1, manager.listFolders("owner-1", "beta").size)
+        assertEquals(1, manager.listFolders("owner-2", "alpha").size)
+        assertFalse(backend.osPermissions.containsKey(exclusiveUri))
+        assertTrue(backend.osPermissions[sharedUri]?.read == true)
+        assertTrue(backend.osPermissions[sharedUri]?.write == true)
+
+        // When a brand-new Bot named "alpha" reappears in owner-1's roster, it has zero inherited folders.
+        assertEquals(0, manager.retainProfiles("owner-1", setOf("alpha", "beta")))
+        assertTrue(manager.listFolders("owner-1", "alpha").isEmpty())
+        assertEquals(1, manager.listFolders("owner-1", "beta").size)
+        assertEquals(1, manager.listFolders("owner-2", "alpha").size)
     }
 }

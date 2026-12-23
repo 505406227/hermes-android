@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +19,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -45,14 +46,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
 import kotlinx.coroutines.CancellationException
@@ -137,7 +136,9 @@ internal fun BotManagementScreen(
     if (!revoked && page == "create" && creator != null) {
         childStates.SaveableStateProvider("create") {
             BotCreateScreen(
-                store, preferences, creator,
+                store,
+                preferences,
+                creator,
                 onBack = { page = "" },
                 onCreated = {
                     page = ""
@@ -149,6 +150,7 @@ internal fun BotManagementScreen(
         }
         return
     }
+
     fun showReceipt(result: BotChangeReceipt) {
         lifecycleTarget = null
         page = ""
@@ -167,7 +169,10 @@ internal fun BotManagementScreen(
     val editor = lifecycleTarget
     if (!revoked && page == "lifecycle") {
         if (editor == null || !actions.retains(editor)) {
-            ProfileSettingsLayout("管理 Bot", onBack = { page = ""; lifecycleTarget = null }) {
+            ProfileSettingsLayout("管理 Bot", onBack = {
+                page = ""
+                lifecycleTarget = null
+            }) {
                 SettingsNoticeCard(CHANGED_ROUTE_OWNER)
             }
             return
@@ -177,7 +182,10 @@ internal fun BotManagementScreen(
             actions = actions,
             store = store,
             distributionClient = distributionClient,
-            onBack = { page = ""; lifecycleTarget = null },
+            onBack = {
+                page = ""
+                lifecycleTarget = null
+            },
             onReceipt = ::showReceipt,
             onIdentityChange = { client, plan ->
                 if (!changingIdentity && plan.owner == editor && actions.retains(editor)) {
@@ -202,24 +210,29 @@ internal fun BotManagementScreen(
     }
 
     val allIds = store.directory?.profiles.orEmpty()
-    val prefsById = allIds.associateWith { id ->
-        store.summaries[id]?.let(::parseBotUiPreferences) ?: BotProfileUiPreferences()
-    }
+    val prefsById =
+        allIds.associateWith { id ->
+            store.summaries[id]?.let(::parseBotUiPreferences) ?: BotProfileUiPreferences()
+        }
     val hiddenCount = prefsById.values.count { it.hidden }
     val ordered = sortBotProfileIds(allIds, prefsById, includeHidden = showHidden)
-    val listChanged = sorting?.let { items ->
-        items.map { it.owner.profile }.toSet() != allIds.toSet() ||
-            items.any { !actions.retains(it.owner) || it.summary != store.summaries[it.owner.profile] }
-    } == true
-    val visible = if (reorderMode) {
-        sorting.orEmpty().map { it.owner.profile }.filter { it in allIds }
-    } else {
-        ordered.filter { id ->
-            val key = query.trim()
-            key.isBlank() || id.contains(key, true) || store.summaries[id]?.label?.contains(key, true) == true ||
-                store.details[id]?.description?.contains(key, true) == true
+    val listChanged =
+        sorting?.let { items ->
+            items.map { it.owner.profile }.toSet() != allIds.toSet() ||
+                items.any { !actions.retains(it.owner) || it.summary != store.summaries[it.owner.profile] }
+        } == true
+    val visible =
+        if (reorderMode) {
+            sorting.orEmpty().map { it.owner.profile }.filter { it in allIds }
+        } else {
+            ordered.filter { id ->
+                val key = query.trim()
+                key.isBlank() ||
+                    id.contains(key, true) ||
+                    store.summaries[id]?.label?.contains(key, true) == true ||
+                    store.details[id]?.description?.contains(key, true) == true
+            }
         }
-    }
 
     fun beginSort() {
         val ids = sortBotProfileIds(allIds, prefsById, includeHidden = true)
@@ -259,7 +272,12 @@ internal fun BotManagementScreen(
         onBack = { if (reorderMode) sorting = null else onBack() },
         scrollState = listScroll,
         refreshing = refreshing,
-        onRefresh = if (reorderMode) null else { { revision++ } },
+        onRefresh =
+            if (reorderMode) {
+                null
+            } else {
+                { revision++ }
+            },
         action = action@{
             if (reorderMode) return@action
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -294,16 +312,19 @@ internal fun BotManagementScreen(
             }
         } else {
             OutlinedTextField(
-                value = query, onValueChange = { query = it },
+                value = query,
+                onValueChange = { query = it },
                 label = { Text("搜索名称、ID 或简介") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 HermesFilterChip(
-                    label = "含已归档", selected = showHidden,
+                    label = "含已归档",
+                    selected = showHidden,
                     count = hiddenCount.takeIf { it > 0 },
                     onClick = { showHidden = !showHidden },
                 )
@@ -337,7 +358,10 @@ internal fun BotManagementScreen(
                 val uiPrefs = prefsById[id] ?: BotProfileUiPreferences()
                 val subtitle =
                     listOfNotNull(
-                        store.summaries[id]?.label?.takeIf { it != id }?.let { "@$id" },
+                        store.summaries[id]
+                            ?.label
+                            ?.takeIf { it != id }
+                            ?.let { "@$id" },
                         store.details[id]?.description?.takeIf(String::isNotBlank),
                         if (uiPrefs.hidden) "已归档" else null,
                     ).joinToString(" · ").ifBlank { null }
@@ -415,13 +439,19 @@ internal fun BotManagementScreen(
     quickPanelTarget?.let { target ->
         AgentQuickPanelSheet(
             owner = target,
-            actions = actions.copy(
-                onManageBot = if (distributionClient == null && profileClient == null) null else { actor ->
-                    lifecycleTarget = actor
-                    page = "lifecycle"
-                    null
-                },
-            ),
+            actions =
+                actions.copy(
+                    onManageBot =
+                        if (distributionClient == null && profileClient == null) {
+                            null
+                        } else {
+                            { actor ->
+                                lifecycleTarget = actor
+                                page = "lifecycle"
+                                null
+                            }
+                        },
+                ),
             onDismiss = { quickPanelTarget = null },
         )
     }
@@ -440,13 +470,21 @@ private fun AgentLifecycleEditorScreen(
 ) {
     val scope = rememberCoroutineScope()
     val id = owner.profile
+
     fun current() = actions.retains(owner) && store.avatarGrant(id) == owner.grant
     val client = distributionClient?.guarded(::current)
+    // Only the login that issued this page's client can settle its own hold.
+    val gateway = distributionClient?.issuingGateway()
     val summary = store.summaries[id]
     val details = store.details[id]
     val ui = summary?.let(::parseBotUiPreferences) ?: BotProfileUiPreferences()
     var custom by remember(owner, ui.accentColor) {
-        mutableStateOf(ui.accentColor?.takeIf { it.startsWith("custom:") }?.substringAfter(':').orEmpty())
+        mutableStateOf(
+            ui.accentColor
+                ?.takeIf { it.startsWith("custom:") }
+                ?.substringAfter(':')
+                .orEmpty(),
+        )
     }
     var draft by remember(owner) { mutableStateOf("") }
     var renaming by remember(owner) { mutableStateOf(false) }
@@ -454,11 +492,16 @@ private fun AgentLifecycleEditorScreen(
     var message by remember(owner) { mutableStateOf<String?>(null) }
     var error by remember(owner) { mutableStateOf<String?>(null) }
     var plan by remember(owner) { mutableStateOf<ReviewedBotChange?>(null) }
+    var continuation by remember(owner) { mutableStateOf<UnsettledIdentityReview?>(null) }
     var unclear by remember(owner) { mutableStateOf(false) }
 
-    fun run(writing: Boolean, action: suspend () -> Unit) {
+    fun run(
+        writing: Boolean,
+        action: suspend () -> Unit,
+    ) {
         if (busy) return
         if (!current()) {
+            continuation = null
             error = CHANGED_ROUTE_OWNER
             return
         }
@@ -478,19 +521,21 @@ private fun AgentLifecycleEditorScreen(
         }
     }
 
-    fun refresh() = run(false) {
-        store.reload(id)
-        if (current()) unclear = false
-    }
+    fun refresh() =
+        run(false) {
+            store.reload(id)
+            if (current()) unclear = false
+        }
 
     fun editAppearance(next: BotProfileUiPreferences) {
         if (summary == null || unclear || ui == next) return
         run(true) {
             store.saveAppearance(summary, owner.grant, next, ::current)
-            message = when {
-                next.hidden != ui.hidden -> if (next.hidden) "已归档 @$id" else "已恢复 @$id"
-                else -> "已保存标记色"
-            }
+            message =
+                when {
+                    next.hidden != ui.hidden -> if (next.hidden) "已归档 @$id" else "已恢复 @$id"
+                    else -> "已保存标记色"
+                }
         }
     }
 
@@ -504,11 +549,12 @@ private fun AgentLifecycleEditorScreen(
 
     val review = plan
     if (review != null && client != null) {
-        val heading = when (review.change) {
-            BotDirectoryChange.Describe -> "生成并保存简介"
-            BotDirectoryChange.Delete -> "永久删除 Bot"
-            BotDirectoryChange.Rename -> if (id == "default") "更改默认显示名称" else "更改 Bot ID"
-        }
+        val heading =
+            when (review.change) {
+                BotDirectoryChange.Describe -> "生成并保存简介"
+                BotDirectoryChange.Delete -> "永久删除 Bot"
+                BotDirectoryChange.Rename -> if (id == "default") "更改默认显示名称" else "更改 Bot ID"
+            }
         ProfileSettingsLayout(heading, onBack = { plan = null }, backEnabled = !busy) {
             Text("@$id", style = MaterialTheme.typography.headlineSmall)
             Text(client.serverLabel, style = MaterialTheme.typography.bodyMedium)
@@ -531,8 +577,11 @@ private fun AgentLifecycleEditorScreen(
                 BotDirectoryChange.Rename -> {
                     Text("改为 ${review.newName}", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (id == "default") "默认 ID 不变。已设置的显示称呼仍优先使用。"
-                        else "这会更改服务器上的目录，并停止正在运行的独立网关。请先结束工作，之后核对任务、群聊和本机设置。",
+                        if (id == "default") {
+                            "默认 ID 不变。已设置的显示称呼仍优先使用。"
+                        } else {
+                            "这会更改服务器上的目录，并停止正在运行的独立网关。请先结束工作，之后核对任务、群聊和本机设置。"
+                        },
                     )
                 }
             }
@@ -545,26 +594,66 @@ private fun AgentLifecycleEditorScreen(
             }
             if (busy) SettingsProgress()
             HermesButton(
-                heading, enabled = !busy, maxLines = 2,
+                heading,
+                enabled = !busy,
+                maxLines = 2,
                 style = if (review.change == BotDirectoryChange.Delete) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
                 onClick = {
                     if (review.retiresIdentity) {
                         onIdentityChange(client, review)
-                    } else run(true) {
-                        try {
-                            val receipt = client.applyReviewedBotChange(review)
-                            if (!current()) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
-                            if (review.change == BotDirectoryChange.Describe) {
-                                message = receipt.message
-                                store.reload(id)
-                            } else onReceipt(receipt)
-                        } finally {
-                            plan = null
+                    } else {
+                        run(true) {
+                            try {
+                                val receipt = client.applyReviewedBotChange(review)
+                                if (!current()) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
+                                if (review.change == BotDirectoryChange.Describe) {
+                                    message = receipt.message
+                                    store.reload(id)
+                                } else {
+                                    onReceipt(receipt)
+                                }
+                            } finally {
+                                plan = null
+                            }
                         }
                     }
                 },
             )
             HermesButton("取消", onClick = { plan = null }, style = HermesButtonStyle.Text, enabled = !busy)
+        }
+        return
+    }
+
+    val choice = continuation
+    if (choice != null && client != null && gateway != null) {
+        ProfileSettingsLayout("单独保存新成果", onBack = { continuation = null }, backEnabled = !busy) {
+            Text("@$id", style = MaterialTheme.typography.headlineSmall)
+            Text(client.serverLabel, style = MaterialTheme.typography.bodyMedium)
+            SettingsNoticeCard(
+                "无法确认上次对 @$id 的改名或删除是否已在服务器生效。不会重新提交这次更改。",
+                tone = HermesBadgeTone.Warning,
+            )
+            Text("名单中现有的 @$id 可能是原 Bot，也可能是同名的新 Bot。")
+            Text("确认后，新成果单独保存。原记录保留在本机，无法从现在的 @$id 打开。")
+            Text("本机会移除旧文件的发现卡片，服务器上的文件不变。若服务器仍允许读取旧消息，重新加载后可能再次看到其中的文件。")
+            Text("手机授权不变。此前停用的权限不会恢复。")
+            if (busy) SettingsProgress()
+            HermesButton(
+                "确认单独保存新成果",
+                enabled = !busy,
+                maxLines = 2,
+                onClick = {
+                    run(false) {
+                        try {
+                            val receipt = gateway.continueAsNewIdentity(client, choice, ::current)
+                            if (current()) message = receipt.message
+                        } finally {
+                            continuation = null
+                        }
+                    }
+                },
+            )
+            HermesButton("取消", onClick = { continuation = null }, style = HermesButtonStyle.Text, enabled = !busy)
         }
         return
     }
@@ -600,6 +689,21 @@ private fun AgentLifecycleEditorScreen(
                 },
                 enabled = !busy,
             )
+            if (client != null && gateway != null) {
+                HermesButton(
+                    "单独保存新成果…",
+                    onClick = {
+                        run(false) {
+                            val review = gateway.prepareIdentityContinuation(client, owner, ::current)
+                            if (current()) continuation = review else error = CHANGED_ROUTE_OWNER
+                        }
+                    },
+                    enabled = !busy,
+                    style = HermesButtonStyle.Text,
+                )
+            } else if (client != null) {
+                Text("此页面无法核对待核身份。请从 Bot 管理重新打开。")
+            }
         }
         message?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
         (error ?: store.errors[id])?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
@@ -607,26 +711,33 @@ private fun AgentLifecycleEditorScreen(
             if (summary?.revision == null) Text("服务器尚未提供显示设置的版本，暂时不能修改标记色或归档。")
             HermesButton("刷新并核对", onClick = ::refresh, enabled = !busy, style = HermesButtonStyle.Tonal)
         }
-        val routes = listOf(
-            Triple("简介", details?.description, actions.onOpenDescription),
-            Triple("角色设定", null, actions.onOpenPersona),
-            Triple("默认模型", details?.model, actions.onSwitchModel),
-            Triple("头像与完整资料", null, actions.onOpenSettings),
-        ).filter { it.third != null }
+        val routes =
+            listOf(
+                Triple("简介", details?.description, actions.onOpenDescription),
+                Triple("角色设定", null, actions.onOpenPersona),
+                Triple("默认模型", details?.model, actions.onSwitchModel),
+                Triple("头像与完整资料", null, actions.onOpenSettings),
+            ).filter { it.third != null }
         SettingsSegmentedGroup {
             routes.forEachIndexed { index, (title, detail, open) ->
                 HermesListRow(
-                    title = title, subtitle = detail?.takeIf(String::isNotBlank),
+                    title = title,
+                    subtitle = detail?.takeIf(String::isNotBlank),
                     modifier = Modifier.hermesSegmentedCard(index, routes.size),
                     trailingContent = { AppIcon(AppIconName.ChevronRight, size = 16.dp) },
-                    enabled = !busy, onClick = { if (open != null) error = actions.open(owner, open) },
+                    enabled = !busy,
+                    onClick = { if (open != null) error = actions.open(owner, open) },
                 )
             }
         }
         if (client != null) {
             HermesButton(
-                "用辅助模型生成简介", onClick = { prepare(BotDirectoryChange.Describe) },
-                enabled = canWrite, leadingIcon = AppIconName.Sparkle, style = HermesButtonStyle.Tonal, maxLines = 2,
+                "用辅助模型生成简介",
+                onClick = { prepare(BotDirectoryChange.Describe) },
+                enabled = canWrite,
+                leadingIcon = AppIconName.Sparkle,
+                style = HermesButtonStyle.Tonal,
+                maxLines = 2,
             )
         }
         SettingsSectionHeader("标记色")
@@ -640,13 +751,17 @@ private fun AgentLifecycleEditorScreen(
                 val selected = ui.accentColor == swatch
                 val name = listOf("黑白", "绿色", "青色", "Nous", "紫色", "粉色", "红色", "橙色")[index]
                 Box(
-                    modifier = Modifier.size(48.dp).clip(CircleShape)
-                        .semantics { contentDescription = name }
-                        .selectable(selected, enabled = canDisplay, role = Role.RadioButton) {
-                            editAppearance(ui.copy(accentColor = swatch))
-                        }.padding(5.dp)
-                        .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.onSurface else color, CircleShape)
-                        .padding(5.dp).background(color, CircleShape),
+                    modifier =
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = name }
+                            .selectable(selected, enabled = canDisplay, role = Role.RadioButton) {
+                                editAppearance(ui.copy(accentColor = swatch))
+                            }.padding(5.dp)
+                            .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.onSurface else color, CircleShape)
+                            .padding(5.dp)
+                            .background(color, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) AppIcon(AppIconName.Check, size = 16.dp, tint = if (color.luminance() > .4f) Color.Black else Color.White)
@@ -654,24 +769,33 @@ private fun AgentLifecycleEditorScreen(
             }
         }
         OutlinedTextField(
-            value = custom, onValueChange = { custom = it }, enabled = !busy, singleLine = true,
-            label = { Text("自定义色值") }, placeholder = { Text("#RRGGBB") }, modifier = Modifier.fillMaxWidth(),
+            value = custom,
+            onValueChange = { custom = it },
+            enabled = !busy,
+            singleLine = true,
+            label = { Text("自定义色值") },
+            placeholder = { Text("#RRGGBB") },
+            modifier = Modifier.fillMaxWidth(),
         )
         FlowRow {
             val normalized = normalizeAgentAccentColor(custom)?.takeIf { it.startsWith("custom:") }
             HermesButton(
-                "应用色值", style = HermesButtonStyle.Tonal,
+                "应用色值",
+                style = HermesButtonStyle.Tonal,
                 enabled = canDisplay && normalized != null && normalized != ui.accentColor,
                 onClick = { if (normalized != null) editAppearance(ui.copy(accentColor = normalized)) },
             )
             HermesButton(
-                "恢复默认色", style = HermesButtonStyle.Text, enabled = canDisplay && ui.accentColor != null,
+                "恢复默认色",
+                style = HermesButtonStyle.Text,
+                enabled = canDisplay && ui.accentColor != null,
                 onClick = { editAppearance(ui.copy(accentColor = null)) },
             )
         }
         SettingsSectionHeader("列表与身份")
         HermesListRow(
-            title = "归档", subtitle = "从 Bot 列表隐藏。保留配置和会话。",
+            title = "归档",
+            subtitle = "从 Bot 列表隐藏。保留配置和会话。",
             modifier = Modifier.hermesSegmentedCard(0, 1),
             trailingContent = { Switch(checked = ui.hidden, onCheckedChange = null, enabled = canDisplay) },
             enabled = canDisplay,
@@ -681,24 +805,40 @@ private fun AgentLifecycleEditorScreen(
             val rename = if (id == "default") "更改默认显示名称" else "更改 Bot ID"
             if (!renaming) {
                 HermesButton(
-                    rename, onClick = { renaming = true }, enabled = canWrite,
-                    style = HermesButtonStyle.Tonal, maxLines = 2, leadingIcon = AppIconName.Edit,
+                    rename,
+                    onClick = { renaming = true },
+                    enabled = canWrite,
+                    style = HermesButtonStyle.Tonal,
+                    maxLines = 2,
+                    leadingIcon = AppIconName.Edit,
                 )
             } else {
                 OutlinedTextField(
-                    value = draft, onValueChange = { draft = it }, singleLine = true, enabled = !busy,
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    enabled = !busy,
                     label = { Text(if (id == "default") "新显示名称" else "新 Bot ID") },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 FlowRow {
-                    HermesButton("核对更改", onClick = { prepare(BotDirectoryChange.Rename) }, enabled = canWrite && !reviewPending && draft.isNotBlank())
+                    HermesButton(
+                        "核对更改",
+                        onClick = { prepare(BotDirectoryChange.Rename) },
+                        enabled =
+                            canWrite && !reviewPending && draft.isNotBlank(),
+                    )
                     HermesButton("取消", onClick = { renaming = false }, style = HermesButtonStyle.Text, enabled = !busy)
                 }
             }
             if (id != "default") {
                 HermesButton(
-                    "删除 Bot", onClick = { prepare(BotDirectoryChange.Delete) }, enabled = canWrite && !reviewPending,
-                    style = HermesButtonStyle.Text, destructive = true, leadingIcon = AppIconName.Trash,
+                    "删除 Bot",
+                    onClick = { prepare(BotDirectoryChange.Delete) },
+                    enabled = canWrite && !reviewPending,
+                    style = HermesButtonStyle.Text,
+                    destructive = true,
+                    leadingIcon = AppIconName.Trash,
                 )
             }
         }
@@ -719,6 +859,7 @@ internal fun AgentDistributionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable(initialImport) { mutableIntStateOf(if (initialImport) 1 else 0) }
+
     fun allowed() = authorized() && initialExportProfile in existingProfiles
     val exportProfile = initialExportProfile
     var formatIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -775,10 +916,24 @@ internal fun AgentDistributionScreen(
     val selectedFormat =
         if (formatIndex == 0) AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ else AgentExportFormat.DISTRIBUTION_YAML_BUNDLE
 
-    val options = listOf(
-        selectedFormat, includePersona, includeConfig, includeMcp, includeSkills, includeCron, includeDesktopOverlay,
-        includePersonalMemory, includeUserProfile, includeSessions, distVersion, distAuthor, distLicense, distHermesRequires, distEnvNames,
-    )
+    val options =
+        listOf(
+            selectedFormat,
+            includePersona,
+            includeConfig,
+            includeMcp,
+            includeSkills,
+            includeCron,
+            includeDesktopOverlay,
+            includePersonalMemory,
+            includeUserProfile,
+            includeSessions,
+            distVersion,
+            distAuthor,
+            distLicense,
+            distHermesRequires,
+            distEnvNames,
+        )
     var prepared by remember(client) { mutableStateOf<List<Any>?>(null) }
     LaunchedEffect(options) {
         if (prepared != null && prepared != options) {
@@ -800,7 +955,13 @@ internal fun AgentDistributionScreen(
         HermesSegmentedControl(
             options = listOf("导出", "导入"),
             selectedIndex = tab,
-            onSelect = { if (!busy) { tab = it; error = null; notice = null } },
+            onSelect = {
+                if (!busy) {
+                    tab = it
+                    error = null
+                    notice = null
+                }
+            },
             modifier = Modifier.fillMaxWidth(),
         )
         notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
@@ -978,9 +1139,10 @@ internal fun AgentDistributionScreen(
                             error = CHANGED_ROUTE_OWNER
                             return@HermesButton
                         }
-                        val save = resolveArchiveSink(onSaveExportedArchive) { name, mime, _ ->
-                            saveDocumentLauncher.launch(sanitizeExportArchiveFileName(name, mime))
-                        }
+                        val save =
+                            resolveArchiveSink(onSaveExportedArchive) { name, mime, _ ->
+                                saveDocumentLauncher.launch(sanitizeExportArchiveFileName(name, mime))
+                            }
                         try {
                             checkNotNull(save).invoke(exportedArchiveName, "application/gzip", readyBytes)
                         } catch (_: android.content.ActivityNotFoundException) {
@@ -1008,9 +1170,9 @@ internal fun AgentDistributionScreen(
                         style = HermesButtonStyle.Text,
                         leadingIcon = AppIconName.Copy,
                         onClick = {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
                             if (!allowed()) return@HermesButton
-                                cm?.setPrimaryClip(ClipData.newPlainText(".env.template", envText))
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText(".env.template", envText))
                             notice = "已复制 .env.template"
                         },
                     )
@@ -1033,14 +1195,22 @@ internal fun ExportCheckboxRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
-            .padding(vertical = 4.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+                .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -1067,19 +1237,20 @@ private fun GlobalBotApprovalScreen(
     val profiles = store.directory?.profiles.orEmpty()
     var refreshing by remember { mutableStateOf(false) }
 
-    suspend fun readModes(force: Boolean = false) = coroutineScope {
-        for (id in store.directory?.profiles.orEmpty()) {
-            launch {
-                try {
-                    store.readApprovalIfStale(id, force)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // The store retains permitted values only for temporary read failures.
+    suspend fun readModes(force: Boolean = false) =
+        coroutineScope {
+            for (id in store.directory?.profiles.orEmpty()) {
+                launch {
+                    try {
+                        store.readApprovalIfStale(id, force)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The store retains permitted values only for temporary read failures.
+                    }
                 }
             }
         }
-    }
 
     LaunchedEffect(profiles, store.directoryVerified, busy, refreshing) {
         if (!busy && !refreshing && store.directoryVerified) readModes()
@@ -1166,7 +1337,8 @@ private fun GlobalBotApprovalScreen(
             if (result.failed.isNotEmpty()) {
                 SettingsNoticeCard("未完成  " + result.failed.keys.joinToString("、"))
                 HermesButton(
-                    "仅重试未完成项", onClick = { apply(ApprovalChange(defaults.mode, result.failed)) },
+                    "仅重试未完成项",
+                    onClick = { apply(ApprovalChange(defaults.mode, result.failed)) },
                     enabled = !busy && !refreshing && store.directoryVerified,
                 )
             }

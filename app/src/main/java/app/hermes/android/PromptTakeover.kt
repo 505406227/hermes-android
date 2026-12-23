@@ -13,24 +13,45 @@ internal data class PromptTakeover(
     private val route: Long,
     private val action: NativeRecoveryAction,
 ) {
-    fun matches(session: SessionState, turn: LiveTurn, access: TaskAccess): Boolean =
-        route == access.routeEpoch && access.actionable(location) === session && eligible(session, turn) &&
-            session.live === turn && turn.native?.recoveryAction == action && (session.nativePending ?: session.observedPrompt(turn)) === checkpoint &&
-            access.maySubmit(location) && access.canReachTarget(location, "session.resume")
+    fun matches(
+        session: SessionState,
+        turn: LiveTurn,
+        access: TaskAccess,
+    ): Boolean =
+        route == access.routeEpoch &&
+            access.actionable(location) === session &&
+            eligible(session, turn) &&
+            session.live === turn &&
+            turn.native?.recoveryAction == action &&
+            (session.nativePending ?: session.observedPrompt(turn)) === checkpoint &&
+            access.maySubmit(location) &&
+            access.canReachTarget(location, "session.resume")
 
     companion object {
-        fun eligible(session: SessionState, turn: LiveTurn): Boolean {
+        fun eligible(
+            session: SessionState,
+            turn: LiveTurn,
+        ): Boolean {
             val stream = turn.native ?: return false
             if (session.observedNative != null) {
-                return session.observedPrompt(turn) != null && session.runJob?.isActive != true &&
-                    !session.sessionId.isNullOrBlank() && !session.placeholderSid &&
+                return session.observedPrompt(turn) != null &&
+                    session.runJob?.isActive != true &&
+                    !session.sessionId.isNullOrBlank() &&
+                    !session.placeholderSid &&
                     stream.recoveryAction == NativeRecoveryAction.Reconnect
             }
             val checkpoint = session.nativePending ?: return false
-            return session.live === turn && !turn.finished && session.runJob?.isActive != true &&
-                session.observedNative == null && !session.sessionId.isNullOrBlank() && !session.placeholderSid &&
-                checkpoint.hasSubmissionRisk && !checkpoint.plainDesktop && stream.connection == null &&
-                stream.admissionId == checkpoint.admissionId && turn.createKey.isNotBlank() &&
+            return session.live === turn &&
+                !turn.finished &&
+                session.runJob?.isActive != true &&
+                session.observedNative == null &&
+                !session.sessionId.isNullOrBlank() &&
+                !session.placeholderSid &&
+                checkpoint.hasSubmissionRisk &&
+                !checkpoint.plainDesktop &&
+                stream.connection == null &&
+                stream.admissionId == checkpoint.admissionId &&
+                turn.createKey.isNotBlank() &&
                 session.lastCreateKey == turn.createKey &&
                 stream.recoveryAction in setOf(NativeRecoveryAction.Reconnect, NativeRecoveryAction.RetryMessage)
         }
@@ -94,10 +115,17 @@ internal fun reviewedDirectoryTakeover(
     val observed = session.observedNative
     val needsAttach = session.directoryNeedsAttach
     var show by remember(target, route, history, observed, needsAttach) { mutableStateOf(false) }
-    fun current() = access.routeEpoch == route && history == session.historyEpoch &&
-        session.observedNative === observed && session.directoryNeedsAttach == needsAttach &&
-        session.canReviewInterruptedSession() && access.actionable(target) === session &&
-        access.maySubmit(target) && access.canReachTarget(target, "session.resume")
+
+    fun current() =
+        access.routeEpoch == route &&
+            history == session.historyEpoch &&
+            session.observedNative === observed &&
+            session.directoryNeedsAttach == needsAttach &&
+            session.canReviewInterruptedSession() &&
+            access.actionable(target) === session &&
+            access.maySubmit(target) &&
+            access.canReachTarget(target, "session.resume")
+
     fun unavailable() {
         show = false
         session.queueNotice = "暂时无法接管。请检查连接和会话权限。"

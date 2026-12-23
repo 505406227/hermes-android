@@ -39,33 +39,48 @@ class RelayEvidenceDeviceTest {
         val bodies = CopyOnWriteArrayList<String>()
         val post = """{"messages":[{"role":"user","content":"模型"}],"model":"selected","stream":true}"""
         val reply = """data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}""" + "\n\ndata: [DONE]\n\n"
-        val upstream = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
-            val body = Buffer()
-            request.body?.writeTo(body)
-            bodies.add(body.readUtf8())
-            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Synthetic")
-            when (bodies.size) {
-                1 -> response.code(200).body("""{"data":[]}""".toResponseBody())
-                2 -> response.code(200).header("Content-Type", "text/event-stream").body(reply.toResponseBody())
-                else -> response.code(429).header("Retry-After", "90").body("limited".toResponseBody())
-            }
-            response.build()
-        }.build()
+        val upstream =
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val body = Buffer()
+                    request.body?.writeTo(body)
+                    bodies.add(body.readUtf8())
+                    val response =
+                        Response
+                            .Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .message("Synthetic")
+                    when (bodies.size) {
+                        1 -> response.code(200).body("""{"data":[]}""".toResponseBody())
+                        2 -> response.code(200).header("Content-Type", "text/event-stream").body(reply.toResponseBody())
+                        else -> response.code(429).header("Retry-After", "90").body("limited".toResponseBody())
+                    }
+                    response.build()
+                }.build()
         val provider = Provider("https://provider.invalid/v1".toHttpUrl(), "default", "synthetic")
         val ledger = RelayEvidence(provider.id) { 1234L }
         val local = OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS).build()
         ModelRelay(provider, upstream).use { relay ->
             relay.evidence = ledger
+
             fun call(data: String? = null): Response {
                 val path = if (data == null) "models" else "chat/completions"
-                val request = Request.Builder().url("http://127.0.0.1:${relay.port}/v1/$path")
-                    .header("Authorization", "Bearer ${relay.grant}")
+                val request =
+                    Request
+                        .Builder()
+                        .url("http://127.0.0.1:${relay.port}/v1/$path")
+                        .header("Authorization", "Bearer ${relay.grant}")
                 if (data != null) request.post(data.toRequestBody("application/json".toMediaType()))
                 return local.newCall(request.build()).execute()
             }
-            fun sample(name: String, cursor: Long) =
-                ledger.sample(checkNotNull(relaySubject(ledger.generation, "phone-${provider.id}", name)), cursor)
+
+            fun sample(
+                name: String,
+                cursor: Long,
+            ) = ledger.sample(checkNotNull(relaySubject(ledger.generation, "phone-${provider.id}", name)), cursor)
             call().use { assertEquals(200, it.code) }
             assertEquals(0L, sample("default", 0).getLong("cursor"))
             call(post).use { assertEquals(reply, it.body.string()) }

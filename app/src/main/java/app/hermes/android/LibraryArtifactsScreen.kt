@@ -54,8 +54,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.hermes.android.designsystem.HermesWallpaperArea
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.hermes.android.designsystem.HermesWallpaperArea
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -371,7 +371,11 @@ internal fun LibraryArtifactsScreen(
         if (filtered.isEmpty() && shownDocuments.isEmpty()) {
             val noFilter = searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly
             Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
             ) {
@@ -410,9 +414,10 @@ internal fun LibraryArtifactsScreen(
     }
 
     val choice = preview
-    val selected = choice?.item?.let { prior ->
-        safeAll.singleOrNull { it.id == prior.id && it.copy(kept = prior.kept) == prior }
-    }
+    val selected =
+        choice?.item?.let { prior ->
+            safeAll.singleOrNull { it.id == prior.id && it.copy(kept = prior.kept) == prior }
+        }
     if (selected != null && choice != null && choice.authorized() && actions.canRead(selected)) {
         val images = filtered.filter { it.category == LibraryCategory.Images }
         val gallery =
@@ -538,7 +543,10 @@ internal fun LibraryArtifactPreviewSheet(
             onDismiss = onDismiss,
         )
         Column(
-            Modifier.fillMaxWidth().weight(1f, fill = false).navigationBarsPadding()
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -551,7 +559,8 @@ internal fun LibraryArtifactPreviewSheet(
             if (link != null && (edited || verified)) {
                 WorkspaceFileButton(
                     if (edited) "查看已保存的版本" else "编辑原文件",
-                    icon = AppIconName.Edit, click = { commands.edit(link) },
+                    icon = AppIconName.Edit,
+                    click = { commands.edit(link) },
                 )
             }
             if (artifact.group?.file != null || reference != null) {
@@ -676,7 +685,6 @@ internal fun LibraryArtifactPreviewSheet(
                         )
                     }
                 }
-
             }
         }
     }

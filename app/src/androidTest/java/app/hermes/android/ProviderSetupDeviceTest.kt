@@ -28,18 +28,28 @@ class ProviderSetupDeviceTest {
     private val writes = CopyOnWriteArrayList<String>()
 
     private fun open() {
-        val transport = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
-            val path = request.url.encodedPath
-            if (request.method != "GET") writes.add("${request.method} $path")
-            val reply = when (path) {
-                "/api/providers/custom-endpoints" -> """{"ok":true,"endpoints":[]}"""
-                "/api/providers/custom-endpoints/validate" -> """{"ok":true,"reachable":true,"models":["a"]}"""
-                else -> "{}"
-            }
-            Response.Builder().request(request).message("OK").protocol(Protocol.HTTP_1_1)
-                .code(200).body(reply.toResponseBody()).build()
-        }.build()
+        val transport =
+            OkHttpClient
+                .Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val path = request.url.encodedPath
+                    if (request.method != "GET") writes.add("${request.method} $path")
+                    val reply =
+                        when (path) {
+                            "/api/providers/custom-endpoints" -> """{"ok":true,"endpoints":[]}"""
+                            "/api/providers/custom-endpoints/validate" -> """{"ok":true,"reachable":true,"models":["a"]}"""
+                            else -> "{}"
+                        }
+                    Response
+                        .Builder()
+                        .request(request)
+                        .message("OK")
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .body(reply.toResponseBody())
+                        .build()
+                }.build()
         val client = ProviderManagementClient("https://hermes.example/".toHttpUrl(), transport) { "work" }
         ui.setContent {
             HermesTheme { ProviderManagementScreen(client, profile = "work", onBack = {}) }
@@ -47,7 +57,11 @@ class ProviderSetupDeviceTest {
     }
 
     private fun press(label: String) {
-        ui.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNodeWithText(label)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
     }
 
     @Test

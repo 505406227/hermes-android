@@ -2,13 +2,12 @@ package app.hermes.android
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,8 +37,14 @@ internal fun DelegationNoticeBlock(
 ) {
     val caption = remember(notice) { notice.caption() }
     val show = LocalSubagentReader.current
-    val interaction = if (show == null) Modifier else Modifier.heightIn(min = 48.dp)
-        .clickable(role = Role.Button, onClickLabel = "查看委派结果") { show(SubagentReadingRequest(notice)) }
+    val interaction =
+        if (show == null) {
+            Modifier
+        } else {
+            Modifier
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClickLabel = "查看委派结果") { show(SubagentReadingRequest(notice)) }
+        }
     AgentStatusLine(title ?: caption.label(notice.taskCount), caption.status, p, interaction)
 }
 
@@ -58,8 +64,14 @@ internal fun SubagentLines(
     ) {
         val show = LocalSubagentReader.current
         for (entry in state.entries) {
-            val interaction = if (show == null) Modifier else Modifier.heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClickLabel = "查看子任务过程") { show(SubagentReadingRequest(entry)) }
+            val interaction =
+                if (show == null) {
+                    Modifier
+                } else {
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "查看子任务过程") { show(SubagentReadingRequest(entry)) }
+                }
             AgentStatusLine(entry.goal, subStateOf(entry.status), p, interaction)
         }
     }

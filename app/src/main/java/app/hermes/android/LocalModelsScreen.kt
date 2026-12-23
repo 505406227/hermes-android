@@ -21,7 +21,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class LocalModelsTab(val label: String, val icon: AppIconName) {
+internal enum class LocalModelsTab(
+    val label: String,
+    val icon: AppIconName,
+) {
     STATUS("运行服务", AppIconName.Server),
     CATALOG("推荐模型", AppIconName.Library),
     INSTALLED("已下载", AppIconName.Attachment),
@@ -130,7 +133,11 @@ internal class ModelHost(
 
     private suspend fun snapshot(readModels: Boolean) {
         val errors = mutableListOf<String>()
-        suspend fun read(label: String, action: suspend () -> Unit): Boolean =
+
+        suspend fun read(
+            label: String,
+            action: suspend () -> Unit,
+        ): Boolean =
             try {
                 action()
                 true
@@ -189,9 +196,13 @@ internal class ModelHost(
     }
 
     fun requestDeletionCheck(file: StagedLocalModel) {
-        if (!writable || readingConsent || action != null ||
+        if (!writable ||
+            readingConsent ||
+            action != null ||
             status?.models?.singleOrNull { it.id == file.id } != file
-        ) return
+        ) {
+            return
+        }
         deletionCheck = file
         readingConsent = true
     }
@@ -203,8 +214,11 @@ internal class ModelHost(
 
     fun refresh() {
         if (!idle || disconnected) return
-        if (tab == LocalModelsTab.CATALOG || tab == LocalModelsTab.JOBS) load(false)
-        else requestRead()
+        if (tab == LocalModelsTab.CATALOG || tab == LocalModelsTab.JOBS) {
+            load(false)
+        } else {
+            requestRead()
+        }
     }
 
     fun consentToReadModels() {
@@ -214,7 +228,10 @@ internal class ModelHost(
         load(true, check)
     }
 
-    private fun load(readModels: Boolean, check: StagedLocalModel? = null) {
+    private fun load(
+        readModels: Boolean,
+        check: StagedLocalModel? = null,
+    ) {
         if (!idle || disconnected) return
         val originalDirectory = status?.modelsDir
         val ticket = ++readRevision
@@ -265,27 +282,31 @@ internal class ModelHost(
         if (revision != readRevision || revoked) return
         val waiting = acceptedId
         val known = response.firstOrNull { it.jobId == waiting }
-        val all = if (waiting != null && known == null) {
-            // The host truncates recent history. Look up only our own receipt.
-            try {
-                listOf(client.fetchJob(waiting, guard)) + response
-            } catch (e: ApiException) {
-                if (revision != readRevision || revoked) return
-                if (e.httpCode !in setOf(404, 405)) throw e
-                acceptedId = null
-                notice = "实例已不再列出该任务。请检查已下载的模型和服务。"
+        val all =
+            if (waiting != null && known == null) {
+                // The host truncates recent history. Look up only our own receipt.
+                try {
+                    listOf(client.fetchJob(waiting, guard)) + response
+                } catch (e: ApiException) {
+                    if (revision != readRevision || revoked) return
+                    if (e.httpCode !in setOf(404, 405)) throw e
+                    acceptedId = null
+                    notice = "实例已不再列出该任务。请检查已下载的模型和服务。"
+                    response
+                }
+            } else {
                 response
             }
-        } else response
         if (revision != readRevision || revoked) return
         val matching = all.firstOrNull { it.jobId == waiting }
         if (matching != null && !matching.isActive) {
             acceptedId = null
-            notice = when (matching.status) {
-                "done" -> "任务已完成。请核对模型和服务状态。"
-                "error", "failed" -> null
-                else -> "请查看任务状态。"
-            }
+            notice =
+                when (matching.status) {
+                    "done" -> "任务已完成。请核对模型和服务状态。"
+                    "error", "failed" -> null
+                    else -> "请查看任务状态。"
+                }
             if (matching.status in setOf("error", "failed")) progressIssue = "任务失败。请查看下载任务。"
         }
         jobs = all
@@ -304,9 +325,12 @@ internal class ModelHost(
                 readJobs()
                 if (writing || loading || revoked) return
                 val changed = jobs.orEmpty().filter { it.jobId in previous && it.status != "running" }
-                progressIssue = if (changed.any { it.status == "error" || it.status == "failed" }) {
-                    "任务失败。请查看下载任务。"
-                } else null
+                progressIssue =
+                    if (changed.any { it.status == "error" || it.status == "failed" }) {
+                        "任务失败。请查看下载任务。"
+                    } else {
+                        null
+                    }
                 if (changed.isNotEmpty() || previous.any { id -> jobs.orEmpty().none { it.jobId == id } }) {
                     // Finishing a job does not authorize adopting legacy files.
                     // Keep the last snapshot visible until the user requests a new one.
@@ -326,7 +350,11 @@ internal class ModelHost(
     }
 
     fun ask(
-        title: String, message: String, label: String, destructive: Boolean = false, jobOnly: Boolean = false,
+        title: String,
+        message: String,
+        label: String,
+        destructive: Boolean = false,
+        jobOnly: Boolean = false,
         mayStartRuntime: Boolean = false,
         perform: suspend () -> String,
     ) {
@@ -387,7 +415,9 @@ internal class ModelHost(
     }
 
     suspend fun download(
-        catalogId: String? = null, repo: String? = null, parts: List<String> = emptyList(),
+        catalogId: String? = null,
+        repo: String? = null,
+        parts: List<String> = emptyList(),
         request: suspend () -> LocalModelDownloadReceipt,
     ): String {
         val sample = client.access?.let { ModelDownloadEvidence(it, catalogId, repo, parts) }
@@ -427,19 +457,20 @@ internal class ModelHost(
         val id = ++searchTicket
         searching = true
         searchProblem = null
-        request = scope.launch {
-            try {
-                action(id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (id == searchTicket && !stopIfRevoked(error)) {
-                    searchProblem = providerOperationProblem(error, "仓库查询失败。请检查实例的网络。")
+        request =
+            scope.launch {
+                try {
+                    action(id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (id == searchTicket && !stopIfRevoked(error)) {
+                        searchProblem = providerOperationProblem(error, "仓库查询失败。请检查实例的网络。")
+                    }
+                } finally {
+                    if (id == searchTicket) searching = false
                 }
-            } finally {
-                if (id == searchTicket) searching = false
             }
-        }
     }
 
     fun search(limit: Int = 20) {
@@ -501,6 +532,7 @@ internal fun LocalModelsScreen(
                 }
             }
         }
+
         fun visit(next: LocalModelsTab) {
             restoredTab = next
             host.visit(next)
@@ -513,16 +545,19 @@ internal fun LocalModelsScreen(
             refreshing = host.loading,
             onRefresh = if (host.idle && !offline) host::refresh else null,
             action = {
-                val label = when (host.tab) {
-                    LocalModelsTab.CATALOG -> "更新推荐模型"
-                    LocalModelsTab.JOBS -> "刷新下载任务"
-                    else -> "查看实例模型"
-                }
+                val label =
+                    when (host.tab) {
+                        LocalModelsTab.CATALOG -> "更新推荐模型"
+                        LocalModelsTab.JOBS -> "刷新下载任务"
+                        else -> "查看实例模型"
+                    }
                 HermesIconButton(AppIconName.Refresh, label, host::refresh, enabled = host.idle && !offline)
             },
         ) {
             ModelWorkspaceSections(
-                client.access, LocalModelsTab.entries.map { it.icon to it.label }, host.tab.ordinal,
+                client.access,
+                LocalModelsTab.entries.map { it.icon to it.label },
+                host.tab.ordinal,
                 enabled = !host.writing && !host.loading && !host.revoked,
             ) { visit(LocalModelsTab.entries[it]) }
             if (host.loading || host.writing) SettingsProgress()
@@ -534,28 +569,34 @@ internal fun LocalModelsScreen(
                 TextButton({ visit(LocalModelsTab.JOBS) }, enabled = !host.writing && !host.loading) { Text("查看下载任务") }
             }
             val status = host.status
-            if (!host.revoked && (status == null || host.staleStatus || host.needsReview) &&
+            if (!host.revoked &&
+                (status == null || host.staleStatus || host.needsReview) &&
                 (host.tab != LocalModelsTab.JOBS || host.needsReview)
             ) {
                 ModelSettingNote(
-                    if (status == null) "查看共享服务和模型文件后，才可更改实例模型。"
-                    else "实例状态可能已变化。请重新读取，再更改模型或服务。",
+                    if (status == null) {
+                        "查看共享服务和模型文件后，才可更改实例模型。"
+                    } else {
+                        "实例状态可能已变化。请重新读取，再更改模型或服务。"
+                    },
                 )
                 TextButton(
-                    onClick = host::requestRead, enabled = host.idle && !offline,
+                    onClick = host::requestRead,
+                    enabled = host.idle && !offline,
                 ) { Text("查看实例模型") }
             }
             when {
                 host.revoked -> Unit
                 status?.supported == false -> ModelFeedback("此实例不支持管理本地模型。请检查 Hermes 版本。")
-                else -> when (host.tab) {
-                    LocalModelsTab.STATUS -> status?.let { ModelHostStatus(host, it) }
-                    LocalModelsTab.CATALOG -> HostRecommendations(host)
-                    LocalModelsTab.INSTALLED -> status?.let { HostInstalledModels(host, it) }
-                    LocalModelsTab.HUB -> HostModelRepository(host)
-                    LocalModelsTab.SIDELOAD -> HostImport(host)
-                    LocalModelsTab.JOBS -> HostTransfers(host)
-                }
+                else ->
+                    when (host.tab) {
+                        LocalModelsTab.STATUS -> status?.let { ModelHostStatus(host, it) }
+                        LocalModelsTab.CATALOG -> HostRecommendations(host)
+                        LocalModelsTab.INSTALLED -> status?.let { HostInstalledModels(host, it) }
+                        LocalModelsTab.HUB -> HostModelRepository(host)
+                        LocalModelsTab.SIDELOAD -> HostImport(host)
+                        LocalModelsTab.JOBS -> HostTransfers(host)
+                    }
             }
         }
         if (host.readingConsent) {
@@ -570,7 +611,11 @@ internal fun LocalModelsScreen(
         }
         host.action?.let { pending ->
             ModelDecision(
-                pending.title, pending.description, pending.label, { host.action = null }, destructive = pending.destructive,
+                pending.title,
+                pending.description,
+                pending.label,
+                { host.action = null },
+                destructive = pending.destructive,
             ) { host.run(pending) }
         }
     }

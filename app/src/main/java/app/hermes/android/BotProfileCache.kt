@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import org.json.JSONArray
@@ -31,6 +32,28 @@ internal class BotProfileCache(
     fun hasModelPreferenceReceipt(profile: String): Boolean =
         current && !directoryDenied && approvals.matches(receipt, "v1") && approvals.matches(profile, login)
 
+    /** Pair with a receipt check on IO. A login change or a different roster invalidates the snapshot. */
+    internal fun captureDirectoryAccess(): () -> Boolean {
+        val captured = prefs.getString("directory", null)
+        return { current && !directoryDenied && prefs.getString("directory", null) == captured }
+    }
+
+    /** A prior preview never belongs to a replacement login or a re-created, same-named Bot.
+     * This local invalidation token cannot grant access or substitute for either directory receipt. */
+    internal fun phonePreviewEpoch(profile: String): String? {
+        if (!current || directoryDenied) return null
+        return prefs.getString("preview.reset", null).orEmpty() + prefs.getString("preview.removed.$profile", null).orEmpty()
+    }
+
+    internal fun observeDirectory(onChanged: () -> Unit): AutoCloseable {
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key == "login" || key == "denied" || key == "directory" || key.startsWith("preview.")) onChanged()
+            }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return AutoCloseable { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     fun directory(): NativeProfileDirectory? {
         if (!current) return null
         val checked = approvals.matches(receipt, "v1")
@@ -50,12 +73,52 @@ internal class BotProfileCache(
         }.getOrElse { noGrants }
     }
 
+    private fun cachedProfileNames(): Set<String> {
+        val names = mutableSetOf<String>()
+        for (key in prefs.all.keys) {
+            val candidate =
+                when {
+                    key.startsWith("profile.") -> key.removePrefix("profile.")
+                    key.startsWith("draft.") -> key.removePrefix("draft.").substringBeforeLast('.', "")
+                    else -> ""
+                }
+            if (nativeProfileName.matches(candidate)) names.add(candidate)
+        }
+        assets.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".png")) {
+                val candidate = file.name.removeSuffix(".png")
+                if (nativeProfileName.matches(candidate)) names.add(candidate)
+            }
+        }
+        return names
+    }
+
+    private fun revokeExpired(expired: Set<String>) {
+        if (expired.isEmpty()) return
+        synchronized(prefs) {
+            if (!current) return
+            val edit = prefs.edit()
+            for (name in expired) {
+                edit.putString("preview.removed.$name", UUID.randomUUID().toString())
+                edit.remove("profile.$name")
+                BotProfileField.entries.forEach { edit.remove(draftKey(name, it)) }
+            }
+            // The following directory commit flushes these invalidations and removals synchronously.
+            edit.apply()
+            expired.forEach(approvals::revoke)
+            expired.forEach { name -> file(name).delete() }
+        }
+    }
+
     fun saveDirectory(
         value: NativeProfileDirectory,
         complete: Boolean = true,
     ) {
         if (!current) return
         if (complete) {
+            val allowed = value.profiles.toSet()
+            val expired = (directory()?.profiles.orEmpty() + cachedProfileNames()).toSet() - allowed
+            revokeExpired(expired)
             value.profiles.forEach { approvals.grant(it, login) }
             approvals.grant(receipt, "v1")
         }
@@ -74,7 +137,7 @@ internal class BotProfileCache(
     fun restrictDirectory(allowed: Set<String>) {
         if (!current) return
         val known = directory() ?: noGrants
-        val expired = known.profiles - allowed
+        val expired = (known.profiles + cachedProfileNames()).toSet() - allowed
         val retained = known.restrictedTo(allowed)
         if (!approvals.matches(receipt, "v1")) {
             // Migrate only the intersection with a previously visible legacy snapshot.
@@ -84,7 +147,7 @@ internal class BotProfileCache(
         } else if (expired.isEmpty()) {
             return
         }
-        expired.forEach(approvals::revoke)
+        revokeExpired(expired)
         saveDirectory(retained, complete = false)
     }
 
@@ -141,9 +204,15 @@ internal class BotProfileCache(
         prefs.edit().putString("profile.${summary.name}", json.toString()).apply()
     }
 
-    private fun draftKey(name: String, field: BotProfileField) = "draft.$name.${field.name}"
+    private fun draftKey(
+        name: String,
+        field: BotProfileField,
+    ) = "draft.$name.${field.name}"
 
-    fun draft(name: String, field: BotProfileField): BotFieldDraft? {
+    fun draft(
+        name: String,
+        field: BotProfileField,
+    ): BotFieldDraft? {
         if (!current) return null
         val raw = prefs.getString(draftKey(name, field), null) ?: return null
         return runCatching {
@@ -158,17 +227,22 @@ internal class BotProfileCache(
         }.getOrNull()
     }
 
-    fun saveDraft(name: String, field: BotProfileField, draft: BotFieldDraft?) {
+    fun saveDraft(
+        name: String,
+        field: BotProfileField,
+        draft: BotFieldDraft?,
+    ) {
         if (!current) return
-        val encoded = draft?.let {
-            JSONObject()
-                .put("value", it.value)
-                .put("provider", it.provider)
-                .put("baseline", it.baseline)
-                .put("pending", it.pending)
-                .put("reviewed", it.reviewed)
-                .toString()
-        }
+        val encoded =
+            draft?.let {
+                JSONObject()
+                    .put("value", it.value)
+                    .put("provider", it.provider)
+                    .put("baseline", it.baseline)
+                    .put("pending", it.pending)
+                    .put("reviewed", it.reviewed)
+                    .toString()
+            }
         prefs.edit().putString(draftKey(name, field), encoded).apply()
     }
 
@@ -223,7 +297,13 @@ internal class BotProfileCache(
 
     fun clear() {
         synchronized(prefs) {
-            if (current) prefs.edit().clear().apply()
+            if (current) {
+                prefs
+                    .edit()
+                    .clear()
+                    .putString("preview.reset", UUID.randomUUID().toString())
+                    .apply()
+            }
             assets.listFiles()?.forEach { it.delete() }
             assets.delete()
         }
@@ -231,10 +311,13 @@ internal class BotProfileCache(
 
     fun forgetDirectory(denied: Boolean) {
         if (current) {
-            directory()?.profiles?.forEach(approvals::revoke)
+            val expired = directory()?.profiles.orEmpty() + cachedProfileNames()
+            expired.forEach(approvals::revoke)
+            expired.forEach(::forget)
             prefs.commitRevocation {
                 remove("directory")
                 putBoolean("denied", denied)
+                putString("preview.reset", UUID.randomUUID().toString())
             }
         }
     }

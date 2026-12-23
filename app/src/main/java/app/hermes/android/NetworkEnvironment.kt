@@ -5,24 +5,25 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class RouteKind { UNKNOWN, NONE, WIFI, MOBILE, VPN, OTHER }
 
@@ -104,7 +105,10 @@ internal object DeviceNetwork {
     }
 
     /** Only the duration of already scheduled work. A reconnect never schedules another job. */
-    suspend fun <T> duringWork(context: Context, block: suspend () -> T): T =
+    suspend fun <T> duringWork(
+        context: Context,
+        block: suspend () -> T,
+    ): T =
         coroutineScope {
             val watcher = launch { watch(context).collect {} }
             try {
@@ -217,11 +221,12 @@ internal object DeviceNetwork {
                 val route = pending
                 if (route != null) {
                     val previous = state.value
-                    mutable.value = route.copy(
-                        blocked = blocked,
-                        epoch = previous.epoch,
-                        revision = if (wake && !blocked && !route.captive) previous.revision + 1 else previous.revision,
-                    )
+                    mutable.value =
+                        route.copy(
+                            blocked = blocked,
+                            epoch = previous.epoch,
+                            revision = if (wake && !blocked && !route.captive) previous.revision + 1 else previous.revision,
+                        )
                     pending = null
                     wake = false
                 } else {
@@ -264,7 +269,11 @@ internal fun rememberDeviceNetwork(
     context: Context = LocalContext.current,
     lifecycle: Lifecycle = LocalLifecycleOwner.current.lifecycle,
 ): NetworkEnvironment {
-    val flow = remember(context) { DeviceNetwork.watch(context) }
-    val route by flow.collectAsStateWithLifecycle(initialValue = DeviceNetwork.state.value, lifecycle = lifecycle)
+    val route by DeviceNetwork.state.collectAsStateWithLifecycle(lifecycle = lifecycle)
+    LaunchedEffect(context, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            DeviceNetwork.watch(context).collect {}
+        }
+    }
     return route
 }

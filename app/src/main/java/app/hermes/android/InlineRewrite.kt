@@ -42,8 +42,9 @@ internal class InlineRewrite(
     val editor = TextFieldState(original)
     var submitting by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    val hasFiles = message?.let { it.attachmentNames.isNotEmpty() || it.attachmentIds.isNotEmpty() || it.hasHiddenOriginalAttachments } == true ||
-        roomEvent?.files?.isNotEmpty() == true
+    val hasFiles =
+        message?.let { it.attachmentNames.isNotEmpty() || it.attachmentIds.isNotEmpty() || it.hasHiddenOriginalAttachments } == true ||
+            roomEvent?.files?.isNotEmpty() == true
 
     init {
         require((message == null) != (roomEvent == null))
@@ -124,7 +125,8 @@ internal fun InlineRewriteComposer(
         }
         if (branch != null) {
             HermesButton(
-                "在新分支中另存修改", { branch(text) },
+                "在新分支中另存修改",
+                { branch(text) },
                 style = HermesButtonStyle.Text,
                 leadingIcon = AppIconName.Branch,
                 enabled = valid && !draft.submitting && text.isNotBlank(),

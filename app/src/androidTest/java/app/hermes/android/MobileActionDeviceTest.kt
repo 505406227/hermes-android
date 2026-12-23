@@ -281,4 +281,129 @@ class MobileActionDeviceTest {
             app.deleteSharedPreferences(id)
         }
     }
+
+    @Test fun withdrawalPreservesPendingReceiptsAndEffectsWhilePausePreservesActiveRegistration() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val identity = "account-" + UUID.randomUUID().toString().padEnd(43, 'w')
+        val scope = AccountStorageScope.registered(identity)
+        val binding = MobileBinding("fixture-w", "test".repeat(10))
+
+        fun enrollment() = MobileRegistration(app, scope, "demo", false)
+
+        fun ledger() = MobileEffectLedger(app, scope, "demo")
+
+        fun receipts() = MobileReceiptLog(app, scope, "demo")
+
+        val task = MobileTask("req-w1", "lease1", "timers.start", JSONObject().put("duration_seconds", 45))
+        try {
+            enrollment().prepare(binding.id, withdrawing = false)
+            assertNull(enrollment().activeDeviceId)
+            enrollment().acknowledge(binding.id, withdrawn = false)
+            assertEquals(binding.id, enrollment().activeDeviceId)
+
+            // Pause preserves registration and activeDeviceId without marking withdrawalPending.
+            enrollment().setPaused(true)
+            assertTrue(enrollment().paused)
+            assertEquals(binding.id, enrollment().activeDeviceId)
+            assertFalse(enrollment().withdrawalPending)
+            enrollment().setPaused(false)
+            assertFalse(enrollment().paused)
+
+            // Reserve effect + prepare unconfirmed receipt, then withdraw permanently.
+            assertTrue(ledger().reserve(binding, task))
+            val pendingEffect = requireNotNull(ledger().unconfirmed)
+            receipts().prepare(binding, task, mobileResult("succeeded"))
+            assertTrue(receipts().hasPending)
+
+            enrollment().prepare(binding.id, withdrawing = true)
+            assertNull(enrollment().activeDeviceId)
+            assertTrue(enrollment().withdrawalPending)
+            enrollment().acknowledge(binding.id, withdrawn = true)
+            assertTrue(enrollment().withdrawn)
+            assertNull(enrollment().activeDeviceId)
+
+            // Both effect ledger and unconfirmed receipt ledger survive permanent withdrawal.
+            assertEquals(pendingEffect, ledger().unconfirmed)
+            assertTrue(receipts().hasPending)
+            assertEquals(1, receipts().outstanding(binding).size)
+
+            // Normal listen without explicit reset is blocked after permanent withdrawal.
+            assertTrue(runCatching { enrollment().prepare(binding.id, withdrawing = false) }.isFailure)
+        } finally {
+            val key = UUID.nameUUIDFromBytes(identity.encodeToByteArray())
+            for (feature in listOf("calendar_registration", "mobile_effects")) {
+                app.deleteSharedPreferences(accountPreferenceName(feature, key))
+            }
+        }
+    }
+
+    @Test fun persistentChatBannerClosesImmediatelyWhenAllCapabilityGrantsAreRevoked() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val origin = "https://actions-persist.invalid/".toHttpUrl()
+        val api = Api(app, origin)
+        val owner =
+            DashboardAccount(
+                api,
+                AccountStorageScope.forAccount(origin, NativeAccountIdentity("acct-p", "test")),
+                "acct-p",
+            )
+        val subject =
+            MobileGrantSubject(
+                serverOrigin = origin.toString().removeSuffix("/"),
+                accountIdentity = owner.storage.identity,
+                deviceId = "dev-persist-1",
+                botProfile = "rose",
+            )
+        val store = MobileGrantStore(InMemoryMobileGrantStorage())
+        val coordinator = MobileExecutionCoordinator(store)
+        store.upsert(
+            MobileCapabilityGrant(
+                subject = subject,
+                capability = MobileCapability.REMINDERS,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(allReminders = true),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                allowBackground = false,
+                createdAtWallMs = System.currentTimeMillis(),
+            ),
+        )
+        val chat = SessionState("editor-p").also { it.botProfile = "rose" }
+        val grant = PhoneProfileAccess()
+        val controller =
+            MobileActionChat(owner, { true }) { profile, _ ->
+                MobileChatPlan(owner, profile, grant, "当前私聊", { true }) {
+                    MobileChatDestination(chat) { true }
+                }
+            }
+        val selected = requireNotNull(controller.prepare(owner, "rose"))
+        assertTrue(
+            controller.start(
+                plan = selected,
+                scope = MobileActionScope(),
+                windowPolicy = MobileWindowPolicy.persistent(allowBackground = false),
+                revocationCheck = { hasAnyPermittingGrant(store, subject) },
+                persistentRegistration = true,
+            ),
+        )
+        val request = requireNotNull(controller.current)
+        val tick = mutableStateOf(0)
+        ui.setContent {
+            val ignored = tick.value
+            HermesTheme {
+                if (ignored >= 0) controller.Banner(chat, visible = true)
+            }
+        }
+        ui.onNodeWithText("暂停 · 持续生效").assertExists()
+
+        // Revoking all capability grants trips revocationCheck and immediately closes the Banner.
+        ui.runOnIdle {
+            coordinator.revokeSubject(subject)
+            assertFalse(hasAnyPermittingGrant(store, subject))
+            assertEquals(0L, request.window.remaining(SystemClock.elapsedRealtime()))
+            tick.value++
+        }
+        ui.onNodeWithText("暂停 · 持续生效").assertDoesNotExist()
+        ui.runOnIdle { assertNull(controller.current) }
+    }
 }

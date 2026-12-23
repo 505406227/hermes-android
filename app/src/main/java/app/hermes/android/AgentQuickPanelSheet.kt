@@ -179,10 +179,12 @@ internal fun AgentQuickPanelSheet(
             }
             return@ModalBottomSheet
         }
+
         fun open(action: AgentPanelAction) {
             val issue = actions.open(owner, action)
             if (issue == null) onDismiss() else notice = issue
         }
+
         fun bind(action: AgentPanelAction?): (() -> Unit)? = action?.let { entry -> { open(entry) } }
         notice?.let { issue -> SettingsNoticeCard(issue, tone = HermesBadgeTone.Warning) }
         AgentQuickPanelContent(

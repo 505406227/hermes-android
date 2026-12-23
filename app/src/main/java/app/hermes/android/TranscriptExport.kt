@@ -135,7 +135,10 @@ internal class PreparedTranscript(
 
     private fun pageName(index: Int): String = excerpt.fileName(TranscriptFormat.Picture, if (archive) index + 1 else null)
 
-    private fun InputStream.writeChecked(output: OutputStream, allowed: () -> Boolean) {
+    private fun InputStream.writeChecked(
+        output: OutputStream,
+        allowed: () -> Boolean,
+    ) {
         val buffer = ByteArray(64 * 1024)
         while (true) {
             val read = read(buffer)
@@ -145,7 +148,10 @@ internal class PreparedTranscript(
         }
     }
 
-    fun write(output: OutputStream, allowed: () -> Boolean = { true }) {
+    fun write(
+        output: OutputStream,
+        allowed: () -> Boolean = { true },
+    ) {
         check(readable() && allowed())
         when {
             text != null -> text.byteInputStream().use { it.writeChecked(output, allowed) }
@@ -159,7 +165,12 @@ internal class PreparedTranscript(
                         zip.closeEntry()
                     }
                 }
-            else -> pages.single().file.inputStream().use { it.writeChecked(output, allowed) }
+            else ->
+                pages
+                    .single()
+                    .file
+                    .inputStream()
+                    .use { it.writeChecked(output, allowed) }
         }
         check(readable() && allowed())
     }

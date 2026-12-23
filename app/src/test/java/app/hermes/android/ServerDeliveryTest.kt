@@ -669,6 +669,7 @@ class ServerDeliveryTest {
             MockWebServer().use { server ->
                 server.start(InetAddress.getLoopbackAddress(), 0)
                 val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+
                 fun open() = LibraryArtifactIndex(prefs, "fixture")
                 val index = open()
                 val first = item()
@@ -685,16 +686,18 @@ class ServerDeliveryTest {
                 queue("report")
                 assertEquals("report", original.download(first) { true }.decodeToString())
                 val prior = phoneTextDigest("report")
-                val oldKey = phoneTextDigest(
-                    "${first.profile}\u0000${first.sessionId}\u0000${first.id}\u0000${first.messageId}\u0000source",
-                )
+                val oldKey =
+                    phoneTextDigest(
+                        "${first.profile}\u0000${first.sessionId}\u0000${first.id}\u0000${first.messageId}\u0000source",
+                    )
                 assertEquals(prior, versionRecords[oldKey])
                 assertEquals(prior, original.editorDigest(first) { true })
                 val oldLease = original.lease(first) { true }
-                val versions = DeliveryVersions(versionRecords::get) { key, value ->
-                    versionRecords[key] = value
-                    true
-                }
+                val versions =
+                    DeliveryVersions(versionRecords::get) { key, value ->
+                        versionRecords[key] = value
+                        true
+                    }
                 versions.verifyDigest(first, "output", prior, oldLease)
 
                 val worker = open()

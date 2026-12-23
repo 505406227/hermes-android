@@ -32,21 +32,27 @@ internal class DeliveryVersions(
         verifyDigest(item, variant, bytes.toByteString().sha256().hex(), lease)
     }
 
-    private fun key(item: SafeLibraryArtifact, variant: String) =
-        phoneTextDigest(
-            "${item.profile}\u0000${item.sessionId}\u0000${item.inIndexScope(item.id)}\u0000${item.messageId}\u0000$variant",
-        )
+    private fun key(
+        item: SafeLibraryArtifact,
+        variant: String,
+    ) = phoneTextDigest(
+        "${item.profile}\u0000${item.sessionId}\u0000${item.inIndexScope(item.id)}\u0000${item.messageId}\u0000$variant",
+    )
 
     /** Opening an editor may verify an earlier receipt, never create one. */
-    fun pinnedSource(item: SafeLibraryArtifact, lease: DeliveryLease): String = synchronized(lock) {
-        lease.verify()
-        val value = read(key(item, "source")) ?: throw ApiException("请先在成果中打开原件，再编辑。")
-        if (item.writeDigest != null && value !in item.writeDigest.writeFingerprints().orEmpty()) {
-            throw ApiException(VERSION_CHANGED)
+    fun pinnedSource(
+        item: SafeLibraryArtifact,
+        lease: DeliveryLease,
+    ): String =
+        synchronized(lock) {
+            lease.verify()
+            val value = read(key(item, "source")) ?: throw ApiException("请先在成果中打开原件，再编辑。")
+            if (item.writeDigest != null && value !in item.writeDigest.writeFingerprints().orEmpty()) {
+                throw ApiException(VERSION_CHANGED)
+            }
+            lease.verify()
+            value
         }
-        lease.verify()
-        value
-    }
 
     fun verifyDigest(
         item: SafeLibraryArtifact,

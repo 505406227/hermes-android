@@ -19,9 +19,13 @@ internal class SubagentEditors {
     fun bind(parent: TaskLocation?): SubagentEditors {
         val original = location
         if (parent != original) {
-            if (parent != null && original != null && original.owner == parent.owner &&
-                original.sessionKey == parent.sessionKey && original.sessionId == parent.sessionId &&
-                original.sessionEpoch == parent.sessionEpoch && original.accessRevision == parent.accessRevision
+            if (parent != null &&
+                original != null &&
+                original.owner == parent.owner &&
+                original.sessionKey == parent.sessionKey &&
+                original.sessionId == parent.sessionId &&
+                original.sessionEpoch == parent.sessionEpoch &&
+                original.accessRevision == parent.accessRevision
             ) {
                 previous += saved.filter { it.retained() && it.draft.isNotBlank() }
                 saved.clear()
@@ -33,7 +37,10 @@ internal class SubagentEditors {
         return this
     }
 
-    fun select(row: SubagentRosterItem, retained: () -> Boolean): ReviewedSubagent {
+    fun select(
+        row: SubagentRosterItem,
+        retained: () -> Boolean,
+    ): ReviewedSubagent {
         saved.removeAll { !it.retained() }
         val matched = saved.singleOrNull { it.row.sameInstance(row) }
         if (matched != null) {
@@ -52,7 +59,10 @@ internal class SubagentEditors {
         (previous + saved).filter { it.retained() && it.draft.isNotBlank() && (it !in active || !it.row.controlEligible) }
 }
 
-internal class ReviewedSubagent(initial: SubagentRosterItem, val retained: () -> Boolean) {
+internal class ReviewedSubagent(
+    initial: SubagentRosterItem,
+    val retained: () -> Boolean,
+) {
     var row by mutableStateOf(initial)
         private set
     var draft by mutableStateOf("")

@@ -51,19 +51,28 @@ internal class SessionActionOwner(
 
     suspend fun readGoal(manual: Boolean): SessionGoalSnapshot? {
         val route = controlRoute
-        val epoch = session.live?.native?.takeIf { it.connection?.subscription?.sessionId == id }?.epoch
+        val epoch =
+            session.live
+                ?.native
+                ?.takeIf { it.connection?.subscription?.sessionId == id }
+                ?.epoch
         return controller.readStoredGoal(profile, id, epoch, manual) { allowed() && controlRoute == route }
     }
 
-    suspend fun readContinuation(trace: PromptActionReceipt, manual: Boolean): PromptActionReceipt {
+    suspend fun readContinuation(
+        trace: PromptActionReceipt,
+        manual: Boolean,
+    ): PromptActionReceipt {
         val route = controlRoute
+
         fun current() = allowed() && trace.session == id && route == controlRoute
         if (!current()) throw NativeTurnUnconfirmed()
-        return trace.readDetached(
-            profile,
-            readEvents = { params -> controller.readStoredEvents(profile, id, params, manual, ::current) },
-            readReceipt = { admission -> controller.readStoredReceipt(profile, id, admission, ::current, manual) },
-        ).also { if (!current()) throw NativeTurnUnconfirmed() }
+        return trace
+            .readDetached(
+                profile,
+                readEvents = { params -> controller.readStoredEvents(profile, id, params, manual, ::current) },
+                readReceipt = { admission -> controller.readStoredReceipt(profile, id, admission, ::current, manual) },
+            ).also { if (!current()) throw NativeTurnUnconfirmed() }
     }
 
     suspend fun <T> attached(
@@ -72,6 +81,7 @@ internal class SessionActionOwner(
         block: suspend (NativeGatewayConnection, NativeAttachment) -> T,
     ): T? {
         val route = controlRoute
+
         fun authorize() {
             verify()
             if (route != controlRoute || !beforeOpen()) throw NativeTurnUnconfirmed()
@@ -146,8 +156,14 @@ internal fun SessionActivityControls(
     val isCurrent by rememberUpdatedState(current)
     val owner =
         remember(
-            controller, session, profile, auth, session.sessionId, session.accessRevision,
-            controller.captureSessionEpoch(session.key), controller.captureProfileEpoch(profile),
+            controller,
+            session,
+            profile,
+            auth,
+            session.sessionId,
+            session.accessRevision,
+            controller.captureSessionEpoch(session.key),
+            controller.captureProfileEpoch(profile),
         ) {
             SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) {
                 isCurrent()

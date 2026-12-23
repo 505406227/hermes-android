@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -44,8 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesSemanticColors
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.ensureMinimumContrast
+import app.hermes.android.designsystem.prefersDarkInk
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -241,6 +244,43 @@ private fun EditDiffHeaderBar(
     }
 }
 
+@Immutable
+internal data class EditDiffPalette(
+    val baseBg: Color,
+    val addedBg: Color,
+    val removedBg: Color,
+    val hunkBg: Color,
+    val addedInk: Color,
+    val removedInk: Color,
+    val hunkInk: Color,
+    val addedSymbolInk: Color,
+    val removedSymbolInk: Color,
+    val contextInk: Color,
+)
+
+internal fun resolveEditDiffPalette(
+    p: Palette,
+    semantic: HermesSemanticColors,
+): EditDiffPalette {
+    val baseBg = semantic.codeSyntax.container
+    val codeInk = if (semantic.codeSyntax.plain != Color.Unspecified) semantic.codeSyntax.plain else p.ink
+    val addedBg = semantic.successContainer.copy(alpha = 0.52f).compositeOver(baseBg)
+    val removedBg = semantic.dangerContainer.copy(alpha = 0.52f).compositeOver(baseBg)
+    val hunkBg = semantic.infoContainer.copy(alpha = 0.45f).compositeOver(baseBg)
+    return EditDiffPalette(
+        baseBg = baseBg,
+        addedBg = addedBg,
+        removedBg = removedBg,
+        hunkBg = hunkBg,
+        addedInk = ensureMinimumContrast(codeInk, addedBg, 4.5, preferLight = !prefersDarkInk(addedBg)),
+        removedInk = ensureMinimumContrast(codeInk, removedBg, 4.5, preferLight = !prefersDarkInk(removedBg)),
+        hunkInk = ensureMinimumContrast(semantic.onInfoContainer, hunkBg, 4.5, preferLight = !prefersDarkInk(hunkBg)),
+        addedSymbolInk = ensureMinimumContrast(semantic.onSuccessContainer, addedBg, 4.5, preferLight = !prefersDarkInk(addedBg)),
+        removedSymbolInk = ensureMinimumContrast(semantic.onDangerContainer, removedBg, 4.5, preferLight = !prefersDarkInk(removedBg)),
+        contextInk = ensureMinimumContrast(p.ink2, baseBg, 4.5, preferLight = !prefersDarkInk(baseBg)),
+    )
+}
+
 @Composable
 private fun UnifiedDiffViewport(
     p: Palette,
@@ -251,24 +291,17 @@ private fun UnifiedDiffViewport(
 ) {
     val semantic = LocalHermesSemanticColors.current
     val shape = RoundedCornerShape(12.dp)
-    val baseBg = p.chip
-    val addedOverlay = semantic.successContainer.copy(alpha = 0.52f)
-    val removedOverlay = semantic.dangerContainer.copy(alpha = 0.52f)
-    val hunkOverlay = semantic.waitingContainer.copy(alpha = 0.45f)
-    val addedBg = remember(addedOverlay, baseBg) { addedOverlay.compositeOver(baseBg) }
-    val removedBg = remember(removedOverlay, baseBg) { removedOverlay.compositeOver(baseBg) }
-    val hunkBg = remember(hunkOverlay, baseBg) { hunkOverlay.compositeOver(baseBg) }
-    val addedInk = remember(p.ink, addedBg) { ensureMinimumContrast(p.ink, addedBg, 4.5) }
-    val removedInk = remember(p.ink, removedBg) { ensureMinimumContrast(p.ink, removedBg, 4.5) }
-    val hunkInk = remember(semantic.onWaitingContainer, hunkBg) { ensureMinimumContrast(semantic.onWaitingContainer, hunkBg, 4.5) }
-    val addedSymbolInk =
-        remember(semantic.onSuccessContainer, addedBg) {
-            ensureMinimumContrast(semantic.onSuccessContainer, addedBg, 4.5)
-        }
-    val removedSymbolInk =
-        remember(semantic.onDangerContainer, removedBg) {
-            ensureMinimumContrast(semantic.onDangerContainer, removedBg, 4.5)
-        }
+    val diffColors = remember(p, semantic) { resolveEditDiffPalette(p, semantic) }
+    val baseBg = diffColors.baseBg
+    val addedBg = diffColors.addedBg
+    val removedBg = diffColors.removedBg
+    val hunkBg = diffColors.hunkBg
+    val addedInk = diffColors.addedInk
+    val removedInk = diffColors.removedInk
+    val hunkInk = diffColors.hunkInk
+    val addedSymbolInk = diffColors.addedSymbolInk
+    val removedSymbolInk = diffColors.removedSymbolInk
+    val contextInk = diffColors.contextInk
 
     val heightMod = if (maxHeightDp != null) Modifier.heightIn(max = maxHeightDp.dp) else Modifier.fillMaxHeight()
     Box(
@@ -316,15 +349,15 @@ private fun UnifiedDiffViewport(
                     }
                     DiffLineKind.Omitted -> {
                         rowBg = Color.Transparent
-                        symbolInk = p.ink2
-                        textInk = p.ink2
+                        symbolInk = contextInk
+                        textInk = contextInk
                         boldSymbol = false
                         semanticPrefix = null
                     }
                     DiffLineKind.Context -> {
                         rowBg = Color.Transparent
-                        symbolInk = p.ink2
-                        textInk = p.ink2
+                        symbolInk = contextInk
+                        textInk = contextInk
                         boldSymbol = false
                         semanticPrefix = null
                     }
@@ -350,7 +383,7 @@ private fun UnifiedDiffViewport(
                         style = HermesCodeTextStyle,
                         fontWeight = if (boldSymbol) FontWeight.Bold else FontWeight.Normal,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.width(24.dp),
+                        modifier = Modifier.widthIn(min = 24.dp),
                         softWrap = false,
                     )
                     Text(

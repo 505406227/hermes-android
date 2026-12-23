@@ -292,7 +292,10 @@ internal val ExternalShortcutAction.requiresStandardMode: Boolean
 
 /** Move in the visible, authorized recent feed. Do not guess the current item
  * from a title or default to another recipient if the source has vanished. */
-internal fun List<MessageFeedRow>.adjacentConversation(session: SessionState, step: Int): MessageFeedRow? {
+internal fun List<MessageFeedRow>.adjacentConversation(
+    session: SessionState,
+    step: Int,
+): MessageFeedRow? {
     if (step != -1 && step != 1 || session.stale || session.previewUnavailable) return null
     val rows = filter(ConversationFilter.Recent::includes)
     val index = rows.indices.singleOrNull { rows[it].namesDestination(session) } ?: return null

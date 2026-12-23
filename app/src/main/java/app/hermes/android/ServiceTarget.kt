@@ -238,6 +238,7 @@ internal data class ServiceTarget(
 
 private val serviceIds = ServiceId.entries.associateBy { it.id }
 private val httpActions = ServiceAction.entries.takeWhile { it != ServiceAction.HTTP }.associateBy { it.name }
+private val rpcSubOperationPattern = Regex("[a-z0-9][a-z0-9_.-]{0,63}")
 
 internal fun ServiceAvailability.rest(
     path: String,
@@ -262,14 +263,25 @@ internal fun ServiceAvailability.rpc(
     profile: String,
     session: String? = null,
     attachmentName: String? = null,
-) = ServiceTarget(
-    serviceIds["hermes.rpc." + method.substringBefore('.')] ?: ServiceId.HERMES_RPC,
-    ServiceAction.RPC,
-    instancePath,
-    if (attachmentName != null) ServiceScope.of(session, attachmentName) else session?.let { ServiceScope.of(it) },
-    ServiceScope.of(profile),
-    ServiceScope.of(method),
-)
+    subOperation: String? = null,
+    subjectId: String? = null,
+): ServiceTarget {
+    val cleanSubOperation = subOperation?.takeIf(rpcSubOperationPattern::matches)
+    val subject =
+        when {
+            attachmentName != null -> ServiceScope.of(session, attachmentName)
+            subjectId != null -> ServiceScope.of(session, subjectId)
+            else -> session?.let { ServiceScope.of(it) }
+        }
+    return ServiceTarget(
+        serviceIds["hermes.rpc." + method.substringBefore('.')] ?: ServiceId.HERMES_RPC,
+        ServiceAction.RPC,
+        instancePath,
+        subject,
+        ServiceScope.of(profile),
+        if (cleanSubOperation != null) ServiceScope.of(method, cleanSubOperation) else ServiceScope.of(method),
+    )
+}
 
 internal fun ServiceAvailability.socket(
     profile: String,

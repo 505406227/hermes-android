@@ -23,7 +23,9 @@ internal fun relayRequestModel(body: ByteArray): String? {
                     val model = json.nextString()
                     if (!PhoneProtocol.modelId.matches(model)) return null
                     result = model
-                } else json.skipValue()
+                } else {
+                    json.skipValue()
+                }
             }
             json.endObject()
             if (json.peek() == JsonToken.END_DOCUMENT) result else null
@@ -36,7 +38,10 @@ internal fun relayRequestModel(body: ByteArray): String? {
 /** Observe only a bounded frame at a time. Forwarding is independent of parsing.
  * A successful HTTP status, a directory, a heartbeat, a bare [DONE] marker and
  * truncated assistant output are all insufficient to confirm an inference. */
-internal class RelayReply(private val mode: String, private val streaming: Boolean) {
+internal class RelayReply(
+    private val mode: String,
+    private val streaming: Boolean,
+) {
     private val pending = Buffer()
     private var invalid = false
     private var output = false
@@ -65,8 +70,11 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
     fun confirmed(): Boolean {
         if (invalid) return false
         try {
-            if (!streaming) consume(pending.readUtf8())
-            else if (!pending.exhausted()) return false
+            if (!streaming) {
+                consume(pending.readUtf8())
+            } else if (!pending.exhausted()) {
+                return false
+            }
             return !invalid && output && complete
         } catch (_: Exception) {
             return false
@@ -81,8 +89,9 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
     }
 
     private fun consume(raw: String) {
-        val data = StrictJsonReader(raw, maxDepth = 32, maxKeys = 512, maxItems = 1024).read() as? JSONObject
-            ?: return discard()
+        val data =
+            StrictJsonReader(raw, maxDepth = 32, maxKeys = 512, maxItems = 1024).read() as? JSONObject
+                ?: return discard()
         val type = data.opt("type")
         if (!data.isNull("error") || type == "error" || type == "response.failed" || type == "response.incomplete") {
             return discard()
@@ -94,10 +103,13 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
                 val message = choice.optJSONObject(if (streaming) "delta" else "message")
                 if (message != null) {
                     if ((!streaming || message.has("role")) && message.opt("role") != "assistant") return discard()
-                    if (message.hasText("content") || message.hasText("reasoning_content") ||
+                    if (message.hasText("content") ||
+                        message.hasText("reasoning_content") ||
                         message.some("tool_calls") { it.optJSONObject("function")?.hasText("name") == true } ||
                         message.hasContent()
-                    ) output = true
+                    ) {
+                        output = true
+                    }
                 }
                 if ((choice.opt("finish_reason") as? String) in setOf("stop", "length", "tool_calls", "function_call")) complete = true
             }
@@ -107,17 +119,27 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
                         output = true
                         complete = true
                     }
-                } else when (type) {
-                    "message_start" -> messageStarted = data.optJSONObject("message")?.opt("role") == "assistant"
-                    "content_block_start" -> if (data.optJSONObject("content_block")?.hasText("name") == true) output = true
-                    "content_block_delta" -> data.optJSONObject("delta")?.let {
-                        if (it.hasText("text") || it.hasText("thinking") || it.hasText("partial_json")) output = true
+                } else {
+                    when (type) {
+                        "message_start" -> messageStarted = data.optJSONObject("message")?.opt("role") == "assistant"
+                        "content_block_start" -> if (data.optJSONObject("content_block")?.hasText("name") == true) output = true
+                        "content_block_delta" ->
+                            data.optJSONObject("delta")?.let {
+                                if (it.hasText("text") || it.hasText("thinking") || it.hasText("partial_json")) output = true
+                            }
+                        "message_stop" -> complete = messageStarted
                     }
-                    "message_stop" -> complete = messageStarted
                 }
             }
             Provider.API_MODE_CODEX_RESPONSES -> {
-                val result = if (!streaming) data else if (type == "response.completed") data.optJSONObject("response") else null
+                val result =
+                    if (!streaming) {
+                        data
+                    } else if (type == "response.completed") {
+                        data.optJSONObject("response")
+                    } else {
+                        null
+                    }
                 if (streaming && type == "response.output_text.delta" && data.hasText("delta")) output = true
                 if (result != null && result.opt("status") == "completed" && result.isNull("error")) {
                     if (result.some("output") {
@@ -127,7 +149,9 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
                                 else -> false
                             }
                         }
-                    ) output = true
+                    ) {
+                        output = true
+                    }
                     complete = true
                 }
             }
@@ -135,11 +159,16 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
     }
 
     private fun JSONObject.hasText(key: String): Boolean = (opt(key) as? String)?.isNotBlank() == true
-    private fun JSONObject.hasContent(): Boolean = some("content") {
-        it.hasText("text") || it.hasText("thinking") || it.opt("type") == "tool_use" && it.hasText("name")
-    }
 
-    private inline fun JSONObject.some(key: String, matches: (JSONObject) -> Boolean): Boolean {
+    private fun JSONObject.hasContent(): Boolean =
+        some("content") {
+            it.hasText("text") || it.hasText("thinking") || it.opt("type") == "tool_use" && it.hasText("name")
+        }
+
+    private inline fun JSONObject.some(
+        key: String,
+        matches: (JSONObject) -> Boolean,
+    ): Boolean {
         val items = opt(key) as? JSONArray ?: return false
         for (index in 0 until items.length()) {
             val item = items.optJSONObject(index) ?: continue
@@ -148,5 +177,7 @@ internal class RelayReply(private val mode: String, private val streaming: Boole
         return false
     }
 
-    private companion object { const val LIMIT = 128L * 1024 }
+    private companion object {
+        const val LIMIT = 128L * 1024
+    }
 }

@@ -53,12 +53,25 @@ internal const val HEALTH_MAX_WORKOUTS = 60
 internal const val HEALTH_MAX_LOG_ENTRIES = 20
 internal const val HEALTH_MAX_FOOD_LENGTH = 200
 internal const val HEALTH_UNAVAILABLE_STAND_METRIC = "stand_minutes"
+internal const val HEALTH_HISTORY_WINDOW_DAYS = 30L
 
 private const val HEALTH_MAX_SPAN_DAYS = 731L
 private const val HEALTH_MAX_HOUR_DAYS = 4L
 private const val HEALTH_MAX_DAY_DAYS = 92L
 private const val HEALTH_MAX_LOG_LOOKBACK_DAYS = 366L
 private const val HEALTH_MAX_LOG_FUTURE_HOURS = 24L
+
+internal val HEALTH_NUTRITION_WRITE_METRICS: Set<String> =
+    setOf(
+        "dietary_energy",
+        "protein",
+        "carbohydrates",
+        "fat",
+        "sugar",
+        "fiber",
+        "sodium",
+        "caffeine",
+    )
 
 internal val HEALTH_ANDROID_UNSUPPORTED_METRICS: Set<String> =
     setOf(HEALTH_UNAVAILABLE_STAND_METRIC)
@@ -241,6 +254,68 @@ internal object HealthConnectPermissionCatalog {
         return result
     }
 
+    fun hasReadPermissionForMetric(
+        metric: String,
+        grantedPermissions: Set<String>,
+    ): Boolean =
+        when (metric) {
+            HEALTH_UNAVAILABLE_STAND_METRIC -> true
+            "resting_energy" -> {
+                val hasTotalAndActive =
+                    HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in grantedPermissions &&
+                        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in grantedPermissions
+                val hasBmr =
+                    HealthPermission.getReadPermission(BasalMetabolicRateRecord::class) in grantedPermissions
+                hasTotalAndActive || hasBmr
+            }
+            else -> {
+                val required = readRecordClassesForMetric(metric)
+                required.isNotEmpty() &&
+                    required.all { HealthPermission.getReadPermission(it) in grantedPermissions }
+            }
+        }
+
+    fun hasWritePermissionForMetric(
+        metric: String,
+        grantedPermissions: Set<String>,
+    ): Boolean {
+        val recordClass = writeRecordClassForMetric(metric) ?: return false
+        return HealthPermission.getWritePermission(recordClass) in grantedPermissions
+    }
+
+    fun missingReadPermissions(
+        metrics: Collection<String>,
+        grantedPermissions: Set<String>,
+        inBackground: Boolean = false,
+        requireHistory: Boolean = false,
+    ): Set<String> {
+        val missing = linkedSetOf<String>()
+        for (metric in metrics) {
+            if (metric == HEALTH_UNAVAILABLE_STAND_METRIC) continue
+            if (hasReadPermissionForMetric(metric, grantedPermissions)) continue
+            if (metric == "resting_energy") {
+                missing.add(HealthPermission.getReadPermission(BasalMetabolicRateRecord::class))
+            } else {
+                for (recordClass in readRecordClassesForMetric(metric)) {
+                    val permission = HealthPermission.getReadPermission(recordClass)
+                    if (permission !in grantedPermissions) missing.add(permission)
+                }
+            }
+        }
+        if (inBackground && backgroundReadPermission !in grantedPermissions) {
+            missing.add(backgroundReadPermission)
+        }
+        if (requireHistory && historyReadPermission !in grantedPermissions) {
+            missing.add(historyReadPermission)
+        }
+        return missing
+    }
+
+    fun missingWritePermissions(
+        writeMetrics: Collection<String>,
+        grantedPermissions: Set<String>,
+    ): Set<String> = requiredWritePermissions(writeMetrics).filterNotTo(linkedSetOf()) { it in grantedPermissions }
+
     internal fun readRecordClassesForMetric(metric: String): List<KClass<out Record>> =
         when (metric) {
             "steps" -> listOf(StepsRecord::class)
@@ -368,6 +443,13 @@ private data class HealthTimeBucket(
     val endInstant: Instant = end.toInstant()
 }
 
+internal data class ValidatedHealthSummaryRequest(
+    val start: OffsetDateTime,
+    val end: OffsetDateTime,
+    val interval: HealthSummaryInterval,
+    val metrics: List<String>,
+)
+
 internal class MobileHealthConnectExecutor(
     private val backend: HealthConnectBackend,
     private val clock: Clock = Clock.systemDefaultZone(),
@@ -375,10 +457,34 @@ internal class MobileHealthConnectExecutor(
 ) {
     fun availability(): HealthConnectAvailability = backend.availability()
 
-    suspend fun executeWireSummary(
+    suspend fun missingReadPermissions(
+        metrics: Collection<String>,
+        inBackground: Boolean = false,
+        requireHistory: Boolean = false,
+    ): Set<String> {
+        requireAvailable()
+        return HealthConnectPermissionCatalog.missingReadPermissions(
+            metrics = metrics,
+            grantedPermissions = backend.grantedPermissions(),
+            inBackground = inBackground,
+            requireHistory = requireHistory,
+        )
+    }
+
+    suspend fun missingWritePermissions(writeMetrics: Collection<String>): Set<String> {
+        requireAvailable()
+        return HealthConnectPermissionCatalog.missingWritePermissions(
+            writeMetrics = writeMetrics,
+            grantedPermissions = backend.grantedPermissions(),
+        )
+    }
+
+    suspend fun preflightSummary(
         arguments: JSONObject,
         allowedReadMetrics: Set<String>,
-    ): JSONObject {
+        inBackground: Boolean = false,
+        requireHistoryPermission: Boolean = false,
+    ): ValidatedHealthSummaryRequest {
         requireAvailable()
         val start = parseRequiredOffsetDateTime(arguments, "start")
         val end = parseRequiredOffsetDateTime(arguments, "end")
@@ -392,7 +498,7 @@ internal class MobileHealthConnectExecutor(
             throw MobileHealthRequestException("Health summary span cannot exceed 2 years")
         }
         val rawInterval =
-            if (arguments.isNull("interval")) {
+            if (!arguments.has("interval") || arguments.isNull("interval")) {
                 null
             } else {
                 (arguments.opt("interval") as? String)?.trim()?.takeIf { it.isNotEmpty() }
@@ -412,7 +518,63 @@ internal class MobileHealthConnectExecutor(
             )
         }
         val requestedMetrics = parseMetricsArray(arguments, allowedReadMetrics)
+        val granted = backend.grantedPermissions()
+        val needsHistory =
+            requireHistoryPermission &&
+                startInstant.isBefore(clock.instant().minus(Duration.ofDays(HEALTH_HISTORY_WINDOW_DAYS)))
+        val missing =
+            HealthConnectPermissionCatalog.missingReadPermissions(
+                metrics = requestedMetrics,
+                grantedPermissions = granted,
+                inBackground = inBackground,
+                requireHistory = needsHistory,
+            )
+        if (missing.isNotEmpty()) {
+            val missingMetrics =
+                requestedMetrics.filter { metric ->
+                    metric != HEALTH_UNAVAILABLE_STAND_METRIC &&
+                        !HealthConnectPermissionCatalog.hasReadPermissionForMetric(metric, granted)
+                }
+            val detail =
+                when {
+                    missingMetrics.isNotEmpty() ->
+                        "Missing Health Connect read permission for: ${missingMetrics.joinToString(", ")}"
+                    HealthConnectPermissionCatalog.backgroundReadPermission in missing ->
+                        "Missing Health Connect background read permission"
+                    else -> "Missing Health Connect history read permission"
+                }
+            throw MobileHealthPermissionException(detail)
+        }
+        return ValidatedHealthSummaryRequest(
+            start = start,
+            end = end,
+            interval = interval,
+            metrics = requestedMetrics,
+        )
+    }
+
+    suspend fun executeWireSummary(
+        arguments: JSONObject,
+        allowedReadMetrics: Set<String>,
+        inBackground: Boolean = false,
+        requireHistoryPermission: Boolean = false,
+    ): JSONObject {
+        val validated = preflightSummary(arguments, allowedReadMetrics, inBackground, requireHistoryPermission)
+        val start = validated.start
+        val end = validated.end
+        val startInstant = start.toInstant()
+        val endInstant = end.toInstant()
+        val interval = validated.interval
+        val requestedMetrics = validated.metrics
         val buckets = buildBuckets(start, end, interval)
+        val bucketsJson = JSONArray()
+        for (bucket in buckets) {
+            bucketsJson.put(
+                JSONObject()
+                    .put("start", bucket.start.toString())
+                    .put("end", bucket.end.toString()),
+            )
+        }
         val metricsJson = JSONObject()
         val unavailableMetrics = mutableListOf<String>()
         val unavailableReasons = JSONObject()
@@ -467,6 +629,7 @@ internal class MobileHealthConnectExecutor(
             put("start", start.toString())
             put("end", end.toString())
             put("interval", interval.wireName)
+            put("buckets", bucketsJson)
             put("metrics", metricsJson)
             if (unavailableMetrics.isNotEmpty()) {
                 put("unavailable_metrics", JSONArray(unavailableMetrics))
@@ -475,13 +638,13 @@ internal class MobileHealthConnectExecutor(
         }
     }
 
-    suspend fun executeWireLog(
+    suspend fun preflightLog(
         arguments: JSONObject,
         allowedWriteMetrics: Set<String>,
-    ): JSONObject {
+    ): List<HealthLogEntry> {
         requireAvailable()
         val rawEntries =
-            arguments.optJSONArray("entries")
+            arguments.opt("entries") as? JSONArray
                 ?: throw MobileHealthRequestException("entries array is required")
         if (rawEntries.length() !in 1..HEALTH_MAX_LOG_ENTRIES) {
             throw MobileHealthRequestException(
@@ -492,6 +655,15 @@ internal class MobileHealthConnectExecutor(
         val defaultZone = zoneProvider()
         val earliestAllowed = nowInstant.minus(Duration.ofDays(HEALTH_MAX_LOG_LOOKBACK_DAYS))
         val latestAllowed = nowInstant.plus(Duration.ofHours(HEALTH_MAX_LOG_FUTURE_HOURS))
+
+        val topLevelDate =
+            parseOptionalLogDate(
+                obj = arguments,
+                fieldName = "date",
+                earliestAllowed = earliestAllowed,
+                latestAllowed = latestAllowed,
+            )
+        val topLevelFood = parseOptionalFood(arguments, "food")
 
         val parsedEntries = mutableListOf<HealthLogEntry>()
         for (index in 0 until rawEntries.length()) {
@@ -518,36 +690,16 @@ internal class MobileHealthConnectExecutor(
                 throw MobileHealthRequestException("body_fat value must be <= 100")
             }
             val date =
-                if (raw.isNull("date")) {
-                    nowInstant.atZone(defaultZone).toOffsetDateTime()
-                } else {
-                    val rawDate =
-                        raw.opt("date") as? String
-                            ?: throw MobileHealthRequestException("entries[$index].date must be ISO-8601 string")
-                    parseOffsetDateTimeValue(rawDate, "entries[$index].date")
-                }
-            val instant = date.toInstant()
-            if (instant.isBefore(earliestAllowed)) {
-                throw MobileHealthRequestException("entries[$index].date cannot be older than 1 year")
-            }
-            if (instant.isAfter(latestAllowed)) {
-                throw MobileHealthRequestException("entries[$index].date cannot be more than 24 hours in the future")
-            }
+                parseOptionalLogDate(
+                    obj = raw,
+                    fieldName = "entries[$index].date",
+                    earliestAllowed = earliestAllowed,
+                    latestAllowed = latestAllowed,
+                    key = "date",
+                ) ?: topLevelDate ?: nowInstant.atZone(defaultZone).toOffsetDateTime()
+            val entryFood = parseOptionalFood(raw, "entries[$index].food", key = "food")
             val food =
-                if (raw.isNull("food")) {
-                    null
-                } else {
-                    val foodRaw =
-                        raw.opt("food") as? String
-                            ?: throw MobileHealthRequestException("entries[$index].food must be a string")
-                    val trimmed = foodRaw.trim()
-                    if (trimmed.length > HEALTH_MAX_FOOD_LENGTH) {
-                        throw MobileHealthRequestException(
-                            "entries[$index].food exceeds $HEALTH_MAX_FOOD_LENGTH characters",
-                        )
-                    }
-                    trimmed.takeIf { it.isNotEmpty() }
-                }
+                entryFood ?: topLevelFood?.takeIf { metric in HEALTH_NUTRITION_WRITE_METRICS }
             val unit =
                 healthMetricSpecs[metric]?.unit
                     ?: throw MobileHealthRequestException("Missing unit spec for $metric")
@@ -561,6 +713,26 @@ internal class MobileHealthConnectExecutor(
                 ),
             )
         }
+
+        val granted = backend.grantedPermissions()
+        val missingMetrics =
+            parsedEntries
+                .map { it.metric }
+                .distinct()
+                .filterNot { HealthConnectPermissionCatalog.hasWritePermissionForMetric(it, granted) }
+        if (missingMetrics.isNotEmpty()) {
+            throw MobileHealthPermissionException(
+                "Missing Health Connect write permission for: ${missingMetrics.joinToString(", ")}",
+            )
+        }
+        return parsedEntries
+    }
+
+    suspend fun executeWireLog(
+        arguments: JSONObject,
+        allowedWriteMetrics: Set<String>,
+    ): JSONObject {
+        val parsedEntries = preflightLog(arguments, allowedWriteMetrics)
 
         val logged = backend.writeEntries(parsedEntries)
         val loggedJson = JSONArray()
@@ -614,13 +786,63 @@ internal class MobileHealthConnectExecutor(
             )
         }
 
+    private fun parseOptionalLogDate(
+        obj: JSONObject,
+        fieldName: String,
+        earliestAllowed: Instant,
+        latestAllowed: Instant,
+        key: String = fieldName,
+    ): OffsetDateTime? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val rawDate =
+            obj.opt(key) as? String
+                ?: throw MobileHealthRequestException("$fieldName must be ISO-8601 string")
+        val date = parseOffsetDateTimeValue(rawDate, fieldName)
+        val instant = date.toInstant()
+        if (instant.isBefore(earliestAllowed)) {
+            throw MobileHealthRequestException("$fieldName cannot be older than 1 year")
+        }
+        if (instant.isAfter(latestAllowed)) {
+            throw MobileHealthRequestException("$fieldName cannot be more than 24 hours in the future")
+        }
+        return date
+    }
+
+    private fun parseOptionalFood(
+        obj: JSONObject,
+        fieldName: String,
+        key: String = fieldName,
+    ): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val foodRaw =
+            obj.opt(key) as? String
+                ?: throw MobileHealthRequestException("$fieldName must be a string")
+        val trimmed = foodRaw.trim()
+        if (trimmed.length > HEALTH_MAX_FOOD_LENGTH) {
+            throw MobileHealthRequestException(
+                "$fieldName exceeds $HEALTH_MAX_FOOD_LENGTH characters",
+            )
+        }
+        if (trimmed.any(Char::isISOControl)) {
+            throw MobileHealthRequestException("$fieldName contains invalid control characters")
+        }
+        return trimmed.takeIf { it.isNotEmpty() }
+    }
+
     private fun parseMetricsArray(
         arguments: JSONObject,
         allowedReadMetrics: Set<String>,
     ): List<String> {
+        val validAllowed = allowedReadMetrics.filter { it in MOBILE_CONNECTOR_HEALTH_METRICS }.sorted()
+        if (!arguments.has("metrics") || arguments.isNull("metrics")) {
+            if (validAllowed.isEmpty()) {
+                throw MobileHealthPermissionException("No health metrics are shared in device scope")
+            }
+            return validAllowed
+        }
         val rawMetrics =
-            arguments.optJSONArray("metrics")
-                ?: throw MobileHealthRequestException("metrics array is required")
+            arguments.opt("metrics") as? JSONArray
+                ?: throw MobileHealthRequestException("metrics must be an array")
         if (rawMetrics.length() == 0) {
             throw MobileHealthRequestException("metrics must contain at least one metric")
         }
@@ -1003,6 +1225,7 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
     ): List<HealthIntervalSample> =
         wrapSecurity {
+            requireReadPermission(metric)
             when (metric) {
                 "steps" ->
                     readAll(StepsRecord::class, start, end).map {
@@ -1063,6 +1286,7 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
     ): List<HealthPointSample> =
         wrapSecurity {
+            requireReadPermission(metric)
             when (metric) {
                 "heart_rate" ->
                     readAll(HeartRateRecord::class, start, end).flatMap { record ->
@@ -1116,8 +1340,9 @@ internal class AndroidHealthConnectBackend(
                     readAll(SkinTemperatureRecord::class, start, end).flatMap { record ->
                         val baseline = record.baseline?.inCelsius
                         record.deltas.mapNotNull { delta ->
-                            val absolute = computeSkinTemperatureCelsius(baseline, delta.delta.inCelsius)
-                                ?: return@mapNotNull null
+                            val absolute =
+                                computeSkinTemperatureCelsius(baseline, delta.delta.inCelsius)
+                                    ?: return@mapNotNull null
                             HealthPointSample(delta.time, absolute)
                         }
                     }
@@ -1147,6 +1372,7 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
     ): List<HealthBloodPressureSample> =
         wrapSecurity {
+            requireReadPermission("blood_pressure")
             readAll(BloodPressureRecord::class, start, end).map {
                 HealthBloodPressureSample(
                     time = it.time,
@@ -1161,6 +1387,7 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
     ): List<HealthSleepNightRecord> =
         wrapSecurity {
+            requireReadPermission("sleep")
             readAll(SleepSessionRecord::class, start, end).map { session ->
                 HealthSleepNightRecord(
                     start = session.startTime,
@@ -1182,6 +1409,7 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
     ): List<HealthIntervalSample> =
         wrapSecurity {
+            requireReadPermission("mindful_minutes")
             readAll(MindfulnessSessionRecord::class, start, end).map { session ->
                 val minutes =
                     Duration.between(session.startTime, session.endTime).toMillis().coerceAtLeast(0L) / 60_000.0
@@ -1194,6 +1422,7 @@ internal class AndroidHealthConnectBackend(
         end: Instant,
     ): List<HealthWorkoutRecord> =
         wrapSecurity {
+            requireReadPermission("workouts")
             readAll(ExerciseSessionRecord::class, start, end).map { session ->
                 val typeName = healthConnectExerciseTypeName(session.exerciseType)
                 HealthWorkoutRecord(
@@ -1217,6 +1446,17 @@ internal class AndroidHealthConnectBackend(
 
     override suspend fun writeEntries(entries: List<HealthLogEntry>): List<HealthLoggedRecord> =
         wrapSecurity {
+            val granted = grantedPermissions()
+            val missing =
+                entries
+                    .map { it.metric }
+                    .distinct()
+                    .filterNot { HealthConnectPermissionCatalog.hasWritePermissionForMetric(it, granted) }
+            if (missing.isNotEmpty()) {
+                throw MobileHealthPermissionException(
+                    "Missing Health Connect write permission for: ${missing.joinToString(", ")}",
+                )
+            }
             val records = entries.map(::toHealthConnectRecord)
             val response = client.insertRecords(records)
             val ids = response.recordIdsList
@@ -1224,6 +1464,13 @@ internal class AndroidHealthConnectBackend(
                 HealthLoggedRecord(entry = entry, recordId = ids.getOrNull(index))
             }
         }
+
+    private suspend fun requireReadPermission(metric: String) {
+        val granted = grantedPermissions()
+        if (!HealthConnectPermissionCatalog.hasReadPermissionForMetric(metric, granted)) {
+            throw MobileHealthPermissionException("Missing Health Connect read permission for: $metric")
+        }
+    }
 
     private suspend fun readRestingEnergy(
         start: Instant,

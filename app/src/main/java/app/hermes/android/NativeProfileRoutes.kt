@@ -232,6 +232,7 @@ private fun invalidProfileDirectory() = ApiException("暂时无法读取 Bot 列
 
 internal sealed interface NativeWorkspaceAccess {
     data object Groups : NativeWorkspaceAccess
+
     data object PhoneTools : NativeWorkspaceAccess
 
     data class Profile(
@@ -388,10 +389,12 @@ private fun parityToolCallAllowed(
     }
     if (method == "process.kill") {
         return params.keysAre("session_id", "process_id", "profile") &&
-            params.strictNonBlankString("session_id") && params.strictNonBlankString("process_id")
+            params.strictNonBlankString("session_id") &&
+            params.strictNonBlankString("process_id")
     }
     if (method == "subagent.interrupt" || method == "subagent.steer" || method == "subagent.tail") {
-        return params.strictNonBlankString("session_id") && params.strictNonBlankString("subagent_id", 128) &&
+        return params.strictNonBlankString("session_id") &&
+            params.strictNonBlankString("subagent_id", 128) &&
             when (method) {
                 "subagent.steer" -> params.keysAre("session_id", "subagent_id", "profile", "text") && params.strictNonBlankString("text")
                 "subagent.tail" -> params.keysAre("session_id", "subagent_id", "profile", "tail_bytes")
@@ -418,10 +421,15 @@ internal fun NativeWorkspaceAccess.allows(
     params: JSONObject,
 ): Boolean {
     if (this is NativeWorkspaceAccess.StoredReceipt) {
-        return nativeProfileName.matches(profile) && profile !in setOf("all", "current") &&
-            validatePhysicalSessionIdForMutation(sessionId) == null && admissionId.isNotBlank() &&
-            method == "prompt.receipt" && params.length() == 3 && params.opt("session_id") == sessionId &&
-            params.opt("admission_id") == admissionId && params.opt("include_result") == true
+        return nativeProfileName.matches(profile) &&
+            profile !in setOf("all", "current") &&
+            validatePhysicalSessionIdForMutation(sessionId) == null &&
+            admissionId.isNotBlank() &&
+            method == "prompt.receipt" &&
+            params.length() == 3 &&
+            params.opt("session_id") == sessionId &&
+            params.opt("admission_id") == admissionId &&
+            params.opt("include_result") == true
     }
     if (this is NativeWorkspaceAccess.InboxRead) {
         return inboxReadCallAllowed(sessionId, method, params)
@@ -668,9 +676,13 @@ internal fun chatCallAllowed(
                         text("prompt_id") &&
                         number("execution_generation")
                 } else {
-                    session("request_id", "choice", "reason") && text("request_id") &&
-                        (!params.has("reason") || params.opt("choice") == "deny" &&
-                            (params.opt("reason") as? String)?.let { it.denialReasonIssue() == null } == true)
+                    session("request_id", "choice", "reason") &&
+                        text("request_id") &&
+                        (
+                            !params.has("reason") ||
+                                params.opt("choice") == "deny" &&
+                                (params.opt("reason") as? String)?.let { it.denialReasonIssue() == null } == true
+                        )
                 }
         "session.active_list" -> authority && params.length() == 0
         "session.list" ->
@@ -931,11 +943,14 @@ internal fun allowsBotAvatarEdit(params: JSONObject): Boolean {
     if (!params.keysAre("name", "asset", "data")) return false
     val data = params.opt("data") as? String ?: return false
     if (data.length !in 12..((BOT_AVATAR_MAX_BYTES + 2) / 3 * 4) || data.length % 4 != 0) return false
-    val bytes = try {
-        java.util.Base64.getDecoder().decode(data)
-    } catch (_: IllegalArgumentException) {
-        return false
-    }
+    val bytes =
+        try {
+            java.util.Base64
+                .getDecoder()
+                .decode(data)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
     return bytes.size in 8..BOT_AVATAR_MAX_BYTES &&
         bytes.copyOf(8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
 }
@@ -1085,14 +1100,19 @@ private fun groupCallAllowed(
             params.keysAre("room_id", "member_id", "target_url", "target_profile", "catalog", "grant") &&
                 params.strictNonBlankString("member_id", 128) &&
                 params.strictNonBlankString("grant", 4096) &&
-                params.optJSONObject("catalog")?.let {
-                    groupPeerCatalog(it, groupText(params, "target_profile"))?.endpoint
-                }?.let { it == params.opt("target_url") } == true
+                params
+                    .optJSONObject("catalog")
+                    ?.let {
+                        groupPeerCatalog(it, groupText(params, "target_profile"))?.endpoint
+                    }?.let { it == params.opt("target_url") } == true
         else -> false
     }
 }
 
-private fun JSONObject.validGroupMembers(key: String, retainOriginal: Boolean = false): Boolean {
+private fun JSONObject.validGroupMembers(
+    key: String,
+    retainOriginal: Boolean = false,
+): Boolean {
     val array = optJSONArray(key) ?: return false
     if (array.length() !in 2..6) return false
     val profiles = HashSet<String>(array.length())
@@ -1119,8 +1139,12 @@ private fun JSONObject.validGroupMembers(key: String, retainOriginal: Boolean = 
                 else -> return false
             }
         if (!profiles.add("$installation/${profile.lowercase()}") ||
-            !memberIds.add(memberId.lowercase()) || !handles.add(handle.lowercase()) || handle.lowercase() in setOf("all", "everyone")
-        ) return false
+            !memberIds.add(memberId.lowercase()) ||
+            !handles.add(handle.lowercase()) ||
+            handle.lowercase() in setOf("all", "everyone")
+        ) {
+            return false
+        }
     }
     return true
 }

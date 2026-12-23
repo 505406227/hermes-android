@@ -3,9 +3,17 @@ package app.hermes.android
 internal interface SessionLookup {
     val participants: Set<String>
     val remoteAvailable get() = participants.isNotEmpty()
+
     fun canRead(hit: LocalSessionSearchHit): Boolean
+
     fun canRead(hit: RemoteSessionSearchHit): Boolean
-    suspend fun search(query: String, profile: String?, external: Boolean, manual: Boolean): Result<RemoteSessionResults>
+
+    suspend fun search(
+        query: String,
+        profile: String?,
+        external: Boolean,
+        manual: Boolean,
+    ): Result<RemoteSessionResults>
 }
 
 /** One captured directory and login. A later grant with the same Bot name never inherits these results. */
@@ -36,10 +44,16 @@ internal class SessionQueryScope(
         profile: String?,
         external: Boolean,
         manual: Boolean,
-    ): Result<RemoteSessionResults> = sprint.searchRemoteSessions(
-        query, profile, targets, external, tasks, unauthorized, manual,
-    )
+    ): Result<RemoteSessionResults> =
+        sprint.searchRemoteSessions(
+            query,
+            profile,
+            targets,
+            external,
+            tasks,
+            unauthorized,
+            manual,
+        )
 }
 
-internal fun String.fitsRemoteSessionSearch(): Boolean =
-    trim().let { it.isNotEmpty() && it.codePointCount(0, it.length) <= 200 }
+internal fun String.fitsRemoteSessionSearch(): Boolean = trim().let { it.isNotEmpty() && it.codePointCount(0, it.length) <= 200 }

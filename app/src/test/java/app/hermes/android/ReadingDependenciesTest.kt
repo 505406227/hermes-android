@@ -71,11 +71,12 @@ class ReadingDependenciesTest {
         val one = ChatMsg("assistant", listOf(output), serverId = 9L)
         val two = ChatMsg("assistant", listOf(other), serverId = 10L)
         val rows = listOf(one, two)
-        val session = SessionState("same").apply {
-            botProfile = "blue"
-            sessionId = "topic"
-            messages = rows
-        }
+        val session =
+            SessionState("same").apply {
+                botProfile = "blue"
+                sessionId = "topic"
+                messages = rows
+            }
         val full = ToolFullOutputUiState(fullText = "开头，完整内容")
         val page = ToolOutputPage(TimelineLocation(session.key, null).boundTo(session), mapOf(output.outputKey to full))
         assertEquals(9L, findToolServerMessageId(rows, output))
@@ -98,7 +99,9 @@ class ReadingDependenciesTest {
     @Test
     fun reactionReceiptRequiresTheSameOwnerRowAndWellFormedAuthorList() {
         fun record(author: String) = JSONObject().put("author", author).put("emoji", "👍")
+
         fun reply() = JSONObject().put("row_id", 7).put("reactions", JSONArray().put(record("agent")).put(record("user")))
+
         fun JSONObject.applied() = reactionsForMessage("one", "topic", 7L)
         assertEquals(listOf("agent", "user"), reply().applied()?.map { it.author })
         assertNull(reply().put("success", false).applied())
@@ -116,10 +119,13 @@ class ReadingDependenciesTest {
     fun historyAndReactionChoicePreserveAnAgentsOwnMark() {
         val agent = MessageReaction("👍", "agent")
         val both = listOf(agent, MessageReaction("👍", "user"))
-        val messages = mapHistory(listOf(
-            SessionMessage("user", "问题", serverId = 1L, reactions = listOf(agent)),
-            SessionMessage("assistant", "答案", serverId = 2L, reactions = both),
-        ))
+        val messages =
+            mapHistory(
+                listOf(
+                    SessionMessage("user", "问题", serverId = 1L, reactions = listOf(agent)),
+                    SessionMessage("assistant", "答案", serverId = 2L, reactions = both),
+                ),
+            )
         assertEquals(listOf(agent), messages.first().reactions)
         val current = messages.last().reactions.map { it.toReactionItem() }
         val group = aggregateMessageReactions(current).single()

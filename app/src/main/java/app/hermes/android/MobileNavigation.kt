@@ -34,7 +34,9 @@ internal enum class HomeTab(
     Management("管理", HermesIcon.Settings),
 }
 
-internal enum class ConversationFilter(val label: String) {
+internal enum class ConversationFilter(
+    val label: String,
+) {
     Recent("最近"),
     Pinned("置顶"),
     Drafts("草稿"),
@@ -57,7 +59,9 @@ internal sealed interface NavigationOverlay {
         val awaitingRoster: Boolean = false,
     ) : NavigationOverlay
 
-    data class Conversation(val action: ParityChatOverlay) : NavigationOverlay
+    data class Conversation(
+        val action: ParityChatOverlay,
+    ) : NavigationOverlay
 
     data object Directory : NavigationOverlay
 
@@ -121,7 +125,11 @@ internal class NavigationOrigin(
             !current.previewUnavailable
 }
 
-private data class ProjectOrigin(val page: HomePage, val backTo: HomePage?, val directory: HomeTab?)
+private data class ProjectOrigin(
+    val page: HomePage,
+    val backTo: HomePage?,
+    val directory: HomeTab?,
+)
 
 internal data class SettingsOrigin(
     val page: HomePage,
@@ -183,7 +191,10 @@ internal class MobileNavigation(
         selection: TextRange = session.composerEditor.selection,
     ) = NavigationOrigin(this, tab, page, workspace, overlay, focusKey, selection, session)
 
-    fun isCurrentOrigin(origin: NavigationOrigin, session: SessionState): Boolean =
+    fun isCurrentOrigin(
+        origin: NavigationOrigin,
+        session: SessionState,
+    ): Boolean =
         origin.host === this &&
             origin.owner == owner &&
             origin.generation == generation &&
@@ -197,7 +208,10 @@ internal class MobileNavigation(
             origin.projectFilter == projectFilter &&
             origin.unchanged(session)
 
-    fun selectTab(destination: HomeTab, profile: String?) {
+    fun selectTab(
+        destination: HomeTab,
+        profile: String?,
+    ) {
         detailParent = null
         overlay = null
         workspace =
@@ -265,7 +279,8 @@ internal class MobileNavigation(
     var viaHistory by mutableStateOf(false)
 
     fun canReturnFromChat(minimal: Boolean): Boolean =
-        viaHistory || !minimal &&
+        viaHistory ||
+            !minimal &&
             (directoryOrigin != null || backTo != null || libraryReturn != null || scheduleReturn != null || botReturn != null)
 
     var settingsOrigin by mutableStateOf<SettingsOrigin?>(null)
@@ -333,96 +348,125 @@ internal class MobileNavigation(
     }
 
     companion object {
-        fun saver(owner: String, generation: Int = 0) =
-            listSaver<MobileNavigation, String>(
-                save = {
-                    listOf(
-                        it.page.name,
-                        it.groups.toString(),
-                        it.filter.name,
-                        it.backTo?.name.orEmpty(),
-                        it.standardPage?.name.orEmpty(),
-                        it.standardSession.orEmpty(),
-                        owner,
-                        it.scheduleReturn.orEmpty(),
-                        it.projectFilter.orEmpty(),
-                        it.settingsOrigin
-                            ?.page
-                            ?.name
-                            .orEmpty(),
-                        it.settingsOrigin
-                            ?.backTo
-                            ?.name
-                            .orEmpty(),
-                        it.settingsOrigin?.profile.orEmpty(),
-                        (it.settingsOrigin?.selecting == true).toString(),
-                        (it.libraryReturn != null && it.libraryReturn?.requestedOwner == null).toString(),
-                        it.libraryReturn?.takeIf { row -> row.requestedOwner == null }?.profile.orEmpty(),
-                        it.libraryReturn?.takeIf { row -> row.requestedOwner == null }?.artifactId.orEmpty(),
-                        it.viaHistory.toString(),
-                        it.botReturn?.takeIf { row -> row.requestedOwner == null }?.profile.orEmpty(),
-                        it.botReturn
-                            ?.initialSection
-                            ?.name
-                            .orEmpty(),
-                        it.botReturn?.openBot.toString(),
-                        generation.toString(),
-                        it.detailParent?.name.orEmpty(),
-                        it.managementPage.value,
-                        it.projectOrigin?.page?.name.orEmpty(),
-                        it.projectOrigin?.backTo?.name.orEmpty(),
-                        it.projectOrigin?.directory?.name.orEmpty(),
-                        it.directoryOrigin?.page?.name.orEmpty(),
-                        it.directoryOrigin?.backTo?.name.orEmpty(),
-                        it.directoryOrigin?.directory?.name.orEmpty(),
-                    ) + workspaceFields(owner, it.workspace)
-                },
-                restore = { fields ->
-                    if (fields.getOrNull(6) != owner) return@listSaver null
+        fun saver(
+            owner: String,
+            generation: Int = 0,
+        ) = listSaver<MobileNavigation, String>(
+            save = {
+                listOf(
+                    it.page.name,
+                    it.groups.toString(),
+                    it.filter.name,
+                    it.backTo?.name.orEmpty(),
+                    it.standardPage?.name.orEmpty(),
+                    it.standardSession.orEmpty(),
+                    owner,
+                    it.scheduleReturn.orEmpty(),
+                    it.projectFilter.orEmpty(),
+                    it.settingsOrigin
+                        ?.page
+                        ?.name
+                        .orEmpty(),
+                    it.settingsOrigin
+                        ?.backTo
+                        ?.name
+                        .orEmpty(),
+                    it.settingsOrigin?.profile.orEmpty(),
+                    (it.settingsOrigin?.selecting == true).toString(),
+                    (it.libraryReturn != null && it.libraryReturn?.requestedOwner == null).toString(),
+                    it.libraryReturn
+                        ?.takeIf { row -> row.requestedOwner == null }
+                        ?.profile
+                        .orEmpty(),
+                    it.libraryReturn
+                        ?.takeIf { row -> row.requestedOwner == null }
+                        ?.artifactId
+                        .orEmpty(),
+                    it.viaHistory.toString(),
+                    it.botReturn
+                        ?.takeIf { row -> row.requestedOwner == null }
+                        ?.profile
+                        .orEmpty(),
+                    it.botReturn
+                        ?.initialSection
+                        ?.name
+                        .orEmpty(),
+                    it.botReturn?.openBot.toString(),
+                    generation.toString(),
+                    it.detailParent?.name.orEmpty(),
+                    it.managementPage.value,
+                    it.projectOrigin
+                        ?.page
+                        ?.name
+                        .orEmpty(),
+                    it.projectOrigin
+                        ?.backTo
+                        ?.name
+                        .orEmpty(),
+                    it.projectOrigin
+                        ?.directory
+                        ?.name
+                        .orEmpty(),
+                    it.directoryOrigin
+                        ?.page
+                        ?.name
+                        .orEmpty(),
+                    it.directoryOrigin
+                        ?.backTo
+                        ?.name
+                        .orEmpty(),
+                    it.directoryOrigin
+                        ?.directory
+                        ?.name
+                        .orEmpty(),
+                ) + workspaceFields(owner, it.workspace)
+            },
+            restore = { fields ->
+                if (fields.getOrNull(6) != owner) return@listSaver null
 
-                    fun page(index: Int) = HomePage.entries.firstOrNull { it.name == fields.getOrNull(index) }
-                    if ((fields.getOrNull(20)?.toIntOrNull() ?: 0) != generation) return@listSaver null
-                    MobileNavigation(page(0) ?: HomePage.Chat, owner, generation).apply {
-                        groups = fields.getOrNull(1).toBoolean()
-                        filter = ConversationFilter.entries.firstOrNull { it.name == fields.getOrNull(2) } ?: filter
-                        workspace = restoreWorkspace(owner, fields.drop(29))
-                        if (workspace == null && this.page == HomePage.Chat) {
-                            directoryOrigin = page(26)?.let { ProjectOrigin(it, page(27), directoryTab(fields.getOrNull(28))) }
-                        }
-                        projectOrigin = page(23)?.let { ProjectOrigin(it, page(24), directoryTab(fields.getOrNull(25))) }
-                        if (workspace is HermesWorkspace.Settings) managementPage.value = fields.getOrNull(22).orEmpty()
-                        if (workspace is HermesWorkspace.Library ||
-                            workspace is HermesWorkspace.Schedule ||
-                            fields.getOrNull(13).toBoolean() ||
-                            !fields.getOrNull(7).isNullOrBlank()
-                        ) {
-                            detailParent = directoryTab(fields.getOrNull(21))
-                        }
-                        backTo = page(3)
-                        standardPage = page(4)
-                        standardSession = fields.getOrNull(5)?.takeIf(String::isNotBlank)
-                        scheduleReturn = fields.getOrNull(7)?.takeIf(String::isNotBlank)
-                        projectFilter = fields.getOrNull(8)?.takeIf(String::isNotBlank)
-                        settingsOrigin =
-                            page(9)?.let {
-                                SettingsOrigin(it, page(10), fields.getOrNull(11)?.ifBlank { null }, fields.getOrNull(12).toBoolean())
-                            }
-                        viaHistory = fields.getOrNull(16).toBoolean()
-                        botReturn =
-                            fields.getOrNull(17)?.takeIf(String::isNotBlank)?.let { profile ->
-                                HermesWorkspace.Settings(
-                                    profile,
-                                    ConsolidatedSettingsSection.entries.firstOrNull { it.name == fields.getOrNull(18) },
-                                    fields.getOrNull(19).toBoolean(),
-                                )
-                            }
-                        if (fields.getOrNull(13).toBoolean()) {
-                            libraryReturn =
-                                HermesWorkspace.Library(fields.getOrNull(14)?.ifBlank { null }, fields.getOrNull(15)?.ifBlank { null })
-                        }
+                fun page(index: Int) = HomePage.entries.firstOrNull { it.name == fields.getOrNull(index) }
+                if ((fields.getOrNull(20)?.toIntOrNull() ?: 0) != generation) return@listSaver null
+                MobileNavigation(page(0) ?: HomePage.Chat, owner, generation).apply {
+                    groups = fields.getOrNull(1).toBoolean()
+                    filter = ConversationFilter.entries.firstOrNull { it.name == fields.getOrNull(2) } ?: filter
+                    workspace = restoreWorkspace(owner, fields.drop(29))
+                    if (workspace == null && this.page == HomePage.Chat) {
+                        directoryOrigin = page(26)?.let { ProjectOrigin(it, page(27), directoryTab(fields.getOrNull(28))) }
                     }
-                },
-            )
+                    projectOrigin = page(23)?.let { ProjectOrigin(it, page(24), directoryTab(fields.getOrNull(25))) }
+                    if (workspace is HermesWorkspace.Settings) managementPage.value = fields.getOrNull(22).orEmpty()
+                    if (workspace is HermesWorkspace.Library ||
+                        workspace is HermesWorkspace.Schedule ||
+                        fields.getOrNull(13).toBoolean() ||
+                        !fields.getOrNull(7).isNullOrBlank()
+                    ) {
+                        detailParent = directoryTab(fields.getOrNull(21))
+                    }
+                    backTo = page(3)
+                    standardPage = page(4)
+                    standardSession = fields.getOrNull(5)?.takeIf(String::isNotBlank)
+                    scheduleReturn = fields.getOrNull(7)?.takeIf(String::isNotBlank)
+                    projectFilter = fields.getOrNull(8)?.takeIf(String::isNotBlank)
+                    settingsOrigin =
+                        page(9)?.let {
+                            SettingsOrigin(it, page(10), fields.getOrNull(11)?.ifBlank { null }, fields.getOrNull(12).toBoolean())
+                        }
+                    viaHistory = fields.getOrNull(16).toBoolean()
+                    botReturn =
+                        fields.getOrNull(17)?.takeIf(String::isNotBlank)?.let { profile ->
+                            HermesWorkspace.Settings(
+                                profile,
+                                ConsolidatedSettingsSection.entries.firstOrNull { it.name == fields.getOrNull(18) },
+                                fields.getOrNull(19).toBoolean(),
+                            )
+                        }
+                    if (fields.getOrNull(13).toBoolean()) {
+                        libraryReturn =
+                            HermesWorkspace.Library(fields.getOrNull(14)?.ifBlank { null }, fields.getOrNull(15)?.ifBlank { null })
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -440,11 +484,10 @@ internal fun rememberMobileNavigation(
     initial: HomePage?,
     generation: Int,
     groups: Boolean,
-): MobileNavigation {
-    return rememberSaveable(owner, generation, saver = MobileNavigation.saver(owner, generation)) {
+): MobileNavigation =
+    rememberSaveable(owner, generation, saver = MobileNavigation.saver(owner, generation)) {
         MobileNavigation(initialHomePage(initial), owner, generation).also { it.groups = groups }
     }
-}
 
 @Composable
 internal fun HiddenDestination(

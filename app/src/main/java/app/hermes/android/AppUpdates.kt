@@ -53,31 +53,39 @@ internal class AppUpdates(
         if (!initialAutomatic) clearDownloadJob()
     }
 
-    private val restored = scope.async(Dispatchers.IO) {
-        val cached = store.cached(installed)
-        store.prune(cached)
-        if (cached == null) {
-            store.save(null)
-        } else {
-            var issue = store.pauseReason(cached)
-            val ready = try {
-                store.checked(cached) != null
-            } catch (failure: Exception) {
-                journal?.record(UpdateStep.Restore, cached, failure)
-                issue = failure.updateFailure().issue
-                store.pause(cached, issue)
-                false
+    private val restored =
+        scope.async(Dispatchers.IO) {
+            val cached = store.cached(installed)
+            store.prune(cached)
+            if (cached == null) {
+                store.save(null)
+            } else {
+                var issue = store.pauseReason(cached)
+                val ready =
+                    try {
+                        store.checked(cached) != null
+                    } catch (failure: Exception) {
+                        journal?.record(UpdateStep.Restore, cached, failure)
+                        issue = failure.updateFailure().issue
+                        store.pause(cached, issue)
+                        false
+                    }
+                mutable.value =
+                    AppUpdateState(
+                        cached,
+                        when {
+                            ready -> UpdateStage.Ready
+                            issue?.incompatible == true -> UpdateStage.Blocked
+                            store.staged(cached) -> UpdateStage.Recheck
+                            issue != null && store.spaceLow(cached) -> UpdateStage.LowSpace
+                            issue != null -> UpdateStage.Retry
+                            else -> UpdateStage.Available
+                        },
+                        store.progress(cached),
+                        issue = issue.takeUnless { ready },
+                    )
             }
-            mutable.value = AppUpdateState(cached, when {
-                ready -> UpdateStage.Ready
-                issue?.incompatible == true -> UpdateStage.Blocked
-                store.staged(cached) -> UpdateStage.Recheck
-                issue != null && store.spaceLow(cached) -> UpdateStage.LowSpace
-                issue != null -> UpdateStage.Retry
-                else -> UpdateStage.Available
-            }, store.progress(cached), issue = issue.takeUnless { ready })
         }
-    }
 
     @Synchronized
     fun setAutomatic(value: Boolean) {
@@ -116,47 +124,57 @@ internal class AppUpdates(
         pending?.takeIf { it.isActive }?.let { return it }
         val operation = UpdateRequest(automatic)
         val step = if (automatic) UpdateStep.AutomaticCheck else UpdateStep.ManualCheck
-        val task = scope.async(Dispatchers.IO) {
-            restored.await()
-            lookups.withLock {
-                mutable.update { it.copy(checking = true) }
-                val previous = state.value.release
-                val confirmed = try {
-                    // A manual retry also refreshes the checksum of a replaced same-tag file.
-                    val known = previous.takeIf { automatic && state.value.stage != UpdateStage.Blocked && state.value.issue != UpdateIssue.Digest }
-                    val next = feed.latest(installed, known, operation)?.takeIf { it.code > installed }
-                    if (previous != next) {
+        val task =
+            scope.async(Dispatchers.IO) {
+                restored.await()
+                lookups.withLock {
+                    mutable.update { it.copy(checking = true) }
+                    val previous = state.value.release
+                    val confirmed =
                         try {
-                            store.save(next)
+                            // A manual retry also refreshes the checksum of a replaced same-tag file.
+                            val known =
+                                previous.takeIf {
+                                    automatic &&
+                                        state.value.stage != UpdateStage.Blocked &&
+                                        state.value.issue != UpdateIssue.Digest
+                                }
+                            val next = feed.latest(installed, known, operation)?.takeIf { it.code > installed }
+                            if (previous != next) {
+                                try {
+                                    store.save(next)
+                                } catch (failure: Exception) {
+                                    journal?.record(UpdateStep.Save, next, failure)
+                                }
+                            }
+                            mutable.update { old ->
+                                when {
+                                    next == null -> AppUpdateState()
+                                    old.release?.fileId != next.fileId -> AppUpdateState(next)
+                                    old.stage == UpdateStage.Ready &&
+                                        !store.ready(
+                                            next,
+                                        ) -> AppUpdateState(next, UpdateStage.Retry, issue = UpdateIssue.Missing)
+                                    else -> old.copy(release = next, checking = false)
+                                }
+                            }
+                            if (previous?.fileId != next?.fileId) {
+                                scope.launch(Dispatchers.IO) { transfers.withLock { store.prune(state.value.release) } }
+                            }
+                            journal?.record(step, next)
+                            true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
                         } catch (failure: Exception) {
-                            journal?.record(UpdateStep.Save, next, failure)
+                            journal?.record(step, previous, failure)
+                            false
+                        } finally {
+                            mutable.update { it.copy(checking = false) }
                         }
-                    }
-                    mutable.update { old ->
-                        when {
-                            next == null -> AppUpdateState()
-                            old.release?.fileId != next.fileId -> AppUpdateState(next)
-                            old.stage == UpdateStage.Ready && !store.ready(next) -> AppUpdateState(next, UpdateStage.Retry, issue = UpdateIssue.Missing)
-                            else -> old.copy(release = next, checking = false)
-                        }
-                    }
-                    if (previous?.fileId != next?.fileId) {
-                        scope.launch(Dispatchers.IO) { transfers.withLock { store.prune(state.value.release) } }
-                    }
-                    journal?.record(step, next)
-                    true
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    journal?.record(step, previous, failure)
-                    false
-                } finally {
-                    mutable.update { it.copy(checking = false) }
+                    scheduleJobs(confirmed)
+                    confirmed
                 }
-                scheduleJobs(confirmed)
-                confirmed
             }
-        }
         pending = task
         return task
     }
@@ -185,102 +203,124 @@ internal class AppUpdates(
     }
 
     @Synchronized
-    fun request(target: ClientRelease, allowMetered: Boolean): Deferred<Boolean> {
+    fun request(
+        target: ClientRelease,
+        allowMetered: Boolean,
+    ): Deferred<Boolean> {
         requested?.let { (id, task) -> if (id == target.fileId && task.isActive) return task }
         val observed = state.value.stage
-        return scope.async {
-            prepare(target, allowMetered, observed)
-        }.also { requested = target.fileId to it }
+        return scope
+            .async {
+                prepare(target, allowMetered, observed)
+            }.also { requested = target.fileId to it }
     }
 
     private suspend fun prepare(
         target: ClientRelease,
         allowMetered: Boolean = false,
         observed: UpdateStage? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        restored.await()
-        transfers.withLock {
-            if (!current(target) || state.value.stage == UpdateStage.Blocked) return@withLock false
-            if (state.value.stage == UpdateStage.Ready && store.ready(target)) return@withLock true
-            val auto = observed == null
-            if (auto && state.value.stage != UpdateStage.Available) return@withLock true
-            if (!auto && observed != state.value.stage) return@withLock false
-            val local = observed == UpdateStage.Recheck || store.staged(target)
-            if (!local && !allowMetered && !unmetered()) return@withLock false
-            val operation = UpdateRequest(auto)
-            synchronized(this@AppUpdates) {
-                if (auto && !enabled.value) return@withLock true
-                transfer = operation
-            }
-            val step = when {
-                local -> UpdateStep.Recheck
-                auto -> UpdateStep.AutomaticDownload
-                else -> UpdateStep.ManualDownload
-            }
-            val offset = store.received(target)
-            change(target, UpdateStage.Downloading, if (local) 100 else store.progress(target))
-            try {
-                store.fetch(target, { current(target) && (allowMetered || unmetered()) }, operation, local) {
-                    change(target, UpdateStage.Downloading, it)
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            restored.await()
+            transfers.withLock {
+                if (!current(target) || state.value.stage == UpdateStage.Blocked) return@withLock false
+                if (state.value.stage == UpdateStage.Ready && store.ready(target)) return@withLock true
+                val auto = observed == null
+                if (auto && state.value.stage != UpdateStage.Available) return@withLock true
+                if (!auto && observed != state.value.stage) return@withLock false
+                val local = observed == UpdateStage.Recheck || store.staged(target)
+                if (!local && !allowMetered && !unmetered()) return@withLock false
+                val operation = UpdateRequest(auto)
+                synchronized(this@AppUpdates) {
+                    if (auto && !enabled.value) return@withLock true
+                    transfer = operation
                 }
-                if (!current(target)) {
-                    store.prune(state.value.release)
-                    return@withLock false
-                }
-                journal?.record(step, target, offset = offset, completed = target.bytes)
-                change(target, UpdateStage.Ready, 100)
-                true
-            } catch (cancelled: CancellationException) {
-                change(target, UpdateStage.Available, store.progress(target))
-                throw cancelled
-            } catch (failure: Exception) {
-                if (operation.stopped || (failure !is UpdateFailure && !local && !allowMetered && !unmetered())) {
+                val step =
+                    when {
+                        local -> UpdateStep.Recheck
+                        auto -> UpdateStep.AutomaticDownload
+                        else -> UpdateStep.ManualDownload
+                    }
+                val offset = store.received(target)
+                change(target, UpdateStage.Downloading, if (local) 100 else store.progress(target))
+                try {
+                    store.fetch(target, { current(target) && (allowMetered || unmetered()) }, operation, local) {
+                        change(target, UpdateStage.Downloading, it)
+                    }
+                    if (!current(target)) {
+                        store.prune(state.value.release)
+                        return@withLock false
+                    }
+                    journal?.record(step, target, offset = offset, completed = target.bytes)
+                    change(target, UpdateStage.Ready, 100)
+                    true
+                } catch (cancelled: CancellationException) {
                     change(target, UpdateStage.Available, store.progress(target))
-                } else if (current(target)) {
-                    failed(target, failure, step, offset)
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (operation.stopped || (failure !is UpdateFailure && !local && !allowMetered && !unmetered())) {
+                        change(target, UpdateStage.Available, store.progress(target))
+                    } else if (current(target)) {
+                        failed(target, failure, step, offset)
+                    }
+                    false
+                } finally {
+                    synchronized(this@AppUpdates) { transfer = null }
                 }
-                false
-            } finally {
-                synchronized(this@AppUpdates) { transfer = null }
             }
         }
-    }
 
-    suspend fun forInstaller(target: ClientRelease): File? = withContext(Dispatchers.IO) {
-        transfers.withLock {
-            if (!current(target) || state.value.stage != UpdateStage.Ready) return@withLock null
-            try {
-                val file = store.checked(target) ?: throw UpdateFailure(UpdateIssue.Missing)
-                journal?.record(UpdateStep.VerifyForInstall, target)
-                file.takeIf { current(target) }
-            } catch (failure: Exception) {
-                failed(target, failure, UpdateStep.VerifyForInstall)
-                null
+    suspend fun forInstaller(target: ClientRelease): File? =
+        withContext(Dispatchers.IO) {
+            transfers.withLock {
+                if (!current(target) || state.value.stage != UpdateStage.Ready) return@withLock null
+                try {
+                    val file = store.checked(target) ?: throw UpdateFailure(UpdateIssue.Missing)
+                    journal?.record(UpdateStep.VerifyForInstall, target)
+                    file.takeIf { current(target) }
+                } catch (failure: Exception) {
+                    failed(target, failure, UpdateStep.VerifyForInstall)
+                    null
+                }
             }
         }
-    }
 
-    fun installEvent(step: UpdateStep, target: ClientRelease, failure: Exception? = null) {
+    fun installEvent(
+        step: UpdateStep,
+        target: ClientRelease,
+        failure: Exception? = null,
+    ) {
         scope.launch(Dispatchers.IO) { journal?.record(step, target, failure) }
     }
 
-    private fun failed(target: ClientRelease, failure: Exception, step: UpdateStep, offset: Long? = null) {
+    private fun failed(
+        target: ClientRelease,
+        failure: Exception,
+        step: UpdateStep,
+        offset: Long? = null,
+    ) {
         if (!current(target)) return
         val issue = failure.updateFailure().issue
         store.pause(target, issue)
         journal?.record(step, target, failure, offset, store.received(target))
-        val stage = when {
-            issue.incompatible -> UpdateStage.Blocked
-            store.staged(target) -> UpdateStage.Recheck
-            store.spaceLow(target) -> UpdateStage.LowSpace
-            else -> UpdateStage.Retry
-        }
+        val stage =
+            when {
+                issue.incompatible -> UpdateStage.Blocked
+                store.staged(target) -> UpdateStage.Recheck
+                store.spaceLow(target) -> UpdateStage.LowSpace
+                else -> UpdateStage.Retry
+            }
         change(target, stage, store.progress(target), issue)
     }
 
     private fun current(target: ClientRelease) = state.value.release?.fileId == target.fileId
 
-    private fun change(target: ClientRelease, stage: UpdateStage, progress: Int = 0, issue: UpdateIssue? = null) {
+    private fun change(
+        target: ClientRelease,
+        stage: UpdateStage,
+        progress: Int = 0,
+        issue: UpdateIssue? = null,
+    ) {
         mutable.update { if (it.release?.fileId == target.fileId) it.copy(stage = stage, progress = progress, issue = issue) else it }
     }
 }

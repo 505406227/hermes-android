@@ -30,7 +30,11 @@ internal fun buildParityCommandCenterSnapshot(
     val approvals = mutableListOf<CommandCenterApprovalInput>()
     val questions = mutableListOf<CommandCenterClarifyInput>()
     val known = mutableSetOf<String>()
-    fun permitted(profile: String, sid: String) = owners[profile]?.let { access.retains(it, sid) } == true
+
+    fun permitted(
+        profile: String,
+        sid: String,
+    ) = owners[profile]?.let { access.retains(it, sid) } == true
     val artifactCounts = artifacts.filter { it.group == null }.groupingBy { it.profile to it.sessionId }.eachCount()
     for (session in (state.sessions.values + state.composer).distinctBy { it.key }) {
         if (session.hostedRoomKey != null || session.placeholderSid || session.previewUnavailable) continue
@@ -42,67 +46,138 @@ internal fun buildParityCommandCenterSnapshot(
         val title = session.displayTitle.ifBlank { "新对话" }
         listOfNotNull(location.sessionId, location.historySessionId, session.confirmedRealSid)
             .forEach { known += profileSessionKey(profile, it) }
+        var addedPrompt = false
         for (part in turn.promptParts.filter(Part::pendingQuestionOrApproval)) {
             when (part) {
-                is Part.Approval -> approvals += CommandCenterApprovalInput(
-                    part.requestId, profile, sessionId = sid, sessionTitle = title,
-                    summary = part.safeSummary(), createdAtEpochMs = turn.startedAt, expiresAtEpochMs = part.expiresAt,
-                    location = location, prompt = part,
-                )
+                is Part.Approval -> {
+                    addedPrompt = true
+                    approvals +=
+                        CommandCenterApprovalInput(
+                            part.requestId,
+                            profile,
+                            sessionId = sid,
+                            sessionTitle = title,
+                            summary = part.safeSummary(),
+                            createdAtEpochMs = turn.startedAt,
+                            expiresAtEpochMs = part.expiresAt,
+                            location = location,
+                            prompt = part,
+                        )
+                }
                 is Part.Clarify -> {
+                    addedPrompt = true
                     val pending = part.questions.filterNot { it.qid in part.lockedAnswers }
-                    questions += CommandCenterClarifyInput(
-                        part.requestId, profile, sessionId = sid, sessionTitle = title,
-                        question = (pending.firstOrNull() ?: part.questions.firstOrNull())?.question.orEmpty(),
-                        pendingQuestionCount = pending.size, createdAtEpochMs = turn.startedAt, expiresAtEpochMs = part.promptExpiry(),
-                        location = location, prompt = part,
-                    )
+                    questions +=
+                        CommandCenterClarifyInput(
+                            part.requestId,
+                            profile,
+                            sessionId = sid,
+                            sessionTitle = title,
+                            question = (pending.firstOrNull() ?: part.questions.firstOrNull())?.question.orEmpty(),
+                            pendingQuestionCount = pending.size,
+                            createdAtEpochMs = turn.startedAt,
+                            expiresAtEpochMs = part.promptExpiry(),
+                            location = location,
+                            prompt = part,
+                        )
                 }
                 else -> Unit
             }
         }
         val children = turn.parts.filterIsInstance<Part.Subagent>().distinctBy { it.subagentId }
         val stage = if (session.feedback.pendingStop() == null) turn.taskStage() else CommandCenterStage.UNCONFIRMED
-        runs += CommandCenterRunInput(
-            runId = location.admission?.takeIf { it.isNotBlank() } ?: taskKey(session.key, turn.startedAt.toString()),
-            profile = profile, sessionId = sid, sessionTitle = title, stage = stage, title = title,
-            subagentCount = children.size,
-            activeSubagentCount = children.count { it.status.lowercase() in setOf("running", "active", "pending") },
-            artifactCount = artifactCounts[profile to (location.historySessionId ?: sid)] ?: 0,
-            updatedAtEpochMs = turn.startedAt, location = location, canStop = session.canRequestStop(turn),
-        )
+        if (!(addedPrompt && stage == CommandCenterStage.WAITING_INPUT)) {
+            runs +=
+                CommandCenterRunInput(
+                    runId = location.admission?.takeIf { it.isNotBlank() } ?: taskKey(session.key, turn.startedAt.toString()),
+                    profile = profile,
+                    sessionId = sid,
+                    sessionTitle = title,
+                    stage = stage,
+                    title = title,
+                    subagentCount = children.size,
+                    activeSubagentCount = children.count { it.status.lowercase() in setOf("running", "active", "pending") },
+                    artifactCount = artifactCounts[profile to (location.historySessionId ?: sid)] ?: 0,
+                    updatedAtEpochMs = turn.startedAt,
+                    location = location,
+                    canStop = session.canRequestStop(turn),
+                )
+        }
     }
     for (entry in state.directory.sessions()) {
-        if (!entry.running || entry.sessionId in known || entry.aliases.any(known::contains)) continue
+        val activity = entry.activityIn(state.directory.activities)
+        val activeFromActivity =
+            activity in
+                setOf(
+                    NativeSessionActivity.Starting,
+                    NativeSessionActivity.Working,
+                    NativeSessionActivity.Waiting,
+                )
+        if ((!entry.running && !activeFromActivity) ||
+            activity == NativeSessionActivity.Idle ||
+            entry.sessionId in known ||
+            entry.aliases.any(known::contains)
+        ) {
+            continue
+        }
         val profile = entry.sessionId.sessionProfile() ?: continue
         val sid = entry.sessionId.rawSessionId()
         if (!permitted(profile, sid) || entry.aliases.any { !permitted(profile, it.rawSessionId()) }) continue
-        runs += CommandCenterRunInput(
-            runId = taskKey("directory", sid, entry.startedAt.toString()), profile = profile, sessionId = sid,
-            sessionTitle = entry.title, title = entry.title.ifBlank { "未命名对话" },
-            stage = CommandCenterStage.RUNNING, updatedAtEpochMs = entry.lastActiveAt * 1000L,
-            canStop = false,
-        )
+        val stage =
+            when (activity) {
+                NativeSessionActivity.Waiting -> CommandCenterStage.WAITING_INPUT
+                NativeSessionActivity.Starting -> CommandCenterStage.QUEUED
+                else -> CommandCenterStage.RUNNING
+            }
+        runs +=
+            CommandCenterRunInput(
+                runId = taskKey("directory", sid, entry.startedAt.toString()),
+                profile = profile,
+                sessionId = sid,
+                sessionTitle = entry.title,
+                title = entry.title.ifBlank { "未命名对话" },
+                stage = stage,
+                updatedAtEpochMs = entry.lastActiveAt * 1000L,
+                canStop = false,
+            )
     }
     for (result in results) {
         val source = result.source
         val profile = source.profile ?: continue
         if (source.kind != ResultKind.Native || !permitted(profile, source.owner) || !permitted(profile, source.storedId)) continue
         runs.removeAll { it.profile == profile && it.sessionId == source.owner && it.runId == source.task }
-        runs += CommandCenterRunInput(
-            source.task, profile, sessionId = source.owner, sessionTitle = source.title,
-            stage = if (result.failed) CommandCenterStage.FAILED else CommandCenterStage.COMPLETED,
-            title = source.title.ifBlank { result.displayLabel }, detail = result.displayLabel,
-            artifactCount = artifactCounts[profile to source.storedId] ?: 0, updatedAtEpochMs = result.occurred,
-            unread = result.unread, canContinue = true, canStop = false, result = result,
-        )
+        runs +=
+            CommandCenterRunInput(
+                source.task,
+                profile,
+                sessionId = source.owner,
+                sessionTitle = source.title,
+                stage = if (result.failed) CommandCenterStage.FAILED else CommandCenterStage.COMPLETED,
+                title = source.title.ifBlank { result.displayLabel },
+                detail = result.displayLabel,
+                artifactCount = artifactCounts[profile to source.storedId] ?: 0,
+                updatedAtEpochMs = result.occurred,
+                unread = result.unread,
+                canContinue = true,
+                canStop = false,
+                result = result,
+            )
     }
-    val local = CommandCenterServerSlice(
-        serverOrigin, serverLabel, owners.keys, runs, approvals, questions,
-        scheduledResults = sprint.routinesSnapshots.filterKeys { it in owners.keys }.flatMap { (profile, snapshot) ->
-            snapshot.items.filter { it.profile == profile && permitted(profile, it.sessionId) }
-        },
-        owners = owners,
-    )
+    val local =
+        CommandCenterServerSlice(
+            serverOrigin,
+            serverLabel,
+            owners.keys,
+            runs,
+            approvals,
+            questions,
+            scheduledResults =
+                deduplicateRoutinesInboxItems(
+                    sprint.routinesSnapshots.filterKeys { it in owners.keys }.flatMap { (profile, snapshot) ->
+                        snapshot.items.filter { it.profile == profile && permitted(profile, it.sessionId) }
+                    },
+                ),
+            owners = owners,
+        )
     return CommandCenterAggregator.aggregate(listOf(local)).copy(localSlice = local, lastSyncedEpochMs = 0L)
 }

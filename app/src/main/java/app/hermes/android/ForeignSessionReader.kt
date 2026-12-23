@@ -49,13 +49,14 @@ internal class ForeignSessionReader(
         error = null
     }
 
-    private fun <T> read(value: CachedProbeResult<T>): T = when (value) {
-        is CachedProbeResult.Available -> value.value
-        CachedProbeResult.Unsupported -> throw ApiException("服务未提供外部会话导入。", 501)
-        is CachedProbeResult.Denied -> throw ApiException("无权访问该来源。", 403)
-        is CachedProbeResult.ResourceUnavailable -> throw ApiException("未找到外部会话。请刷新列表。", 404)
-        is CachedProbeResult.TransientFailure -> throw value.error
-    }
+    private fun <T> read(value: CachedProbeResult<T>): T =
+        when (value) {
+            is CachedProbeResult.Available -> value.value
+            CachedProbeResult.Unsupported -> throw ApiException("服务未提供外部会话导入。", 501)
+            is CachedProbeResult.Denied -> throw ApiException("无权访问该来源。", 403)
+            is CachedProbeResult.ResourceUnavailable -> throw ApiException("未找到外部会话。请刷新列表。", 404)
+            is CachedProbeResult.TransientFailure -> throw value.error
+        }
 
     private inner class Request {
         private val ticket = ++action
@@ -70,7 +71,10 @@ internal class ForeignSessionReader(
             services.requireRead(target, manual = true)
         }
 
-        suspend fun fetchPage(source: String?, offset: Int): ForeignSessionListPage =
+        suspend fun fetchPage(
+            source: String?,
+            offset: Int,
+        ): ForeignSessionListPage =
             read(client.listForeignSessions(owner.profile, source, offset, guard = { check("session.foreign.list") }))
 
         suspend fun fetchPreview(row: ForeignSessionItem): ForeignSessionPreviewData {
@@ -81,7 +85,10 @@ internal class ForeignSessionReader(
         }
     }
 
-    private suspend fun run(kind: ForeignSessionAction, block: suspend Request.() -> Unit) {
+    private suspend fun run(
+        kind: ForeignSessionAction,
+        block: suspend Request.() -> Unit,
+    ) {
         if (busy != null || !current) return
         val request = Request()
         busy = kind
@@ -100,23 +107,27 @@ internal class ForeignSessionReader(
                 preview = null
                 selected = null
             }
-            error = when {
-                code == 401 -> "请重新登录。"
-                code == 403 -> "没有权限读取该来源。请核对 Bot。"
-                code == 429 -> "请求过多。请稍后重试。"
-                code == 501 -> "此服务未提供外部会话导入。"
-                code == 412 -> "来源或连接已变化。请刷新列表并重新预览。"
-                code == 404 -> "未找到对话。请刷新列表。"
-                kind == ForeignSessionAction.Import -> UNCONFIRMED
-                failure is ServiceReadDeferred -> failure.message
-                else -> "无法读取。请检查连接后重试。"
-            }
+            error =
+                when {
+                    code == 401 -> "请重新登录。"
+                    code == 403 -> "没有权限读取该来源。请核对 Bot。"
+                    code == 429 -> "请求过多。请稍后重试。"
+                    code == 501 -> "此服务未提供外部会话导入。"
+                    code == 412 -> "来源或连接已变化。请刷新列表并重新预览。"
+                    code == 404 -> "未找到对话。请刷新列表。"
+                    kind == ForeignSessionAction.Import -> UNCONFIRMED
+                    failure is ServiceReadDeferred -> failure.message
+                    else -> "无法读取。请检查连接后重试。"
+                }
         } finally {
             if (request.active) busy = null
         }
     }
 
-    suspend fun load(filter: String?, at: Int = 0) = run(ForeignSessionAction.ListPage) {
+    suspend fun load(
+        filter: String?,
+        at: Int = 0,
+    ) = run(ForeignSessionAction.ListPage) {
         if (filter != source) {
             source = filter
             previous = emptyList()
@@ -125,47 +136,51 @@ internal class ForeignSessionReader(
         }
         val result = fetchPage(filter, at)
         if (!active) return@run
-        previous = when {
-            at == 0 -> emptyList()
-            at == previous.lastOrNull() -> previous.dropLast(1)
-            at == offset -> previous
-            else -> previous + offset
-        }
+        previous =
+            when {
+                at == 0 -> emptyList()
+                at == previous.lastOrNull() -> previous.dropLast(1)
+                at == offset -> previous
+                else -> previous + offset
+            }
         source = filter
         offset = at
         page = result
     }
 
-    suspend fun inspect(row: ForeignSessionItem) = run(ForeignSessionAction.Preview) {
-        if (page?.items?.none { it === row } != false) return@run
-        selected = row
-        preview = null
-        val result = fetchPreview(row)
-        if (active && selected === row) preview = result
-    }
+    suspend fun inspect(row: ForeignSessionItem) =
+        run(ForeignSessionAction.Preview) {
+            if (page?.items?.none { it === row } != false) return@run
+            selected = row
+            preview = null
+            val result = fetchPreview(row)
+            if (active && selected === row) preview = result
+        }
 
-    suspend fun importOrOpen(open: (String) -> Unit) = run(ForeignSessionAction.Import) {
-        val row = selected ?: return@run
-        val reviewed = preview ?: return@run
-        val existing = reviewed.existingSessionId
-        if (existing != null) {
-            if (active && authority.retains(owner, existing)) open(existing)
-            return@run
+    suspend fun importOrOpen(open: (String) -> Unit) =
+        run(ForeignSessionAction.Import) {
+            val row = selected ?: return@run
+            val reviewed = preview ?: return@run
+            val existing = reviewed.existingSessionId
+            if (existing != null) {
+                if (active && authority.retains(owner, existing)) open(existing)
+                return@run
+            }
+            preview = null
+            if (!fetchPage(source, offset).retains(row) || fetchPreview(row) != reviewed) {
+                throw ApiException("内容已变化。", 412)
+            }
+            val outcome =
+                client.importForeignSession(owner.profile, row.id, beforeSend = {
+                    check("session.foreign.import")
+                    if (selected !== row || page?.retains(row) != true) throw CancellationException("导入来源已变化")
+                })
+            if (outcome is SessionMutationOutcome.Unavailable) throw ApiException("不支持导入。", 501)
+            val receipt = (outcome as? SessionMutationOutcome.Applied)?.value ?: throw ApiException(UNCONFIRMED)
+            if (!active || !authority.retains(owner, receipt.sessionId)) throw ApiException(UNCONFIRMED)
+            preview = reviewed.copy(alreadyImported = true, existingSessionId = receipt.sessionId)
+            open(receipt.sessionId)
         }
-        preview = null
-        if (!fetchPage(source, offset).retains(row) || fetchPreview(row) != reviewed) {
-            throw ApiException("内容已变化。", 412)
-        }
-        val outcome = client.importForeignSession(owner.profile, row.id, beforeSend = {
-            check("session.foreign.import")
-            if (selected !== row || page?.retains(row) != true) throw CancellationException("导入来源已变化")
-        })
-        if (outcome is SessionMutationOutcome.Unavailable) throw ApiException("不支持导入。", 501)
-        val receipt = (outcome as? SessionMutationOutcome.Applied)?.value ?: throw ApiException(UNCONFIRMED)
-        if (!active || !authority.retains(owner, receipt.sessionId)) throw ApiException(UNCONFIRMED)
-        preview = reviewed.copy(alreadyImported = true, existingSessionId = receipt.sessionId)
-        open(receipt.sessionId)
-    }
 
     private companion object {
         const val UNCONFIRMED = "未确认导入结果。请重新预览，核对是否已导入。"

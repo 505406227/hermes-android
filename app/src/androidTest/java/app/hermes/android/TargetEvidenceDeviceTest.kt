@@ -3,6 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -23,7 +25,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -50,7 +54,9 @@ class TargetEvidenceDeviceTest {
             HermesTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ApprovalCard(
-                        LocalPalette.current, prompt, busy = false,
+                        LocalPalette.current,
+                        prompt,
+                        busy = false,
                         onSubmitWithReason = { choice, reason -> submitted += choice to reason },
                     ) { error("wrong callback") }
                 }
@@ -63,15 +69,76 @@ class TargetEvidenceDeviceTest {
         ui.runOnIdle { assertEquals(listOf("deny" to exact), submitted) }
     }
 
+    @Test fun nativeApprovalRedactsCredentialsShowsContextAndKeepsReasonOptionalWithoutOverpromising() {
+        val submitted = mutableListOf<Pair<String, String?>>()
+        val secret = "secret_token_abc123456"
+        val prompt =
+            Part.Approval(
+                requestId = "access-1",
+                command = "curl -H 'Authorization: Bearer $secret' https://api.example.com/v1 --keep-flag=yes --final-tail-check",
+                description = "",
+                choices = listOf("deny", "once"),
+                kind = "access",
+                path = "docs/release.md",
+            )
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(
+                    LocalApprovalReviewContext provides
+                        ApprovalReviewContext(
+                            botName = "研发助手",
+                            botProfile = "dev-bot",
+                            sessionLabel = "发布检查",
+                            sessionId = "sess-42",
+                        ),
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        ApprovalCard(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            onSubmitWithReason = { choice, reason -> submitted += choice to reason },
+                        ) { error("wrong callback") }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("研发助手", substring = true).assertExists()
+        ui.onNodeWithText("发布检查", substring = true).assertExists()
+        ui.onNodeWithText("docs/release.md", substring = true).assertExists()
+        ui.onNodeWithText("--keep-flag=yes", substring = true).assertExists()
+        ui.onNodeWithText("--final-tail-check", substring = true).assertExists()
+        ui.onAllNodesWithText(secret, substring = true).assertCountEquals(0)
+
+        ui.onNodeWithText("附带拒绝原因…").performScrollTo().performClick()
+        ui.onNodeWithText("是否采纳由服务端决定", substring = true, useUnmergedTree = true).assertExists()
+        ui.onAllNodesWithText("拒绝时会将原因发给服务器", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.onNodeWithText("拒绝").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("deny" to null), submitted) }
+    }
+
     @Test fun externalConnectionDenialUsesTheSameCorrectionAndSubmissionRules() {
         val replies = mutableListOf<ServerRequestReply>()
-        val prompt = ServerRequestPrompt.ConnectionRequest(
-            "id", "id", "bot", "account", 1L, "session", 1L, null,
-            "service", "访问资料", "资料库", listOf("只读"), "查询资料",
-        )
+        val prompt =
+            ServerRequestPrompt.ConnectionRequest(
+                "id",
+                "id",
+                "bot",
+                "account",
+                1L,
+                "session",
+                1L,
+                null,
+                "service",
+                "访问资料",
+                "资料库",
+                listOf("只读"),
+                "查询资料",
+            )
         ui.setContent {
             HermesTheme { ServerRequestPromptDialog(prompt) { replies += it } }
         }
+        ui.onNodeWithText("附带拒绝原因…").performScrollTo().performClick()
         editDenial()
         ui.runOnIdle { assertTrue(replies.isEmpty()) }
         ui.onNodeWithText("拒绝").performClick()
@@ -85,13 +152,19 @@ class TargetEvidenceDeviceTest {
     @Test fun changedChildRefPreservesTheDraftAndRefusesBothWrites() {
         var generation = 4
         val calls = mutableListOf<String>()
-        val client = SubagentControlClient { _, method, _ ->
-            calls += method
-            val child = JSONObject().put("subagent_id", "child").put("status", "running")
-                .put("goal", "核对资料").put("started_at", 1234.5).put("execution_generation", 4)
-                .put("ref", JSONObject().put("execution_generation", generation))
-            JSONObject().put("subagents", JSONArray().put(child))
-        }
+        val client =
+            SubagentControlClient { _, method, _ ->
+                calls += method
+                val child =
+                    JSONObject()
+                        .put("subagent_id", "child")
+                        .put("status", "running")
+                        .put("goal", "核对资料")
+                        .put("started_at", 1234.5)
+                        .put("execution_generation", 4)
+                        .put("ref", JSONObject().put("execution_generation", generation))
+                JSONObject().put("subagents", JSONArray().put(child))
+            }
         val pane = SubagentPaneControlController(client, "bot", "parent")
         val selected = runBlocking { pane.refreshChildren().single() }
         ui.setContent {
@@ -116,13 +189,22 @@ class TargetEvidenceDeviceTest {
     @Test fun unknownProcessIsReadOnlyAndReplacingTheConfirmedProcessCannotStopIt() {
         var stamp = 45.401012
         val calls = mutableListOf<String>()
-        val client = SubagentControlClient { _, method, _ ->
-            calls += method
-            JSONObject().put("processes", JSONArray()
-                .put(JSONObject().put("session_id", "incomplete"))
-                .put(JSONObject().put("session_id", "exact").put("command", "check")
-                    .put("started_epoch", stamp).put("status", "running")))
-        }
+        val client =
+            SubagentControlClient { _, method, _ ->
+                calls += method
+                JSONObject().put(
+                    "processes",
+                    JSONArray()
+                        .put(JSONObject().put("session_id", "incomplete"))
+                        .put(
+                            JSONObject()
+                                .put("session_id", "exact")
+                                .put("command", "check")
+                                .put("started_epoch", stamp)
+                                .put("status", "running"),
+                        ),
+                )
+            }
         val pane = SubagentPaneControlController(client, "bot", "parent")
         runBlocking { pane.refreshProcesses() }
         ui.setContent {

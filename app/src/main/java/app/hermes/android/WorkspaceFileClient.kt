@@ -18,6 +18,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal const val MAX_WORKSPACE_JSON_BYTES: Long = 8L * 1024L * 1024L
+
 // hermes_cli/web_routers/files.py limits previews and UTF-8 writes to 8 MiB.
 // hermes_cli/web_server.py limits the managed upload-stream route to 100 MiB.
 internal const val MAX_WORKSPACE_TEXT_EDIT_BYTES: Int = 8 * 1024 * 1024
@@ -93,10 +94,47 @@ internal data class WorkspaceFileEntry(
                         mimeType in setOf("application/json", "application/xml", "application/yaml", "application/javascript") ||
                         extension in
                         setOf(
-                            "txt", "md", "markdown", "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx",
-                            "json", "yaml", "yml", "toml", "xml", "html", "css", "sh", "bash", "zsh",
-                            "rs", "go", "c", "cc", "cpp", "h", "hpp", "swift", "rb", "php", "sql",
-                            "csv", "tsv", "env", "ini", "conf", "cfg", "properties", "gradle", "dockerfile",
+                            "txt",
+                            "md",
+                            "markdown",
+                            "kt",
+                            "kts",
+                            "java",
+                            "py",
+                            "js",
+                            "ts",
+                            "tsx",
+                            "jsx",
+                            "json",
+                            "yaml",
+                            "yml",
+                            "toml",
+                            "xml",
+                            "html",
+                            "css",
+                            "sh",
+                            "bash",
+                            "zsh",
+                            "rs",
+                            "go",
+                            "c",
+                            "cc",
+                            "cpp",
+                            "h",
+                            "hpp",
+                            "swift",
+                            "rb",
+                            "php",
+                            "sql",
+                            "csv",
+                            "tsv",
+                            "env",
+                            "ini",
+                            "conf",
+                            "cfg",
+                            "properties",
+                            "gradle",
+                            "dockerfile",
                         )
                 )
 }
@@ -125,8 +163,12 @@ internal data class WorkspaceFileTextContent(
     val area: FileArea = FileArea.Workspace,
 ) {
     val markdown get() = path.endsWith(".md", true) || path.endsWith(".markdown", true)
-    val editable get() = !binary && !truncated && byteSize <= MAX_WORKSPACE_TEXT_EDIT_BYTES &&
-        encoding.equals("utf-8", true) && '\uFFFD' !in text
+    val editable get() =
+        !binary &&
+            !truncated &&
+            byteSize <= MAX_WORKSPACE_TEXT_EDIT_BYTES &&
+            encoding.equals("utf-8", true) &&
+            '\uFFFD' !in text
 }
 
 @Immutable
@@ -186,10 +228,18 @@ internal fun isSafeWorkspaceLeafName(name: String): Boolean {
 
 internal fun isValidWorkspaceRemotePath(path: String): Boolean {
     val trimmed = path.trim()
-    if (trimmed != path || trimmed.isEmpty() || trimmed.length > 4096 || "://" in trimmed ||
-        workspaceDirectionOverride.containsMatchIn(path) || Regex("^[a-zA-Z][a-zA-Z0-9+.-]+:").containsMatchIn(trimmed) ||
-        trimmed.startsWith("file:", true) || trimmed.startsWith("//") || trimmed.startsWith("\\\\")
-    ) return false
+    if (trimmed != path ||
+        trimmed.isEmpty() ||
+        trimmed.length > 4096 ||
+        "://" in trimmed ||
+        workspaceDirectionOverride.containsMatchIn(path) ||
+        Regex("^[a-zA-Z][a-zA-Z0-9+.-]+:").containsMatchIn(trimmed) ||
+        trimmed.startsWith("file:", true) ||
+        trimmed.startsWith("//") ||
+        trimmed.startsWith("\\\\")
+    ) {
+        return false
+    }
     if (trimmed.any { it == '\u0000' || it.isISOControl() }) return false
     val segments = trimmed.replace('\\', '/').split('/')
     return segments.none { it == ".." }
@@ -305,32 +355,39 @@ private fun isCgnatOrRfc1918Ipv4(host: String): Boolean {
         (octets[0] == 100 && octets[1] in 64..127)
 }
 
-
 private const val WRITE_UNCONFIRMED = "操作结果未确认。请先刷新原目录，避免重复操作。"
 internal const val WORKSPACE_CHANGED = "文件已变化。请重新打开后核对。"
 internal const val UNSAFE_FILE_VERSION = "当前内容不完整，不能覆盖或导出。请保存原件。"
 
-internal fun workspaceOperationIssue(error: Throwable): String = when (error) {
-    is ServiceReadDeferred -> serverRetryHint(error.retryAtMs)?.let { "请$it。" } ?: connectionProblem(error.issue)
-    is ApiException -> error.message ?: connectionProblem(transportIssue(error))
-    is SecurityException -> "文件权限已变化。请重新选择。"
-    is IllegalArgumentException -> "请检查文件名和路径。"
-    is IOException -> "读取失败。请确认文件仍可访问。"
-    else -> "操作未完成。请刷新后核对。"
-}
+internal fun workspaceOperationIssue(error: Throwable): String =
+    when (error) {
+        is ServiceReadDeferred -> serverRetryHint(error.retryAtMs)?.let { "请$it。" } ?: connectionProblem(error.issue)
+        is ApiException -> error.message ?: connectionProblem(transportIssue(error))
+        is SecurityException -> "文件权限已变化。请重新选择。"
+        is IllegalArgumentException -> "请检查文件名和路径。"
+        is IOException -> "读取失败。请确认文件仍可访问。"
+        else -> "操作未完成。请刷新后核对。"
+    }
 
 private fun invalidResponse(writing: Boolean = false): Nothing =
     throw if (writing) ApiException(WRITE_UNCONFIRMED, maybeAccepted = true) else ApiException("无法核实文件信息。请刷新。", 502)
 
 private fun requireWorkspaceSession(sessionId: String?) {
     if (sessionId == null) return
-    require(validatePhysicalSessionIdForMutation(sessionId) == null &&
-        !sessionId.startsWith("group:") && sessionId.sessionProfile() == null)
+    require(
+        validatePhysicalSessionIdForMutation(sessionId) == null &&
+            !sessionId.startsWith("group:") &&
+            sessionId.sessionProfile() == null,
+    )
 }
 
 /** Check every supplied identity and negative signal. Omission is allowed only where the
  * native contract does not echo the field. Keep the operation-specific positive proof below. */
-private fun JSONObject.checkFileEnvelope(profile: String, sessionId: String?, writing: Boolean) {
+private fun JSONObject.checkFileEnvelope(
+    profile: String,
+    sessionId: String?,
+    writing: Boolean,
+) {
     if (has("ref") && optJSONObject("ref") == null) invalidResponse(writing)
     for (node in listOfNotNull(this, optJSONObject("ref"))) {
         if (node !== this && node.has("ref")) invalidResponse(writing)
@@ -368,7 +425,11 @@ private fun JSONObject.exactLong(key: String): Long? =
         else -> null
     }
 
-private fun HttpUrl.withSource(profile: String, path: String?, sessionId: String? = null): HttpUrl {
+private fun HttpUrl.withSource(
+    profile: String,
+    path: String?,
+    sessionId: String? = null,
+): HttpUrl {
     require(nativeProfileName.matches(profile) && profile !in setOf("all", "current")) { "请先选择 Bot。" }
     require(path == null || isValidWorkspaceRemotePath(path))
     requireWorkspaceSession(sessionId)
@@ -390,7 +451,9 @@ private class WorkspaceUpload(
         private set
 
     override fun isOneShot() = true
+
     override fun contentLength() = length ?: -1L
+
     override fun contentType() = runCatching { mime.toMediaType() }.getOrDefault(workspaceBinaryMediaType)
 
     override fun writeTo(sink: BufferedSink) {
@@ -429,13 +492,15 @@ internal class WorkspaceFileClient(
         require(isAllowedWorkspaceOrigin(origin)) { "工作区服务地址无效" }
     }
 
-    private val http = authenticatedClient.newBuilder()
-        .cache(null)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .callTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val http =
+        authenticatedClient
+            .newBuilder()
+            .cache(null)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .build()
 
     private fun endpoint(route: String): HttpUrl = requireNotNull(origin.resolve(route))
 
@@ -465,10 +530,14 @@ internal class WorkspaceFileClient(
         return parseDirectoryListing(obj, profile, sessionId, path, FileArea.Workspace)
     }
 
-    suspend fun getDefaultCwd(profile: String, beforeSend: () -> Unit = {}): String {
+    suspend fun getDefaultCwd(
+        profile: String,
+        beforeSend: () -> Unit = {},
+    ): String {
         val url = endpoint("/api/fs/default-cwd").withSource(profile, null)
         return executeJson(Request.Builder().url(url).get(), beforeSend)
-            .wsString("cwd")?.takeIf(::isValidWorkspaceRemotePath) ?: invalidResponse()
+            .wsString("cwd")
+            ?.takeIf(::isValidWorkspaceRemotePath) ?: invalidResponse()
     }
 
     suspend fun readText(
@@ -486,7 +555,11 @@ internal class WorkspaceFileClient(
         val size = obj.exactLong("byteSize")?.takeIf { it >= 0L } ?: invalidResponse()
         val incomplete = truncated || size > MAX_WORKSPACE_TEXT_EDIT_BYTES || text.encodeToByteArray().size.toLong() != size
         return WorkspaceFileTextContent(
-            path, text, binary || '\u0000' in text, incomplete, size,
+            path,
+            text,
+            binary || '\u0000' in text,
+            incomplete,
+            size,
             encoding = obj.wsString("encoding") ?: "utf-8",
             resolvedPath = resolved,
         )
@@ -505,14 +578,26 @@ internal class WorkspaceFileClient(
         checkWorkspaceDraft(text)
         val size = text.encodeToByteArray().size.toLong()
         val url = endpoint("/api/fs/write-text").withSource(profile, null)
-        val body = JSONObject().put("path", path).put("content", text)
-            .apply { if (sessionId != null) put("session_id", sessionId) }
-        val request = Request.Builder().url(url).forServiceObject(path, sessionId).post(oneShotJson(body))
+        val body =
+            JSONObject()
+                .put("path", path)
+                .put("content", text)
+                .apply { if (sessionId != null) put("session_id", sessionId) }
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .forServiceObject(path, sessionId)
+                .post(oneShotJson(body))
         val obj = executeJson(request, beforeSend, sessionId)
         obj.verifyReturnedPath(expectedPath)
         if (obj.exactLong("byteSize") != size) invalidResponse(true)
         return WorkspaceFileStat(
-            expectedPath, size, obj.exactLong("mtimeMs"), obj.wsString("stamp").orEmpty(), false,
+            expectedPath,
+            size,
+            obj.exactLong("mtimeMs"),
+            obj.wsString("stamp").orEmpty(),
+            false,
             obj.wsString("mimeType") ?: "text/plain",
         )
     }
@@ -529,7 +614,12 @@ internal class WorkspaceFileClient(
         require(fromPath != toPath && workspaceJoinPath(parent, name) == toPath)
         val url = endpoint("/api/fs/rename").withSource(profile, null)
         val body = JSONObject().put("path", fromPath).put("name", name)
-        val request = Request.Builder().url(url).forServiceObject(fromPath, toPath).post(oneShotJson(body))
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .forServiceObject(fromPath, toPath)
+                .post(oneShotJson(body))
         executeJson(request, beforeSend).verifyReturnedPath(toPath)
         return toPath
     }
@@ -561,7 +651,12 @@ internal class WorkspaceFileClient(
         val target = workspaceJoinPath(parentPath, folderName)
         val url = endpoint("/api/files/mkdir").withSource(profile, null)
         val body = JSONObject().put("path", target)
-        val request = Request.Builder().url(url).forServiceObject(target, null).post(oneShotJson(body))
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .forServiceObject(target, null)
+                .post(oneShotJson(body))
         val obj = executeJson(request, beforeSend)
         obj.verifyReturnedPath(target)
         val entry = obj.optJSONObject("entry") ?: invalidResponse(true)
@@ -577,9 +672,16 @@ internal class WorkspaceFileClient(
         bytes: ByteArray,
         mimeType: String = "application/octet-stream",
         beforeSend: () -> Unit = {},
-    ): WorkspaceFileEntry = uploadStream(
-        profile, directoryPath, fileName, bytes.size.toLong(), mimeType, false, beforeSend,
-    ) { bytes.inputStream() }
+    ): WorkspaceFileEntry =
+        uploadStream(
+            profile,
+            directoryPath,
+            fileName,
+            bytes.size.toLong(),
+            mimeType,
+            false,
+            beforeSend,
+        ) { bytes.inputStream() }
 
     suspend fun uploadStream(
         profile: String,
@@ -594,25 +696,49 @@ internal class WorkspaceFileClient(
         if (size != null && size !in 0..MAX_WORKSPACE_UPLOAD_BYTES) throw ApiException("实例最多接收 100 MiB。请先拆分文件。", 413)
         val target = workspaceJoinPath(directoryPath, fileName)
         val url = endpoint("/api/files/upload-stream").withSource(profile, null)
-        val upload = WorkspaceUpload(size, mimeType, { checked(); beforeSend() }, open)
-        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("path", target)
-            .addFormDataPart("overwrite", overwrite.toString())
-            .addFormDataPart("file", fileName, upload)
-            .build()
-        val body = object : RequestBody() {
-            override fun isOneShot() = true
-            override fun contentLength() = multipart.contentLength()
-            override fun contentType() = multipart.contentType()
-            override fun writeTo(sink: BufferedSink) = multipart.writeTo(sink)
-        }
-        val obj = executeJson(Request.Builder().url(url).forServiceObject(target, null).post(body), beforeSend)
+        val upload =
+            WorkspaceUpload(size, mimeType, {
+                checked()
+                beforeSend()
+            }, open)
+        val multipart =
+            MultipartBody
+                .Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("path", target)
+                .addFormDataPart("overwrite", overwrite.toString())
+                .addFormDataPart("file", fileName, upload)
+                .build()
+        val body =
+            object : RequestBody() {
+                override fun isOneShot() = true
+
+                override fun contentLength() = multipart.contentLength()
+
+                override fun contentType() = multipart.contentType()
+
+                override fun writeTo(sink: BufferedSink) = multipart.writeTo(sink)
+            }
+        val obj =
+            executeJson(
+                Request
+                    .Builder()
+                    .url(url)
+                    .forServiceObject(target, null)
+                    .post(body),
+                beforeSend,
+            )
         obj.verifyReturnedPath(target)
         val entry = obj.optJSONObject("entry") ?: invalidResponse(true)
-        if (entry.opt("name") != fileName || entry.opt("is_directory") != false ||
-            entry.opt("path") != target || entry.exactLong("size") != upload.bytes ||
-            entry.opt("broken_link") == true || runCatching { entry.checkFileEnvelope(profile, null, false) }.isFailure
-        ) invalidResponse(true)
+        if (entry.opt("name") != fileName ||
+            entry.opt("is_directory") != false ||
+            entry.opt("path") != target ||
+            entry.exactLong("size") != upload.bytes ||
+            entry.opt("broken_link") == true ||
+            runCatching { entry.checkFileEnvelope(profile, null, false) }.isFailure
+        ) {
+            invalidResponse(true)
+        }
         return try {
             parseEntry(entry, directoryPath, profile, null, FileArea.Managed)
         } catch (_: ApiException) {
@@ -629,7 +755,12 @@ internal class WorkspaceFileClient(
         require(isValidWorkspaceRemotePath(path) && workspaceParentPath(path, lockedRoot) != null)
         val url = endpoint("/api/files").withSource(profile, null)
         val payload = JSONObject().put("path", path).put("recursive", false)
-        val request = Request.Builder().url(url).forServiceObject(path, null).delete(oneShotJson(payload))
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .forServiceObject(path, null)
+                .delete(oneShotJson(payload))
         val obj = executeJson(request, beforeSend)
         obj.verifyReturnedPath(path)
         return true
@@ -662,9 +793,12 @@ internal class WorkspaceFileClient(
             } catch (error: Exception) {
                 failed[path] = workspaceOperationIssue(error)
                 if (error is ApiException && error.maybeAccepted) unknown.add(path)
-                if (error is ServiceReadDeferred || error is ApiException &&
+                if (error is ServiceReadDeferred ||
+                    error is ApiException &&
                     (error.maybeAccepted || error.httpCode in setOf(401, 403, 429) || error.httpCode >= 500)
-                ) stop = "未执行。请核对未完成项。"
+                ) {
+                    stop = "未执行。请核对未完成项。"
+                }
             }
         }
         return WorkspaceBatchDeleteResult(deleted, failed, unknown)
@@ -680,9 +814,10 @@ internal class WorkspaceFileClient(
         val result = executeJson(Request.Builder().url(url).get(), beforeSend)
         if (result.optJSONObject("formats") == null || result.has("path") && result.opt("path") != path) invalidResponse()
         val blocked = reportUnavailable(result)
-        val choices = ReportFormat.entries.map { format ->
-            WorkspaceReportFormatStatus(format.extension, format !in blocked, blocked[format])
-        }
+        val choices =
+            ReportFormat.entries.map { format ->
+                WorkspaceReportFormatStatus(format.extension, format !in blocked, blocked[format])
+            }
         return WorkspaceReportExportPreflight(choices.any { it.available }, choices)
     }
 
@@ -694,15 +829,26 @@ internal class WorkspaceFileClient(
         beforeSend: () -> Unit = {},
     ): WorkspaceReportExportResult {
         requireWorkspaceSession(sessionId)
-        require(source.area == FileArea.Workspace && isValidWorkspaceRemotePath(source.path) &&
-            isValidWorkspaceRemotePath(source.resolvedPath))
+        require(
+            source.area == FileArea.Workspace &&
+                isValidWorkspaceRemotePath(source.path) &&
+                isValidWorkspaceRemotePath(source.resolvedPath),
+        )
         if (!source.markdown || !source.editable || source.text.isBlank()) throw ApiException(UNSAFE_FILE_VERSION)
         checkWorkspaceDraft(source.text)
         val url = endpoint("/api/fs/export-report").withSource(profile, null)
-        val body = JSONObject().put("path", source.path).put("content", source.text)
-            .put("formats", JSONArray().put(format.extension))
-            .apply { if (sessionId != null) put("session_id", sessionId) }
-        val request = Request.Builder().url(url).forServiceObject(source.path, sessionId).post(oneShotJson(body))
+        val body =
+            JSONObject()
+                .put("path", source.path)
+                .put("content", source.text)
+                .put("formats", JSONArray().put(format.extension))
+                .apply { if (sessionId != null) put("session_id", sessionId) }
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .forServiceObject(source.path, sessionId)
+                .post(oneShotJson(body))
         val result = executeJson(request, beforeSend, sessionId)
         val digest = phoneTextDigest(source.text)
         val output = verifiedReportOutput(result, source.resolvedPath, digest, format) ?: invalidResponse(true)
@@ -718,15 +864,20 @@ internal class WorkspaceFileClient(
         beforeSend: () -> Unit,
         consume: (InputStream) -> Unit,
     ) {
-        val url = when (area) {
-            FileArea.Workspace -> endpoint("/api/fs/download").withSource(profile, path, sessionId)
-            FileArea.Managed -> endpoint("/api/files/download").withSource(profile, path)
-        }
+        val url =
+            when (area) {
+                FileArea.Workspace -> endpoint("/api/fs/download").withSource(profile, path, sessionId)
+                FileArea.Managed -> endpoint("/api/files/download").withSource(profile, path)
+            }
         execute(Request.Builder().url(url).get(), beforeSend, streaming = true) { response ->
             val size = response.body.contentLength()
-            if (expectedSize < 0 || size >= 0 && size != expectedSize ||
+            if (expectedSize < 0 ||
+                size >= 0 &&
+                size != expectedSize ||
                 !response.matchesAttachmentName(workspaceFileBasename(path))
-            ) throw ApiException(WORKSPACE_CHANGED)
+            ) {
+                throw ApiException(WORKSPACE_CHANGED)
+            }
             consume(response.body.byteStream())
         }
     }
@@ -752,8 +903,13 @@ internal class WorkspaceFileClient(
         }
         val text = data.decodeToString()
         return WorkspaceFileTextContent(
-            entry.path, text, '\u0000' in text, false, size,
-            mtimeMs = entry.modifiedAtMs, area = FileArea.Managed,
+            entry.path,
+            text,
+            '\u0000' in text,
+            false,
+            size,
+            mtimeMs = entry.modifiedAtMs,
+            area = FileArea.Managed,
         )
     }
 
@@ -797,22 +953,29 @@ internal class WorkspaceFileClient(
         area: FileArea,
     ): WorkspaceDirectoryListing {
         val entries = obj.optJSONArray("entries") ?: invalidResponse()
-        val path = (obj.opt("path") as? String ?: requested?.takeIf { area == FileArea.Workspace })
-            ?.takeIf(::isValidWorkspaceRemotePath) ?: invalidResponse()
+        val path =
+            (obj.opt("path") as? String ?: requested?.takeIf { area == FileArea.Workspace })
+                ?.takeIf(::isValidWorkspaceRemotePath) ?: invalidResponse()
         val locked = obj.opt("locked_root") as? String
-        val flexible = when (area) {
-            FileArea.Managed -> obj.opt("can_change_path") as? Boolean ?: invalidResponse()
-            FileArea.Workspace -> true
-        }
+        val flexible =
+            when (area) {
+                FileArea.Managed -> obj.opt("can_change_path") as? Boolean ?: invalidResponse()
+                FileArea.Workspace -> true
+            }
         if (requested != null && !path.trimEnd('/', '\\').equals(requested.trimEnd('/', '\\'))) {
             throw ApiException("目录指向了其他位置。请核对完整路径。")
         }
         if (area == FileArea.Managed) {
             if (flexible) {
                 if (obj.opt("locked_root") != JSONObject.NULL || obj.opt("root") != JSONObject.NULL) invalidResponse()
-            } else if (locked == null || !isValidWorkspaceRemotePath(locked) ||
-                obj.opt("root") != locked || locked != path && workspaceParentPath(path, locked) == null
-            ) invalidResponse()
+            } else if (locked == null ||
+                !isValidWorkspaceRemotePath(locked) ||
+                obj.opt("root") != locked ||
+                locked != path &&
+                workspaceParentPath(path, locked) == null
+            ) {
+                invalidResponse()
+            }
         }
         val parent = workspaceParentPath(path, locked)
         if (obj.has("parent") && !obj.isNull("parent") && obj.opt("parent") != parent) invalidResponse()
@@ -833,27 +996,32 @@ internal class WorkspaceFileClient(
         builder: Request.Builder,
         beforeSend: () -> Unit,
         sessionId: String? = null,
-    ): JSONObject = execute(builder, beforeSend) { response ->
-        val request = response.request
-        val writing = request.method != "GET"
-        val max = if (request.url.encodedPath == "/api/fs/read-text") {
-            // An escaped control character occupies six JSON bytes.
-            6L * MAX_WORKSPACE_TEXT_EDIT_BYTES + 64L * 1024L
-        } else MAX_WORKSPACE_JSON_BYTES
-        val source = response.body.source()
-        if (response.body.contentLength() > max || source.request(max + 1)) invalidResponse(writing)
-        val parsed = try {
-            StrictJsonReader(source.readByteArray().decodeToString(throwOnInvalidSequence = true)).read() as? JSONObject
-        } catch (_: Exception) {
-            null
-        } ?: invalidResponse(writing)
-        parsed.checkFileEnvelope(
-            requireNotNull(request.url.queryParameter("profile")),
-            sessionId ?: request.url.queryParameter("session_id"),
-            writing,
-        )
-        parsed
-    }
+    ): JSONObject =
+        execute(builder, beforeSend) { response ->
+            val request = response.request
+            val writing = request.method != "GET"
+            val max =
+                if (request.url.encodedPath == "/api/fs/read-text") {
+                    // An escaped control character occupies six JSON bytes.
+                    6L * MAX_WORKSPACE_TEXT_EDIT_BYTES + 64L * 1024L
+                } else {
+                    MAX_WORKSPACE_JSON_BYTES
+                }
+            val source = response.body.source()
+            if (response.body.contentLength() > max || source.request(max + 1)) invalidResponse(writing)
+            val parsed =
+                try {
+                    StrictJsonReader(source.readByteArray().decodeToString(throwOnInvalidSequence = true)).read() as? JSONObject
+                } catch (_: Exception) {
+                    null
+                } ?: invalidResponse(writing)
+            parsed.checkFileEnvelope(
+                requireNotNull(request.url.queryParameter("profile")),
+                sessionId ?: request.url.queryParameter("session_id"),
+                writing,
+            )
+            parsed
+        }
 
     private suspend fun <T> execute(
         builder: Request.Builder,
@@ -869,13 +1037,23 @@ internal class WorkspaceFileClient(
         val request = builder.tag(NativeWriteGuard::class.java, NativeWriteGuard(::verify)).build()
         val writing = request.method != "GET"
         val route = request.url.encodedPath
-        val client = when {
-            route == "/api/fs/export-report" -> http.newBuilder().callTimeout(330, TimeUnit.SECONDS)
-                .readTimeout(320, TimeUnit.SECONDS).build()
-            streaming || route == "/api/files/upload-stream" -> http.newBuilder().callTimeout(0, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build()
-            else -> http
-        }
+        val client =
+            when {
+                route == "/api/fs/export-report" ->
+                    http
+                        .newBuilder()
+                        .callTimeout(330, TimeUnit.SECONDS)
+                        .readTimeout(320, TimeUnit.SECONDS)
+                        .build()
+                streaming || route == "/api/files/upload-stream" ->
+                    http
+                        .newBuilder()
+                        .callTimeout(0, TimeUnit.SECONDS)
+                        .readTimeout(45, TimeUnit.SECONDS)
+                        .writeTimeout(45, TimeUnit.SECONDS)
+                        .build()
+                else -> http
+            }
         services?.let { it.requireRead(it.requestTarget(request), manual = true) }
         verify()
         try {
@@ -893,16 +1071,17 @@ internal class WorkspaceFileClient(
                 if (response.request.url != request.url || response.request.method != request.method) invalidResponse(writing)
                 if (code != 200) {
                     if (writing && (code in 200..399 || code == 408 || code >= 500 && code != 501)) invalidResponse(true)
-                    val reason = when (code) {
-                        400, 422 -> "请核对目录、名称和文件内容。"
-                        401 -> "登录已失效。请重新连接。"
-                        403 -> "没有操作权限。请核对目录和 Bot。"
-                        404 -> "文件或服务不存在。请刷新原目录。"
-                        409 -> "目标已存在或目录非空。请先刷新。"
-                        413 -> "文件过大。请拆分后再操作。"
-                        501 -> "服务不支持安全重命名。请保留原名。"
-                        else -> connectionProblem(httpIssue(code))
-                    }
+                    val reason =
+                        when (code) {
+                            400, 422 -> "请核对目录、名称和文件内容。"
+                            401 -> "登录已失效。请重新连接。"
+                            403 -> "没有操作权限。请核对目录和 Bot。"
+                            404 -> "文件或服务不存在。请刷新原目录。"
+                            409 -> "目标已存在或目录非空。请先刷新。"
+                            413 -> "文件过大。请拆分后再操作。"
+                            501 -> "服务不支持安全重命名。请保留原名。"
+                            else -> connectionProblem(httpIssue(code))
+                        }
                     throw ApiException(reason, code)
                 }
                 parse(response).also { checkResponse() }
@@ -928,5 +1107,4 @@ internal fun checkWorkspaceDraft(text: String) {
     }
 }
 
-private fun JSONObject.wsString(key: String): String? =
-    (opt(key) as? String)?.takeIf { it.isNotBlank() && it.trim() == it }
+private fun JSONObject.wsString(key: String): String? = (opt(key) as? String)?.takeIf { it.isNotBlank() && it.trim() == it }

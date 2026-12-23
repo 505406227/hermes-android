@@ -48,9 +48,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlinx.coroutines.CancellationException
 
 /**
  * Android 14 Predictive Back unwind priority stack (lowest [priority] unwinds first).
@@ -447,11 +447,12 @@ internal fun Modifier.hermesEdgeSwipeDrawer(
             tracker.addPosition(start.uptimeMillis, start.position)
             var released = false
             try {
-                released = horizontalDrag(start.id) { change ->
-                    dragBy(change.positionChange().x * sign)
-                    tracker.addPosition(change.uptimeMillis, change.position)
-                    change.consume()
-                }
+                released =
+                    horizontalDrag(start.id) { change ->
+                        dragBy(change.positionChange().x * sign)
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        change.consume()
+                    }
             } finally {
                 // A pause before lifting must not turn an old fast move into a fling.
                 val up = currentEvent.changes.firstOrNull { it.id == start.id }

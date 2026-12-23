@@ -147,8 +147,11 @@ internal fun WorkgroupMaterials(
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("交接材料", Modifier.weight(1f), color = LocalPalette.current.ink)
-            if (busy) SettingsProgress(Modifier)
-            else TextButton(enabled = selected.size < 8, onClick = pick) { Text("从手机选择") }
+            if (busy) {
+                SettingsProgress(Modifier)
+            } else {
+                TextButton(enabled = selected.size < 8, onClick = pick) { Text("从手机选择") }
+            }
         }
         ProjectHandoffPicker(origin, groups, blobs, store, plan, onEdit, actions)
         val excerpt = origin.excerpt.trim()
@@ -198,7 +201,13 @@ internal fun WorkgroupMaterials(
         if (displayCount < sourceFiles.size) TextButton(onClick = { displayCount += 6 }) { Text("显示更多群附件") }
         for (file in selected) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(selected.selectionLabel(file), Modifier.weight(1f), color = LocalPalette.current.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    selected.selectionLabel(file),
+                    Modifier.weight(1f),
+                    color = LocalPalette.current.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 TextButton(enabled = !busy, onClick = { remove(file) }) { Text("移除") }
             }
         }

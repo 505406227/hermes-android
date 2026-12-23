@@ -45,6 +45,7 @@ class AppUpdateUiTest {
     private val root = File(app.cacheDir, "check-update-" + UUID.randomUUID())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val data = "only test content".encodeToByteArray()
+
     // Synthetic feed, APK, and routes share a single fixture. Never depend on the AVD's previous radio state.
     private val wifi = NetworkEnvironment(RouteKind.WIFI, internet = true, validated = true, metered = false)
     private val mobile = NetworkEnvironment(RouteKind.MOBILE, internet = true, validated = true, metered = true)
@@ -81,7 +82,23 @@ class AppUpdateUiTest {
                     .build()
             }) { _, _ -> true }
         routes.value = mobile
-        val updates = AppUpdates(scope, 35, ReleaseLookup { _, _, _ -> latest }, store, ::unmetered, {}, initialAutomatic = true, services = services)
+        val updates =
+            AppUpdates(
+                scope,
+                35,
+                ReleaseLookup {
+                    _,
+                    _,
+                    _,
+                    ->
+                    latest
+                },
+                store,
+                ::unmetered,
+                {},
+                initialAutomatic = true,
+                services = services,
+            )
         ui.setContent {
             HermesTheme {
                 Column {
@@ -204,7 +221,8 @@ class AppUpdateUiTest {
         val toggle = ui.onNode(isToggleable() and hasText("自动下载更新"))
         toggle.assertIsOff()
         ui.onNodeWithText("开启后每小时", substring = true).assertDoesNotExist()
-        ui.onNodeWithText("仅在非计费网络自动下载，安装前由你确认。关闭「自动下载更新」后仍会向 GitHub 检查新版本。")
+        ui
+            .onNodeWithText("仅在非计费网络自动下载，安装前由你确认。关闭「自动下载更新」后仍会向 GitHub 检查新版本。")
             .assertExists()
         ui.runOnIdle { check(lookups.get() == 0) }
         ui.onNodeWithText("检查更新").performClick()
@@ -263,7 +281,8 @@ class AppUpdateUiTest {
         val store =
             AppUpdateStore(root, { target, _, _ ->
                 downloads.incrementAndGet()
-                Response.Builder()
+                Response
+                    .Builder()
                     .request(Request.Builder().url(target.apkUrl).build())
                     .protocol(Protocol.HTTP_1_1)
                     .code(200)

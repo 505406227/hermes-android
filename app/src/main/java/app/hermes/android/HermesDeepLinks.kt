@@ -14,9 +14,20 @@ private val deepLinkIdRegex = Regex("""^[a-zA-Z0-9._:-]{1,128}$""")
 // The external link may use a short alias, while the native hub accepts source IDs.
 // Keep plugin origins independent of the skill directory.
 private val distributionOrigins = setOf("hub", "catalog", "git", "url")
-private val skillOrigins = distributionOrigins + setOf(
-    "all", "official", "hermes-index", "skills-sh", "skills.sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
-)
+private val skillOrigins =
+    distributionOrigins +
+        setOf(
+            "all",
+            "official",
+            "hermes-index",
+            "skills-sh",
+            "skills.sh",
+            "well-known",
+            "github",
+            "clawhub",
+            "lobehub",
+            "browse-sh",
+        )
 
 internal fun HermesDeepLink.SkillInstall.hubSource(): String =
     when (source) {
@@ -60,6 +71,7 @@ internal sealed interface HermesDeepLink {
         val prompt: String? = null,
     ) : HermesDeepLink {
         override fun toString(): String = "Launch(mode=$mode, profile=$profile, prompt=redacted)"
+
         override val requiresUserConfirmation: Boolean get() = false
     }
 
@@ -127,7 +139,11 @@ internal fun parseHermesDeepLink(rawUri: String?): HermesDeepLink? {
     if (uri.rawUserInfo != null) {
         return HermesDeepLink.Unsupported("链接不允许包含凭据")
     }
-    val host = uri.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    val host =
+        uri.host
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            .orEmpty()
     val rawPath = uri.rawPath.orEmpty()
     if (".." in rawPath || '\\' in rawPath) {
         return HermesDeepLink.Unsupported("链接路径包含非法遍历字符")
@@ -142,28 +158,48 @@ internal fun parseHermesDeepLink(rawUri: String?): HermesDeepLink? {
     if (profile != null && (!validDeepLinkProfile(profile) || profile != profile.trim() || host == "connections")) {
         return HermesDeepLink.Unsupported("请检查链接中的 Bot。")
     }
-    if (uri.port != -1 || uri.rawFragment != null || segments.any { it == "." || it == ".." || '/' in it || '\\' in it } ||
-        host != "launch" && params.keys.any { it in setOf("session", "prompt", "mode") }
-    ) return HermesDeepLink.Unsupported("链接目标不明确。")
+    if (uri.port != -1 ||
+        uri.rawFragment != null ||
+        segments.any { it == "." || it == ".." || '/' in it || '\\' in it } ||
+        host != "launch" &&
+        params.keys.any { it in setOf("session", "prompt", "mode") }
+    ) {
+        return HermesDeepLink.Unsupported("链接目标不明确。")
+    }
     val source = params["source"]?.trim()?.lowercase(Locale.ROOT)
     if (host == "skill" || host == "plugin") {
         val origins = if (host == "skill") skillOrigins else distributionOrigins
-        if (segments.size > 2 || segments.size == 2 && params["name"]?.let { it != segments[1] } == true ||
-            source != null && source !in origins || host == "skill" && "repo" in params
-        ) return HermesDeepLink.Unsupported("请检查名称和来源。")
+        if (segments.size > 2 ||
+            segments.size == 2 &&
+            params["name"]?.let { it != segments[1] } == true ||
+            source != null &&
+            source !in origins ||
+            host == "skill" &&
+            "repo" in params
+        ) {
+            return HermesDeepLink.Unsupported("请检查名称和来源。")
+        }
     }
 
     return when (host) {
         "launch" -> {
             val session = params["session"]
-            if (segments.isNotEmpty() || session != null && !deepLinkIdRegex.matches(session) ||
+            if (segments.isNotEmpty() ||
+                session != null &&
+                !deepLinkIdRegex.matches(session) ||
                 params["mode"]?.let { mode -> HermesLaunchTargetMode.entries.none { it.wireValue.equals(mode, true) } } == true
-            ) return HermesDeepLink.Unsupported("请检查链接中的对话和打开方式。")
+            ) {
+                return HermesDeepLink.Unsupported("请检查链接中的对话和打开方式。")
+            }
             val mode = HermesLaunchTargetMode.fromWire(params["mode"])
             val prompt = params["prompt"]?.trim()
-            if (session != null && mode == HermesLaunchTargetMode.NEW_CHAT ||
-                prompt != null && (prompt.isEmpty() || prompt.length > 2000 || prompt.any(Char::isISOControl))
-            ) return HermesDeepLink.Unsupported("请检查目标对话或草稿内容。")
+            if (session != null &&
+                mode == HermesLaunchTargetMode.NEW_CHAT ||
+                prompt != null &&
+                (prompt.isEmpty() || prompt.length > 2000 || prompt.any(Char::isISOControl))
+            ) {
+                return HermesDeepLink.Unsupported("请检查目标对话或草稿内容。")
+            }
             HermesDeepLink.Launch(
                 mode = mode,
                 profile = profile,
@@ -258,5 +294,4 @@ private fun parseQueryParams(rawQuery: String?): Map<String, String>? {
     return map
 }
 
-private fun decodeQueryPart(raw: String): String =
-    runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+private fun decodeQueryPart(raw: String): String = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)

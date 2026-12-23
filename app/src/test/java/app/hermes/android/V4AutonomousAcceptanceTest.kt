@@ -53,9 +53,10 @@ class V4AutonomousAcceptanceTest {
     ) : CalendarProviderBackend {
         var readPermitted = true
         var writePermitted = true
-        val events = linkedMapOf<String, MobileCalendarEventRecord>().apply {
-            initialEvents.forEach { put(it.id, it) }
-        }
+        val events =
+            linkedMapOf<String, MobileCalendarEventRecord>().apply {
+                initialEvents.forEach { put(it.id, it) }
+            }
         private var nextSeq = 100
         var failNextCreateOrUpdate: String? = null
 
@@ -162,7 +163,9 @@ class V4AutonomousAcceptanceTest {
 
         override fun availability(): HealthConnectAvailability = available
 
-        override suspend fun grantedPermissions(): Set<String> = emptySet()
+        var readPermissions = emptySet<String>()
+
+        override suspend fun grantedPermissions(): Set<String> = readPermissions
 
         override suspend fun readSummedIntervals(
             metric: String,
@@ -455,25 +458,29 @@ class V4AutonomousAcceptanceTest {
                     }
                 },
                 allowedCalendarIds = {
-                    store.activeGrantsFor(subject, nowRef().toEpochMilli())
+                    store
+                        .activeGrantsFor(subject, nowRef().toEpochMilli())
                         .filter { it.capability == MobileCapability.CALENDAR && it.duration != MobileGrantDuration.DENY }
                         .flatMap { if (it.dataScope.allCalendars) setOf("work", "personal") else it.dataScope.calendarIds }
                         .toSet()
                 },
                 allowedContactFields = {
-                    store.activeGrantsFor(subject, nowRef().toEpochMilli())
+                    store
+                        .activeGrantsFor(subject, nowRef().toEpochMilli())
                         .filter { it.capability == MobileCapability.CONTACTS && it.duration != MobileGrantDuration.DENY }
                         .flatMap { it.dataScope.contactFields }
                         .toSet()
                 },
                 allowedHealthReadMetrics = {
-                    store.activeGrantsFor(subject, nowRef().toEpochMilli())
+                    store
+                        .activeGrantsFor(subject, nowRef().toEpochMilli())
                         .filter { it.capability == MobileCapability.HEALTH && it.duration != MobileGrantDuration.DENY }
                         .flatMap { it.dataScope.healthReadMetrics }
                         .toSet()
                 },
                 allowedHealthWriteMetrics = {
-                    store.activeGrantsFor(subject, nowRef().toEpochMilli())
+                    store
+                        .activeGrantsFor(subject, nowRef().toEpochMilli())
                         .filter { it.capability == MobileCapability.HEALTH && it.duration != MobileGrantDuration.DENY }
                         .flatMap { it.dataScope.healthWriteMetrics }
                         .toSet()
@@ -554,7 +561,8 @@ class V4AutonomousAcceptanceTest {
             // 2. Locate contiguous >= 2h slot using real MobileCalendarExecutor.findFreeSlots
             val slots =
                 h.device.calendarExecutor.findFreeSlots(
-                    h.device.calendarBackend.events.values.toList(),
+                    h.device.calendarBackend.events.values
+                        .toList(),
                     winStart,
                     winEnd,
                     Duration.ofHours(2),
@@ -590,10 +598,18 @@ class V4AutonomousAcceptanceTest {
                 )
             assertEquals("succeeded", verifyRes.getString("status"))
             assertEquals(3, verifyRes.getJSONObject("data").getInt("count"))
-            val created = h.device.calendarBackend.events.values.single { it.title == "学习" }
+            val created =
+                h.device.calendarBackend.events.values
+                    .single { it.title == "学习" }
             assertEquals(Duration.ofHours(2), Duration.between(created.start, created.end))
             assertEquals(listOf(15), created.reminderMinutes)
-            assertTrue(h.device.calendarExecutor.findConflicts(h.device.calendarBackend.events.values.toList()).isEmpty())
+            assertTrue(
+                h.device.calendarExecutor
+                    .findConflicts(
+                        h.device.calendarBackend.events.values
+                            .toList(),
+                    ).isEmpty(),
+            )
             assertEquals(0, h.promptCount.get())
         }
 
@@ -635,7 +651,11 @@ class V4AutonomousAcceptanceTest {
             assertEquals("succeeded", scan.getString("status"))
             assertEquals(5, scan.getJSONObject("data").getInt("count"))
 
-            val conflicts = h.device.calendarExecutor.findConflicts(h.device.calendarBackend.events.values.toList())
+            val conflicts =
+                h.device.calendarExecutor.findConflicts(
+                    h.device.calendarBackend.events.values
+                        .toList(),
+                )
             assertEquals(2, conflicts.size)
 
             // Move the 2 conflicting Project A events to open free slots while leaving fixed meetings untouched
@@ -665,13 +685,32 @@ class V4AutonomousAcceptanceTest {
             // Verification read confirms 0 conflicts & fixed meetings untouched
             val verify =
                 h.flow.process(
-                    task("s2-verify", "calendar.events", JSONObject().put("start", weekStart.toString()).put("end", weekEnd.toString()), now),
+                    task(
+                        "s2-verify",
+                        "calendar.events",
+                        JSONObject().put("start", weekStart.toString()).put("end", weekEnd.toString()),
+                        now,
+                    ),
                     0L,
                 )
             assertEquals("succeeded", verify.getString("status"))
-            assertTrue(h.device.calendarExecutor.findConflicts(h.device.calendarBackend.events.values.toList()).isEmpty())
-            assertEquals(zdt(2026, 4, 7, 10, 0), h.device.calendarBackend.events["fixed-1"]?.start)
-            assertEquals(zdt(2026, 4, 8, 14, 0), h.device.calendarBackend.events["fixed-2"]?.start)
+            assertTrue(
+                h.device.calendarExecutor
+                    .findConflicts(
+                        h.device.calendarBackend.events.values
+                            .toList(),
+                    ).isEmpty(),
+            )
+            assertEquals(
+                zdt(2026, 4, 7, 10, 0),
+                h.device.calendarBackend.events["fixed-1"]
+                    ?.start,
+            )
+            assertEquals(
+                zdt(2026, 4, 8, 14, 0),
+                h.device.calendarBackend.events["fixed-2"]
+                    ?.start,
+            )
             assertEquals(0, h.promptCount.get())
         }
 
@@ -721,7 +760,12 @@ class V4AutonomousAcceptanceTest {
             // 1. Contact search returns ONLY permitted fields (phone/email) and strips unshared birthday/address
             val contactRes =
                 h.flow.process(
-                    task("s3-contact", "contacts.search", JSONObject().put("query", "张明").put("fields", JSONArray(listOf("phone", "email"))), now),
+                    task(
+                        "s3-contact",
+                        "contacts.search",
+                        JSONObject().put("query", "张明").put("fields", JSONArray(listOf("phone", "email"))),
+                        now,
+                    ),
                     0L,
                 )
             assertEquals("succeeded", contactRes.getString("status"))
@@ -855,7 +899,14 @@ class V4AutonomousAcceptanceTest {
             assertEquals("succeeded", locRes.getString("status"))
             assertEquals("Shanghai", locRes.getJSONObject("data").getString("city"))
             assertEquals("succeeded", calRes.getString("status"))
-            assertEquals("技术评审", calRes.getJSONObject("data").getJSONArray("events").getJSONObject(0).getString("title"))
+            assertEquals(
+                "技术评审",
+                calRes
+                    .getJSONObject("data")
+                    .getJSONArray("events")
+                    .getJSONObject(0)
+                    .getString("title"),
+            )
             assertEquals("succeeded", remRes.getString("status"))
             assertEquals(2, remRes.getJSONObject("data").getInt("total"))
             assertEquals(0, h.promptCount.get())
@@ -936,7 +987,11 @@ class V4AutonomousAcceptanceTest {
             assertEquals(1, listRes.getJSONObject("data").getInt("total"))
             assertEquals(
                 zdt(2026, 10, 12, 9, 0).toString(),
-                listRes.getJSONObject("data").getJSONArray("reminders").getJSONObject(0).getString("due"),
+                listRes
+                    .getJSONObject("data")
+                    .getJSONArray("reminders")
+                    .getJSONObject(0)
+                    .getString("due"),
             )
             assertEquals(0, h.promptCount.get())
         }
@@ -995,16 +1050,22 @@ class V4AutonomousAcceptanceTest {
             )
 
             // 1. Read 7-day Health Connect summary (steps + workouts + Android-unavailable stand_minutes)
+            val metricsRequested = setOf("steps", "workouts", "stand_minutes")
+            val summaryArgs =
+                JSONObject()
+                    .put("start", zdt(2026, 3, 30, 0, 0).toString())
+                    .put("end", zdt(2026, 4, 6, 0, 0).toString())
+                    .put("interval", "day")
+                    .put("metrics", JSONArray(metricsRequested.toList()))
+            val denied = runCatching { h.device.healthExecutor.preflightSummary(summaryArgs, metricsRequested) }.exceptionOrNull()
+            assertTrue(denied is MobileHealthPermissionException)
+            h.device.healthBackend.readPermissions = HealthConnectPermissionCatalog.requiredReadPermissions(setOf("steps", "workouts"))
             val summaryRes =
                 h.flow.process(
                     task(
                         "s6-health",
                         "health.summary",
-                        JSONObject()
-                            .put("start", zdt(2026, 3, 30, 0, 0).toString())
-                            .put("end", zdt(2026, 4, 6, 0, 0).toString())
-                            .put("interval", "day")
-                            .put("metrics", JSONArray(listOf("steps", "workouts", "stand_minutes"))),
+                        summaryArgs,
                         now,
                     ),
                     0L,
@@ -1209,7 +1270,13 @@ class V4AutonomousAcceptanceTest {
             }
             assertEquals(0, h.promptCount.get())
             assertEquals(17, h.coordinator.entriesFor(subject).size)
-            assertTrue(h.device.calendarExecutor.findConflicts(h.device.calendarBackend.events.values.toList()).isEmpty())
+            assertTrue(
+                h.device.calendarExecutor
+                    .findConflicts(
+                        h.device.calendarBackend.events.values
+                            .toList(),
+                    ).isEmpty(),
+            )
 
             // Part D: Partial failure recovery (transient failure on one write does not corrupt prior state)
             h.device.calendarBackend.failNextCreateOrUpdate = "Transient calendar provider busy"
@@ -1289,7 +1356,10 @@ class V4AutonomousAcceptanceTest {
             assertEquals(1, h.coordinator.revokeCapability(subject, MobileCapability.CALENDAR, now.toEpochMilli() + 10L))
             releaseWrite.complete(Unit)
             assertTrue(runCatching { inFlightJob.await() }.exceptionOrNull() is CancellationException)
-            assertTrue(h.device.calendarBackend.events.values.none { it.title == "不应写入的日程" })
+            assertTrue(
+                h.device.calendarBackend.events.values
+                    .none { it.title == "不应写入的日程" },
+            )
 
             // Re-grant CALENDAR under a fresh grantId — revoked requestId STILL MUST NOT replay!
             h.device.beforeMutateHook = null

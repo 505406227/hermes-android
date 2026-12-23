@@ -47,6 +47,7 @@ internal class SharedPrefsModelBacking(
     // Preserve the original on-device store for the default Bot. Never inherit its
     // credentials or parameter choices into another profile with matching model IDs.
     private val key = if (profile == "default") STORE_KEY else "$STORE_KEY.$profile"
+
     override fun readJson(): String? = prefs.getString(key, null)
 
     override fun writeJson(payload: String?) {

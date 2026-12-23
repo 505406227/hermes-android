@@ -200,10 +200,18 @@ class PromptActionReceiptTest {
     @Test fun receiptContradictionsAndOtherBotsCannotConfirmAReplacementOrGoal() {
         for (subject in listOf(trace, trace.copy(original = ""))) {
             for ((field, value) in listOf(
-                "success" to false, "accepted" to false, "ok" to "true", "error" to "denied",
-                "session_id" to "other", "profile" to "second", "bot_profile" to "second",
-                "profile_name" to "second", "profile_id" to "second", "replay_epoch" to "next",
-                "submission_id" to "another", "input_id" to "another",
+                "success" to false,
+                "accepted" to false,
+                "ok" to "true",
+                "error" to "denied",
+                "session_id" to "other",
+                "profile" to "second",
+                "bot_profile" to "second",
+                "profile_name" to "second",
+                "profile_id" to "second",
+                "replay_epoch" to "next",
+                "submission_id" to "another",
+                "input_id" to "another",
             )) {
                 val top = row().put(field, value)
                 val nested = row().apply { getJSONObject("ref").put(field, value) }
@@ -214,7 +222,10 @@ class PromptActionReceiptTest {
                 }
             }
             for ((field, value) in listOf(
-                "status" to "started", "admission_id" to "prior", "ref" to JSONObject(), "outcome" to "completed",
+                "status" to "started",
+                "admission_id" to "prior",
+                "ref" to JSONObject(),
+                "outcome" to "completed",
             )) {
                 val nested = row().apply { getJSONObject("ref").put(field, value) }
                 assertEquals(subject, subject.withReceipt("default", witness, nested))
@@ -229,32 +240,36 @@ class PromptActionReceiptTest {
         }
     }
 
-    @Test fun lookingUpAnEarlierContinuationNeedsOnlyBoundEventsThenTheOneKnownReceipt() = runBlocking {
-        val scope = trace.copy(original = "", epoch = "a".repeat(32))
-        val requests = mutableListOf<String>()
-        val events = page(row(), epoch = scope.epoch).apply {
-            put("replay_epoch", scope.epoch)
-            getJSONArray("events").getJSONObject(0).getJSONObject("payload").put("replay_epoch", scope.epoch)
+    @Test fun lookingUpAnEarlierContinuationNeedsOnlyBoundEventsThenTheOneKnownReceipt() =
+        runBlocking {
+            val scope = trace.copy(original = "", epoch = "a".repeat(32))
+            val requests = mutableListOf<String>()
+            val events =
+                page(row(), epoch = scope.epoch).apply {
+                    put("replay_epoch", scope.epoch)
+                    getJSONArray("events").getJSONObject(0).getJSONObject("payload").put("replay_epoch", scope.epoch)
+                }
+            val accepted =
+                scope.readDetached(
+                    "default",
+                    readEvents = {
+                        requests += "events"
+                        assertEquals(scope.sequence, it.getLong("last_sequence"))
+                        events
+                    },
+                    readReceipt = {
+                        requests += it
+                        row("started")
+                    },
+                )
+            assertEquals(ActionStatus.Started, accepted.status)
+            assertEquals(listOf("events", "new"), requests)
+            val finished = accepted.readDetached("default", { error("Already confirmed") }) { row("terminal", "completed") }
+            assertEquals(ActionStatus.Completed, finished.status)
+            val confused =
+                accepted.readDetached("default", { error("Already confirmed") }) {
+                    row("terminal", "completed").apply { getJSONObject("ref").put("profile", "other") }
+                }
+            assertEquals(accepted, confused)
         }
-        val accepted = scope.readDetached(
-            "default",
-            readEvents = {
-                requests += "events"
-                assertEquals(scope.sequence, it.getLong("last_sequence"))
-                events
-            },
-            readReceipt = {
-                requests += it
-                row("started")
-            },
-        )
-        assertEquals(ActionStatus.Started, accepted.status)
-        assertEquals(listOf("events", "new"), requests)
-        val finished = accepted.readDetached("default", { error("Already confirmed") }) { row("terminal", "completed") }
-        assertEquals(ActionStatus.Completed, finished.status)
-        val confused = accepted.readDetached("default", { error("Already confirmed") }) {
-            row("terminal", "completed").apply { getJSONObject("ref").put("profile", "other") }
-        }
-        assertEquals(accepted, confused)
-    }
 }

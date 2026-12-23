@@ -48,18 +48,23 @@ class RoutingDeliveryDeviceTest {
     fun typingStaysLocalAndAFilterWithNoMatchesReleasesTheRestOfTheResults() {
         val dispatched = mutableListOf<CommandPaletteTarget>()
         val searches = mutableListOf<String>()
-        val controller = CommandPaletteController(
-            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
-            onDispatchTarget = { target, _ -> dispatched.add(target) },
-        )
+        val controller =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { target, _ -> dispatched.add(target) },
+            )
         val model = CommandPaletteModelEntry("private-model", "银河", "demo", "示例")
         controller.updateSnapshot(CommandPaletteDataSourceSnapshot(models = listOf(model)))
         controller.open()
         ui.setContent {
             HermesTheme {
                 CommandPaletteSheet(
-                    controller, scopeLabel = "本机已打开的消息",
-                    onSearchHistory = { value -> searches.add(value); true },
+                    controller,
+                    scopeLabel = "本机已打开的消息",
+                    onSearchHistory = { value ->
+                        searches.add(value)
+                        true
+                    },
                 )
             }
         }
@@ -76,7 +81,11 @@ class RoutingDeliveryDeviceTest {
             assertTrue(controller.currentHits().any { it.item.category != CommandPaletteCategory.MODEL })
             assertTrue(dispatched.isEmpty() && searches.isEmpty())
         }
-        ui.onNodeWithText("查本机和当前实例中的对话").performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNodeWithText("查本机和当前实例中的对话")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
         ui.runOnIdle {
             assertEquals(listOf("导出"), searches)
             assertTrue(dispatched.isEmpty())
@@ -87,10 +96,14 @@ class RoutingDeliveryDeviceTest {
     @Test
     fun incomingSelectionMarksExcessLengthAndNeverRetainsHalfASurrogatePair() {
         val input = "x".repeat(MAX_PROCESS_TEXT_CHARS - 1) + "🙂"
-        val request = checkNotNull(parseProcessTextOrAssistIntent(
-            Intent(Intent.ACTION_PROCESS_TEXT).putExtra(Intent.EXTRA_PROCESS_TEXT, input)
-                .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false),
-        ))
+        val request =
+            checkNotNull(
+                parseProcessTextOrAssistIntent(
+                    Intent(Intent.ACTION_PROCESS_TEXT)
+                        .putExtra(Intent.EXTRA_PROCESS_TEXT, input)
+                        .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false),
+                ),
+            )
         assertTrue(request.truncated)
         assertEquals(MAX_PROCESS_TEXT_CHARS - 1, request.text.length)
         assertFalse(request.toString().contains("xxxx"))
@@ -99,10 +112,14 @@ class RoutingDeliveryDeviceTest {
     @Test
     fun editingAnExternalSelectionRejectsAnOversizedPasteAndReturnsOnlyTheCompleteUntrimmedText() {
         val initial = "  行一\r\n  行二 \n"
-        val request = checkNotNull(parseProcessTextOrAssistIntent(
-            Intent(Intent.ACTION_PROCESS_TEXT).putExtra(Intent.EXTRA_PROCESS_TEXT, initial)
-                .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false),
-        ))
+        val request =
+            checkNotNull(
+                parseProcessTextOrAssistIntent(
+                    Intent(Intent.ACTION_PROCESS_TEXT)
+                        .putExtra(Intent.EXTRA_PROCESS_TEXT, initial)
+                        .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false),
+                ),
+            )
         assertEquals(initial, request.text)
         val output = mutableListOf<String>()
         val prompts = mutableListOf<String>()
@@ -110,8 +127,11 @@ class RoutingDeliveryDeviceTest {
             HermesTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     ProcessTextFields(
-                        request, ProcessTextPreset.EXPLAIN, ready = true,
-                        onReplace = { output.add(it) }, onReview = { prompts.add(it) },
+                        request,
+                        ProcessTextPreset.EXPLAIN,
+                        ready = true,
+                        onReplace = { output.add(it) },
+                        onReview = { prompts.add(it) },
                     )
                 }
             }
@@ -144,8 +164,13 @@ class RoutingDeliveryDeviceTest {
         private val names = mutableSetOf<String>()
 
         override fun getApplicationContext(): Context = this
+
         override fun getFilesDir(): File = files
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+
+        override fun getSharedPreferences(
+            name: String,
+            mode: Int,
+        ): SharedPreferences {
             val key = "$prefix-$name"
             synchronized(names) { names.add(key) }
             return baseContext.getSharedPreferences(key, mode)
@@ -162,25 +187,46 @@ class RoutingDeliveryDeviceTest {
         val app = IsolatedContext()
         val prefs = app.getSharedPreferences("chat", 0)
         val drafts = ComposerDraftStore(prefs)
-        val state = ChatState(drafts).apply { logged = true; queueRestoreReady = true }
+        val state =
+            ChatState(drafts).apply {
+                logged = true
+                queueRestoreReady = true
+            }
         val inbox = SharedContentInbox(app, prefs, state.appScope)
         val files = ComposerAttachmentStore(app)
         val intake = AttachmentIntake(state, files) { _, _ -> error("No file selected") }
         val origin = "https://127.0.0.1/".toHttpUrl()
         private val transport = OkHttpClient.Builder().addInterceptor { error("Unexpected network request") }.build()
         private val credentials = NativeCredentials("synthetic", "fixture", 4_000_000_000L, "test")
-        val api = Api(origin, transport, HermesNativeAuth(origin, transport, object : NativeCredentialStore {
-            override fun read() = credentials
-            override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
-        }))
+        val api =
+            Api(
+                origin,
+                transport,
+                HermesNativeAuth(
+                    origin,
+                    transport,
+                    object : NativeCredentialStore {
+                        override fun read() = credentials
+
+                        override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
+                    },
+                ),
+            )
         var roster = NativeProfileDirectory("rose", listOf("rose", "dawn"))
-        val profiles = BotProfileStore(
-            BotProfileClient { _, _, _ -> error("Unexpected profile request") },
-            loadDirectory = { roster },
-        )
-        val sprint = SprintWorkspaceController(
-            app, api, checkNotNull(api.taskAccountKey()), state.appScope, { state.authGeneration }, { state.logged },
-        )
+        val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("Unexpected profile request") },
+                loadDirectory = { roster },
+            )
+        val sprint =
+            SprintWorkspaceController(
+                app,
+                api,
+                checkNotNull(api.taskAccountKey()),
+                state.appScope,
+                { state.authGeneration },
+                { state.logged },
+            )
         val access = TaskAccess(api, state, profiles, sprint)
         val first = state.trackSession("same", "rose", fromNativeCreate = true).apply { title = "原对话" }
         val other = state.trackSession("same", "dawn", fromNativeCreate = true).apply { title = "另一个 Bot" }
@@ -211,9 +257,10 @@ class RoutingDeliveryDeviceTest {
     @Test
     fun everyAccountShortcutExpiresAfterSwitchingEvenWhenTheBotNameIsAbsent() {
         for (kind in LauncherShortcutKind.entries) {
-            val intent = Intent(ACTION_HERMES_LAUNCHER_SHORTCUT)
-                .putExtra(EXTRA_SHORTCUT_KIND, kind.wireValue)
-                .putExtra(EXTRA_SHORTCUT_ACCOUNT_HASH, "old")
+            val intent =
+                Intent(ACTION_HERMES_LAUNCHER_SHORTCUT)
+                    .putExtra(EXTRA_SHORTCUT_KIND, kind.wireValue)
+                    .putExtra(EXTRA_SHORTCUT_ACCOUNT_HASH, "old")
             if (kind == LauncherShortcutKind.OPEN_BOT) intent.putExtra(EXTRA_SHORTCUT_BOT_PROFILE, "rose")
             assertEquals(kind, parseLauncherShortcutIntent(intent, "old")?.kind)
             assertNull(parseLauncherShortcutIntent(intent, null))
@@ -239,25 +286,39 @@ class RoutingDeliveryDeviceTest {
             f.first.input = "保留我的草稿"
             try {
                 ui.setContent {
-                    if (f.showing.value) HermesTheme {
-                        WorkspaceShell(
-                            profiles = f.profiles, library = null, mobileActions = null,
-                            guidance = guide, navigation = navigation, reads = reads,
-                            motion = rememberSlidingMotion(navigation.tab.ordinal), covered = false,
-                            onSelect = {}, onSearch = { opened++ }, onDirectory = {},
-                            allowShortcuts = { guide.eligible() },
-                        ) {
-                            ChatComposer(
-                                p = LocalPalette.current, session = f.first, queue = f.first.queue,
-                                actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
-                                runningInput = RunningInput.Queue, onSend = { sent.add(it) },
-                                onStop = { error("不能停止对话") }, keyboardSubmissionAllowed = { guide.eligible() },
-                            )
+                    if (f.showing.value) {
+                        HermesTheme {
+                            WorkspaceShell(
+                                profiles = f.profiles,
+                                library = null,
+                                mobileActions = null,
+                                guidance = guide,
+                                navigation = navigation,
+                                reads = reads,
+                                motion = rememberSlidingMotion(navigation.tab.ordinal),
+                                covered = false,
+                                onSelect = {},
+                                onSearch = { opened++ },
+                                onDirectory = {},
+                                allowShortcuts = { guide.eligible() },
+                            ) {
+                                ChatComposer(
+                                    p = LocalPalette.current,
+                                    session = f.first,
+                                    queue = f.first.queue,
+                                    actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
+                                    runningInput = RunningInput.Queue,
+                                    onSend = { sent.add(it) },
+                                    onStop = { error("不能停止对话") },
+                                    keyboardSubmissionAllowed = { guide.eligible() },
+                                )
+                            }
                         }
                     }
                 }
                 val editor = ui.onNodeWithTag("composer-text")
                 editor.performClick()
+
                 fun press(key: Key) {
                     editor.performKeyInput {
                         keyDown(Key.CtrlLeft)
@@ -276,7 +337,13 @@ class RoutingDeliveryDeviceTest {
                     assertEquals(0, opened)
                     assertEquals("保留我的草稿", f.first.input)
                     assertFalse(guide.eligible())
-                    assertTrue(f.inbox.discard(f.inbox.batches.single().id))
+                    assertTrue(
+                        f.inbox.discard(
+                            f.inbox.batches
+                                .single()
+                                .id,
+                        ),
+                    )
                     assertTrue(f.inbox.saveFirstQuestion(null, "稍后再问"))
                     assertTrue(f.inbox.receiverVisible(true))
                     assertFalse(f.inbox.receiverVisible(false))
@@ -295,26 +362,43 @@ class RoutingDeliveryDeviceTest {
         }
     }
 
-    private fun showShare(f: RoutingSession, inbox: SharedContentInbox = f.inbox) {
+    private fun showShare(
+        f: RoutingSession,
+        inbox: SharedContentInbox = f.inbox,
+    ) {
         ui.setContent {
-            if (f.showing.value) HermesTheme {
-                SharedContentDestination(
-                    inbox = inbox, page = null, state = f.state, store = f.files,
-                    rooms = emptyList(), currentRoom = null, canEdit = { true },
-                    canDisplayProfile = { p -> p != null && f.access.owner(p) != null },
-                    canUseEntry = { false }, newDrafts = emptyList(), access = f.access,
-                    intake = f.intake, groupScope = { error("No workgroups") }, server = "测试实例",
-                    onNew = { _, _ -> error("No new editor") },
-                    onLocal = { target, batch -> assertTrue(inbox.place(batch, f.state, target)) },
-                    onRemote = { _, _ -> error("No directory read") },
-                    onGroup = { _, _ -> error("No workgroups") },
-                )
+            if (f.showing.value) {
+                HermesTheme {
+                    SharedContentDestination(
+                        inbox = inbox,
+                        page = null,
+                        state = f.state,
+                        store = f.files,
+                        rooms = emptyList(),
+                        currentRoom = null,
+                        canEdit = { true },
+                        canDisplayProfile = { p -> p != null && f.access.owner(p) != null },
+                        canUseEntry = { false },
+                        newDrafts = emptyList(),
+                        access = f.access,
+                        intake = f.intake,
+                        groupScope = { error("No workgroups") },
+                        server = "测试实例",
+                        onNew = { _, _ -> error("No new editor") },
+                        onLocal = { target, batch -> assertTrue(inbox.place(batch, f.state, target)) },
+                        onRemote = { _, _ -> error("No directory read") },
+                        onGroup = { _, _ -> error("No workgroups") },
+                    )
+                }
             }
         }
     }
 
     /** Model an already imported Android share. No synthetic read grant is issued. */
-    private fun RoutingSession.pending(file: ComposerAttachment, caption: String = ""): SharedContentBatch {
+    private fun RoutingSession.pending(
+        file: ComposerAttachment,
+        caption: String = "",
+    ): SharedContentBatch {
         val next = SharedContentBatch(UUID.randomUUID().toString(), listOf(file), caption)
         val current = SharedContentLedger.read(prefs)
         val saved = current.record(next.id).copy(batches = current.batches + next)
@@ -326,9 +410,11 @@ class RoutingDeliveryDeviceTest {
     fun sameProviderAddressKeepsBothPdfVersionsAcrossSharingAndDraftReload() {
         RoutingSession().use { f ->
             val source = "content://fixture.invalid/docs/report"
-            fun pdf(body: String) = body.encodeToByteArray().let {
-                f.files.importFile("report.pdf", "application/pdf", it.size.toLong(), it, source)
-            }
+
+            fun pdf(body: String) =
+                body.encodeToByteArray().let {
+                    f.files.importFile("report.pdf", "application/pdf", it.size.toLong(), it, source)
+                }
             val original = pdf("%PDF-1.4\nalpha")
             val updated = pdf("%PDF-1.4\nbravo")
             val repeated = pdf("%PDF-1.4\nbravo")
@@ -353,7 +439,11 @@ class RoutingDeliveryDeviceTest {
                 assertTrue(f.first.addDraftAttachments(listOf(repeated)))
                 assertEquals(listOf(original, updated), f.first.draftAttachments)
                 assertEquals("保留正文", f.first.input)
-                assertTrue(f.first.queue.entries.isEmpty() && f.first.live == null)
+                assertTrue(
+                    f.first.queue.entries
+                        .isEmpty() &&
+                        f.first.live == null,
+                )
             }
             val restored = ComposerDraftStore(f.prefs).readAttachments(f.first.composerSlot)
             assertEquals(listOf(original, updated), restored)
@@ -366,7 +456,11 @@ class RoutingDeliveryDeviceTest {
     fun duplicateAtCapacityCostsNoSlotAndDifferentBytesStayPendingUntilThereIsRoom() {
         RoutingSession().use { f ->
             val source = "content://fixture.invalid/docs/files"
-            fun file(i: Int, value: Int) = f.files.importFile("image$i.png", "image/png", 1, byteArrayOf(value.toByte()), "$source/$i")
+
+            fun file(
+                i: Int,
+                value: Int,
+            ) = f.files.importFile("image$i.png", "image/png", 1, byteArrayOf(value.toByte()), "$source/$i")
             val existing = List(MAX_COMPOSER_IMAGES) { file(it, it) }
             val same = file(0, 0)
             val changed = file(0, 23)
@@ -400,20 +494,22 @@ class RoutingDeliveryDeviceTest {
         RoutingSession().use { f ->
             val file = f.files.importFile("report.pdf", "application/pdf", 1L, byteArrayOf(1), "content://fixture.invalid/pdf")
             val pending = f.pending(file, "附言")
-            val prefs = object : SharedPreferences by f.prefs {
-                var failOnce = true
-                override fun edit(): SharedPreferences.Editor {
-                    val next = f.prefs.edit()
-                    return object : SharedPreferences.Editor by next {
-                        override fun commit(): Boolean {
-                            val ok = next.commit()
-                            if (!failOnce) return ok
-                            failOnce = false
-                            return false
+            val prefs =
+                object : SharedPreferences by f.prefs {
+                    var failOnce = true
+
+                    override fun edit(): SharedPreferences.Editor {
+                        val next = f.prefs.edit()
+                        return object : SharedPreferences.Editor by next {
+                            override fun commit(): Boolean {
+                                val ok = next.commit()
+                                if (!failOnce) return ok
+                                failOnce = false
+                                return false
+                            }
                         }
                     }
                 }
-            }
             val inbox = SharedContentInbox(f.app, prefs, f.state.appScope)
             ui.runOnIdle {
                 assertTrue(f.first.appendToDraft("原稿"))
@@ -448,7 +544,10 @@ class RoutingDeliveryDeviceTest {
                 assertTrue(f.first.input.isEmpty())
                 assertEquals("/stop", f.other.input)
                 assertEquals("/stop", f.drafts.read(f.other.composerSlot))
-                assertTrue(f.other.queue.entries.isEmpty())
+                assertTrue(
+                    f.other.queue.entries
+                        .isEmpty(),
+                )
                 assertNull(f.other.live)
             }
         }
@@ -462,9 +561,11 @@ class RoutingDeliveryDeviceTest {
             ui.runOnIdle {
                 val prior = f.state.composer
                 val slot = f.state.privateDraftSlot("dawn")
-                assertNull(f.state.preparePrivateDraft("dawn", slot) {
-                    f.inbox.place(original.copy(text = "substitution"), f.state, it)
-                })
+                assertNull(
+                    f.state.preparePrivateDraft("dawn", slot) {
+                        f.inbox.place(original.copy(text = "substitution"), f.state, it)
+                    },
+                )
                 assertSame(prior, f.state.composer)
                 assertSame(f.first, f.state.current)
                 assertEquals(original, f.inbox.batches.single())
@@ -474,8 +575,14 @@ class RoutingDeliveryDeviceTest {
                 assertSame(f.first, f.state.current)
                 assertFalse(f.inbox.place(original, f.state, f.first))
                 assertTrue(f.first.input.isEmpty())
-                assertTrue(f.inbox.receive(Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, "repeat"), "one"))
+                assertTrue(
+                    f.inbox.receive(
+                        Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, "repeat"),
+                        "one",
+                    ),
+                )
                 assertTrue(f.inbox.batches.isEmpty() && !f.inbox.importing)
             }
         }
@@ -511,20 +618,37 @@ class RoutingDeliveryDeviceTest {
                 store.retainProfiles(setOf("rose", "dawn"))
                 assertTrue(TaskTemplateStore(f.app, "second-account").entries.isEmpty())
                 val attempted = mutableListOf<Pair<String, String>>()
-                val route = TemplateRouting(
-                    source = { { f.access.active } },
-                    recipient = { id ->
-                        f.access.owner(id)?.let { PrivateDraftRecipient(it, groups.attachmentScope(f.state.privateDraftSlot(id)), null) }
-                    },
-                    place = { recipient, body, _ -> attempted.add(recipient.owner.profile to body); true },
-                )
+                val route =
+                    TemplateRouting(
+                        source = { { f.access.active } },
+                        recipient = { id ->
+                            f.access
+                                .owner(
+                                    id,
+                                )?.let { PrivateDraftRecipient(it, groups.attachmentScope(f.state.privateDraftSlot(id)), null) }
+                        },
+                        place = { recipient, body, _ ->
+                            attempted.add(recipient.owner.profile to body)
+                            true
+                        },
+                    )
                 ui.setContent {
-                    if (f.showing.value) HermesTheme {
-                        TaskTemplateDialog(
-                            initialText = null, currentDraft = "", sourceProfile = "rose", sourceRoom = null, sourceSession = null,
-                            store = store, profiles = f.profiles, attachments = f.files, canRead = { true },
-                            routing = route, onDismiss = { f.showing.value = false },
-                        )
+                    if (f.showing.value) {
+                        HermesTheme {
+                            TaskTemplateDialog(
+                                initialText = null,
+                                currentDraft = "",
+                                sourceProfile = "rose",
+                                sourceRoom = null,
+                                sourceSession = null,
+                                store = store,
+                                profiles = f.profiles,
+                                attachments = f.files,
+                                canRead = { true },
+                                routing = route,
+                                onDismiss = { f.showing.value = false },
+                            )
+                        }
                     }
                 }
                 ui.onNodeWithText("旧工作组计划").assertDoesNotExist()
@@ -566,21 +690,41 @@ class RoutingDeliveryDeviceTest {
                 assertTrue(store.save(template))
                 val allowed = mutableStateOf(true)
                 val attempted = mutableListOf<String>()
-                val route = TemplateRouting(
-                    source = { { true } },
-                    recipient = { id ->
-                        if (id == "rose" && !allowed.value) null
-                        else f.access.owner(id)?.let { PrivateDraftRecipient(it, groups.attachmentScope(f.state.privateDraftSlot(id)), null) }
-                    },
-                    place = { recipient, _, _ -> attempted.add(recipient.owner.profile); false },
-                )
+                val route =
+                    TemplateRouting(
+                        source = { { true } },
+                        recipient = { id ->
+                            if (id == "rose" && !allowed.value) {
+                                null
+                            } else {
+                                f.access
+                                    .owner(
+                                        id,
+                                    )?.let { PrivateDraftRecipient(it, groups.attachmentScope(f.state.privateDraftSlot(id)), null) }
+                            }
+                        },
+                        place = { recipient, _, _ ->
+                            attempted.add(recipient.owner.profile)
+                            false
+                        },
+                    )
                 ui.setContent {
-                    if (f.showing.value) HermesTheme {
-                        TaskTemplateDialog(
-                            initialText = null, currentDraft = "", sourceProfile = "dawn", sourceRoom = null, sourceSession = null,
-                            store = store, profiles = f.profiles, attachments = f.files, canRead = { true },
-                            routing = route, onDismiss = { f.showing.value = false },
-                        )
+                    if (f.showing.value) {
+                        HermesTheme {
+                            TaskTemplateDialog(
+                                initialText = null,
+                                currentDraft = "",
+                                sourceProfile = "dawn",
+                                sourceRoom = null,
+                                sourceSession = null,
+                                store = store,
+                                profiles = f.profiles,
+                                attachments = f.files,
+                                canRead = { true },
+                                routing = route,
+                                onDismiss = { f.showing.value = false },
+                            )
+                        }
                     }
                 }
                 ui.onNodeWithText("检查计划").performScrollTo().performClick()
@@ -604,16 +748,28 @@ class RoutingDeliveryDeviceTest {
     fun webAnnotationsKeepTheirOriginalCropAndRemainPendingAfterAConversationChange() {
         RoutingSession().use { f ->
             val source = WebPreviewProvenance(f.origin.toString().trimEnd('/'), checkNotNull(f.api.taskAccountKey()), "rose", "same")
-            val delivery = WebDraftDelivery(
-                source, f.first, f.access, checkNotNull(f.access.locate(f.first)),
-                f.intake, checkNotNull(f.intake.dropOwner(f.first)), f.state,
-            )
+            val delivery =
+                WebDraftDelivery(
+                    source,
+                    f.first,
+                    f.access,
+                    checkNotNull(f.access.locate(f.first)),
+                    f.intake,
+                    checkNotNull(f.intake.dropOwner(f.first)),
+                    f.state,
+                )
             val viewport = WebCommentViewport(390f, 844f)
             val page = WebPageContext("https://preview.invalid", "测试页面", viewport, provenance = source)
             val rect = WebCommentRect(0f, 0f, 32f, 32f)
-            val crop = WebCommentCropMetadata(
-                rect, rect, viewport, 32, 32, imageBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47),
-            )
+            val crop =
+                WebCommentCropMetadata(
+                    rect,
+                    rect,
+                    viewport,
+                    32,
+                    32,
+                    imageBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47),
+                )
             val notes = WebCommentSessionStore()
             val scope = delivery.scopeFor(source, "one")
             notes.startDraft(scope, WebCommentDraft(WebCommentPinKind.AREA, rect, rect, crop = crop, pageContext = page, note = "请核对标题"))
@@ -630,7 +786,10 @@ class RoutingDeliveryDeviceTest {
                 assertEquals(1, f.first.draftAttachments.size)
                 assertEquals(0, notes.pinCount(scope))
                 assertTrue(f.first.input.contains("请核对标题"))
-                assertTrue(f.first.queue.entries.isEmpty())
+                assertTrue(
+                    f.first.queue.entries
+                        .isEmpty(),
+                )
                 assertNull(delivery.accept(notes, scope, page))
             }
         }

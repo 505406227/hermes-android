@@ -10,23 +10,28 @@ internal class SubagentReadingRequest private constructor(
     constructor(row: SubagentBottomRoundEntry) : this(row, null)
     constructor(report: Part.DelegationNotice) : this(null, report)
 
-    fun find(rows: List<AgentActivity>): AgentActivity? = rows.singleOrNull { row ->
-        when {
-            entry != null -> {
-                val task = row.task
-                task != null && task.subagentId == entry.subagentId && row.child == entry.childSessionId &&
-                    task.delegationId == entry.delegationId && task.taskIndex == entry.taskIndex &&
-                    (task.goal.isBlank() || task.goal == entry.goal)
+    fun find(rows: List<AgentActivity>): AgentActivity? =
+        rows.singleOrNull { row ->
+            when {
+                entry != null -> {
+                    val task = row.task
+                    task != null &&
+                        task.subagentId == entry.subagentId &&
+                        row.child == entry.childSessionId &&
+                        task.delegationId == entry.delegationId &&
+                        task.taskIndex == entry.taskIndex &&
+                        (task.goal.isBlank() || task.goal == entry.goal)
+                }
+                notice != null -> {
+                    val body = notice.rawText.ifBlank { notice.displayText.orEmpty() }
+                    val id = notice.delegationId
+                    body.isNotBlank() &&
+                        row.report == body &&
+                        (id.isNullOrBlank() || row.id == "report:$id" || row.task?.delegationId == id)
+                }
+                else -> false
             }
-            notice != null -> {
-                val body = notice.rawText.ifBlank { notice.displayText.orEmpty() }
-                val id = notice.delegationId
-                body.isNotBlank() && row.report == body &&
-                    (id.isNullOrBlank() || row.id == "report:$id" || row.task?.delegationId == id)
-            }
-            else -> false
         }
-    }
 }
 
 internal val LocalSubagentReader = staticCompositionLocalOf<((SubagentReadingRequest) -> Unit)?> { null }
@@ -39,10 +44,18 @@ internal data class SubagentFocus(
     val execution: SubagentExecution?,
 ) {
     fun matches(row: AgentActivity): Boolean =
-        id == row.id && child == row.child && delegation == row.task?.delegationId && index == row.task?.taskIndex &&
+        id == row.id &&
+            child == row.child &&
+            delegation == row.task?.delegationId &&
+            index == row.task?.taskIndex &&
             (execution == row.roster?.execution || execution == null && !child.isNullOrBlank())
 }
 
-internal fun AgentActivity.focus() = SubagentFocus(
-    id, child, task?.delegationId, task?.taskIndex, roster?.execution,
-)
+internal fun AgentActivity.focus() =
+    SubagentFocus(
+        id,
+        child,
+        task?.delegationId,
+        task?.taskIndex,
+        roster?.execution,
+    )

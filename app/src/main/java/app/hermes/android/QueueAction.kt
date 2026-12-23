@@ -39,11 +39,12 @@ internal suspend fun QueueDecision.execute(
     attach(true) { fresh, send ->
         if (current()) onSnapshot(fresh)
         if (!submitted && current() && accepts(fresh)) {
-            response = send(method, params()) {
-                if (submitted || !current()) throw NativeTurnUnconfirmed()
-                submitted = true
-                onSubmitted()
-            }
+            response =
+                send(method, params()) {
+                    if (submitted || !current()) throw NativeTurnUnconfirmed()
+                    submitted = true
+                    onSubmitted()
+                }
         }
     }
     if (!submitted) return changed
@@ -64,22 +65,23 @@ internal suspend fun SessionActionOwner.dispatchDecision(
     current: () -> Boolean,
     onSnapshot: (ServerQueue) -> Unit,
     onSubmitted: () -> Unit,
-): TaskReceipt = decision.execute(
-    current = { allowed() && current() && decision.queue.sessionId == id },
-    attach = { write, use ->
-        attached(write) { connection, attachment ->
-            val fresh = attachment.serverQueue() ?: return@attached
-            use(fresh) { method, params, check ->
-                connection.call(method, params) {
-                    verify()
-                    if (connection.subscription != NativeGatewaySubscription(id, decision.queue.epoch)) {
-                        throw ApiException("会话已变化。请重新打开。", 403)
+): TaskReceipt =
+    decision.execute(
+        current = { allowed() && current() && decision.queue.sessionId == id },
+        attach = { write, use ->
+            attached(write) { connection, attachment ->
+                val fresh = attachment.serverQueue() ?: return@attached
+                use(fresh) { method, params, check ->
+                    connection.call(method, params) {
+                        verify()
+                        if (connection.subscription != NativeGatewaySubscription(id, decision.queue.epoch)) {
+                            throw ApiException("会话已变化。请重新打开。", 403)
+                        }
+                        check()
                     }
-                    check()
                 }
             }
-        }
-    },
-    onSnapshot = onSnapshot,
-    onSubmitted = onSubmitted,
-)
+        },
+        onSnapshot = onSnapshot,
+        onSubmitted = onSubmitted,
+    )

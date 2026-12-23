@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 @Composable
 internal fun UnreadBadge(
@@ -136,6 +137,7 @@ private fun Counter(
     armed: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
     val size =
         when {
             armed -> Modifier.size(30.dp)
@@ -144,12 +146,12 @@ private fun Counter(
         }
     Box(
         size
-            .background(if (armed) colors.primary else colors.error, CircleShape)
+            .background(if (armed) semantic.success else colors.error, CircleShape)
             .border(1.5.dp, colors.surface, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (armed) {
-            Icon(painterResource(R.drawable.ic_check), "松开标为已读", Modifier.size(18.dp), tint = colors.onPrimary)
+            Icon(painterResource(R.drawable.ic_check), "松开标为已读", Modifier.size(18.dp), tint = semantic.onSuccess)
         } else if (!dot) {
             Text(
                 if (count > 99) "99+" else count.toString(),

@@ -15,9 +15,13 @@ internal data class TaskOwner(
     val profileEpoch: Pair<Long, Long>,
     val peerRevision: Int? = null,
 ) {
-    fun matches(api: Api, revision: Int? = null): Boolean =
+    fun matches(
+        api: Api,
+        revision: Int? = null,
+    ): Boolean =
         server.trimEnd('/') == api.origin.toString().trimEnd('/') &&
-            account.isNotBlank() && account == api.taskAccountKey() &&
+            account.isNotBlank() &&
+            account == api.taskAccountKey() &&
             if (peerRevision == null) {
                 authentication == api.nativeGateway.authenticationGeneration
             } else {
@@ -47,32 +51,70 @@ internal data class TaskLocation(
     private val subscription: NativeGatewaySubscription?,
 ) {
     fun identifies(current: SessionState?): Boolean =
-        current === session && current.key == sessionKey && current.sessionId == sessionId &&
-            current.historySessionId == historySessionId && current.botProfile == owner.profile &&
-            current.accessRevision == accessRevision && !current.stale && !current.previewUnavailable
+        current === session &&
+            current.key == sessionKey &&
+            current.sessionId == sessionId &&
+            current.historySessionId == historySessionId &&
+            current.botProfile == owner.profile &&
+            current.accessRevision == accessRevision &&
+            !current.stale &&
+            !current.previewUnavailable
 
     fun sameTurn(current: SessionState?): Boolean =
-        identifies(current) && current?.live === turn && turn?.startedAt == startedAt &&
-            turn?.native === stream && stream?.admissionId == admission &&
-            stream?.connection === connection && connection?.subscription == subscription &&
-            stream?.epoch == replayEpoch && stream?.generation == generation &&
+        identifies(current) &&
+            current?.live === turn &&
+            turn?.startedAt == startedAt &&
+            turn?.native === stream &&
+            stream?.admissionId == admission &&
+            stream?.connection === connection &&
+            connection?.subscription == subscription &&
+            stream?.epoch == replayEpoch &&
+            stream?.generation == generation &&
             session.lastCreateKey == submission
 
-    fun retains(current: SessionState?, api: Api, auth: Int, profiles: BotProfileStore, sprint: SprintWorkspaceController): Boolean =
-        identifies(current) && owner.peerRevision == null && owner.matches(api) && auth == owner.login &&
-            profiles.canReceiveChat(owner.profile, owner.grant) && sprint.captureProfileEpoch(owner.profile) == owner.profileEpoch &&
-            sprint.isSessionEpochCurrent(sessionKey, sessionEpoch) && !sprint.isDirectoryDenied(owner.profile) &&
+    fun retains(
+        current: SessionState?,
+        api: Api,
+        auth: Int,
+        profiles: BotProfileStore,
+        sprint: SprintWorkspaceController,
+    ): Boolean =
+        identifies(current) &&
+            owner.peerRevision == null &&
+            owner.matches(api) &&
+            auth == owner.login &&
+            profiles.canReceiveChat(owner.profile, owner.grant) &&
+            sprint.captureProfileEpoch(owner.profile) == owner.profileEpoch &&
+            sprint.isSessionEpochCurrent(sessionKey, sessionEpoch) &&
+            !sprint.isDirectoryDenied(owner.profile) &&
             listOfNotNull(sessionId, historySessionId, session.storedSessionId, session.confirmedRealSid)
                 .none { sprint.isPhysicalSessionDenied(owner.profile, it) }
 
     companion object {
-        fun capture(owner: TaskOwner, session: SessionState, sessionEpoch: Long): TaskLocation {
+        fun capture(
+            owner: TaskOwner,
+            session: SessionState,
+            sessionEpoch: Long,
+        ): TaskLocation {
             val turn = session.live
             val stream = turn?.native
             return TaskLocation(
-                owner, session.key, session.sessionId, session.historySessionId, session.accessRevision,
-                sessionEpoch, turn?.startedAt, stream?.admissionId, stream?.generation, stream?.epoch,
-                session.lastCreateKey, session, turn, stream, stream?.connection, stream?.connection?.subscription,
+                owner,
+                session.key,
+                session.sessionId,
+                session.historySessionId,
+                session.accessRevision,
+                sessionEpoch,
+                turn?.startedAt,
+                stream?.admissionId,
+                stream?.generation,
+                stream?.epoch,
+                session.lastCreateKey,
+                session,
+                turn,
+                stream,
+                stream?.connection,
+                stream?.connection?.subscription,
             )
         }
     }
@@ -88,8 +130,13 @@ internal fun taskOwner(
     val account = api.taskAccountKey() ?: return null
     val grant = profiles.avatarGrant(profile) ?: return null
     return TaskOwner(
-        api.origin.toString().trimEnd('/'), account, auth, api.nativeGateway.authenticationGeneration, profile,
-        grant, sprint.captureProfileEpoch(profile),
+        api.origin.toString().trimEnd('/'),
+        account,
+        auth,
+        api.nativeGateway.authenticationGeneration,
+        profile,
+        grant,
+        sprint.captureProfileEpoch(profile),
     )
 }
 
@@ -97,16 +144,30 @@ internal fun taskOwner(
 internal sealed interface TaskReceipt {
     val message: String
 
-    data class Acknowledged(override val message: String) : TaskReceipt
-    data class Completed(override val message: String) : TaskReceipt
-    data class Unconfirmed(override val message: String) : TaskReceipt
-    data class Refused(override val message: String) : TaskReceipt
+    data class Acknowledged(
+        override val message: String,
+    ) : TaskReceipt
+
+    data class Completed(
+        override val message: String,
+    ) : TaskReceipt
+
+    data class Unconfirmed(
+        override val message: String,
+    ) : TaskReceipt
+
+    data class Refused(
+        override val message: String,
+    ) : TaskReceipt
 }
 
 internal fun taskKey(vararg values: String?): String =
     values.joinToString("") { value -> if (value == null) "-:" else "${value.length}:$value" }
 
-internal fun taskProfileKey(server: String, profile: String): String = taskKey(server, profile)
+internal fun taskProfileKey(
+    server: String,
+    profile: String,
+): String = taskKey(server, profile)
 
 /**
  * Scope-bound resolver for temporary views. Never changes navigation, the active recipient, the
@@ -122,26 +183,39 @@ internal class TaskAccess(
     private val authentication = api.nativeGateway.authenticationGeneration
     private val account = api.taskAccountKey()
     val active: Boolean
-        get() = state.logged && account != null && state.authGeneration == login &&
-            api.nativeGateway.authenticationGeneration == authentication && api.taskAccountKey() == account
+        get() =
+            state.logged &&
+                account != null &&
+                state.authGeneration == login &&
+                api.nativeGateway.authenticationGeneration == authentication &&
+                api.taskAccountKey() == account
 
     fun owner(profile: String): TaskOwner? {
         if (!active || profile.isBlank() || sprint.isDirectoryDenied(profile)) return null
         return taskOwner(api, login, profile, profiles, sprint)?.takeIf { profiles.canReceiveChat(profile, it.grant) }
     }
 
-    fun retains(owner: TaskOwner, id: String? = null): Boolean =
-        owner.peerRevision == null && this.owner(owner.profile) == owner &&
+    fun retains(
+        owner: TaskOwner,
+        id: String? = null,
+    ): Boolean =
+        owner.peerRevision == null &&
+            this.owner(owner.profile) == owner &&
             (id == null || id.isNotBlank() && !sprint.isPhysicalSessionDenied(owner.profile, id))
 
     /** A name reappearing after revocation never revives a picker, link or selection. */
-    fun captureDirectoryPermission(owner: TaskOwner, ids: Set<String>): DeliveryPermission {
+    fun captureDirectoryPermission(
+        owner: TaskOwner,
+        ids: Set<String>,
+    ): DeliveryPermission {
         val generations = sprint.captureSessionRecheck(owner.profile, ids)
         return {
-            generations() && retains(owner) && ids.all { key ->
-                (key.sessionProfile()?.let { it == owner.profile } != false) &&
-                    key.rawSessionId().let { it.isNotBlank() && it.sessionProfile() == null && retains(owner, it) }
-            }
+            generations() &&
+                retains(owner) &&
+                ids.all { key ->
+                    (key.sessionProfile()?.let { it == owner.profile } != false) &&
+                        key.rawSessionId().let { it.isNotBlank() && it.sessionProfile() == null && retains(owner, it) }
+                }
         }
     }
 
@@ -150,7 +224,8 @@ internal class TaskAccess(
     fun locate(session: SessionState?): TaskLocation? {
         if (session == null || session !== this.session(session.key)) return null
         val owner = owner(session.botProfile ?: return null) ?: return null
-        return TaskLocation.capture(owner, session, sprint.captureSessionEpoch(session.key))
+        return TaskLocation
+            .capture(owner, session, sprint.captureSessionEpoch(session.key))
             .takeIf { resolve(it) === session }
     }
 
@@ -165,17 +240,24 @@ internal class TaskAccess(
         }
     }
 
-    fun locate(profile: String, id: String): TaskLocation? {
+    fun locate(
+        profile: String,
+        id: String,
+    ): TaskLocation? {
         if (id.isBlank()) return null
         return locate(
             state.sessions.values.singleOrNull {
-                it.botProfile == profile && !it.placeholderSid &&
+                it.botProfile == profile &&
+                    !it.placeholderSid &&
                     (it.sessionId == id || it.historySessionId == id || it.confirmedRealSid == id)
             },
         )
     }
 
-    fun resolve(target: TaskLocation?, sameTurn: Boolean = false): SessionState? {
+    fun resolve(
+        target: TaskLocation?,
+        sameTurn: Boolean = false,
+    ): SessionState? {
         if (!active || target == null) return null
         val current = session(target.sessionKey) ?: return null
         if (!target.retains(current, api, login, profiles, sprint) || sameTurn && !target.sameTurn(current)) return null
@@ -184,13 +266,19 @@ internal class TaskAccess(
 
     val routeEpoch: Long get() = api.services.routeEpoch
 
-    fun canReachTarget(target: TaskLocation, method: String = "prompt.submit"): Boolean =
-        api.services.canAttemptTask(target.owner.profile, target.sessionId, method)
+    fun canReachTarget(
+        target: TaskLocation,
+        method: String = "prompt.submit",
+    ): Boolean = api.services.canAttemptTask(target.owner.profile, target.sessionId, method)
 
     /** A stop review must not open a different conversation just to discover its objective. */
-    suspend fun inspectGoal(target: TaskLocation, current: () -> Boolean): SessionGoalSnapshot? {
+    suspend fun inspectGoal(
+        target: TaskLocation,
+        current: () -> Boolean,
+    ): SessionGoalSnapshot? {
         val sid = target.sessionId?.takeIf(String::isNotBlank) ?: return null
         val profile = target.owner.profile
+
         fun verify() {
             if (!current() || actionable(target) == null || !canReachTarget(target, "session.control.read")) {
                 throw NativeTurnUnconfirmed()
@@ -212,21 +300,28 @@ internal class TaskAccess(
         return state.directory.sessions().none { it.archived && it.allKnownKeys().any(known::contains) }
     }
 
-    fun actionable(target: TaskLocation?): SessionState? =
-        resolve(target, sameTurn = true)?.takeUnless { it.directoryViewOnly }
+    fun actionable(target: TaskLocation?): SessionState? = resolve(target, sameTurn = true)?.takeUnless { it.directoryViewOnly }
 }
 
-internal fun ServiceState.blocksTaskAction(): Boolean = when (issue) {
-    ServiceIssue.OFFLINE, ServiceIssue.APP_RESTRICTED, ServiceIssue.CAPTIVE_PORTAL, ServiceIssue.AUTHENTICATION,
-    ServiceIssue.PERMISSION, ServiceIssue.TLS, ServiceIssue.GATEWAY_STOPPED, ServiceIssue.UNSUPPORTED, ServiceIssue.DNS,
-    ServiceIssue.CONNECTION, ServiceIssue.TIMEOUT, ServiceIssue.INTERRUPTED -> true
-    ServiceIssue.RATE_LIMITED, ServiceIssue.SERVER -> retryAtMs != null
-    else -> false
-}
+internal fun ServiceState.blocksTaskAction(): Boolean =
+    when (issue) {
+        ServiceIssue.OFFLINE, ServiceIssue.APP_RESTRICTED, ServiceIssue.CAPTIVE_PORTAL, ServiceIssue.AUTHENTICATION,
+        ServiceIssue.PERMISSION, ServiceIssue.TLS, ServiceIssue.GATEWAY_STOPPED, ServiceIssue.UNSUPPORTED, ServiceIssue.DNS,
+        ServiceIssue.CONNECTION, ServiceIssue.TIMEOUT, ServiceIssue.INTERRUPTED,
+        -> true
+        ServiceIssue.RATE_LIMITED, ServiceIssue.SERVER -> retryAtMs != null
+        else -> false
+    }
 
-internal fun ServiceAvailability.canAttemptTask(profile: String, id: String?, method: String): Boolean {
+internal fun ServiceAvailability.canAttemptTask(
+    profile: String,
+    id: String?,
+    method: String,
+): Boolean {
     val operation = rpc(method, profile, id)
-    if (method in setOf("subagent.list", "subagent.tail", "process.list", "session.events.since", "session.control.read", "session.active_list")) {
+    if (method in
+        setOf("subagent.list", "subagent.tail", "process.list", "session.events.since", "session.control.read", "session.active_list")
+    ) {
         return gatewayReads(profile).all { mayRead(it) } && mayRead(operation)
     }
     return !state(socket(profile)).blocksTaskAction() && !state(operation).blocksTaskAction()

@@ -73,7 +73,8 @@ internal data class SideTaskReceipt(
             val payload = event.optJSONObject("payload") ?: continue
             if (payload.opt("task_id") != taskId) continue
             val sequence = event.nativeInteger("seq") ?: return null
-            if (!event.matchesActionOwner(owner.profile, sessionId) || !event.actionSignalsAgree() ||
+            if (!event.matchesActionOwner(owner.profile, sessionId) ||
+                !event.actionSignalsAgree() ||
                 event.opt("profile") != owner.profile ||
                 event.opt("session_id") != sessionId ||
                 event.opt("replay_epoch") != epoch ||
@@ -99,12 +100,13 @@ internal data class SideTaskReceipt(
     ): SideTaskResult? {
         if (!valid() || !belongsTo(owner, sessionId) || !epoch.matches(Regex("[a-f0-9]{32}"))) return null
         if (!current()) throw NativeTurnUnconfirmed()
-        val page = read(
-            JSONObject()
-                .put("session_id", sessionId)
-                .put("replay_epoch", epoch)
-                .put("last_sequence", completedAt?.minus(1) ?: after),
-        )
+        val page =
+            read(
+                JSONObject()
+                    .put("session_id", sessionId)
+                    .put("replay_epoch", epoch)
+                    .put("last_sequence", completedAt?.minus(1) ?: after),
+            )
         if (!current()) throw NativeTurnUnconfirmed()
         return replay(owner, sessionId, page)
     }
@@ -214,23 +216,30 @@ internal fun JSONObject.checkedSidePayload(
     epoch: String?,
 ): JSONObject? {
     val type = opt("type")
-    val destination = when (type) {
-        "btw.complete" -> SideDestination.Question
-        "background.complete" -> SideDestination.Background
-        else -> return null
-    }
+    val destination =
+        when (type) {
+            "btw.complete" -> SideDestination.Question
+            "background.complete" -> SideDestination.Background
+            else -> return null
+        }
     val body = optJSONObject("payload") ?: return null
     val task = body.opt("task_id") as? String ?: return null
-    if (!destination.validTaskId(task) || opt("session_id") != sessionId || !actionSignalsAgree() ||
+    if (!destination.validTaskId(task) ||
+        opt("session_id") != sessionId ||
+        !actionSignalsAgree() ||
         !matchesCommandSource(profile, sessionId, epoch) ||
-        has("seq") && nativeInteger("seq")?.let { it >= 0L } != true
-    ) return null
-    val metadata = if (body.has("error")) {
-        if (body.opt("error") !is String) return null
-        JSONObject(body.toString()).also { it.remove("error") }
-    } else {
-        body
+        has("seq") &&
+        nativeInteger("seq")?.let { it >= 0L } != true
+    ) {
+        return null
     }
+    val metadata =
+        if (body.has("error")) {
+            if (body.opt("error") !is String) return null
+            JSONObject(body.toString()).also { it.remove("error") }
+        } else {
+            body
+        }
     val cursor = epoch ?: opt("replay_epoch") as? String
     if (!metadata.actionSignalsAgree() || !metadata.matchesCommandSource(profile, sessionId, cursor)) return null
     val aliases = if (destination == SideDestination.Question) listOf("text", "answer") else listOf("text", "result", "output")
@@ -239,12 +248,20 @@ internal fun JSONObject.checkedSidePayload(
     val rows = listOfNotNull(this, optJSONObject("ref"), metadata, metadata.optJSONObject("ref"))
     for (row in rows) {
         // Only a payload error string is part of a task result. It was isolated above.
-        if (row.has("error") || row.has("status") || row.has("outcome") || row.has("attachments_used") ||
-            row.has("type") && row.opt("type") != type ||
-            row.has("task_id") && row.opt("task_id") != task ||
-            row.has("seq") && (nativeInteger("seq") == null || row.nativeInteger("seq") != nativeInteger("seq")) ||
+        if (row.has("error") ||
+            row.has("status") ||
+            row.has("outcome") ||
+            row.has("attachments_used") ||
+            row.has("type") &&
+            row.opt("type") != type ||
+            row.has("task_id") &&
+            row.opt("task_id") != task ||
+            row.has("seq") &&
+            (nativeInteger("seq") == null || row.nativeInteger("seq") != nativeInteger("seq")) ||
             aliases.any { row.has(it) && row.opt(it) != text }
-        ) return null
+        ) {
+            return null
+        }
     }
     return if (destination == SideDestination.Question) sanitizeBtwPayload(body) else sanitizeBackgroundPayload(body)
 }
@@ -264,9 +281,15 @@ internal fun NativeComposerActions.sideRecords(): List<SideTaskReceipt>? =
 internal suspend fun NativeComposerActions.readSideResult(entry: SideTaskReceipt): SideTaskResult? {
     val location = access.locate(session) ?: return null
     val route = access.routeEpoch
-    fun allowed() = owner.allowed() && state.current === session && access.routeEpoch == route &&
-        access.resolve(location) === session && uploadOwner.profile == owner.profile &&
-        controller.ownsUpload(uploadOwner) && sideRecords()?.any { it == entry } == true
+
+    fun allowed() =
+        owner.allowed() &&
+            state.current === session &&
+            access.routeEpoch == route &&
+            access.resolve(location) === session &&
+            uploadOwner.profile == owner.profile &&
+            controller.ownsUpload(uploadOwner) &&
+            sideRecords()?.any { it == entry } == true
 
     return entry.refresh(uploadOwner, owner.id, ::allowed) { params ->
         controller.readStoredEvents(owner.profile, owner.id, params, manual = true, current = ::allowed)

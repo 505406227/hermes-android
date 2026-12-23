@@ -17,8 +17,7 @@ internal class LibraryDraft(
     private val owner = actions.accessId
     private val authorized = actions.captureItem(source, transfer = true)
 
-    fun available(actions: LibraryActions) =
-        owner == actions.accessId && authorized() && actions.canRead(source)
+    fun available(actions: LibraryActions) = owner == actions.accessId && authorized() && actions.canRead(source)
 
     val batch = SharedContentBatch(UUID.randomUUID().toString(), emptyList(), content.draftText ?: content.name)
     var notice by mutableStateOf<String?>(null)

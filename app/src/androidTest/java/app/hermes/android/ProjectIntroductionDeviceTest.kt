@@ -1,13 +1,16 @@
 package app.hermes.android
 
 import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +33,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -40,6 +44,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -48,6 +53,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextLayoutResult
@@ -60,6 +66,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.HermesThemePack
 import app.hermes.android.designsystem.HermesThemePackSpec
@@ -83,7 +90,10 @@ class ProjectIntroductionDeviceTest {
     private val opened = mutableListOf<Intent>()
     private val choices = mutableListOf<Boolean>()
 
-    private fun links(store: Boolean = true, browser: Boolean = true): ProjectLinks =
+    private fun links(
+        store: Boolean = true,
+        browser: Boolean = true,
+    ): ProjectLinks =
         ProjectLinks(
             services,
             ProjectLinkHandlers(store, if (browser) listOf("test.browser") else emptyList()),
@@ -100,8 +110,18 @@ class ProjectIntroductionDeviceTest {
         assertEquals(tag, node.size.width.toFloat(), node.boundsInRoot.width, 1f)
     }
 
-    private fun assertSetupButton(tag: String, title: String, detail: String, requireTitleWrap: Boolean = false) {
-        val button = ui.onNodeWithTag(tag).assertIsEnabled().assertHasClickAction().fetchSemanticsNode()
+    private fun assertSetupButton(
+        tag: String,
+        title: String,
+        detail: String,
+        requireTitleWrap: Boolean = false,
+    ) {
+        val button =
+            ui
+                .onNodeWithTag(tag)
+                .assertIsEnabled()
+                .assertHasClickAction()
+                .fetchSemanticsNode()
         assertEquals(Role.Button, button.config[SemanticsProperties.Role])
         assertEquals(listOf(title, detail), button.config[SemanticsProperties.Text].map { it.text })
         assertNull(button.config.getOrNull(SemanticsProperties.ContentDescription))
@@ -118,20 +138,21 @@ class ProjectIntroductionDeviceTest {
             val last = lines.last
             val end = layout.getLineEnd(last, visibleEnd = true)
             val lastGlyph = if (end == label.length) layout.getBoundingBox(label.lastIndex) else null
-            val message = buildString {
-                append("$tag '$label' button=${button.boundsInRoot} text=${node.boundsInRoot} node=${node.size} ")
-                append("layout=${layout.size} constraints=${input.constraints} ")
-                append("paragraph=${layout.multiParagraph.width}×${layout.multiParagraph.height} ")
-                append("font=${input.style.fontSize} (${fontPx}px) scale=${input.density.fontScale} ")
-                append("lineHeight=${input.style.lineHeight} overflow=${layout.didOverflowWidth}/${layout.didOverflowHeight} ")
-                append("last='${label.last()}' box=$lastGlyph end=$end/${label.length} lines=${layout.lineCount}")
-                for (line in lines) {
-                    append(" [$line ${layout.getLineStart(line)}..${layout.getLineEnd(line, visibleEnd = true)} ")
-                    append("x=${layout.getLineLeft(line)}..${layout.getLineRight(line)} ")
-                    append("y=${layout.getLineTop(line)}..${layout.getLineBottom(line)} ")
-                    append("ellipsis=${layout.isLineEllipsized(line)}]")
+            val message =
+                buildString {
+                    append("$tag '$label' button=${button.boundsInRoot} text=${node.boundsInRoot} node=${node.size} ")
+                    append("layout=${layout.size} constraints=${input.constraints} ")
+                    append("paragraph=${layout.multiParagraph.width}×${layout.multiParagraph.height} ")
+                    append("font=${input.style.fontSize} (${fontPx}px) scale=${input.density.fontScale} ")
+                    append("lineHeight=${input.style.lineHeight} overflow=${layout.didOverflowWidth}/${layout.didOverflowHeight} ")
+                    append("last='${label.last()}' box=$lastGlyph end=$end/${label.length} lines=${layout.lineCount}")
+                    for (line in lines) {
+                        append(" [$line ${layout.getLineStart(line)}..${layout.getLineEnd(line, visibleEnd = true)} ")
+                        append("x=${layout.getLineLeft(line)}..${layout.getLineRight(line)} ")
+                        append("y=${layout.getLineTop(line)}..${layout.getLineBottom(line)} ")
+                        append("ellipsis=${layout.isLineEllipsized(line)}]")
+                    }
                 }
-            }
             assertFalse(message, layout.hasVisualOverflow)
             assertEquals(message, node.size, layout.size)
             assertEquals(message, node.size.width.toFloat(), node.boundsInRoot.width, 1f)
@@ -157,7 +178,10 @@ class ProjectIntroductionDeviceTest {
         ui.onNodeWithText("继续使用").assertDoesNotExist()
         ui.onNodeWithTag("initial-connection-mode").assertDoesNotExist()
         ui.onNodeWithTag("welcome-remote").assertHeightIsAtLeast(48.dp)
-        ui.onNodeWithTag("welcome-local").performScrollTo().assertHeightIsAtLeast(48.dp)
+        ui
+            .onNodeWithTag("welcome-local")
+            .performScrollTo()
+            .assertHeightIsAtLeast(48.dp)
             .performTouchInput { click() }
         ui.runOnIdle {
             assertEquals(listOf(true), choices)
@@ -231,6 +255,7 @@ class ProjectIntroductionDeviceTest {
                 direction.value = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                 enabled.value = true
             }
+
             fun dragFromLocal(forward: Boolean) {
                 control.performTouchInput {
                     val start = center.copy(x = width * if (forward != rtl) 0.25f else 0.75f)
@@ -315,7 +340,9 @@ class ProjectIntroductionDeviceTest {
                 }
             }
         }
+
         fun local() = ui.onNodeWithTag("welcome-local").fetchSemanticsNode()
+
         fun remote() = ui.onNodeWithTag("welcome-remote").fetchSemanticsNode()
         assertEquals(local().positionInRoot.y, remote().positionInRoot.y, 1f)
         assertTrue(local().positionInRoot.x != remote().positionInRoot.x)
@@ -401,8 +428,16 @@ class ProjectIntroductionDeviceTest {
             }
         }
         ui.onNodeWithText("感谢 Nous Research 和贡献者").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithTag("welcome-local").performScrollTo().assertIsEnabled().assertIsDisplayed()
-        ui.onNodeWithTag("welcome-remote").performScrollTo().assertIsEnabled().assertIsDisplayed()
+        ui
+            .onNodeWithTag("welcome-local")
+            .performScrollTo()
+            .assertIsEnabled()
+            .assertIsDisplayed()
+        ui
+            .onNodeWithTag("welcome-remote")
+            .performScrollTo()
+            .assertIsEnabled()
+            .assertIsDisplayed()
         ui.onNodeWithText("复制官方应用链接").performScrollTo().assertIsDisplayed()
         ui.runOnIdle {
             routes.value = NetworkEnvironment(RouteKind.WIFI, epoch = 1)
@@ -414,7 +449,11 @@ class ProjectIntroductionDeviceTest {
         waitFor("在浏览器查看 Google Play 页面")
         ui.runOnIdle { assertTrue(opened.isEmpty()) }
         ui.onNodeWithText("在浏览器查看 Google Play 页面").performScrollTo().performClick()
-        ui.onNodeWithTag("welcome-remote").performScrollTo().assertIsEnabled().performClick()
+        ui
+            .onNodeWithTag("welcome-remote")
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
         ui.runOnIdle {
             assertEquals(listOf(false), choices)
             assertEquals("test.browser", opened.single().`package`)
@@ -473,14 +512,15 @@ class ProjectIntroductionDeviceTest {
         ui.onNodeWithText("关于 Hermes").performScrollTo().performClick()
         ui.onNodeWithTag("copy-app-version").performScrollTo().assertIsEnabled()
         ui.onNodeWithText("未获其背书", substring = true).performScrollTo().assertIsDisplayed()
-        val paragraphs = listOf(
-            "最初，我只是想在手机上使用自己的 Hermes Agent。",
-            "那时，Hermes 还没有官方移动客户端。于是，我开始为自己开发一个能够连接 Hermes 网关的 Android 应用。",
-            "在这个应用的开发过程中，Hermes 也迎来了官方移动客户端。",
-            "而这个最初只是为了满足个人需求的小项目，也逐渐有了自己的样子。",
-            "感谢 Nous Research，以及每一位为 Hermes Agent 付出努力的开发者。",
-            "也感谢你愿意尝试这个应用。",
-        )
+        val paragraphs =
+            listOf(
+                "最初，我只是想在手机上使用自己的 Hermes Agent。",
+                "那时，Hermes 还没有官方移动客户端。于是，我开始为自己开发一个能够连接 Hermes 网关的 Android 应用。",
+                "在这个应用的开发过程中，Hermes 也迎来了官方移动客户端。",
+                "而这个最初只是为了满足个人需求的小项目，也逐渐有了自己的样子。",
+                "感谢 Nous Research，以及每一位为 Hermes Agent 付出努力的开发者。",
+                "也感谢你愿意尝试这个应用。",
+            )
         for (paragraph in paragraphs) ui.onNodeWithText(paragraph).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Hermes Agent 是 Nous Research Inc. 发布的官方移动应用。").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("复制官方应用链接").performScrollTo().assertIsEnabled()
@@ -527,11 +567,219 @@ class ProjectIntroductionDeviceTest {
     fun offlineCopyControlsNameTheirOwnDestinations() {
         routes.value = NetworkEnvironment(RouteKind.NONE)
         val targets = links()
+        val clipboard =
+            InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(ClipboardManager::class.java)
         ui.setContent { HermesTheme { AboutHermes(onBack = {}, signedIn = false, links = targets) } }
-        for (destination in listOf("查看 Hermes Agent 源码", "Nous Research 官网", "Google Play 上的官方应用", "Hermes Android 仓库", "反馈问题")) {
-            ui.onNodeWithContentDescription("复制「$destination」链接").performScrollTo().assertIsEnabled().assertIsDisplayed()
+
+        ui.onNodeWithTag("about-official-mobile").performScrollTo().assertIsDisplayed()
+        ui
+            .onNodeWithText("复制官方应用链接")
+            .performScrollTo()
+            .assertIsEnabled()
+            .assertIsDisplayed()
+        ui
+            .onNodeWithContentDescription("复制「Google Play 上的官方应用」链接")
+            .performScrollTo()
+            .assertIsEnabled()
+            .assertIsDisplayed()
+
+        ui.onNodeWithTag("offline-links-notice").performScrollTo().assertIsDisplayed()
+        ui.onAllNodesWithTag("offline-links-notice").assertCountEquals(1)
+        ui.onAllNodesWithText(SHARED_OFFLINE_LINKS_NOTICE).assertCountEquals(1)
+        ui.onAllNodesWithText("复制链接").assertCountEquals(0)
+        ui.onAllNodesWithText("Nous Research 官网 · 手机已离线。").assertCountEquals(0)
+
+        for (label in listOf(
+            "复制 Hermes Agent 源码链接",
+            "复制 Nous Research 官网链接",
+            "复制 Hermes Android 仓库链接",
+            "复制反馈问题链接",
+        )) {
+            ui
+                .onNodeWithText(label)
+                .performScrollTo()
+                .assertHasClickAction()
+                .assertIsEnabled()
+                .assertIsDisplayed()
+        }
+        ui.onNodeWithText("复制 Nous Research 官网链接").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(
+                "https://nousresearch.com/",
+                clipboard
+                    ?.primaryClip
+                    ?.getItemAt(0)
+                    ?.text
+                    ?.toString(),
+            )
+            assertTrue(opened.isEmpty())
+        }
+
+        ui.onNodeWithText("许可、版权与第三方声明").performScrollTo().performClick()
+        ui.onNodeWithTag("offline-links-notice").performScrollTo().assertIsDisplayed()
+        ui.onAllNodesWithTag("offline-links-notice").assertCountEquals(1)
+        ui.onAllNodesWithText("复制链接").assertCountEquals(0)
+        for (noticeCopy in listOf("复制 Hermes Agent 源码链接", "复制文字识别与隐私链接", "复制浏览器源码链接")) {
+            ui
+                .onNodeWithText(noticeCopy)
+                .performScrollTo()
+                .assertHasClickAction()
+                .assertIsEnabled()
+                .assertIsDisplayed()
         }
         ui.runOnIdle { assertTrue(opened.isEmpty()) }
+    }
+
+    private fun assertTextWhole(label: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        val text = ui.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+        text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val node = text.fetchSemanticsNode()
+        val layout = layouts.single()
+        val last = layout.lineCount - 1
+        assertFalse(label, layout.hasVisualOverflow)
+        assertEquals(label, label.length, layout.getLineEnd(last, visibleEnd = true))
+        for (line in 0 until layout.lineCount) {
+            assertFalse(label, layout.isLineEllipsized(line))
+            assertTrue(label, layout.getLineLeft(line) >= 0f && layout.getLineRight(line) <= node.size.width + 1f)
+        }
+    }
+
+    @Test
+    fun signedInLocalSheetDoesNotRepeatAboutOrUnofficialHeader() {
+        val targets = links()
+        ui.setContent {
+            HermesTheme {
+                PhoneEntrySurface(standalone = false, showAbout = false, leave = {}, links = targets) { openAbout ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                        assertNull(openAbout)
+                        Text("在本机运行")
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("在本机运行").assertIsDisplayed()
+        ui.onAllNodesWithTag("connection-about").assertCountEquals(0)
+        ui.onAllNodesWithText("非官方客户端").assertCountEquals(0)
+        ui.onAllNodesWithText("关于 Hermes").assertCountEquals(0)
+    }
+
+    @Test
+    fun standaloneLocalHeaderWrapsAboutAcrossViewportsAndSurvivesReturn() {
+        routes.value = NetworkEnvironment(RouteKind.NONE)
+        val targets = links()
+        val restoration = StateRestorationTester(ui)
+        val size = mutableStateOf(DpSize(390.dp, 844.dp))
+        val scale = mutableStateOf(1f)
+        var switched = 0
+        var back = ""
+        restoration.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(scale.value)) {
+                    HermesTheme(HermesThemePackSpec(reduceMotion = true), darkTheme = false) {
+                        back = stringResource(R.string.navigate_back)
+                        PhoneEntrySurface(standalone = true, showAbout = true, leave = {}, links = targets) { openAbout ->
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                                ConnectionHeader(local = true, enabled = true, onAbout = openAbout) { switched++ }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assertTextWhole("Hermes Android")
+        assertTextWhole("非官方客户端")
+        ui.onAllNodesWithTag("connection-about").assertCountEquals(1)
+        ui.onNodeWithTag("connection-about").assertHeightIsAtLeast(48.dp).assertIsEnabled()
+        val normalTitle = ui.onNodeWithText("Hermes Android", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val normalAbout = ui.onNodeWithTag("connection-about").fetchSemanticsNode().boundsInRoot
+        val normalMode = ui.onNodeWithTag("connection-mode").fetchSemanticsNode().boundsInRoot
+        assertTrue(normalAbout.left >= normalTitle.right - 1f)
+        assertTrue(normalAbout.bottom <= normalMode.top)
+
+        for (viewport in listOf(DpSize(320.dp, 640.dp), DpSize(240.dp, 560.dp), DpSize(540.dp, 360.dp))) {
+            ui.runOnIdle {
+                size.value = viewport
+                scale.value = 2f
+            }
+            assertTextWhole("Hermes Android")
+            assertTextWhole("非官方客户端")
+            val wrappedDisclosure = ui.onNodeWithText("非官方客户端", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val wrappedAbout =
+                ui
+                    .onNodeWithTag("connection-about")
+                    .assertHeightIsAtLeast(48.dp)
+                    .fetchSemanticsNode()
+                    .boundsInRoot
+            val wrappedMode = ui.onNodeWithTag("connection-mode").fetchSemanticsNode().boundsInRoot
+            if (viewport.width <= 320.dp) {
+                assertTrue("$viewport", wrappedAbout.top >= wrappedDisclosure.bottom - 1f)
+            }
+            assertTrue("$viewport", wrappedAbout.bottom <= wrappedMode.top)
+        }
+
+        ui.onNodeWithTag("connection-about").performScrollTo().performClick()
+        ui.onNodeWithText("项目缘起").performScrollTo().assertIsDisplayed()
+        restoration.emulateSavedInstanceStateRestore()
+        ui.onNodeWithText("项目缘起").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription(back).performClick()
+        assertTextWhole("非官方客户端")
+        ui.onNodeWithTag("connection-mode").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, switched) }
+    }
+
+    @Test
+    fun remoteStandaloneFormOpensAboutFromHeaderAtLargeFontAndRestoresAddressOnReturn() {
+        routes.value = NetworkEnvironment(RouteKind.NONE)
+        val targets = links()
+        val restoration = StateRestorationTester(ui)
+        val discovered = mutableListOf<String>()
+        var back = ""
+        restoration.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 680.dp))) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(2f)) {
+                    HermesTheme(HermesThemePackSpec(reduceMotion = true), darkTheme = false) {
+                        back = stringResource(R.string.navigate_back)
+                        NousLoginScreen(
+                            sharedCount = 0,
+                            initialError = null,
+                            activeServer = null,
+                            servers = emptyList(),
+                            onSelectServer = {},
+                            onRemoveServer = {},
+                            signIn = { error("About must not start login") },
+                            onCancel = {},
+                            onSignedIn = {},
+                            discoverProviders = { site ->
+                                discovered += site.originKey
+                                emptyList()
+                            },
+                            onDevice = {},
+                            links = targets,
+                        )
+                    }
+                }
+            }
+        }
+        assertTextWhole("Hermes Android")
+        assertTextWhole("非官方客户端")
+        ui.onAllNodesWithTag("connection-about").assertCountEquals(1)
+        ui.onAllNodesWithText("关于 Hermes").assertCountEquals(1)
+        ui.onNodeWithTag("login-address").performScrollTo().performTextReplacement("https://hermes.example.com")
+        ui
+            .onNodeWithTag("connection-about")
+            .performScrollTo()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        ui.onNodeWithText("项目缘起").performScrollTo().assertIsDisplayed()
+        ui.onAllNodesWithTag("offline-links-notice").assertCountEquals(1)
+        restoration.emulateSavedInstanceStateRestore()
+        ui.onNodeWithText("项目缘起").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription(back).performClick()
+        ui.onNodeWithText("https://hermes.example.com").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("login-continue").performScrollTo().assertIsEnabled()
+        ui.runOnIdle { assertTrue(discovered.isEmpty() && opened.isEmpty()) }
     }
 
     private class PlayHost : LifecycleOwner {
@@ -545,16 +793,17 @@ class ProjectIntroductionDeviceTest {
         val targets = links()
         var manualStarts = 0
         var manualStops = 0
-        val reads = OfficialPlayReads { manual ->
-            if (manual) {
-                manualStarts++
-                try {
-                    awaitCancellation()
-                } finally {
-                    manualStops++
+        val reads =
+            OfficialPlayReads { manual ->
+                if (manual) {
+                    manualStarts++
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        manualStops++
+                    }
                 }
             }
-        }
         ui.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                 HermesTheme {
@@ -566,6 +815,7 @@ class ProjectIntroductionDeviceTest {
                 }
             }
         }
+
         fun retry() = ui.onNodeWithContentDescription("重新检查「Google Play 上的官方应用」")
         retry().performScrollTo().assertIsEnabled().performClick()
         ui.waitUntil(8_000) { ui.runOnUiThread { manualStarts == 1 } }
@@ -589,11 +839,16 @@ class ProjectIntroductionDeviceTest {
     @Test
     fun diagnosticsExposeCachedAndPendingStatesWithoutStartingAutomaticChecks() {
         val origin = "https://127.0.0.1:4199/"
-        val cached = SettingsServerEntry(
-            origin, "sensitive", "sensitive", isCurrent = true, signedIn = true,
-            health = ServerHealthSnapshot(origin, ServerHealthState.HEALTHY, checkedAt = 1_800_000_000_000L),
-            healthCheck = ServerCheck(checking = true),
-        )
+        val cached =
+            SettingsServerEntry(
+                origin,
+                "sensitive",
+                "sensitive",
+                isCurrent = true,
+                signedIn = true,
+                health = ServerHealthSnapshot(origin, ServerHealthState.HEALTHY, checkedAt = 1_800_000_000_000L),
+                healthCheck = ServerCheck(checking = true),
+            )
         val server = mutableStateOf(cached)
         val targets = links()
         var checks = 0
@@ -605,9 +860,10 @@ class ProjectIntroductionDeviceTest {
         ui.onNodeWithText("正在检查连接", substring = true).assertIsDisplayed()
         ui.onNodeWithText("重新检查连接").assertIsNotEnabled()
         ui.runOnIdle {
-            server.value = cached.copy(
-                healthCheck = ServerCheck(issue = ServiceIssue.RATE_LIMITED, retryAtMs = System.nanoTime() / 1_000_000L + 120_000L),
-            )
+            server.value =
+                cached.copy(
+                    healthCheck = ServerCheck(issue = ServiceIssue.RATE_LIMITED, retryAtMs = System.nanoTime() / 1_000_000L + 120_000L),
+                )
         }
         ui.onNodeWithText("分钟后重试", substring = true).assertIsDisplayed()
         ui.onNodeWithText("重新检查连接").assertIsNotEnabled()
@@ -615,17 +871,22 @@ class ProjectIntroductionDeviceTest {
             assertEquals(0, checks)
             server.value = cached.copy(healthCheck = ServerCheck(issue = ServiceIssue.TIMEOUT))
         }
-        ui.onNodeWithText("重新检查连接").performScrollTo().assertIsEnabled().performClick()
+        ui
+            .onNodeWithText("重新检查连接")
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
         ui.runOnIdle { assertEquals(1, checks) }
     }
 
     @Test
     fun disappearingStoreFallsBackToTheSamePublicListingOnly() {
         val handlers = ProjectLinkHandlers(true, listOf("test.browser"))
-        val handedOff = handlers.open(OfficialHermesPlay.URL) { intent ->
-            opened += intent
-            if (intent.`package` == "com.android.vending") throw ActivityNotFoundException()
-        }
+        val handedOff =
+            handlers.open(OfficialHermesPlay.URL) { intent ->
+                opened += intent
+                if (intent.`package` == "com.android.vending") throw ActivityNotFoundException()
+            }
         assertTrue(handedOff)
         assertEquals(listOf("com.android.vending", "test.browser"), opened.map { it.`package` })
         assertTrue(opened.all { it.action == Intent.ACTION_VIEW && it.dataString == OfficialHermesPlay.URL && it.extras == null })
@@ -634,7 +895,10 @@ class ProjectIntroductionDeviceTest {
         assertFalse(handlers.open("intent://play.google.com/") { error("Refuse external schemes") })
     }
 
-    private fun waitFor(label: String, substring: Boolean = false) {
+    private fun waitFor(
+        label: String,
+        substring: Boolean = false,
+    ) {
         ui.waitUntil(8_000L) {
             ui.onAllNodesWithText(label, substring = substring).fetchSemanticsNodes().isNotEmpty()
         }

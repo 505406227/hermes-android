@@ -133,7 +133,11 @@ class ExtendedMermaidAndMediaTest {
         val mindExt = mindFlow.extended as MermaidExtendedDiagram.Mindmap
         assertEquals("Hermes", mindExt.root.label)
         assertEquals(2, mindExt.root.children.size)
-        assertEquals(2, mindExt.root.children[0].children.size)
+        assertEquals(
+            2,
+            mindExt.root.children[0]
+                .children.size,
+        )
         assertTrue(layoutMermaidFlowchart(mindFlow).widthDp > 0f)
 
         val timelineSrc =
@@ -293,7 +297,11 @@ class ExtendedMermaidAndMediaTest {
             val res = client.fetchMetadata("acct-1", desc)
             assertTrue("DNS rebinding to 127.0.0.1 must fail safely", res is RichEmbedFetchResult.Failed)
             assertTrue(RichEmbedUrlClassifier.isPrivateOrReservedIpAddress(InetAddress.getByAddress(byteArrayOf(100, 64, 0, 1))))
-            assertFalse(RichEmbedUrlClassifier.isPrivateOrReservedIpAddress(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))))
+            assertFalse(
+                RichEmbedUrlClassifier.isPrivateOrReservedIpAddress(
+                    InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)),
+                ),
+            )
         }
 
     @Test
@@ -420,15 +428,17 @@ class ExtendedMermaidAndMediaTest {
 
     @Test
     fun smartPasteUsesOnlySelectedImagesAndMovesRealFilesToTheOriginalEditor() {
-        val payload = SmartPastePolicy.classifyClipboardEntries(
-            imageItems = listOf(
-                "content://media/external/images/1" to "image/png",
-                "file:///data/local/tmp/leak.png" to "image/png",
-                "content://bad" to "text/html",
-                "content:///missing-authority" to "image/jpeg",
-            ),
-            text = null,
-        )
+        val payload =
+            SmartPastePolicy.classifyClipboardEntries(
+                imageItems =
+                    listOf(
+                        "content://media/external/images/1" to "image/png",
+                        "file:///data/local/tmp/leak.png" to "image/png",
+                        "content://bad" to "text/html",
+                        "content:///missing-authority" to "image/jpeg",
+                    ),
+                text = null,
+            )
         assertTrue(payload is ClipboardPastePayload.Images)
         assertEquals(listOf("content://media/external/images/1"), (payload as ClipboardPastePayload.Images).uris)
 

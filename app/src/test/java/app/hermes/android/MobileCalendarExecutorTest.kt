@@ -322,4 +322,178 @@ class MobileCalendarExecutorTest {
         assertNull(parseCalendarProviderDurationMillis("invalid"))
         assertNull(parseCalendarProviderDurationMillis(null))
     }
+
+    @Test
+    fun enforcesRealWritableCalendarsReadWriteSeparationAndStrictTargetResolution() {
+        val backend = FakeCalendarBackend()
+        val executor = MobileCalendarExecutor(backend, zoneProvider = { shanghai })
+        val createArgs =
+            JSONObject()
+                .put("title", "Synthetic Sync")
+                .put("start", "2026-05-12T10:00:00+08:00")
+                .put("end", "2026-05-12T11:00:00+08:00")
+
+        // 1. Read-only calendar ("3") can be read, NEVER created/updated/deleted even if passed in writableCalendarIds.
+        val readOnlyEvents =
+            executor.executeWireEvents(
+                JSONObject()
+                    .put("start", "2026-05-12T00:00:00+08:00")
+                    .put("end", "2026-05-13T00:00:00+08:00")
+                    .put("calendar_ids", JSONArray(listOf("3"))),
+                allowedCalendarIds = setOf("3"),
+            )
+        assertEquals(0, readOnlyEvents.getInt("count"))
+        try {
+            executor.executeWireCreate(
+                JSONObject(createArgs.toString()).put("calendar_id", "3"),
+                writableCalendarIds = setOf("1", "3"),
+            )
+            fail("Expected read-only calendar rejection on create")
+        } catch (_: IllegalArgumentException) {
+        }
+        backend.events["ro-evt"] =
+            MobileCalendarEventRecord(
+                id = "ro-evt",
+                calendarId = "3",
+                title = "Public Holiday",
+                start = Instant.parse("2026-05-12T00:00:00Z"),
+                end = Instant.parse("2026-05-13T00:00:00Z"),
+            )
+        try {
+            executor.updateEvent(MobileCalendarUpdateInput("ro-evt", title = "Changed"), writableCalendarIds = setOf("3"))
+            fail("Expected read-only calendar rejection on update")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            executor.deleteEvent("ro-evt", writableCalendarIds = setOf("3"))
+            fail("Expected read-only calendar rejection on delete")
+        } catch (_: IllegalArgumentException) {
+        }
+
+        // 2. Single real writable calendar ("2") mixed with read-only ("3") resolves unambiguously to "2".
+        val resolvedSingle =
+            executor.executeWireCreate(createArgs, writableCalendarIds = setOf("2", "3"))
+        assertEquals("2", resolvedSingle.getString("calendar_id"))
+
+        // 3. Multiple non-primary writable calendars without calendar_id fail closed (never guess!).
+        backend.calendars[0] = backend.calendars[0].copy(primary = false)
+        try {
+            executor.executeWireCreate(createArgs, writableCalendarIds = setOf("1", "2"))
+            fail("Expected ambiguous writable calendar rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+
+        // 4. Deleted/non-existent calendar rejected instead of returning misleading empty events.
+        try {
+            executor.executeWireEvents(
+                JSONObject()
+                    .put("start", "2026-05-12T00:00:00+08:00")
+                    .put("end", "2026-05-13T00:00:00+08:00"),
+                allowedCalendarIds = setOf("999"),
+            )
+            fail("Expected unavailable calendar rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+
+        // 5. Strict READ vs WRITE permission separation & strict argument typing.
+        backend.writeGranted = false
+        assertEquals(
+            0,
+            executor
+                .executeWireEvents(
+                    JSONObject()
+                        .put("start", "2026-05-12T00:00:00+08:00")
+                        .put("end", "2026-05-13T00:00:00+08:00"),
+                    allowedCalendarIds = setOf("1"),
+                ).getInt("count"),
+        )
+        try {
+            executor.executeWireCreate(createArgs, writableCalendarIds = setOf("1"))
+            fail("Expected WRITE_CALENDAR permission failure")
+        } catch (_: IllegalStateException) {
+        }
+        backend.writeGranted = true
+        for (badCreate in listOf(
+            JSONObject(createArgs.toString()).put("all_day", "true"),
+            JSONObject(createArgs.toString()).put("reminder_minutes", JSONArray(listOf(10.5))),
+            JSONObject(createArgs.toString()).put("title", "Bad\u0000Title"),
+        )) {
+            try {
+                executor.executeWireCreate(badCreate, writableCalendarIds = setOf("1"))
+                fail("Expected strict type validation failure")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
+
+    @Test
+    fun busyProjectionExcludesFreeAndCanceledEventsMergesOverlapsAndEnforcesBounds() {
+        val backend = FakeCalendarBackend()
+        backend.events["e1"] =
+            MobileCalendarEventRecord(
+                id = "e1",
+                calendarId = "1",
+                title = "Private Title 1",
+                start = Instant.parse("2026-05-15T01:00:00Z"),
+                end = Instant.parse("2026-05-15T02:00:00Z"),
+                availability = "busy",
+            )
+        backend.events["e2"] =
+            MobileCalendarEventRecord(
+                id = "e2",
+                calendarId = "1",
+                title = "Private Title 2",
+                start = Instant.parse("2026-05-15T02:00:00Z"),
+                end = Instant.parse("2026-05-15T03:00:00Z"),
+                availability = "busy",
+            )
+        backend.events["e-free"] =
+            MobileCalendarEventRecord(
+                id = "e-free",
+                calendarId = "1",
+                title = "OOO Reminder",
+                start = Instant.parse("2026-05-15T04:00:00Z"),
+                end = Instant.parse("2026-05-15T05:00:00Z"),
+                availability = "free",
+            )
+        backend.events["e-other"] =
+            MobileCalendarEventRecord(
+                id = "e-other",
+                calendarId = "2",
+                title = "Unshared Event",
+                start = Instant.parse("2026-05-15T06:00:00Z"),
+                end = Instant.parse("2026-05-15T07:00:00Z"),
+                availability = "busy",
+            )
+        val executor = MobileCalendarExecutor(backend, zoneProvider = { shanghai })
+        val busy =
+            executor.executeWireBusy(
+                arguments =
+                    JSONObject()
+                        .put("start", "2026-05-15T00:00:00Z")
+                        .put("end", "2026-05-15T12:00:00Z"),
+                allowedCalendarIds = setOf("1"),
+                maxWindowDays = 7,
+            )
+        assertEquals("busy_only", busy.getString("coverage"))
+        assertEquals(1, busy.getInt("count"))
+        val merged = busy.getJSONArray("busy").getJSONObject(0)
+        assertEquals("2026-05-15T01:00:00Z", merged.getString("start"))
+        assertEquals("2026-05-15T03:00:00Z", merged.getString("end"))
+        assertFalse(busy.toString().contains("Private Title"))
+
+        // Window exceeding maxWindowDays rejected.
+        try {
+            executor.executeWireBusy(
+                arguments =
+                    JSONObject()
+                        .put("start", "2026-05-01T00:00:00Z")
+                        .put("end", "2026-05-20T00:00:00Z"),
+                allowedCalendarIds = setOf("1"),
+                maxWindowDays = 7,
+            )
+            fail("Expected maxWindowDays rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
 }

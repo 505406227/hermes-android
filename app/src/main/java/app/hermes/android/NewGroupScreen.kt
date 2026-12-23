@@ -35,17 +35,25 @@ internal fun groupDraftOwner(
     capabilities: Map<String, GroupCapabilitiesSnapshot>,
     peers: List<GroupPeerChoice> = emptyList(),
 ): String? {
-    if (checked.isEmpty() || checked.size + peers.size !in 2..6 ||
-        checked.distinctBy { it.lowercase() }.size != checked.size || checked.any(String::isBlank)
-    ) return null
+    if (checked.isEmpty() ||
+        checked.size + peers.size !in 2..6 ||
+        checked.distinctBy { it.lowercase() }.size != checked.size ||
+        checked.any(String::isBlank)
+    ) {
+        return null
+    }
     return checked.firstOrNull { name ->
         val host = capabilities[name]
-        host != null && host.seats.containsAll(checked) &&
+        host != null &&
+            host.seats.containsAll(checked) &&
             if (peers.isEmpty()) {
                 host.canCreateGroup
             } else {
-                host.supportsCreation && host.allows("groups.state") && host.allows("groups.peer.register") &&
-                    host.authorityGateway != null && peers.none { it.pin.installation == host.authorityGateway }
+                host.supportsCreation &&
+                    host.allows("groups.state") &&
+                    host.allows("groups.peer.register") &&
+                    host.authorityGateway != null &&
+                    peers.none { it.pin.installation == host.authorityGateway }
             }
     }
 }
@@ -55,9 +63,10 @@ internal data class GroupPreset(
     val members: List<String>,
     val detached: Set<String> = emptySet(),
 ) {
-    fun toJson(): JSONObject = JSONObject().put("title", title).put("members", JSONArray(members)).apply {
-        if (detached.isNotEmpty()) put("detached", JSONArray(detached.toList()))
-    }
+    fun toJson(): JSONObject =
+        JSONObject().put("title", title).put("members", JSONArray(members)).apply {
+            if (detached.isNotEmpty()) put("detached", JSONArray(detached.toList()))
+        }
 
     companion object {
         fun read(data: JSONObject): GroupPreset? {
@@ -100,9 +109,10 @@ internal class GroupPresets(
         if (available && !persist(next)) available = false
     }
 
-    private fun persist(next: List<GroupPreset>) = runCatching {
-        prefs.commitOrRestore(mapOf(key to JSONArray(next.map(GroupPreset::toJson)).toString()))
-    }.getOrDefault(false)
+    private fun persist(next: List<GroupPreset>) =
+        runCatching {
+            prefs.commitOrRestore(mapOf(key to JSONArray(next.map(GroupPreset::toJson)).toString()))
+        }.getOrDefault(false)
 
     fun replace(
         old: GroupPreset?,
@@ -169,9 +179,11 @@ internal fun NewGroupScreen(
         results = emptyMap()
         chosenStage = stage
         checked = preset?.members.orEmpty()
-        reviewed = checked.mapNotNull { id ->
-            if (id !in roster || id in preset?.detached.orEmpty()) null else profiles.avatarGrant(id)?.let { id to it }
-        }.toMap()
+        reviewed =
+            checked
+                .mapNotNull { id ->
+                    if (id !in roster || id in preset?.detached.orEmpty()) null else profiles.avatarGrant(id)?.let { id to it }
+                }.toMap()
         removeTemplate = null
         name = current.orEmpty()
         error = null
@@ -236,8 +248,11 @@ internal fun NewGroupScreen(
                 HermesButton(
                     text = "进入群聊",
                     onClick = {
-                        if (groups.canReadRoom(ready) && profiles.directoryVerified && reviewed[ready.profile] != null &&
-                            profiles.avatarGrant(ready.profile) == reviewed[ready.profile]) {
+                        if (groups.canReadRoom(ready) &&
+                            profiles.directoryVerified &&
+                            reviewed[ready.profile] != null &&
+                            profiles.avatarGrant(ready.profile) == reviewed[ready.profile]
+                        ) {
                             onStart(ready)
                         } else {
                             error = "群聊权限已变化。请返回对话列表刷新。"
@@ -302,7 +317,10 @@ internal fun NewGroupScreen(
                     if (id in old && id in roster) {
                         "$id 需核对身份。取消后重新选择。"
                     } else if (id in roster) {
-                        profiles.summaries[id]?.label?.takeIf { it != id }?.let { "$it · $id" } ?: id
+                        profiles.summaries[id]
+                            ?.label
+                            ?.takeIf { it != id }
+                            ?.let { "$it · $id" } ?: id
                     } else {
                         "$id 已不可用。取消选择后可替换。"
                     },
@@ -322,7 +340,10 @@ internal fun NewGroupScreen(
                 peers,
                 count,
                 locked,
-                onChange = { peers = it; error = null },
+                onChange = {
+                    peers = it
+                    error = null
+                },
                 onBusy = { busy = it },
             )
         }
@@ -340,15 +361,23 @@ internal fun NewGroupScreen(
             Text("建群结果待确认。只会查询本次群聊，不会重新建群或授权。也可返回对话列表刷新。")
         }
         HermesButton(
-            text = when {
-                busy -> "正在核对成员"
-                pending != null -> "核对建群结果"
-                selectedStage != null -> "编辑工作组"
-                peers.isNotEmpty() -> "确认建群并授权"
-                else -> "进入群聊草稿"
-            },
-            enabled = !busy && (pending != null || count in 2..6 && checked.isNotEmpty() && old.isEmpty() &&
-                (peers.isEmpty() || owner != null)),
+            text =
+                when {
+                    busy -> "正在核对成员"
+                    pending != null -> "核对建群结果"
+                    selectedStage != null -> "编辑工作组"
+                    peers.isNotEmpty() -> "确认建群并授权"
+                    else -> "进入群聊草稿"
+                },
+            enabled =
+                !busy &&
+                    (
+                        pending != null ||
+                            count in 2..6 &&
+                            checked.isNotEmpty() &&
+                            old.isEmpty() &&
+                            (peers.isEmpty() || owner != null)
+                    ),
             modifier = Modifier.fillMaxWidth(),
             maxLines = 2,
             onClick = {
@@ -367,27 +396,40 @@ internal fun NewGroupScreen(
                         val allowed = profiles.directory?.profiles.orEmpty()
                         val fresh = local.mapNotNull { id -> groups.cachedCapabilities(id)?.let { id to it } }.toMap()
                         val host = attempt?.profile ?: groupDraftOwner(local, fresh, selected)
-                        if (host == null || !profiles.directoryVerified || !allowed.containsAll(local) ||
-                            local.any { id -> grants[id] == null || profiles.avatarGrant(id) != grants[id] }) {
+                        if (host == null ||
+                            !profiles.directoryVerified ||
+                            !allowed.containsAll(local) ||
+                            local.any { id -> grants[id] == null || profiles.avatarGrant(id) != grants[id] }
+                        ) {
                             error = "未能确认群主和全部成员。请核对选择。"
                         } else if (selectedStage != null) {
                             onStage(host, WorkgroupProposal("", selectedStage, "", local))
                         } else {
-                            val room = attempt ?: groupDraft(host, local, null, local.associateWith { profiles.summaries[it]?.label ?: it }, selected)
-                            val draft = attempt ?: room.copy(
-                                name = title.ifEmpty { room.name },
-                                updatedAt = System.currentTimeMillis(),
-                                authorityGateway = fresh[host]?.authorityGateway.takeIf { selected.isNotEmpty() },
-                            )
+                            val room =
+                                attempt
+                                    ?: groupDraft(host, local, null, local.associateWith { profiles.summaries[it]?.label ?: it }, selected)
+                            val draft =
+                                attempt ?: room.copy(
+                                    name = title.ifEmpty { room.name },
+                                    updatedAt = System.currentTimeMillis(),
+                                    authorityGateway = fresh[host]?.authorityGateway.takeIf { selected.isNotEmpty() },
+                                )
                             if (selected.isEmpty()) {
                                 onStart(draft)
-                            } else if (attempt == null && (host != owner || fresh[host]?.authorityGateway != capabilities[host]?.authorityGateway)) {
+                            } else if (attempt == null &&
+                                (host != owner || fresh[host]?.authorityGateway != capabilities[host]?.authorityGateway)
+                            ) {
                                 error = "群主已变化。请核对后重新确认。"
                             } else {
                                 checkNotNull(peerCoordinator).create(
-                                    draft, selected, verifyOnly = attempt != null,
+                                    draft,
+                                    selected,
+                                    verifyOnly = attempt != null,
                                     onSubmitting = { pending = draft },
-                                    onCreated = { created = it; pending = null },
+                                    onCreated = {
+                                        created = it
+                                        pending = null
+                                    },
                                     onResult = { choice, result -> results = results + (choice to result) },
                                 )
                             }
@@ -425,7 +467,11 @@ internal fun NewGroupScreen(
                     return@ProfileSettingsLayout
                 }
                 HermesButton(
-                    "删除模板", { removeTemplate = editing }, enabled = !locked, style = HermesButtonStyle.Text, destructive = true,
+                    "删除模板",
+                    { removeTemplate = editing },
+                    enabled = !locked,
+                    style = HermesButtonStyle.Text,
+                    destructive = true,
                 )
             }
             TextButton(

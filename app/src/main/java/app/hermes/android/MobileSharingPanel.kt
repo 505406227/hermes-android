@@ -4,8 +4,12 @@ import android.Manifest
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -16,14 +20,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -57,15 +68,17 @@ private enum class SharingOperation(
     val stopLabel: String,
 ) {
     Pair("取消配对"),
-    ListenGrants("停止自主授权接收"),
+    ListenGrants("暂停接收"),
     ListCalendars("取消读取"),
     Verify("取消核对"),
-    Listen("停止接收"),
+    Listen("暂停接收"),
     Withdraw("停止等待"),
     WithdrawLegacy("停止等待"),
 }
 
-internal enum class SharingAvailability(val problem: String? = null) {
+internal enum class SharingAvailability(
+    val problem: String? = null,
+) {
     Ready,
     ReadOnly("当前连接器 2.0.2 可共享忙闲和位置，不支持写入或核对推送设置。"),
     NotSupported("当前服务未提供兼容的手机连接器。"),
@@ -169,6 +182,7 @@ private class ChatSelection(
     val scope: MobileActionScope,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MobileSharingControls(
     account: DashboardAccount,
@@ -185,7 +199,10 @@ internal fun MobileSharingControls(
     val storageBackend = remember(context) { AndroidStorageGrantBackend(context) }
     val folderManager = remember(storageBackend) { MultiFolderStorageManager(storageBackend) }
     val folderOwner = account.storage.identity
-    val folderSiteKey = account.api.origin.toString().removeSuffix("/")
+    val folderSiteKey =
+        account.api.origin
+            .toString()
+            .removeSuffix("/")
     var grantedFolders by remember(account, profile) { mutableStateOf(emptyList<PersistedFolderGrant>()) }
     var folderStatus by remember(account, profile) { mutableStateOf<String?>(null) }
     var allFilesGranted by remember(context) { mutableStateOf(storageBackend.isAllFilesAccessGranted()) }
@@ -200,12 +217,15 @@ internal fun MobileSharingControls(
     var replacing by remember { mutableStateOf<SharingScope?>(null) }
     var activeScope by remember { mutableStateOf<SharingScope?>(null) }
     val registration = remember(account, profile) { MobileRegistration(context, account.storage, profile, false) }
+    val regRevision by MobileRegistration.revision.collectAsState()
     val receipts = remember(account, profile) { MobileReceiptLog(context, account.storage, profile) }
     val previous = remember(account) { LocalDataMigration(context).previousAccount(account.storage) }
     val legacy = remember(account, profile) { MobileRegistration(context, account.storage, profile, true) }
     var showPrevious by remember { mutableStateOf(false) }
+    var confirmWithdraw by remember(account, profile) { mutableStateOf(false) }
+    var confirmDismissReceipts by remember(account, profile) { mutableStateOf(false) }
     var calendars by remember { mutableStateOf(emptyList<DeviceCalendar>()) }
-    val unconfirmed = "共享结果尚未确认。手机未保留结果内容，现在只能核对回执。不会重做操作。"
+    val unconfirmed = "有共享结果尚未收到服务器回执。手机未保留结果内容，可先核对回执，绝不会代你重做操作。"
 
     fun idleStatus(): String? =
         when {
@@ -227,11 +247,20 @@ internal fun MobileSharingControls(
     var job by remember { mutableStateOf<Job?>(null) }
     var userStopped by remember(account, profile) { mutableStateOf(false) }
     var pairRevision by remember(account, profile) { mutableStateOf(0) }
+    var grantRevision by remember(account, profile) { mutableIntStateOf(0) }
+
+    DisposableEffect(grantStore, account, profile) {
+        val sub = grantStore.addListener { grantRevision++ }
+        onDispose { sub.close() }
+    }
 
     fun currentSubject(): MobileGrantSubject? {
-        val deviceId = registration.deviceId?.takeIf { !registration.withdrawn } ?: return null
+        val deviceId = registration.activeDeviceId ?: return null
         return MobileGrantSubject(
-            serverOrigin = account.api.origin.toString().removeSuffix("/"),
+            serverOrigin =
+                account.api.origin
+                    .toString()
+                    .removeSuffix("/"),
             accountIdentity = account.storage.identity,
             deviceId = deviceId,
             botProfile = profile,
@@ -248,7 +277,15 @@ internal fun MobileSharingControls(
         closeDelivery()
         if (explicitUserStop) {
             userStopped = true
-            context.stopMobileProfile(account, profile)
+            val wasListening = operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants
+            if (wasListening) {
+                if (registration.registered) {
+                    registration.setPaused(true)
+                    context.stopMobileProfile(account, profile, clearPersisted = false)
+                } else {
+                    context.stopMobileProfile(account, profile)
+                }
+            }
         }
         job?.cancel()
         pending = null
@@ -258,16 +295,64 @@ internal fun MobileSharingControls(
         selection = null
         replacing = null
         showPrevious = false
+        confirmWithdraw = false
         if (activeScope != null) includeLocation = false
         activeScope = null
         calendars = emptyList()
         if (job != null) status = idleStatus()
     }
 
-    val pairedSubject = remember(account, profile, pairRevision) { currentSubject() }
-    val hasActiveV2Grants = pairedSubject != null && grantStore.activeGrantsFor(pairedSubject).isNotEmpty()
-    val hasPersistentGrant = hasPersistentGrant(grantStore, pairedSubject)
-    val hasPersistentBgGrant = hasPersistentBackgroundGrant(grantStore, pairedSubject)
+    val pairedSubject = remember(account, profile, pairRevision, regRevision) { currentSubject() }
+    val activeGrants = remember(pairedSubject, grantRevision) { pairedSubject?.let { grantStore.activeGrantsFor(it) }.orEmpty() }
+    val activeCapabilities =
+        remember(activeGrants) {
+            val denied = activeGrants.filter { it.duration == MobileGrantDuration.DENY }.mapTo(mutableSetOf()) { it.capability }
+            activeGrants
+                .filter { it.duration != MobileGrantDuration.DENY && it.capability !in denied }
+                .map { it.capability }
+                .distinct()
+        }
+    val hasActiveV2Grants = activeCapabilities.isNotEmpty()
+    val hasPersistentGrant = remember(pairedSubject, grantRevision) { hasPersistentGrant(grantStore, pairedSubject) }
+    val hasPersistentBgGrant = remember(pairedSubject, grantRevision) { hasPersistentBackgroundGrant(grantStore, pairedSubject) }
+    val activeBgSubject by MobileConnectorBackgroundRegistry.activeRuntimeSubject.collectAsState()
+    val bgServiceRunning =
+        remember(pairedSubject, activeBgSubject) {
+            pairedSubject != null && activeBgSubject?.matches(pairedSubject) == true
+        }
+    val needsExplicitRepair = registration.retired || registration.withdrawn
+
+    fun syncFolderChangeToGrants(
+        removedTreeUri: String? = null,
+        remainingFolders: List<PersistedFolderGrant>,
+    ) {
+        val subject = pairedSubject ?: return
+        val fileGrants = grantStore.activeGrantsFor(subject).filter { it.capability == MobileCapability.FILES }
+        for (grant in fileGrants) {
+            if (grant.dataScope.fileAccessTier != FileAccessTier.SPECIFIC_FOLDERS) continue
+            var updated = grant
+            if (removedTreeUri != null && removedTreeUri in updated.dataScope.fileRoots) {
+                val nextRoots = updated.dataScope.fileRoots - removedTreeUri
+                if (nextRoots.isEmpty()) {
+                    grantCoordinator.revokeGrant(subject, updated.grantId)
+                    continue
+                }
+                updated = updated.copy(dataScope = updated.dataScope.copy(fileRoots = nextRoots))
+            }
+            val writableRoots = remainingFolders.filter { it.writable }.mapTo(mutableSetOf()) { it.treeUri }
+            if (updated.dataScope.fileRoots.none { it in writableRoots }) {
+                val readOnlyOps = updated.allowedOperations.filterNot { it.isMutating }.toSet()
+                if (readOnlyOps.isEmpty()) {
+                    grantCoordinator.revokeGrant(subject, updated.grantId)
+                    continue
+                }
+                updated = updated.copy(allowedOperations = readOnlyOps)
+            }
+            if (updated != grant) {
+                runCatching { grantCoordinator.updateGrant(updated) }
+            }
+        }
+    }
 
     LaunchedEffect(account, profile, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -308,7 +393,8 @@ internal fun MobileSharingControls(
     DisposableEffect(lifecycle, account, profile) {
         val detach =
             account.attachView {
-                stop(explicitUserStop = true)
+                context.stopMobileProfile(account, profile)
+                stop()
             }
         val lock =
             phoneLock.observe {
@@ -330,7 +416,8 @@ internal fun MobileSharingControls(
                     availability = null
                     verifiedProfile = null
                     val handoff =
-                        (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
+                        !registration.paused &&
+                            (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
                             shouldHandoffToBackgroundService(
                                 explicitlyStopped = userStopped,
                                 windowActive = job?.isActive == true,
@@ -340,9 +427,8 @@ internal fun MobileSharingControls(
                             )
                     if (handoff) {
                         runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
-                    } else {
-                        stop()
                     }
+                    stop()
                 }
             }
         lifecycle.addObserver(observer)
@@ -352,7 +438,8 @@ internal fun MobileSharingControls(
             lock.close()
             lifecycle.removeObserver(observer)
             val handoff =
-                (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
+                !registration.paused &&
+                    (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
                     shouldHandoffToBackgroundService(
                         explicitlyStopped = userStopped,
                         windowActive = job?.isActive == true,
@@ -362,9 +449,8 @@ internal fun MobileSharingControls(
                     )
             if (handoff) {
                 runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
-            } else {
-                stop()
             }
+            stop()
         }
     }
 
@@ -455,14 +541,19 @@ internal fun MobileSharingControls(
         userStopped = false
         val withdrawPrevious = action == SharingOperation.WithdrawLegacy
         calendars = emptyList()
-        status = when (action) {
-            SharingOperation.Pair -> "正在与服务器连接器配对本机…"
-            SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销共享权限"
-            else -> null
-        }
+        status =
+            when (action) {
+                SharingOperation.Pair -> "正在与服务器配对本机…"
+                SharingOperation.Withdraw, SharingOperation.WithdrawLegacy -> "正在撤销此 Bot 的手机授权…"
+                else -> null
+            }
         job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    chat?.stopAndWait(profile)
+                    if ((action == SharingOperation.Listen || action == SharingOperation.ListenGrants) && registration.paused) {
+                        registration.setPaused(false)
+                    }
                     val livePolicy = resolveActionWindowPolicy(grantStore, currentSubject())
                     val session =
                         MobileSharingSession(
@@ -509,12 +600,9 @@ internal fun MobileSharingControls(
                             },
                         )
                     if (action == SharingOperation.Pair) {
-                        val paired = session.pairDeviceForGrants()
+                        session.pairDeviceForGrants()
                         pairRevision++
-                        if (hasPersistentBackgroundGrant(grantStore, paired)) {
-                            runCatching { MobileConnectorBackgroundService.startIfEligible(context) }
-                        }
-                        status = "本机已配对（设备 ${paired.deviceId}），现在可直接配置细粒度自主授权。"
+                        status = "本机已配对，当前权限为空。可按需开启日历、提醒、位置或文件夹权限。"
                         return@launch
                     }
                     if (action == SharingOperation.Verify) {
@@ -532,21 +620,50 @@ internal fun MobileSharingControls(
                         }
                     }
                     pairRevision++
-                    status = idleStatus()
+                    if (action == SharingOperation.Withdraw) {
+                        includeLocation = false
+                        calendars = emptyList()
+                        status = "已永久撤销此 Bot 的手机授权与共享目录。如需再次使用，请手动重新配对。"
+                    } else {
+                        status = idleStatus()
+                    }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: MissingMobileBinding) {
-                    status = "无法确认是否已撤销共享，请在原服务器检查设备权限。"
+                    status = "本机授权与目录已停用，但缺少原设备密钥，无法确认服务器登记，请在服务器检查。"
                 } catch (error: Exception) {
                     status =
                         when {
-                            action == SharingOperation.Verify -> "仍无法确认上次共享，请稍后重试。"
+                            action == SharingOperation.Verify -> "暂时无法核对上次结果，请检查网络后重试，或核对手机后关闭提示。"
+                            action == SharingOperation.Withdraw ->
+                                when (sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.LoginRequired ->
+                                        "本机授权与目录已停用；登录已失效，请重新登录后重试确认服务器撤销。"
+                                    SharingAvailability.Denied ->
+                                        "本机授权与目录已停用；当前账号无权操作服务器登记，服务器状态未确认。"
+                                    else ->
+                                        "本机授权与目录已立即停用，但网络未连接或服务器未响应，服务器撤销状态未知。联网后可重试确认。"
+                                }
+                            action == SharingOperation.Pair ->
+                                when (val fail = sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.Offline -> "网络未连接或服务器未响应，配对状态未知。请检查网络后手动重新配对。"
+                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录后再配对。"
+                                    else -> fail.problem ?: "配对未完成，请检查网络和权限后重试。"
+                                }
                             withdrawPrevious && legacy.withdrawalPending -> checkNotNull(legacy.status)
                             registration.withdrawalPending || receipts.hasPending -> idleStatus()
-                            error is MobileSetupProblem -> error.availability.problem
-                            else -> "共享已停止，请检查网络和系统权限。"
+                            error.message == "已有共享任务正在处理" -> "另一个页面正在处理手机共享，请先停止该操作后再试。"
+                            error is MobileSetupProblem -> error.explanation.ifBlank { error.availability.problem ?: "当前无法启用手机共享。" }
+                            else ->
+                                when (val fail = sharingAvailabilityFailure(error)) {
+                                    SharingAvailability.LoginRequired -> "登录已失效，请重新登录。本机授权配置已保留。"
+                                    SharingAvailability.Denied -> "当前账号无权使用此 Bot，或配对已失效，请检查权限或重新配对。"
+                                    SharingAvailability.Offline -> "网络暂时断开，本机授权已保留。恢复后请手动重连，不会自动重发旧请求。"
+                                    else -> fail.problem ?: "共享已暂停，请检查网络和系统权限。"
+                                }
                         }
                 } finally {
+                    grantedFolders = withContext(Dispatchers.IO) { folderManager.listFolders(folderOwner, profile) }
                     unconfirmedAction = ledger.unconfirmed
                     activeScope = null
                     job = null
@@ -556,7 +673,7 @@ internal fun MobileSharingControls(
     }
 
     fun listen(calendar: DeviceCalendar?) {
-        if (availability?.readable != true || registration.withdrawalPending || receipts.hasPending) return
+        if (availability?.readable != true || registration.withdrawalPending || receipts.hasPending || needsExplicitRepair) return
         val next = SharingScope(calendar, includeLocation)
         if (registration.deviceId == null || registration.withdrawn) {
             start(SharingOperation.Listen, next)
@@ -565,17 +682,69 @@ internal fun MobileSharingControls(
         }
     }
 
+    val stateSummary =
+        when {
+            registration.withdrawalPending -> "撤销待服务器确认 · 本机已立即停用，不会自动恢复"
+            registration.retired -> "已停用 · 需手动重新配对（权限从空开始）"
+            registration.withdrawn -> "已永久撤销 · 需手动重新配对（权限从空开始）"
+            registration.incompletePairing -> "配对未完成 · 服务器状态未确认"
+            job != null -> "本页正在处理：${operation.stopLabel.removePrefix("取消").removePrefix("暂停").removePrefix("停止")}"
+            pairedSubject != null && registration.paused -> "已配对 · 已暂停接收（授权设置已保留）"
+            bgServiceRunning -> "已配对 · 后台运行中"
+            pairedSubject != null && availability == SharingAvailability.Offline -> "已配对 · 暂时离线（已保留授权，联网后手动重连）"
+            pairedSubject != null && availability == SharingAvailability.LoginRequired -> "已配对 · 登录已失效（重新登录后恢复）"
+            pairedSubject != null -> "已配对 · 待命"
+            availability == SharingAvailability.Offline -> "未配对 · 暂时离线"
+            else -> "未配对"
+        }
+    val capabilitiesSummary =
+        if (pairedSubject == null) {
+            if (grantedFolders.isEmpty()) "当前未开启任何手机能力" else "仅保留 ${grantedFolders.size} 个共享文件夹，未配对手机能力"
+        } else {
+            val parts =
+                buildList {
+                    if (activeCapabilities.isNotEmpty()) {
+                        val bgTag = if (hasPersistentBgGrant) "（含后台）" else ""
+                        add("已允许：${activeCapabilities.joinToString("、") { it.label }}$bgTag")
+                    } else {
+                        add("当前能力权限为空，可按需开启")
+                    }
+                    if (grantedFolders.isNotEmpty()) add("共享文件夹 ${grantedFolders.size} 个")
+                }
+            parts.joinToString(" · ")
+        }
+    val cardTone =
+        when {
+            registration.withdrawalPending || registration.retired || registration.incompletePairing -> HermesBadgeTone.Warning
+            availability == SharingAvailability.Offline ||
+                availability == SharingAvailability.LoginRequired ||
+                availability == SharingAvailability.Denied -> HermesBadgeTone.Warning
+            else -> HermesBadgeTone.Neutral
+        }
+
     SettingsSectionHeader("${account.api.origin.host} · $profile")
-    if (availability?.readable == true && !registration.withdrawalPending && !receipts.hasPending) {
-        Text(
-            "此 Bot 的各个会话都能申请，每次由你确认。忙闲与位置仅在本页接收，登记保留至撤销。",
-            style = MaterialTheme.typography.bodyMedium,
+    Column(modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+        SettingsNoticeCard(
+            text = "仅此服务器上的 $profile 可向本机申请操作。\n状态：$stateSummary\n范围：$capabilitiesSummary",
+            tone = cardTone,
         )
     }
-    status?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    actionStatus?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    status?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+    actionStatus?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
     unconfirmedAction?.let { expected ->
-        Text("上次操作或回执未确认。请核对本机日历或应用提醒，勿重复创建。")
+        Text("上次操作或回执未确认。请核对本机日历或应用提醒，手机不会自动重做。")
         TextButton(enabled = job == null, onClick = {
             if (ledger.settle(expected)) {
                 unconfirmedAction = null
@@ -585,48 +754,94 @@ internal fun MobileSharingControls(
     }
     activeScope?.let { Text(it.description) }
     if (job == null) {
-        if (receipts.hasPending && !registration.withdrawalPending) {
-            OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
-        } else if (!registration.withdrawalPending && availability?.readable == true) {
-            if (pairedSubject == null && availability == SharingAvailability.Ready) {
-                OutlinedButton(onClick = { start(SharingOperation.Pair) }) {
-                    Text("配对本机并开启细粒度自主授权")
+        if (receipts.hasPending) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!registration.withdrawalPending) {
+                    OutlinedButton(onClick = { start(SharingOperation.Verify) }) { Text("核对共享结果") }
                 }
-            } else if (pairedSubject != null) {
-                Text(
-                    "已配对设备：${pairedSubject.deviceId}（已支持按 V.2 细粒度策略自主执行与后台唤醒）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (registration.withdrawn || registration.withdrawalPending) {
+                    TextButton(onClick = { confirmDismissReceipts = true }) { Text("已自行核对，关闭回执提示") }
+                }
+            }
+        }
+        if (registration.withdrawalPending) {
+            OutlinedButton(onClick = { start(SharingOperation.Withdraw) }) {
+                Text("重试确认服务端撤销")
+            }
+        } else if (!receipts.hasPending && availability?.readable == true) {
+            if (needsExplicitRepair) {
+                if (availability == SharingAvailability.Ready) {
+                    OutlinedButton(onClick = { start(SharingOperation.Pair) }) {
+                        Text("重新配对本机（权限从空开始）")
+                    }
+                }
+            } else {
+                if (pairedSubject == null && availability == SharingAvailability.Ready) {
+                    OutlinedButton(onClick = { start(SharingOperation.Pair) }) {
+                        Text(if (registration.incompletePairing) "重新配对本机" else "配对本机")
+                    }
+                } else if (pairedSubject != null) {
+                    if (registration.paused) {
+                        OutlinedButton(onClick = {
+                            registration.setPaused(false)
+                            val bgEligibility =
+                                evaluateConnectorBackgroundEligibility(
+                                    store = grantStore,
+                                    subject = pairedSubject,
+                                    screenUnlocked = phoneLock.unlocked(),
+                                )
+                            val bgStarted =
+                                if (bgEligibility.canRunNow) {
+                                    runCatching { MobileConnectorBackgroundService.startIfEligible(context) }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
+                            when {
+                                bgStarted -> status = "已恢复后台接收。"
+                                hasActiveV2Grants && availability == SharingAvailability.Ready ->
+                                    start(SharingOperation.ListenGrants)
+                                else -> status = "已恢复授权状态，可按需开启权限并开始接收。"
+                            }
+                        }) { Text("恢复接收") }
+                    } else if (bgServiceRunning) {
+                        OutlinedButton(onClick = {
+                            registration.setPaused(true)
+                            context.stopMobileProfile(account, profile, clearPersisted = false)
+                            status = "已暂停后台接收，授权设置已保留，可随时恢复。"
+                        }) { Text("暂停后台接收") }
+                    } else if (hasActiveV2Grants && availability == SharingAvailability.Ready) {
+                        OutlinedButton(onClick = { start(SharingOperation.ListenGrants) }) {
+                            Text("按当前授权开始接收")
+                        }
+                    }
+                }
+                ProfileSettingSwitch(
+                    title = "接收位置请求",
+                    checked = includeLocation,
+                    onCheckedChange = { enabled ->
+                        when {
+                            !enabled -> includeLocation = false
+                            location.permission() != null -> enableLocation()
+                            else ->
+                                locationPermission.launch(
+                                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION),
+                                )
+                        }
+                    },
                 )
-                if (hasActiveV2Grants && availability == SharingAvailability.Ready) {
-                    OutlinedButton(onClick = { start(SharingOperation.ListenGrants) }) {
-                        Text("按细粒度授权开始接收")
-                    }
+                if (includeLocation) {
+                    OutlinedButton(onClick = { listen(null) }) { Text("仅接收位置请求") }
                 }
-            }
-            ProfileSettingSwitch(
-                title = "接收位置请求",
-                checked = includeLocation,
-                onCheckedChange = { enabled ->
-                    when {
-                        !enabled -> includeLocation = false
-                        location.permission() != null -> enableLocation()
-                        else ->
-                            locationPermission.launch(
-                                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION),
-                            )
+                OutlinedButton(onClick = {
+                    if (source.permitted()) load() else permission.launch(Manifest.permission.READ_CALENDAR)
+                }) { Text("选择日历 · 仅共享忙闲") }
+                for (calendar in calendars) {
+                    OutlinedButton(onClick = { listen(calendar) }) {
+                        Text(if (includeLocation) "开始接收 · ${calendar.name} 和位置" else "开始接收 · ${calendar.name}")
                     }
-                },
-            )
-            if (includeLocation) {
-                OutlinedButton(onClick = { listen(null) }) { Text("仅接收位置请求") }
-            }
-            OutlinedButton(onClick = {
-                if (source.permitted()) load() else permission.launch(Manifest.permission.READ_CALENDAR)
-            }) { Text("选择日历 · 仅共享忙闲") }
-            for (calendar in calendars) {
-                OutlinedButton(onClick = { listen(calendar) }) {
-                    Text(if (includeLocation) "开始接收 · ${calendar.name} 和位置" else "开始接收 · ${calendar.name}")
                 }
             }
         }
@@ -637,9 +852,9 @@ internal fun MobileSharingControls(
                 TextButton(onClick = {
                     availability = null
                     attempt++
-                }) { Text("重新检查连接器") }
+                }) { Text(if (availability == SharingAvailability.Offline) "手动重连" else "重新检查连接") }
             }
-            if (unconfirmedAction == null) {
+            if (!needsExplicitRepair && unconfirmedAction == null) {
                 MobileActionControls(chat != null && availability == SharingAvailability.Ready, checking = availability == null) {
                     val plans =
                         listOfNotNull(
@@ -655,26 +870,47 @@ internal fun MobileSharingControls(
                 }
             }
         }
-        if (registration.deviceId != null && !registration.withdrawn) {
-            TextButton(onClick = { start(SharingOperation.Withdraw) }) {
-                Text(if (registration.withdrawalPending) "重试撤销共享权限" else "撤销此 Bot 的共享权限")
+        val canPermanentRevoke =
+            !registration.withdrawalPending &&
+                (
+                    (registration.deviceId != null && !registration.withdrawn) ||
+                        hasActiveV2Grants ||
+                        grantedFolders.isNotEmpty()
+                )
+        if (canPermanentRevoke) {
+            TextButton(onClick = { confirmWithdraw = true }) {
+                Text("永久撤销此 Bot 的手机授权")
             }
         }
         if (previous != null && !legacy.withdrawn) {
             TextButton(onClick = { showPrevious = true }) { Text("撤销旧版共享权限") }
         }
-        SettingsSectionHeader("多目录文件访问授权")
+        SettingsSectionHeader("共享文件夹")
         val guidance = storageChannelGuidance(StorageDistributionChannel.DIRECT_SIDELOAD_OR_ENTERPRISE)
         Text(guidance.explanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        folderStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        Row {
+        folderStatus?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             OutlinedButton(
-                enabled = folderAttempt == null && verifiedProfile?.current == true,
+                enabled =
+                    folderAttempt == null && verifiedProfile?.current == true && !needsExplicitRepair && !registration.withdrawalPending,
                 onClick = {
                     val access = verifiedProfile ?: return@OutlinedButton
                     val original = MobileProfileSessions.capture(folderSiteKey, folderOwner, profile)
                     folderAttempt = {
-                        access.current && original.current && account.storage.identity == folderOwner &&
+                        access.current &&
+                            original.current &&
+                            account.storage.identity == folderOwner &&
                             account.api.reminderOwner(account.storage.key) == account.reminderOwner
                     }
                     try {
@@ -701,24 +937,40 @@ internal fun MobileSharingControls(
             }
         }
         for (folder in grantedFolders) {
-            Row {
+            Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "${folder.label} · ${if (folder.writable) "读写" else "只读"}",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
                 if (folder.writable) {
-                    TextButton(onClick = {
-                        folderManager.downgradeFolderToReadOnly(folder.id)
-                        grantedFolders = folderManager.listFolders(folderOwner, profile)
-                        folderStatus = "已将「${folder.label}」降为只读"
-                    }) { Text("改只读") }
+                    TextButton(
+                        onClick = {
+                            folderManager.downgradeFolderToReadOnly(folder.id)
+                            val remaining = folderManager.listFolders(folderOwner, profile)
+                            grantedFolders = remaining
+                            syncFolderChangeToGrants(remainingFolders = remaining)
+                            folderStatus = "已将「${folder.label}」降为只读"
+                        },
+                        modifier =
+                            Modifier.semantics {
+                                contentDescription = "将「${folder.label}」文件夹改为只读"
+                            },
+                    ) { Text("改只读") }
                 }
-                TextButton(onClick = {
-                    folderManager.revokeFolder(folder.id)
-                    grantedFolders = folderManager.listFolders(folderOwner, profile)
-                    folderStatus = "已撤销「${folder.label}」目录授权"
-                }) { Text("撤销") }
+                TextButton(
+                    onClick = {
+                        folderManager.revokeFolder(folder.id)
+                        val remaining = folderManager.listFolders(folderOwner, profile)
+                        grantedFolders = remaining
+                        syncFolderChangeToGrants(removedTreeUri = folder.treeUri, remainingFolders = remaining)
+                        folderStatus = "已撤销「${folder.label}」目录授权"
+                    },
+                    modifier =
+                        Modifier.semantics {
+                            contentDescription = "撤销「${folder.label}」文件夹授权"
+                        },
+                ) { Text("撤销") }
             }
         }
         MobileReminderList(account, profile, verifiedProfile)
@@ -762,10 +1014,10 @@ internal fun MobileSharingControls(
                         when {
                             hasPersistentBgGrant ->
                                 "已启用持续后台授权登记，无需等待 30 秒或重新新建私聊。" +
-                                    "离开当前私聊后仍按已配置范围在后台接收申请，可随时在设置或会话横幅一键撤销。"
+                                    "离开当前私聊后仍按已配置范围在后台接收申请，可随时暂停接收或永久撤销。"
                             hasPersistentGrant ->
                                 "已启用持续前台授权登记，无需等待 30 秒或重新新建私聊。" +
-                                    "当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可一键撤销。"
+                                    "当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可恢复或永久撤销。"
                             else ->
                                 "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。" +
                                     "手机登记后等待约 30 秒，再由你发送。等待不保证工具可用。\n\n" +
@@ -783,8 +1035,10 @@ internal fun MobileSharingControls(
                     onClick = {
                         selection = null
                         val resolvedPolicy = resolveActionWindowPolicy(grantStore, currentSubject())
+                        val persistentMode = hasPersistentGrant || resolvedPolicy.isIndefinite
                         if (plan == null ||
                             availability != SharingAvailability.Ready ||
+                            needsExplicitRepair ||
                             registration.withdrawalPending ||
                             receipts.hasPending ||
                             ledger.unconfirmed != null ||
@@ -793,7 +1047,10 @@ internal fun MobileSharingControls(
                                 scope = choice.scope,
                                 windowPolicy = resolvedPolicy,
                                 unlocked = phoneLock::unlocked,
-                                persistentRegistration = hasPersistentGrant || resolvedPolicy.isIndefinite,
+                                revocationCheck = {
+                                    !persistentMode || hasAnyPermittingGrant(grantStore, currentSubject())
+                                },
+                                persistentRegistration = persistentMode,
                             ) != true
                         ) {
                             actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
@@ -879,15 +1136,87 @@ internal fun MobileSharingControls(
             },
         )
     }
+    if (confirmWithdraw) {
+        val folderNote =
+            if (grantedFolders.isNotEmpty()) "\n• 同时收回此 Bot 的 ${grantedFolders.size} 个共享文件夹（不影响其他 Bot 或账号）" else ""
+        val pendingNote =
+            if (receipts.hasPending || unconfirmedAction != null) {
+                "\n• 当前有未确认的操作或回执记录，撤销后将保留核对记录，不会代你重做"
+            } else {
+                ""
+            }
+        AlertDialog(
+            onDismissRequest = { confirmWithdraw = false },
+            title = { Text("永久撤销 $profile 的手机授权？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "${account.api.origin.host} · $profile\n\n" +
+                            "• 立即停止本机接收与后台运行，清空此 Bot 的全部手机权限" +
+                            folderNote +
+                            pendingNote +
+                            "\n• 若当前离线，本机立即失效，联网后可再确认服务器撤销\n" +
+                            "• 撤销后需手动重新配对，且所有权限都会从空开始",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmWithdraw = false
+                    start(SharingOperation.Withdraw)
+                }) { Text("确认永久撤销") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmWithdraw = false }) { Text("取消") }
+            },
+        )
+    }
+    if (confirmDismissReceipts) {
+        AlertDialog(
+            onDismissRequest = { confirmDismissReceipts = false },
+            title = { Text("关闭未确认回执提示？") },
+            text = {
+                Text("仅在你已自行检查手机日历或应用提醒后关闭。关闭后不会重做或重发旧操作。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDismissReceipts = false
+                    val ids = registration.pendingReceiptIds()
+                    val devId = registration.deviceId
+                    if (devId != null && ids.isNotEmpty()) {
+                        val subject =
+                            MobileGrantSubject(
+                                serverOrigin =
+                                    account.api.origin
+                                        .toString()
+                                        .removeSuffix("/"),
+                                accountIdentity = account.storage.identity,
+                                deviceId = devId,
+                                botProfile = profile,
+                            )
+                        grantStore.recordRevokedRequests(subject, ids)
+                    }
+                    registration.acknowledgeUnverifiedReceipts()
+                    status = idleStatus()
+                    attempt++
+                }) { Text("确认关闭") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDismissReceipts = false }) { Text("取消") }
+            },
+        )
+    }
     pendingForegroundAction?.let { fg ->
         AlertDialog(
             onDismissRequest = { fg.decision.complete(false) },
-            title = { Text("确认 $profile 执行手机操作？") },
+            title = { Text("确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？") },
             text = {
-                Text("${account.api.origin.host} · ${fg.request.operation}\n\n${fg.requireConfirmation.detail}")
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("${account.api.origin.host} · $profile\n\n${fg.requireConfirmation.detail}")
+                }
             },
             confirmButton = {
-                TextButton(onClick = { fg.decision.complete(true) }) { Text("允许本次") }
+                TextButton(onClick = { fg.decision.complete(true) }) { Text("仅允许本次") }
             },
             dismissButton = {
                 TextButton(onClick = { fg.decision.complete(false) }) { Text("拒绝") }

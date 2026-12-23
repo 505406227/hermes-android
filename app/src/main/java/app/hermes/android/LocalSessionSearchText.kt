@@ -84,6 +84,69 @@ internal fun ChatMsg.sessionSearchBody(): SessionSearchBody? {
     return if (body.isBlank()) null else SessionSearchBody(role, body, serverId, sentAt, nativeAdmissionId)
 }
 
+internal fun findFoldedTermRanges(
+    text: String,
+    terms: List<String>,
+): List<IntRange> {
+    if (text.isEmpty() || terms.isEmpty()) return emptyList()
+    val foldedTerms = terms.map(::foldSessionSearchText).filter(String::isNotEmpty).distinct()
+    if (foldedTerms.isEmpty()) return emptyList()
+    val folded = StringBuilder(text.length)
+    val origStarts = ArrayList<Int>(text.length)
+    val origEnds = ArrayList<Int>(text.length)
+    var index = 0
+    while (index < text.length) {
+        val clusterStart = index
+        index = text.offsetByCodePoints(index, 1)
+        while (index < text.length) {
+            val type = Character.getType(text.codePointAt(index))
+            if (type == Character.NON_SPACING_MARK.toInt() ||
+                type == Character.COMBINING_SPACING_MARK.toInt() ||
+                type == Character.ENCLOSING_MARK.toInt()
+            ) {
+                index = text.offsetByCodePoints(index, 1)
+            } else {
+                break
+            }
+        }
+        val foldedCluster = foldSessionSearchText(text.substring(clusterStart, index))
+        for (i in foldedCluster.indices) {
+            folded.append(foldedCluster[i])
+            origStarts.add(clusterStart)
+            origEnds.add(index)
+        }
+    }
+    val haystack = folded.toString()
+    val ranges = mutableListOf<IntRange>()
+    if (haystack == foldSessionSearchText(text)) {
+        for (term in foldedTerms) {
+            var start = 0
+            while (start < haystack.length) {
+                val found = haystack.indexOf(term, start)
+                if (found < 0) break
+                val endIndex = (found + term.length - 1).coerceIn(found, origEnds.lastIndex)
+                val origStart = origStarts[found].coerceIn(0, text.length)
+                val origEnd = origEnds[endIndex].coerceIn(origStart, text.length)
+                if (origEnd > origStart) ranges += origStart until origEnd
+                start = found + term.length
+            }
+        }
+    } else {
+        for (term in foldedTerms) {
+            var start = 0
+            while (start < text.length) {
+                val found = text.indexOf(term, start, ignoreCase = true)
+                if (found < 0) break
+                val origEnd = (found + term.length).coerceAtMost(text.length)
+                if (origEnd > found) ranges += found until origEnd
+                start = origEnd
+            }
+        }
+    }
+    ranges.sortBy { it.first }
+    return ranges
+}
+
 internal fun sessionSearchSnippet(
     text: String,
     term: String,
@@ -91,8 +154,10 @@ internal fun sessionSearchSnippet(
     clippedEnd: Boolean = false,
 ): String {
     val display = text.replace(querySpaces, " ").trim()
-    val match = foldSessionSearchText(display).indexOf(term).coerceAtLeast(0)
     val total = display.codePointCount(0, display.length)
+    if (total == 0) return ""
+    val foldedTerm = foldSessionSearchText(term)
+    val match = if (foldedTerm.isEmpty()) 0 else foldSessionSearchText(display).indexOf(foldedTerm).coerceAtLeast(0)
     var low = 0
     var high = total
     // NFKC and case folding can expand one original character into several search characters.
@@ -101,8 +166,22 @@ internal fun sessionSearchSnippet(
         val end = display.offsetByCodePoints(0, middle)
         if (foldSessionSearchText(display.substring(0, end)).length <= match) low = middle else high = middle - 1
     }
-    val start = (low - 26).coerceIn(0, (total - 96).coerceAtLeast(0))
-    val end = minOf(total, start + 96)
+    var matchEndCp = low
+    if (foldedTerm.isNotEmpty()) {
+        val matchEndFolded = match + foldedTerm.length
+        var eLow = low
+        var eHigh = total
+        while (eLow < eHigh) {
+            val middle = (eLow + eHigh) ushr 1
+            val end = display.offsetByCodePoints(0, middle)
+            if (foldSessionSearchText(display.substring(0, end)).length >= matchEndFolded) eHigh = middle else eLow = middle + 1
+        }
+        matchEndCp = eLow.coerceAtLeast(low)
+    }
+    val matchLenCp = (matchEndCp - low).coerceAtLeast(0)
+    val window = if (matchLenCp > 64) (matchLenCp + 32).coerceAtMost(240) else 96
+    val start = (low - 26).coerceIn(0, (total - window).coerceAtLeast(0))
+    val end = minOf(total, maxOf(start + window, if (matchLenCp > 64) minOf(total, low + matchLenCp) else start + window))
     return buildString {
         if (clippedStart || start > 0) append('…')
         append(display.substring(display.offsetByCodePoints(0, start), display.offsetByCodePoints(0, end)).trim())

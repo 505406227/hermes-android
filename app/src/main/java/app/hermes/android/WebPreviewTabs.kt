@@ -241,8 +241,7 @@ internal class WebPreviewTabManager(
 
     fun allTabs(): List<WebPreviewTabState> = tabs.toList()
 
-    fun tabById(tabId: String?): WebPreviewTabState? =
-        if (tabId == null) null else tabs.firstOrNull { it.tabId == tabId }
+    fun tabById(tabId: String?): WebPreviewTabState? = if (tabId == null) null else tabs.firstOrNull { it.tabId == tabId }
 
     fun visibleTabsFor(provenance: WebPreviewProvenance): List<WebPreviewTabState> =
         tabs.filter { tab ->
@@ -324,8 +323,10 @@ internal class WebPreviewTabManager(
     ): WebPreviewTabState? {
         val tab = tabById(tabId) ?: return null
         if (provenance != null &&
-            (tab.provenance.profileScopeKey != provenance.profileScopeKey ||
-                (!tab.pinned && tab.provenance.sessionScopeKey != provenance.sessionScopeKey))
+            (
+                tab.provenance.profileScopeKey != provenance.profileScopeKey ||
+                    (!tab.pinned && tab.provenance.sessionScopeKey != provenance.sessionScopeKey)
+            )
         ) {
             return null
         }

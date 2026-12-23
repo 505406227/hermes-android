@@ -219,6 +219,7 @@ private fun ServerAvatarEditor(
     var error by remember { mutableStateOf<String?>(null) }
     var success by remember { mutableStateOf<String?>(null) }
     var needsRead by remember { mutableStateOf(false) }
+
     fun permitted() = store.avatarGrant(profile) == grant
 
     suspend fun preview(bytes: ByteArray?) =
@@ -226,7 +227,10 @@ private fun ServerAvatarEditor(
             RemoteAvatarPreview(bytes, bytes?.let(::botAvatarPreview))
         }
 
-    fun run(writing: Boolean, action: suspend () -> Unit) {
+    fun run(
+        writing: Boolean,
+        action: suspend () -> Unit,
+    ) {
         if (!permitted() || busy) return
         error = null
         success = null
@@ -244,27 +248,31 @@ private fun ServerAvatarEditor(
         }
     }
 
-    fun read() = run(false) {
-        val result = preview(store.serverAvatar(profile, grant))
-        if (permitted()) {
-            source = result
-            needsRead = false
-        }
-    }
-
-    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-        val expected = picking
-        picking = false
-        if (uri != null && expected && permitted()) {
-            run(false) {
-                val next = preview(pickedBotAvatar(context, uri))
-                if (permitted()) draft = next
+    fun read() =
+        run(false) {
+            val result = preview(store.serverAvatar(profile, grant))
+            if (permitted()) {
+                source = result
+                needsRead = false
             }
         }
-    }
+
+    val picker =
+        rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+            val expected = picking
+            picking = false
+            if (uri != null && expected && permitted()) {
+                run(false) {
+                    val next = preview(pickedBotAvatar(context, uri))
+                    if (permitted()) draft = next
+                }
+            }
+        }
     LaunchedEffect(store, profile, grant) { read() }
     ProfileSettingsLayout(
-        "服务器头像", onBack = onBack, backEnabled = !busy,
+        "服务器头像",
+        onBack = onBack,
+        backEnabled = !busy,
         onRefresh = if (busy || picking) null else ::read,
     ) {
         Text("@$profile", style = MaterialTheme.typography.headlineSmall)
@@ -286,14 +294,20 @@ private fun ServerAvatarEditor(
         val old = baseline.image ?: store.avatars[profile]?.takeIf { baseline.current != null }
         if (old != null) {
             Image(
-                old.asImageBitmap(), "当前服务器头像",
-                modifier = Modifier.size(88.dp).clip(CircleShape), contentScale = ContentScale.Crop,
+                old.asImageBitmap(),
+                "当前服务器头像",
+                modifier = Modifier.size(88.dp).clip(CircleShape),
+                contentScale = ContentScale.Crop,
             )
-        } else Text("尚未设置头像")
+        } else {
+            Text("尚未设置头像")
+        }
         Text("其他设备也会看到更改。本机静态和动态头像仍优先显示。")
         if (next == null) {
             HermesButton(
-                "选择图片", enabled = ready, leadingIcon = AppIconName.Photo,
+                "选择图片",
+                enabled = ready,
+                leadingIcon = AppIconName.Photo,
                 onClick = {
                     picking = true
                     try {
@@ -306,8 +320,12 @@ private fun ServerAvatarEditor(
             )
             if (baseline.current != null) {
                 HermesButton(
-                    "移除服务器头像", onClick = { draft = RemoteAvatarPreview(null, null) },
-                    style = HermesButtonStyle.Text, destructive = true, enabled = ready, maxLines = 2,
+                    "移除服务器头像",
+                    onClick = { draft = RemoteAvatarPreview(null, null) },
+                    style = HermesButtonStyle.Text,
+                    destructive = true,
+                    enabled = ready,
+                    maxLines = 2,
                 )
             }
         } else {
@@ -316,13 +334,16 @@ private fun ServerAvatarEditor(
             } else {
                 SettingsSectionHeader("将上传这张静态图片")
                 Image(
-                    next.image.asImageBitmap(), "新服务器头像",
-                    modifier = Modifier.size(116.dp).clip(CircleShape), contentScale = ContentScale.Crop,
+                    next.image.asImageBitmap(),
+                    "新服务器头像",
+                    modifier = Modifier.size(116.dp).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
                 )
             }
             HermesButton(
                 if (next.current == null) "确认移除" else "上传并保存",
-                enabled = ready, style = if (next.current == null) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
+                enabled = ready,
+                style = if (next.current == null) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
                 onClick = {
                     run(true) {
                         store.saveServerAvatar(profile, grant, baseline.current, next.current)

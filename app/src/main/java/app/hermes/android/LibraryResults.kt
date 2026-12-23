@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -94,13 +94,14 @@ internal fun LibraryResults(
         }
     val state = rememberLazyGridState()
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(
-            when {
-                grid -> if (LocalDensity.current.fontScale > 1.4f) 172.dp else 132.dp
-                LocalDensity.current.fontScale > 1.4f -> 280.dp
-                else -> 154.dp
-            },
-        ),
+        columns =
+            GridCells.Adaptive(
+                when {
+                    grid -> if (LocalDensity.current.fontScale > 1.4f) 172.dp else 132.dp
+                    LocalDensity.current.fontScale > 1.4f -> 280.dp
+                    else -> 154.dp
+                },
+            ),
         modifier = modifier.testTag("library-results"),
         state = state,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
@@ -139,8 +140,12 @@ internal fun LibraryResults(
             ) { batch ->
                 val head = batch.first()
                 if (!actions.canRead(head)) return@items
-                val card = if (head.category == LibraryCategory.Images) Modifier else
-                    Modifier.clip(MaterialTheme.shapes.large).background(scheme.surfaceContainerLow)
+                val card =
+                    if (head.category == LibraryCategory.Images) {
+                        Modifier
+                    } else {
+                        Modifier.clip(MaterialTheme.shapes.large).background(scheme.surfaceContainerLow)
+                    }
                 Column(card) {
                     if (head.category == LibraryCategory.Images) {
                         Row(
@@ -192,14 +197,18 @@ internal fun LibraryResults(
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.weight(1f).heightIn(min = HandTarget)
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = HandTarget)
                                 .clickable(onClickLabel = head.originLabel()) { if (actions.canRead(head)) actions.jump(head) }
                                 .padding(start = if (head.category == LibraryCategory.Images) 0.dp else 13.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(
                                 listOf(head.profile, head.sessionTitle).filter(String::isNotBlank).joinToString(" · "),
-                                color = scheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = scheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
@@ -233,8 +242,10 @@ private fun LibraryActionTarget(
             ),
     ) {
         content()
-        if (menu) PressedActionMenu(pressSide, { menu = false }) {
-            LibraryMenu(item, commands) { menu = false }
+        if (menu) {
+            PressedActionMenu(pressSide, { menu = false }) {
+                LibraryMenu(item, commands) { menu = false }
+            }
         }
     }
 }

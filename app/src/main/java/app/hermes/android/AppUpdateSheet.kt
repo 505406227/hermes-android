@@ -20,13 +20,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -34,8 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +45,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.withResumed
@@ -65,14 +64,20 @@ internal fun AboutClientLabel() {
 }
 
 @Composable
-internal fun UpdateDot(modifier: Modifier = Modifier, updates: AppUpdates? = rememberAppUpdates()) {
+internal fun UpdateDot(
+    modifier: Modifier = Modifier,
+    updates: AppUpdates? = rememberAppUpdates(),
+) {
     if (updates == null) return
     val state by updates.state.collectAsState()
     val visible = state.release != null
     val dot: @Composable () -> Unit = {
         Box(
-            Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape)
-                .testTag("update-dot").semantics { contentDescription = "有新版本" },
+            Modifier
+                .size(7.dp)
+                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                .testTag("update-dot")
+                .semantics { contentDescription = "有新版本" },
         )
     }
     if (rememberReducedMotion()) {
@@ -84,7 +89,11 @@ internal fun UpdateDot(modifier: Modifier = Modifier, updates: AppUpdates? = rem
 
 private enum class CheckStatus { Current, Unavailable }
 
-internal fun updateAccessHint(route: NetworkEnvironment, state: ServiceState, action: String): String? =
+internal fun updateAccessHint(
+    route: NetworkEnvironment,
+    state: ServiceState,
+    action: String,
+): String? =
     when {
         route.accessIssue == ServiceIssue.APP_RESTRICTED -> "此应用联网受限。请检查系统联网设置。"
         route.kind == RouteKind.NONE -> "手机离线。联网后重试。"
@@ -104,28 +113,40 @@ internal const val UPDATE_DOWNLOAD_POLICY =
     "仅在非计费网络自动下载，安装前由你确认。关闭「自动下载更新」后仍会向 GitHub 检查新版本。"
 
 @Composable
-internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
+internal fun AppUpdateEntry(
+    updates: AppUpdates,
+    home: Boolean,
+) {
     val state by updates.state.collectAsState()
     val automatic by updates.automatic.collectAsState()
     val target = state.release
     var show by rememberSaveable { mutableStateOf(false) }
     if (!home) {
         ProfileSettingsRow("应用更新", index = 2, count = 3, trailing = {
-            val text = when {
-                state.stage == UpdateStage.Ready -> "待安装"
-                state.stage == UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "${state.progress}%"
-                target != null -> "${target.version}（${target.code}）"
-                else -> null
-            }
+            val text =
+                when {
+                    state.stage == UpdateStage.Ready -> "待安装"
+                    state.stage == UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "${state.progress}%"
+                    target != null -> "${target.version}（${target.code}）"
+                    else -> null
+                }
             if (text != null) Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }) { show = true }
     } else if (target != null) {
-        val label = when (state.stage) {
-            UpdateStage.Ready -> "更新已就绪"
-            UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "下载更新"
-            else -> "有新版本"
-        }
-        val value = if (state.stage == UpdateStage.Downloading && state.progress < 100) "${state.progress}%" else "${target.version}（${target.code}）"
+        val label =
+            when (state.stage) {
+                UpdateStage.Ready -> "更新已就绪"
+                UpdateStage.Downloading -> if (state.progress == 100) "检查安装包" else "下载更新"
+                else -> "有新版本"
+            }
+        val value =
+            if (state.stage == UpdateStage.Downloading &&
+                state.progress < 100
+            ) {
+                "${state.progress}%"
+            } else {
+                "${target.version}（${target.code}）"
+            }
         SettingsHomeRow(label, R.drawable.ic_download, value = value) { show = true }
     }
     // Keep the sheet alive when the offer changes or its home shortcut disappears.
@@ -134,7 +155,10 @@ internal fun AppUpdateEntry(updates: AppUpdates, home: Boolean) {
 
 /** Search only opens this sheet. The manual check and any download remain separate actions. */
 @Composable
-internal fun AppUpdateSheet(updates: AppUpdates, dismiss: () -> Unit) {
+internal fun AppUpdateSheet(
+    updates: AppUpdates,
+    dismiss: () -> Unit,
+) {
     val state by updates.state.collectAsState()
     val automatic by updates.automatic.collectAsState()
     AppUpdateSheet(updates, state, automatic, dismiss)
@@ -170,11 +194,12 @@ private fun AppUpdateSheet(
         manualCheck = true
         scope.launch {
             try {
-                feedback = when {
-                    !updates.check().await() -> CheckStatus.Unavailable
-                    updates.state.value.release == null -> CheckStatus.Current
-                    else -> null
-                }
+                feedback =
+                    when {
+                        !updates.check().await() -> CheckStatus.Unavailable
+                        updates.state.value.release == null -> CheckStatus.Current
+                        else -> null
+                    }
             } finally {
                 manualCheck = false
             }
@@ -183,16 +208,20 @@ private fun AppUpdateSheet(
 
     ModalBottomSheet(
         onDismissRequest = dismiss,
-        sheetState = rememberBottomSheetState(
-            initialValue = SheetValue.Hidden,
-            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        ),
+        sheetState =
+            rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            ),
         containerColor = scheme.surface,
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, top = 8.dp, end = 24.dp, bottom = 20.dp).testTag("update-sheet"),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, top = 8.dp, end = 24.dp, bottom = 20.dp)
+                .testTag("update-sheet"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -201,19 +230,24 @@ private fun AppUpdateSheet(
                     Text("应用更新", style = MaterialTheme.typography.titleLarge)
                     Text(
                         "当前 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
-                        color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
-            ProfileSettingSwitch("自动下载更新", automatic, { feedback = null; updates.setAutomatic(it) })
+            ProfileSettingSwitch("自动下载更新", automatic, {
+                feedback = null
+                updates.setAutomatic(it)
+            })
             Text(UPDATE_DOWNLOAD_POLICY, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             val checkLabel = if (manualCheck) "检查中" else "检查更新"
             if (feedback != null) {
-                val message = when {
-                    feedback == CheckStatus.Unavailable -> updateAccessHint(route, metadata, "版本接口") ?: "暂时无法检查更新。请稍后重试。"
-                    target == null -> "已是最新版本"
-                    else -> null
-                }
+                val message =
+                    when {
+                        feedback == CheckStatus.Unavailable -> updateAccessHint(route, metadata, "版本接口") ?: "暂时无法检查更新。请稍后重试。"
+                        target == null -> "已是最新版本"
+                        else -> null
+                    }
                 if (message != null) Text(message, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             if (target == null) {
@@ -234,11 +268,12 @@ private fun AppUpdateSheet(
                     }
                 }
                 if (state.stage == UpdateStage.Blocked) {
-                    val reason = when (state.issue) {
-                        UpdateIssue.Signer, UpdateIssue.InstalledSigner -> "签名不匹配，无法安装"
-                        UpdateIssue.Sdk -> "此版本需要更新的 Android 系统"
-                        else -> "安装包与当前应用不匹配"
-                    }
+                    val reason =
+                        when (state.issue) {
+                            UpdateIssue.Signer, UpdateIssue.InstalledSigner -> "签名不匹配，无法安装"
+                            UpdateIssue.Sdk -> "此版本需要更新的 Android 系统"
+                            else -> "安装包与当前应用不匹配"
+                        }
                     Text(reason, color = scheme.onSurfaceVariant)
                 } else {
                     key(target.fileId) {
@@ -250,7 +285,8 @@ private fun AppUpdateSheet(
                 }
             }
             val failed = state.issue != null || state.stage == UpdateStage.Recheck
-            if ((feedback == CheckStatus.Unavailable && !checking) || failed ||
+            if ((feedback == CheckStatus.Unavailable && !checking) ||
+                failed ||
                 (state.stage == UpdateStage.Ready && installProblem != null)
             ) {
                 Text(DIAGNOSTIC_EXPORT_NOTICE, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
@@ -258,7 +294,11 @@ private fun AppUpdateSheet(
                     TextButton(onClick = export) { Text("导出诊断日志") }
                     TextButton(onClick = {
                         runCatching { browser.openUri(target?.page ?: "$ClientProject/releases/latest") }
-                            .onFailure { android.widget.Toast.makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT).show() }
+                            .onFailure {
+                                android.widget.Toast
+                                    .makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT)
+                                    .show()
+                            }
                     }) { Text("GitHub ↗") }
                 }
             }
@@ -287,7 +327,11 @@ private fun UpdatePackageActions(
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
 
-    fun report(step: UpdateStep, failure: Exception, message: String) {
+    fun report(
+        step: UpdateStep,
+        failure: Exception,
+        message: String,
+    ) {
         updates.installEvent(step, target, failure)
         onProblem(message)
     }
@@ -298,7 +342,10 @@ private fun UpdatePackageActions(
             try {
                 val file = updates.forInstaller(target) ?: return@launch
                 lifecycle.withResumed {
-                    if (updates.state.value.release?.fileId == target.fileId && file.exists()) {
+                    if (updates.state.value.release
+                            ?.fileId == target.fileId &&
+                        file.exists()
+                    ) {
                         context.startActivity(AndroidUpdates.installation(context, file))
                         updates.installEvent(UpdateStep.Installer, target)
                     }
@@ -313,18 +360,23 @@ private fun UpdatePackageActions(
         }
     }
 
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (updates.state.value.release?.fileId != target.fileId) return@rememberLauncherForActivityResult
-        try {
-            if (context.packageManager.canRequestPackageInstalls()) {
-                openInstaller()
-            } else {
-                report(UpdateStep.Permission, UpdateFailure(UpdateIssue.Permission), "安装包已保留，允许安装后可继续")
+    val permission =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (updates.state.value.release
+                    ?.fileId != target.fileId
+            ) {
+                return@rememberLauncherForActivityResult
             }
-        } catch (failure: RuntimeException) {
-            report(UpdateStep.Permission, failure, "未能检查安装权限")
+            try {
+                if (context.packageManager.canRequestPackageInstalls()) {
+                    openInstaller()
+                } else {
+                    report(UpdateStep.Permission, UpdateFailure(UpdateIssue.Permission), "安装包已保留，允许安装后可继续")
+                }
+            } catch (failure: RuntimeException) {
+                report(UpdateStep.Permission, failure, "未能检查安装权限")
+            }
         }
-    }
 
     fun install() {
         try {
@@ -341,8 +393,11 @@ private fun UpdatePackageActions(
     if (state.stage == UpdateStage.Downloading) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
-            Text(if (state.progress == 100) "正在检查安装包" else "${state.progress}%",
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(
+                if (state.progress == 100) "正在检查安装包" else "${state.progress}%",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
         return
     }
@@ -351,26 +406,30 @@ private fun UpdatePackageActions(
     val recheck = state.stage == UpdateStage.Recheck
     val resume = state.progress in 1..99
     val size = "${(target.bytes + 999999L) / 1000000L} MB"
-    val action = when {
-        ready -> "立即安装"
-        recheck -> "重新检查安装包"
-        else -> (if (online && !unmetered) "用流量" else "") + when {
-            resume -> "继续下载 · ${state.progress}%"
-            state.stage == UpdateStage.Retry -> "重新下载 · $size"
-            else -> "下载更新 · $size"
+    val action =
+        when {
+            ready -> "立即安装"
+            recheck -> "重新检查安装包"
+            else ->
+                (if (online && !unmetered) "用流量" else "") +
+                    when {
+                        resume -> "继续下载 · ${state.progress}%"
+                        state.stage == UpdateStage.Retry -> "重新下载 · $size"
+                        else -> "下载更新 · $size"
+                    }
         }
-    }
-    val detail = when {
-        ready -> problem
-        state.stage == UpdateStage.LowSpace -> "手机存储空间不足"
-        state.issue == UpdateIssue.Digest -> "安装包校验未通过，请重新下载"
-        state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载"
-        state.issue == UpdateIssue.Move -> "未能保存安装包"
-        recheck -> "未能确认安装包是否完整"
-        !mayDownload -> updateAccessHint(route, observed, "下载") ?: "暂时无法下载。请稍后重试。"
-        state.stage == UpdateStage.Retry -> updateAccessHint(route, observed, "下载") ?: if (resume) null else "下载未完成"
-        else -> null
-    }
+    val detail =
+        when {
+            ready -> problem
+            state.stage == UpdateStage.LowSpace -> "手机存储空间不足"
+            state.issue == UpdateIssue.Digest -> "安装包校验未通过，请重新下载"
+            state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载"
+            state.issue == UpdateIssue.Move -> "未能保存安装包"
+            recheck -> "未能确认安装包是否完整"
+            !mayDownload -> updateAccessHint(route, observed, "下载") ?: "暂时无法下载。请稍后重试。"
+            state.stage == UpdateStage.Retry -> updateAccessHint(route, observed, "下载") ?: if (resume) null else "下载未完成"
+            else -> null
+        }
     if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
     HermesButton(
         action,

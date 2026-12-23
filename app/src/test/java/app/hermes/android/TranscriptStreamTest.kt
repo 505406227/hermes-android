@@ -18,19 +18,22 @@ class TranscriptStreamTest {
     private val account = "account"
     private val grant = PhoneProfileAccess()
 
-    private fun media(url: String): TranscriptMediaItem =
-        transcriptMedia("https://media.example/item.mp4").single().copy(sourceUri = url)
+    private fun media(url: String): TranscriptMediaItem = transcriptMedia("https://media.example/item.mp4").single().copy(sourceUri = url)
 
     private fun open(server: MockWebServer): TranscriptStream =
         client.playback(
             media(server.url("/movie.mp4?temporary=synthetic").toString()),
-            account, consent.revision(account), "default", grant,
+            account,
+            consent.revision(account),
+            "default",
+            grant,
         )
 
     @Test
     fun thePanelOnlyClassifiesMediaWithoutGrantingGenericPreviewOrRetainingUrlsAsIds() {
-        val text = "https://cdn.example/movie.MP4?key=temporary https://audio.example/a.mp3 " +
-            "https://cdn.example/landing https://127.0.0.1/private.mp4 https://who:pass@cdn.example/foo.wav"
+        val text =
+            "https://cdn.example/movie.MP4?key=temporary https://audio.example/a.mp3 " +
+                "https://cdn.example/landing https://127.0.0.1/private.mp4 https://who:pass@cdn.example/foo.wav"
         assertTrue(RichEmbedUrlClassifier.extractFromMarkdown(text).isEmpty())
         val cards = transcriptMedia(text)
         assertEquals(listOf(TranscriptMediaKind.VIDEO, TranscriptMediaKind.AUDIO), cards.map { it.kind })
@@ -130,11 +133,13 @@ class TranscriptStreamTest {
         }
     }
 
-    private fun segment(value: String, start: Int) =
-        MockResponse()
-            .setResponseCode(206)
-            .setHeader("Content-Type", "video/mp4")
-            .setHeader("ETag", "\"first\"")
-            .setHeader("Content-Range", "bytes $start-7/8")
-            .setBody(value)
+    private fun segment(
+        value: String,
+        start: Int,
+    ) = MockResponse()
+        .setResponseCode(206)
+        .setHeader("Content-Type", "video/mp4")
+        .setHeader("ETag", "\"first\"")
+        .setHeader("Content-Range", "bytes $start-7/8")
+        .setBody(value)
 }

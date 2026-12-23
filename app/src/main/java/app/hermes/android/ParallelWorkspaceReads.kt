@@ -145,6 +145,7 @@ internal suspend fun readParallelComparison(
     if (lane != null && lane.watermark == null) {
         throw ParallelFailure("进入方案确认分支起点后，即可查看回复。")
     }
+
     suspend fun snapshot(): ParallelComparisonRead =
         withContext(Dispatchers.IO) {
             val history = backend.comparisonRows(id, lane?.watermark ?: anchor.rowId, manual)

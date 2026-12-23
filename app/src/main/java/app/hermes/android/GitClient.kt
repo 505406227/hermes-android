@@ -13,9 +13,13 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 private const val MAX_GIT_HTTP_BYTES: Long = 4L * 1024L * 1024L
 private val gitJsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -199,6 +203,11 @@ internal data class GitTurnSnapshot(
     val baseSha: String?,
     val capturedAtMs: Long,
     val preTurnFiles: Map<String, GitTurnFileBaseline>,
+    val repoPath: String = "",
+    val ownerKey: String = "",
+    val sessionKey: String? = null,
+    val turnStartedAt: Long? = null,
+    val preTurnEntries: Map<String, GitTurnFileBaseline> = emptyMap(),
 )
 
 @Immutable
@@ -233,6 +242,7 @@ internal data class GitDiffFileSection(
     val removedCount: Int,
     val isBinary: Boolean,
     val lines: List<GitUnifiedDiffLine>,
+    val truncated: Boolean = false,
 )
 
 internal class GitOperationException(
@@ -250,6 +260,7 @@ internal class GitClient(
     private val origin: HttpUrl,
     client: OkHttpClient,
     private val writeGuard: NativeWriteGuard? = null,
+    private val readGuard: NativeWriteGuard? = null,
 ) {
     init {
         require(origin.isHttps && origin.encodedPath == "/" && origin.query == null && origin.fragment == null)
@@ -270,7 +281,7 @@ internal class GitClient(
     suspend fun getStatus(path: String): GitRepoStatus? {
         requireNonBlankPath(path, "path")
         val url = endpoint("/api/git/status").newBuilder().addQueryParameter("path", path).build()
-        val raw = executeRequest(Request.Builder().url(url).get())
+        val raw = executeRequest(getScoped(url, path))
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed == "null") return null
         val obj = parseStrictObject(trimmed)
@@ -318,7 +329,7 @@ internal class GitClient(
     suspend fun listWorktrees(path: String): List<GitWorktreeEntry> {
         requireNonBlankPath(path, "path")
         val url = endpoint("/api/git/worktrees").newBuilder().addQueryParameter("path", path).build()
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(url).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(url, path)))
         return parseWorktreesArray(obj.optJSONArray("worktrees"))
     }
 
@@ -326,7 +337,7 @@ internal class GitClient(
     suspend fun listBranches(path: String): List<GitBranchInfo> {
         requireNonBlankPath(path, "path")
         val url = endpoint("/api/git/branches").newBuilder().addQueryParameter("path", path).build()
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(url).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(url, path)))
         return parseBranchesArray(obj.optJSONArray("branches"))
     }
 
@@ -334,7 +345,7 @@ internal class GitClient(
     suspend fun listBaseBranches(path: String): List<GitBaseBranchInfo> {
         requireNonBlankPath(path, "path")
         val url = endpoint("/api/git/base-branches").newBuilder().addQueryParameter("path", path).build()
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(url).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(url, path)))
         val arr = obj.optJSONArray("branches") ?: return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
@@ -366,7 +377,7 @@ internal class GitClient(
         if (!base.isNullOrBlank()) {
             builder.addQueryParameter("base", base.trim())
         }
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(builder.build()).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(builder.build(), path)))
         return parseReviewFileList(obj)
     }
 
@@ -390,7 +401,7 @@ internal class GitClient(
         if (!base.isNullOrBlank()) {
             builder.addQueryParameter("base", base.trim())
         }
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(builder.build()).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(builder.build(), path, file)))
         return (obj.opt("diff") as? String).orEmpty()
     }
 
@@ -407,7 +418,7 @@ internal class GitClient(
                 .addQueryParameter("path", path)
                 .addQueryParameter("file", file)
                 .build()
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(url).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(url, path, file)))
         return (obj.opt("diff") as? String).orEmpty()
     }
 
@@ -415,7 +426,7 @@ internal class GitClient(
     suspend fun getCommitContext(path: String): GitCommitContext {
         requireNonBlankPath(path, "path")
         val url = endpoint("/api/git/review/commit-context").newBuilder().addQueryParameter("path", path).build()
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(url).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(url, path)))
         return GitCommitContext(
             diff = (obj.opt("diff") as? String).orEmpty(),
             recent = (obj.opt("recent") as? String).orEmpty(),
@@ -432,7 +443,7 @@ internal class GitClient(
         if (!ref.isNullOrBlank()) {
             builder.addQueryParameter("ref", ref.trim())
         }
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(builder.build()).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(builder.build(), path)))
         return obj.optNonEmptyString("sha")
     }
 
@@ -440,7 +451,7 @@ internal class GitClient(
     suspend fun getShipInfo(path: String): GitShipInfo {
         requireNonBlankPath(path, "path")
         val url = endpoint("/api/git/review/ship-info").newBuilder().addQueryParameter("path", path).build()
-        val obj = parseStrictObject(executeRequest(Request.Builder().url(url).get()))
+        val obj = parseStrictObject(executeRequest(getScoped(url, path)))
         val prObj = obj.optJSONObject("pr")
         val pr =
             prObj?.let { row ->
@@ -469,7 +480,7 @@ internal class GitClient(
                 .put("path", path)
                 .put("branches", JSONArray(branches.filter { it.isNotBlank() }))
                 .put("numbers", JSONArray(numbers.filter { it > 0 }))
-        val obj = postJsonObject("/api/git/review/pr-list", payload)
+        val obj = postJsonObject("/api/git/review/pr-list", payload, path = path)
         val arr = obj.optJSONArray("prs")
         val prs =
             buildList {
@@ -504,8 +515,8 @@ internal class GitClient(
         requireNonBlankPath(path, "path")
         val payload = JSONObject().put("path", path)
         if (!file.isNullOrBlank()) payload.put("file", file)
-        val obj = postJsonObject("/api/git/review/stage", payload)
-        return obj.optBoolean("ok", true)
+        val obj = postJsonObject("/api/git/review/stage", payload, path = path, file = file)
+        return obj.opt("ok") == true
     }
 
     // 15. POST /api/git/review/unstage
@@ -516,8 +527,8 @@ internal class GitClient(
         requireNonBlankPath(path, "path")
         val payload = JSONObject().put("path", path)
         if (!file.isNullOrBlank()) payload.put("file", file)
-        val obj = postJsonObject("/api/git/review/unstage", payload)
-        return obj.optBoolean("ok", true)
+        val obj = postJsonObject("/api/git/review/unstage", payload, path = path, file = file)
+        return obj.opt("ok") == true
     }
 
     // 16. POST /api/git/review/revert
@@ -528,8 +539,8 @@ internal class GitClient(
         requireNonBlankPath(path, "path")
         val payload = JSONObject().put("path", path)
         if (!file.isNullOrBlank()) payload.put("file", file)
-        val obj = postJsonObject("/api/git/review/revert", payload)
-        return obj.optBoolean("ok", true)
+        val obj = postJsonObject("/api/git/review/revert", payload, path = path, file = file)
+        return obj.opt("ok") == true
     }
 
     // 17. POST /api/git/review/commit
@@ -546,23 +557,23 @@ internal class GitClient(
                 .put("path", path)
                 .put("message", trimmed)
                 .put("push", push)
-        val obj = postJsonObject("/api/git/review/commit", payload)
-        return obj.optBoolean("ok", true)
+        val obj = postJsonObject("/api/git/review/commit", payload, path = path)
+        return obj.opt("ok") == true
     }
 
     // 18. POST /api/git/review/push
     suspend fun push(path: String): Boolean {
         requireNonBlankPath(path, "path")
         val payload = JSONObject().put("path", path)
-        val obj = postJsonObject("/api/git/review/push", payload)
-        return obj.optBoolean("ok", true)
+        val obj = postJsonObject("/api/git/review/push", payload, path = path)
+        return obj.opt("ok") == true
     }
 
     // 19. POST /api/git/review/create-pr
     suspend fun createPr(path: String): GitCreatedPr {
         requireNonBlankPath(path, "path")
         val payload = JSONObject().put("path", path)
-        val obj = postJsonObject("/api/git/review/create-pr", payload)
+        val obj = postJsonObject("/api/git/review/create-pr", payload, path = path)
         return GitCreatedPr(url = (obj.opt("url") as? String).orEmpty())
     }
 
@@ -585,6 +596,7 @@ internal class GitClient(
             Request
                 .Builder()
                 .url(endpoint("/api/git/worktree/add"))
+                .tagGitServiceScope(path)
                 .post(OneShotRequestBody(payload.toString().toByteArray(Charsets.UTF_8), gitJsonMediaType))
         val (statusCode, body) = executeRawRequest(req, isWrite = true)
         if (statusCode == 507) {
@@ -623,7 +635,7 @@ internal class GitClient(
                 .put("path", path)
                 .put("worktreePath", worktreePath)
                 .put("force", force)
-        val obj = postJsonObject("/api/git/worktree/remove", payload)
+        val obj = postJsonObject("/api/git/worktree/remove", payload, path = path, file = worktreePath)
         return (obj.opt("removed") as? String).orEmpty()
     }
 
@@ -639,7 +651,7 @@ internal class GitClient(
             JSONObject()
                 .put("path", path)
                 .put("branch", trimmedBranch)
-        val obj = postJsonObject("/api/git/branch/switch", payload)
+        val obj = postJsonObject("/api/git/branch/switch", payload, path = path)
         return (obj.opt("branch") as? String).orEmpty()
     }
 
@@ -668,21 +680,36 @@ internal class GitClient(
     suspend fun captureTurnSnapshot(
         path: String,
         nowMs: Long = System.currentTimeMillis(),
+        ownerKey: String = "",
+        sessionKey: String? = null,
+        turnStartedAt: Long? = null,
     ): GitTurnSnapshot {
         val baseSha = revParse(path, "HEAD")
         val uncommitted = listReviewFiles(path, GitReviewScope.UNCOMMITTED)
-        val baselines =
-            uncommitted.files.associate { f ->
-                f.path to
-                    GitTurnFileBaseline(
-                        path = f.path,
-                        added = f.added,
-                        removed = f.removed,
-                        status = f.status,
-                        staged = f.staged,
-                    )
-            }
-        return GitTurnSnapshot(baseSha = baseSha, capturedAtMs = nowMs, preTurnFiles = baselines)
+        val baselines = LinkedHashMap<String, GitTurnFileBaseline>()
+        val entries = LinkedHashMap<String, GitTurnFileBaseline>()
+        uncommitted.files.forEach { f ->
+            val baseline =
+                GitTurnFileBaseline(
+                    path = f.path,
+                    added = f.added,
+                    removed = f.removed,
+                    status = f.status,
+                    staged = f.staged,
+                )
+            baselines[f.path] = baseline
+            entries[gitTurnBaselineKey(f.path, f.staged)] = baseline
+        }
+        return GitTurnSnapshot(
+            baseSha = baseSha,
+            capturedAtMs = nowMs,
+            preTurnFiles = baselines,
+            repoPath = normalizeGitRepoPath(path),
+            ownerKey = ownerKey,
+            sessionKey = sessionKey,
+            turnStartedAt = turnStartedAt,
+            preTurnEntries = entries,
+        )
     }
 
     private fun endpoint(route: String): HttpUrl = requireNotNull(origin.resolve(route))
@@ -694,9 +721,31 @@ internal class GitClient(
         if (value.isBlank()) throw GitOperationException("$field 不能为空", 400)
     }
 
+    private fun Request.Builder.tagGitServiceScope(
+        path: String,
+        file: String? = null,
+    ): Request.Builder {
+        val normPath = normalizeGitRepoPath(path)
+        val normFile = file?.trim()?.takeIf(String::isNotEmpty)?.let(::normalizeGitFilePath)
+        return if (normFile != null) forServiceObject(normPath, normFile) else forServiceObject(normPath)
+    }
+
+    private fun getScoped(
+        url: HttpUrl,
+        path: String,
+        file: String? = null,
+    ): Request.Builder =
+        Request
+            .Builder()
+            .url(url)
+            .tagGitServiceScope(path, file)
+            .get()
+
     private suspend fun postJsonObject(
         route: String,
         payload: JSONObject,
+        path: String? = null,
+        file: String? = null,
         isWrite: Boolean = route != "/api/git/review/pr-list",
     ): JSONObject {
         val body =
@@ -708,6 +757,7 @@ internal class GitClient(
             Request
                 .Builder()
                 .url(endpoint(route))
+                .apply { if (!path.isNullOrBlank()) tagGitServiceScope(path, file) }
                 .post(body)
         return parseStrictObject(executeRequest(req, isWrite = isWrite))
     }
@@ -725,7 +775,7 @@ internal class GitClient(
         builder: Request.Builder,
         isWrite: Boolean = false,
     ): Pair<Int, String> {
-        val guard = if (isWrite) writeGuard else null
+        val guard = if (isWrite) writeGuard else readGuard
         guard?.verify?.invoke()
         val reqBuilder =
             builder
@@ -748,15 +798,7 @@ internal class GitClient(
                             continuation.resumeWith(Result.failure(e.originalCause))
                             return
                         }
-                        continuation.resumeWith(
-                            Result.failure(
-                                ApiException(
-                                    "Git 服务暂不可用",
-                                    retryable = !isWrite,
-                                    maybeAccepted = isWrite,
-                                ),
-                            ),
-                        )
+                        continuation.resumeWith(Result.failure(classifyGitTransportFailure(e, isWrite)))
                     }
 
                     override fun onResponse(
@@ -972,6 +1014,58 @@ internal fun parseDiscoveredReposPayload(obj: JSONObject): GitDiscoveredReposPay
     return GitDiscoveredReposPayload(repos = repos, policy = policy)
 }
 
+internal fun classifyGitTransportFailure(
+    error: IOException,
+    isWrite: Boolean,
+): ApiException {
+    val msg = error.message.orEmpty()
+    if (msg == "登录状态已更改") {
+        return ApiException(msg, httpCode = 401, retryable = false, maybeAccepted = false)
+    }
+    if (msg == "登录已续期，请重试刚才的操作" || msg == "登录请求的服务地址不匹配") {
+        return ApiException(msg, retryable = false, maybeAccepted = false)
+    }
+    val beforeRequestSent =
+        error is UnknownHostException ||
+            error is ConnectException ||
+            error is NoRouteToHostException ||
+            error is SSLException
+    return ApiException(
+        message = if (beforeRequestSent) "无法连接到 Git 服务，操作未发送" else "Git 服务暂不可用",
+        retryable = !isWrite,
+        maybeAccepted = isWrite && !beforeRequestSent,
+    )
+}
+
+internal fun sanitizeGitBranchInput(name: String): String {
+    var value = name
+    value = Regex("\\s+").replace(value, "-")
+    value = Regex("[^\\w./-]").replace(value, "")
+    value = Regex("-{2,}").replace(value, "-")
+    value = Regex("/{2,}").replace(value, "/")
+    value = Regex("\\.{2,}").replace(value, ".")
+    return Regex("^[-./]+|[-./]+$").replace(value, "")
+}
+
+internal fun normalizeGitRepoPath(path: String): String {
+    val unified = path.trim().replace('\\', '/')
+    if (unified == "/") return "/"
+    return unified.trimEnd('/')
+}
+
+internal fun normalizeGitFilePath(path: String): String = path.trim().replace('\\', '/').removePrefix("./")
+
+internal fun gitRepoDisplayLabel(path: String): String {
+    val normalized = normalizeGitRepoPath(path)
+    if (normalized.isEmpty() || normalized == "/") return normalized
+    return normalized.substringAfterLast('/').ifBlank { normalized }
+}
+
+internal fun gitTurnBaselineKey(
+    path: String,
+    staged: Boolean,
+): String = "${if (staged) "staged" else "unstaged"}:${normalizeGitFilePath(path)}"
+
 /**
  * Separates user pre-existing dirty edits from Agent turn edits so portrait code review
  * highlights "What changed this turn" accurately without conflating earlier local edits.
@@ -982,18 +1076,22 @@ internal fun classifyLastTurnChanges(
     postLastTurn: List<GitReviewFile> = emptyList(),
     agentTouchedPaths: Set<String> = emptySet(),
 ): List<GitTurnClassifiedFile> {
-    val mergedByPath = LinkedHashMap<String, GitReviewFile>()
-    postUncommitted.forEach { mergedByPath[it.path] = it }
+    val mergedByKey = LinkedHashMap<String, GitReviewFile>()
+    postUncommitted.forEach { mergedByKey[gitTurnBaselineKey(it.path, it.staged)] = it }
     postLastTurn.forEach { file ->
-        if (file.path !in mergedByPath) mergedByPath[file.path] = file
+        val key = gitTurnBaselineKey(file.path, file.staged)
+        if (key !in mergedByKey) mergedByKey[key] = file
     }
+    val normalizedTouched = agentTouchedPaths.map(::normalizeGitFilePath).toSet()
     if (preTurn == null) {
-        return mergedByPath.values.map { file ->
-            val origin = if (file.path in agentTouchedPaths || agentTouchedPaths.isEmpty()) {
-                GitEditOrigin.AGENT_TURN
-            } else {
-                GitEditOrigin.USER_PREEXISTING
-            }
+        return mergedByKey.values.map { file ->
+            val normPath = normalizeGitFilePath(file.path)
+            val origin =
+                if (normPath in normalizedTouched) {
+                    GitEditOrigin.AGENT_TURN
+                } else {
+                    GitEditOrigin.USER_PREEXISTING
+                }
             GitTurnClassifiedFile(
                 file = file,
                 origin = origin,
@@ -1002,43 +1100,47 @@ internal fun classifyLastTurnChanges(
             )
         }
     }
-    val normalizedTouched = agentTouchedPaths.map { it.replace('\\', '/').removePrefix("./") }.toSet()
-    return mergedByPath.values.map { file ->
-        val normPath = file.path.replace('\\', '/').removePrefix("./")
-        val before = preTurn.preTurnFiles[file.path] ?: preTurn.preTurnFiles[normPath]
-        val touchedByAgent = normPath in normalizedTouched
-        when {
-            before == null ->
-                GitTurnClassifiedFile(
-                    file = file,
-                    origin = GitEditOrigin.AGENT_TURN,
-                    turnAddedDelta = file.added,
-                    turnRemovedDelta = file.removed,
-                )
-            touchedByAgent || before.added != file.added || before.removed != file.removed || before.status != file.status ->
-                GitTurnClassifiedFile(
-                    file = file,
-                    origin = GitEditOrigin.MIXED_USER_AND_AGENT,
-                    turnAddedDelta = (file.added - before.added).coerceAtLeast(0),
-                    turnRemovedDelta = (file.removed - before.removed).coerceAtLeast(0),
-                )
-            else ->
-                GitTurnClassifiedFile(
-                    file = file,
-                    origin = GitEditOrigin.USER_PREEXISTING,
-                    turnAddedDelta = 0,
-                    turnRemovedDelta = 0,
-                )
-        }
-    }.sortedWith(
-        compareBy<GitTurnClassifiedFile> {
-            when (it.origin) {
-                GitEditOrigin.AGENT_TURN -> 0
-                GitEditOrigin.MIXED_USER_AND_AGENT -> 1
-                GitEditOrigin.USER_PREEXISTING -> 2
+    return mergedByKey.values
+        .map { file ->
+            val normPath = normalizeGitFilePath(file.path)
+            val entryKey = gitTurnBaselineKey(file.path, file.staged)
+            val before =
+                preTurn.preTurnEntries[entryKey]
+                    ?: preTurn.preTurnFiles[file.path]?.takeIf { it.staged == file.staged }
+                    ?: preTurn.preTurnFiles[normPath]?.takeIf { it.staged == file.staged }
+            val touchedByAgent = normPath in normalizedTouched
+            when {
+                before == null ->
+                    GitTurnClassifiedFile(
+                        file = file,
+                        origin = GitEditOrigin.AGENT_TURN,
+                        turnAddedDelta = file.added,
+                        turnRemovedDelta = file.removed,
+                    )
+                touchedByAgent || before.added != file.added || before.removed != file.removed || before.status != file.status ->
+                    GitTurnClassifiedFile(
+                        file = file,
+                        origin = GitEditOrigin.MIXED_USER_AND_AGENT,
+                        turnAddedDelta = (file.added - before.added).coerceAtLeast(0),
+                        turnRemovedDelta = (file.removed - before.removed).coerceAtLeast(0),
+                    )
+                else ->
+                    GitTurnClassifiedFile(
+                        file = file,
+                        origin = GitEditOrigin.USER_PREEXISTING,
+                        turnAddedDelta = 0,
+                        turnRemovedDelta = 0,
+                    )
             }
-        }.thenBy { it.file.path },
-    )
+        }.sortedWith(
+            compareBy<GitTurnClassifiedFile> {
+                when (it.origin) {
+                    GitEditOrigin.AGENT_TURN -> 0
+                    GitEditOrigin.MIXED_USER_AND_AGENT -> 1
+                    GitEditOrigin.USER_PREEXISTING -> 2
+                }
+            }.thenBy { it.file.path }.thenBy { if (it.file.staged) 0 else 1 },
+        )
 }
 
 internal fun buildCommitMessagePrompt(context: GitCommitContext): String =
@@ -1093,8 +1195,9 @@ internal fun parseGitUnifiedDiff(
     var oldLine = 0
     var newLine = 0
     var emitted = 0
+    var truncated = false
 
-    fun flush() {
+    fun flush(sectionTruncated: Boolean = false) {
         if (currentLines.isEmpty() && !isBinary) return
         sections.add(
             GitDiffFileSection(
@@ -1103,6 +1206,7 @@ internal fun parseGitUnifiedDiff(
                 removedCount = removed,
                 isBinary = isBinary,
                 lines = currentLines,
+                truncated = sectionTruncated,
             ),
         )
         currentLines = ArrayList()
@@ -1112,7 +1216,10 @@ internal fun parseGitUnifiedDiff(
     }
 
     for (rawLine in rawDiff.replace("\r\n", "\n").split('\n')) {
-        if (emitted >= maxLines) break
+        if (emitted >= maxLines) {
+            truncated = true
+            break
+        }
         when {
             rawLine.startsWith("diff --git ") -> {
                 flush()
@@ -1131,6 +1238,16 @@ internal fun parseGitUnifiedDiff(
                 currentLines.add(GitUnifiedDiffLine(GitUnifiedLineType.META, null, null, rawLine))
                 emitted++
             }
+            rawLine.startsWith("rename from ") ||
+                rawLine.startsWith("rename to ") ||
+                rawLine.startsWith("similarity index ") ||
+                rawLine.startsWith("copy from ") ||
+                rawLine.startsWith("copy to ") ||
+                rawLine.startsWith("new file mode") ||
+                rawLine.startsWith("deleted file mode") -> {
+                currentLines.add(GitUnifiedDiffLine(GitUnifiedLineType.META, null, null, rawLine))
+                emitted++
+            }
             rawLine.startsWith("@@ ") -> {
                 val match = hunkRangeRegex.matchEntire(rawLine)
                 if (match != null) {
@@ -1140,9 +1257,7 @@ internal fun parseGitUnifiedDiff(
                 currentLines.add(GitUnifiedDiffLine(GitUnifiedLineType.HUNK_HEADER, null, null, rawLine))
                 emitted++
             }
-            rawLine.startsWith("+++ ") || rawLine.startsWith("--- ") || rawLine.startsWith("index ") ||
-                rawLine.startsWith("new file mode") || rawLine.startsWith("deleted file mode") ||
-                rawLine.startsWith("rename from ") || rawLine.startsWith("rename to ") -> {
+            rawLine.startsWith("+++ ") || rawLine.startsWith("--- ") || rawLine.startsWith("index ") -> {
                 // Header metadata already summarized by file card; keep concise.
             }
             rawLine.startsWith("+") -> {
@@ -1165,15 +1280,23 @@ internal fun parseGitUnifiedDiff(
             }
         }
     }
-    flush()
+    if (truncated) {
+        currentLines.add(
+            GitUnifiedDiffLine(
+                GitUnifiedLineType.META,
+                null,
+                null,
+                "… 补丁超过 $maxLines 行，已截断剩余内容",
+            ),
+        )
+    }
+    flush(sectionTruncated = truncated)
     return sections
 }
 
-private fun JSONObject.optNonEmptyString(key: String): String? =
-    (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+private fun JSONObject.optNonEmptyString(key: String): String? = (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
-private fun JSONObject.nonNegIntOrZero(key: String): Int =
-    nativeInteger(key)?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0
+private fun JSONObject.nonNegIntOrZero(key: String): Int = nativeInteger(key)?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0
 
 private fun JSONArray?.toNonBlankStringList(): List<String> {
     if (this == null) return emptyList()

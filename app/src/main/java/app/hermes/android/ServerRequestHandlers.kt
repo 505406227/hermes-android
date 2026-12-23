@@ -9,7 +9,6 @@ import org.json.JSONObject
 internal const val SERVER_REQUEST_NOT_SHOWN_CODE = 4404
 internal const val SERVER_REQUEST_DECLINED_CODE = 4403
 private const val MAX_PENDING_SERVER_REQUESTS = 32
-private const val MAX_SERVER_REQUEST_TEXT_LEN = 2000
 
 internal val INTERACTIVE_SERVER_REQUEST_METHODS: Set<String> =
     setOf(
@@ -67,6 +66,7 @@ internal sealed interface ServerRequestPrompt {
         val command: String,
         val profileKey: String? = null,
         val isDisplayInstall: Boolean = false,
+        val hasExplicitCommand: Boolean = true,
     ) : ServerRequestPrompt {
         override fun toString(): String = "ServerRequestPrompt.Sudo(id=$requestIdKey, displayInstall=$isDisplayInstall)"
     }
@@ -83,6 +83,7 @@ internal sealed interface ServerRequestPrompt {
         val envVar: String,
         val promptText: String,
         val description: String = "",
+        val details: List<ServerRequestReviewFact> = emptyList(),
     ) : ServerRequestPrompt {
         override val method: String = "secret"
 
@@ -154,10 +155,12 @@ internal sealed interface ServerRequestPrompt {
         val provider: String,
         val scopes: List<String>,
         val reason: String,
+        val targetUrl: String? = null,
     ) : ServerRequestPrompt {
         override val method: String = "connection.request"
 
-        override fun toString(): String = "ServerRequestPrompt.ConnectionRequest(id=$requestIdKey, connector=$connectorId)"
+        override fun toString(): String =
+            "ServerRequestPrompt.ConnectionRequest(id=$requestIdKey, connector=$connectorId, scopes=${scopes.size})"
     }
 
     data class SetupBeat(
@@ -191,6 +194,8 @@ internal sealed interface ServerRequestPrompt {
         val picker: String,
     ) : ServerRequestPrompt {
         override val method: String = "theme.pick"
+
+        override fun toString(): String = "ServerRequestPrompt.ThemePick(id=$requestIdKey, picker=$picker)"
     }
 
     data class Tour(
@@ -210,6 +215,8 @@ internal sealed interface ServerRequestPrompt {
         val hasDesktopTarget: Boolean,
     ) : ServerRequestPrompt {
         override val method: String = "tour"
+
+        override fun toString(): String = "ServerRequestPrompt.Tour(id=$requestIdKey, action=$action, steps=${steps.size})"
     }
 
     data class TipShow(
@@ -228,6 +235,8 @@ internal sealed interface ServerRequestPrompt {
         val dismissLabel: String,
     ) : ServerRequestPrompt {
         override val method: String = "tip.show"
+
+        override fun toString(): String = "ServerRequestPrompt.TipShow(id=$requestIdKey, tipId=$tipId)"
     }
 
     data class VoiceLiveGrant(
@@ -242,8 +251,13 @@ internal sealed interface ServerRequestPrompt {
         val engine: String,
         val reason: String,
         val capabilities: List<String>,
+        val scopes: List<String> = emptyList(),
+        val details: List<ServerRequestReviewFact> = emptyList(),
     ) : ServerRequestPrompt {
         override val method: String = "voice.live.grant"
+
+        override fun toString(): String =
+            "ServerRequestPrompt.VoiceLiveGrant(id=$requestIdKey, scopes=${scopes.size}, capabilities=${capabilities.size})"
     }
 }
 
@@ -299,12 +313,18 @@ internal sealed interface ServerRequestReply {
             return Result(if (said == null) JSONObject().put("cancelled", true) else JSONObject().put("said", said))
         }
 
-        fun voiceLiveGrant(granted: Boolean): Result =
+        fun voiceLiveGrant(
+            granted: Boolean,
+            reason: String? = null,
+        ): Result =
             Result(
                 JSONObject()
                     .put("granted", granted)
                     .put("approved", granted)
-                    .put("value", if (granted) "granted" else ""),
+                    .put("value", if (granted) "granted" else "")
+                    .apply {
+                        if (!granted) reason.checkedDenialReason()?.let { put("reason", it) }
+                    },
             )
 
         fun notShown(
@@ -327,7 +347,7 @@ internal fun extractJsonRpcRequestId(frame: JSONObject): Any? {
         is Long -> raw
         is Number -> {
             val d = raw.toDouble()
-            if (d.isFinite() && d % 1.0 == 0.0) d.toLong() else null
+            if (d.isFinite() && d % 1.0 == 0.0 && d in -9007199254740991.0..9007199254740991.0) d.toLong() else null
         }
         else -> null
     }
@@ -375,6 +395,30 @@ internal fun buildJsonRpcErrorFrame(
         .put("error", error)
 }
 
+/** Validate all explicit owner echoes before displaying a prompt, even when the action is only a tip. */
+internal fun JSONObject.matchesRequestScope(
+    profile: String,
+    sessionId: String?,
+): Boolean {
+    if (has("ref") && optJSONObject("ref") == null || has("payload") && optJSONObject("payload") == null) return false
+    return listOfNotNull(this, optJSONObject("ref"), optJSONObject("payload")).all { part ->
+        (part === this || !part.has("ref") && !part.has("payload")) &&
+            listOf("profile", "profile_name", "bot_profile").all { !part.has(it) || part.opt(it) == profile } &&
+            listOf("session_id", "parent_session_id").all { !part.has(it) || part.opt(it) == sessionId }
+    }
+}
+
+private fun JSONObject.allServerRequestScopes(vararg names: String): List<String>? {
+    val result = linkedSetOf<String>()
+    for (name in names) {
+        if (!has(name)) continue
+        val values = parseVerifiedScopeList(optJSONArray(name) ?: return null) ?: return null
+        result.addAll(values)
+        if (result.size > MAX_VERIFIED_SCOPE_ITEMS) return null
+    }
+    return result.toList()
+}
+
 internal fun parseServerRequestPrompt(
     method: String,
     requestId: Any,
@@ -385,11 +429,22 @@ internal fun parseServerRequestPrompt(
     nowMs: Long = System.currentTimeMillis(),
 ): ServerRequestPrompt? {
     if (method !in INTERACTIVE_SERVER_REQUEST_METHODS) return null
-    val declaredProfile = (params.opt("profile") as? String)?.trim()?.takeIf(String::isNotEmpty)
-    if (declaredProfile != null && declaredProfile != profile) return null
+    val rawSession = params.opt("session_id") as? String
+    if (params.has("session_id") && rawSession == null || !params.matchesRequestScope(profile, rawSession)) return null
+    if (rawSession != null &&
+        (
+            rawSession != rawSession.trim() ||
+                rawSession.any(Char::isISOControl) ||
+                rawSession.isEmpty() != (method == "display.install.sudo")
+        )
+    ) {
+        return null
+    }
+    if (extractJsonRpcRequestId(JSONObject().put("id", requestId)) == null) return null
     val key = jsonRpcRequestIdKey(requestId)
-    val sessionId = (params.opt("session_id") as? String)?.trim()?.takeIf(String::isNotEmpty)
+    val sessionId = rawSession?.takeIf(String::isNotEmpty)
     val expiresAtMs = parseRequestDeadlineMs(params, nowMs)
+    if (expiresAtMs != null && expiresAtMs < nowMs) return null
 
     fun text(
         vararg keys: String,
@@ -397,13 +452,14 @@ internal fun parseServerRequestPrompt(
     ): String {
         for (k in keys) {
             val v = (params.opt(k) as? String)?.trim()
-            if (!v.isNullOrEmpty()) return v.take(MAX_SERVER_REQUEST_TEXT_LEN)
+            if (!v.isNullOrEmpty()) return v
         }
         return fallback
     }
 
     return when (method) {
-        "sudo" ->
+        "sudo" -> {
+            val rawCommand = text("command", "prompt", "reason")
             ServerRequestPrompt.Sudo(
                 requestId = requestId,
                 requestIdKey = key,
@@ -414,10 +470,16 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                command = sanitizeFreeTextHostPaths(text("command", "prompt", "reason", fallback = "需要管理员权限执行命令")),
+                command = if (rawCommand.isNotBlank()) sanitizeFreeTextHostPaths(rawCommand) else "",
                 isDisplayInstall = false,
+                hasExplicitCommand = rawCommand.isNotBlank(),
             )
-        "display.install.sudo" ->
+        }
+        "display.install.sudo" -> {
+            // The transport resolves a private installation registry key to the bound Bot.
+            val profileKey = params.opt("profile_key") as? String ?: return null
+            if (profileKey != profile) return null
+            val rawCommand = text("command", "reason")
             ServerRequestPrompt.Sudo(
                 requestId = requestId,
                 requestIdKey = key,
@@ -428,14 +490,18 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                command = text("command", "reason", fallback = "安装 Bot 虚拟桌面组件需要管理员密码"),
-                profileKey = text("profile_key").ifBlank { null },
+                command = if (rawCommand.isNotBlank()) sanitizeFreeTextHostPaths(rawCommand) else "",
+                profileKey = profileKey,
                 isDisplayInstall = true,
+                hasExplicitCommand = rawCommand.isNotBlank(),
             )
+        }
         "secret" -> {
-            val envVar = text("env_var", "name", "key", fallback = "SECRET")
-            val promptText = text("prompt", "label", fallback = "请输入 $envVar")
-            val metaDesc = (params.optJSONObject("metadata")?.opt("description") as? String)?.trim().orEmpty()
+            val envVar = text("env_var", "name", "key")
+            if (envVar.isBlank() || envVar.any(Char::isISOControl)) return null
+            val meta = params.optJSONObject("metadata")
+            val promptText = sanitizeFreeTextHostPaths(text("prompt", "label", fallback = "请输入 $envVar"))
+            val metaDesc = (meta?.opt("description") as? String)?.trim().orEmpty()
             ServerRequestPrompt.Secret(
                 requestId = requestId,
                 requestIdKey = key,
@@ -447,10 +513,14 @@ internal fun parseServerRequestPrompt(
                 expiresAtMs = expiresAtMs,
                 envVar = envVar,
                 promptText = promptText,
-                description = text("description", fallback = metaDesc),
+                description = sanitizeFreeTextHostPaths(text("description", fallback = metaDesc)),
+                details = safeSecretMetadataFacts(meta),
             )
         }
-        "vault.unlock_prompt" ->
+        "vault.unlock_prompt" -> {
+            val backend = text("backend")
+            val displayName = text("display_name", "vault_name", "name")
+            if (backend.isBlank() || displayName.isBlank()) return null
             ServerRequestPrompt.VaultUnlock(
                 requestId = requestId,
                 requestIdKey = key,
@@ -460,13 +530,14 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                backend = text("backend", fallback = "local"),
-                displayName = text("display_name", "vault_name", "name", fallback = "密码保管库"),
+                backend = backend,
+                displayName = displayName,
             )
+        }
         "vault.save_login" -> {
-            val origin = text("origin", "url")
-            val site = text("site", "host", "title", fallback = origin)
-            if (site.isBlank()) return null
+            val rawOrigin = text("origin", "url")
+            val rawSite = text("site", "host", "title")
+            if (rawOrigin.isBlank() || rawSite.isBlank()) return null
             ServerRequestPrompt.VaultSaveLogin(
                 requestId = requestId,
                 requestIdKey = key,
@@ -476,8 +547,8 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                origin = origin.ifBlank { site },
-                site = site,
+                origin = sanitizeDisplayOrigin(rawOrigin).ifEmpty { return null },
+                site = sanitizeDisplayOrigin(rawSite).ifEmpty { return null },
             )
         }
         "vault.code" ->
@@ -490,15 +561,22 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                site = text("site", "origin").ifBlank { null },
-                hint = text("hint", "prompt").ifBlank { null },
+                site = text("site", "origin").ifBlank { null }?.let { sanitizeDisplayOrigin(it).ifEmpty { return null } },
+                hint = text("hint", "prompt").ifBlank { null }?.let(::sanitizeFreeTextHostPaths),
             )
         "connection.request" -> {
-            val connectorId = text("connector_id", "connector", "id", fallback = "connector")
-            val connectorName = text("connector_name", "name", "display_name", fallback = connectorId)
-            val provider = text("provider", fallback = connectorName)
-            val scopes = parseStringList(params.optJSONArray("scopes"))
-            val reason = text("reason", "message", "description", fallback = "请求连接外部服务 $connectorName")
+            val rawConnectorId = text("connector_id", "connector", "id")
+            val rawConnectorName = text("connector_name", "name", "display_name")
+            if (rawConnectorId.isBlank() && rawConnectorName.isBlank()) return null
+            val connectorId = rawConnectorId.ifBlank { rawConnectorName }
+            val connectorName = rawConnectorName.ifBlank { connectorId }
+            val provider = text("provider")
+            val scopes = params.allServerRequestScopes("scopes", "permissions", "capabilities") ?: return null
+            val rawReason = text("reason", "message", "description")
+            val targetUrl =
+                text("origin", "url", "resource").ifBlank { null }?.let {
+                    sanitizeDisplayOrigin(it).ifEmpty { return null }
+                }
             ServerRequestPrompt.ConnectionRequest(
                 requestId = requestId,
                 requestIdKey = key,
@@ -512,7 +590,8 @@ internal fun parseServerRequestPrompt(
                 connectorName = connectorName,
                 provider = provider,
                 scopes = scopes,
-                reason = reason,
+                reason = if (rawReason.isNotBlank()) sanitizeFreeTextHostPaths(rawReason) else "",
+                targetUrl = targetUrl,
             )
         }
         "setup_beat" -> {
@@ -522,9 +601,25 @@ internal fun parseServerRequestPrompt(
                 when (beat) {
                     "name" -> emptyList()
                     "theme" -> if (card.opt("picker") == "accent") desktopAccents else return null
-                    "layout", "tour", "build" -> parseServerRequestOptions(card.optJSONArray("options"))
-                    "connectors" -> parseStringList(card.optJSONArray("suggested")).map { ServerRequestOption(it, it) }
-                    "plugins" -> parseStringList(card.optJSONArray("plugins")).map { ServerRequestOption(it, it) }
+                    "layout", "tour", "build" -> parseServerRequestOptions(card.optJSONArray("options")) ?: return null
+                    "connectors" -> {
+                        val list =
+                            if (card.has("suggested") && !card.isNull("suggested")) {
+                                parseVerifiedScopeList(card.optJSONArray("suggested") ?: return null) ?: return null
+                            } else {
+                                emptyList()
+                            }
+                        list.map { ServerRequestOption(it, it) }
+                    }
+                    "plugins" -> {
+                        val list =
+                            if (card.has("plugins") && !card.isNull("plugins")) {
+                                parseVerifiedScopeList(card.optJSONArray("plugins") ?: return null) ?: return null
+                            } else {
+                                emptyList()
+                            }
+                        list.map { ServerRequestOption(it, it) }
+                    }
                     else -> return null
                 }
             val question = text("question", fallback = setupQuestion(beat))
@@ -539,7 +634,7 @@ internal fun parseServerRequestPrompt(
                 expiresAtMs = expiresAtMs,
                 beat = beat,
                 question = question,
-                options = options.distinctBy { it.id },
+                options = options,
                 suggestedName = if (beat == "name") (card.opt("suggested") as? String)?.trim()?.takeIf { it.isNotEmpty() } else null,
             )
         }
@@ -564,13 +659,14 @@ internal fun parseServerRequestPrompt(
             val rawSteps = params.optJSONArray("steps")
             // Desktop selectors and built-in presets are unavailable on the phone. Never fake a match.
             if (action !in setOf("start", "show") || (rawSteps?.length() ?: 0) > 20) return null
+            val hasPreset = params.has("preset") && !params.isNull("preset")
             val steps =
                 buildList {
                     if (rawSteps != null) {
                         for (i in 0 until minOf(rawSteps.length(), 20)) {
                             val obj = rawSteps.optJSONObject(i) ?: return null
-                            val stTitle = (obj.opt("title") as? String)?.trim().orEmpty().take(MAX_SERVER_REQUEST_TEXT_LEN)
-                            val stText = (obj.opt("text") as? String)?.trim().orEmpty().take(MAX_SERVER_REQUEST_TEXT_LEN)
+                            val stTitle = (obj.opt("title") as? String)?.trim().orEmpty()
+                            val stText = (obj.opt("text") as? String)?.trim().orEmpty()
                             if (stTitle.isBlank() && stText.isBlank()) return null
                             val hasSelector = !(obj.opt("selector") as? String).isNullOrBlank()
                             add(ServerTourStep(stTitle.ifBlank { "步骤 ${i + 1}" }, stText, hasSelector))
@@ -578,7 +674,7 @@ internal fun parseServerRequestPrompt(
                     }
                 }
             val stepIndex = (params.opt("step_index") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
-            if (steps.isEmpty() && (action == "start" || title.isBlank() && bodyText.isBlank())) return null
+            if (steps.isEmpty() && (action == "start" || hasPreset || (title.isBlank() && bodyText.isBlank()))) return null
             ServerRequestPrompt.Tour(
                 requestId = requestId,
                 requestIdKey = key,
@@ -596,7 +692,10 @@ internal fun parseServerRequestPrompt(
                 hasDesktopTarget = text("selector").isNotBlank() || text("surface") == "preview" || steps.any { it.hasSelector },
             )
         }
-        "tip.show" ->
+        "tip.show" -> {
+            val rawTitle = text("title")
+            val rawBody = text("body", "text", "message")
+            if (rawTitle.isBlank() && rawBody.isBlank()) return null
             ServerRequestPrompt.TipShow(
                 requestId = requestId,
                 requestIdKey = key,
@@ -607,12 +706,16 @@ internal fun parseServerRequestPrompt(
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
                 tipId = text("tip_id", "id", fallback = key),
-                title = text("title", fallback = "使用提示"),
-                body = text("body", "text", "message"),
+                title = sanitizeFreeTextHostPaths(rawTitle.ifBlank { "使用提示" }),
+                body = sanitizeFreeTextHostPaths(rawBody),
                 actionLabel = text("action_label").ifBlank { null },
                 dismissLabel = text("dismiss_label", fallback = "知道了"),
             )
-        "voice.live.grant" ->
+        }
+        "voice.live.grant" -> {
+            val scopes = params.allServerRequestScopes("scopes", "voice_scopes", "permissions") ?: return null
+            val capabilities = params.allServerRequestScopes("capabilities") ?: return null
+            val rawReason = text("reason", "message", "description")
             ServerRequestPrompt.VoiceLiveGrant(
                 requestId = requestId,
                 requestIdKey = key,
@@ -622,10 +725,13 @@ internal fun parseServerRequestPrompt(
                 sessionId = sessionId,
                 receivedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
-                engine = text("engine", "mode", fallback = "auto"),
-                reason = text("reason", "message", fallback = "Hermes 请求开启全双工实时语音会话"),
-                capabilities = parseStringList(params.optJSONArray("capabilities")),
+                engine = text("engine", "mode"),
+                reason = if (rawReason.isNotBlank()) sanitizeFreeTextHostPaths(rawReason) else "",
+                capabilities = capabilities,
+                scopes = scopes,
+                details = safeVoiceGrantDetails(params),
             )
+        }
         else -> null
     }
 }
@@ -634,46 +740,77 @@ private fun parseRequestDeadlineMs(
     params: JSONObject,
     nowMs: Long,
 ): Long? {
-    val timeoutSec = (params.opt("timeout_seconds") as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
-    if (timeoutSec != null) return nowMs + (timeoutSec * 1000.0).toLong().coerceAtMost(300_000L)
-    val expiresAt = (params.opt("expires_at") as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
-    if (expiresAt != null) {
-        return if (expiresAt < 10_000_000_000.0) (expiresAt * 1000.0).toLong() else expiresAt.toLong()
+    val candidates = mutableListOf<Long>()
+    for (key in listOf("remaining_s", "timeout_seconds", "deadline_at", "expires_at")) {
+        if (params.isNull(key)) continue
+        val value = (params.opt(key) as? Number)?.toDouble()
+        if (value == null || !value.isFinite() || value <= 0.0) return nowMs
     }
-    return null
-}
-
-private fun parseStringList(array: JSONArray?): List<String> {
-    if (array == null) return emptyList()
-    return buildList {
-        for (i in 0 until minOf(array.length(), 32)) {
-            val s = (array.opt(i) as? String)?.trim()
-            if (!s.isNullOrEmpty()) add(s.take(128))
+    (params.opt("remaining_s") as? Number)?.toDouble()?.takeIf(Double::isFinite)?.let { remaining ->
+        if (remaining <= 0.0) {
+            candidates.add(nowMs)
+        } else {
+            candidates.add(nowMs + (remaining * 1000.0).toLong().coerceAtMost(300_000L))
         }
     }
+    (params.opt("timeout_seconds") as? Number)?.toDouble()?.takeIf(Double::isFinite)?.let { timeoutSec ->
+        if (timeoutSec <= 0.0) {
+            candidates.add(nowMs)
+        } else {
+            candidates.add(nowMs + (timeoutSec * 1000.0).toLong().coerceAtMost(300_000L))
+        }
+    }
+    for (key in listOf("deadline_at", "expires_at")) {
+        val raw = (params.opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+        if (raw != null) {
+            candidates.add(if (raw < 10_000_000_000.0) (raw * 1000.0).toLong() else raw.toLong())
+        }
+    }
+    return candidates.minOrNull()
 }
 
-private fun parseServerRequestOptions(array: JSONArray?): List<ServerRequestOption> {
-    if (array == null) return emptyList()
+private fun parseServerRequestOptions(array: JSONArray?): List<ServerRequestOption>? {
+    if (array == null) return null
+    val seen = mutableSetOf<String>()
     return buildList {
-        for (i in 0 until minOf(array.length(), 32)) {
+        for (i in 0 until array.length()) {
             when (val item = array.opt(i)) {
                 is String -> {
                     val clean = item.trim()
-                    if (clean.isNotEmpty()) add(ServerRequestOption(clean, clean))
+                    if (clean.isEmpty() || clean != item || clean.any(Char::isISOControl) || !seen.add(clean)) return null
+                    add(ServerRequestOption(clean, clean))
                 }
                 is JSONObject -> {
                     val id =
                         ((item.opt("id") as? String) ?: (item.opt("value") as? String) ?: (item.opt("name") as? String))
-                            ?.trim()
                             .orEmpty()
                     val label = ((item.opt("label") as? String) ?: (item.opt("title") as? String) ?: id).trim()
                     val desc = (item.opt("description") as? String)?.trim().orEmpty()
-                    if (id.isNotEmpty()) add(ServerRequestOption(id, label.ifBlank { id }, desc))
+                    if (id.isEmpty() || id != id.trim() || id.any(Char::isISOControl) || !seen.add(id)) return null
+                    add(ServerRequestOption(id, label.ifBlank { id }, desc))
                 }
+                else -> return null
             }
         }
     }
+}
+
+internal enum class ServerRequestRespondOutcome {
+    SENT,
+    EXPIRED,
+    STALE_OR_CANCELLED,
+    SEND_FAILED,
+}
+
+internal data class ServerRequestDeliveryNotice(
+    val id: Long,
+    val accountIdentity: String?,
+    val profile: String,
+    val method: String,
+    val outcome: ServerRequestRespondOutcome,
+    val message: String,
+) {
+    override fun toString(): String = "ServerRequestDeliveryNotice(id=$id, profile=$profile, method=$method, outcome=$outcome)"
 }
 
 /**
@@ -686,6 +823,7 @@ private fun parseServerRequestOptions(array: JSONArray?): List<ServerRequestOpti
  * - Any unsupported method, malformed request, profile mismatch, queue overflow, or request
  *   arriving while no interactive UI is attached receives an immediate JSON-RPC error `4404`
  *   (`NOT_SHOWN_CODE`) so the Hermes backend never hangs for 120-300s.
+ * - Failed replies are never retained or auto-resent when connectivity recovers.
  */
 internal class ServerRequestRouter(
     private val clock: () -> Long = System::currentTimeMillis,
@@ -698,16 +836,81 @@ internal class ServerRequestRouter(
     private val lock = Any()
     private val entries = LinkedHashMap<String, PendingEntry>()
     private var uiAttached: Boolean = false
+    private var nextNoticeId: Long = 0L
+    private var boundAccount: String? = null
+    private var allowedProfiles: Set<String>? = null
+    private val grants = mutableMapOf<String, Any>()
     private val mutablePending = MutableStateFlow<List<ServerRequestPrompt>>(emptyList())
     val pendingRequests: StateFlow<List<ServerRequestPrompt>> = mutablePending.asStateFlow()
+    private val mutableDeliveryNotice = MutableStateFlow<ServerRequestDeliveryNotice?>(null)
+    val deliveryNotice: StateFlow<ServerRequestDeliveryNotice?> = mutableDeliveryNotice.asStateFlow()
 
     val isUiAttached: Boolean get() = synchronized(lock) { uiAttached }
+
+    fun nowMs(): Long = clock()
+
+    private fun authorizedLocked(
+        account: String?,
+        profile: String,
+    ): Boolean =
+        uiAttached &&
+            !account.isNullOrBlank() &&
+            (boundAccount == null || boundAccount == account) &&
+            allowedProfiles?.contains(profile) != false
+
+    /** Capture the grant before buffering, and check the very same grant at the physical write. */
+    fun retainGrant(
+        account: String?,
+        profile: String,
+    ): (() -> Boolean)? {
+        val token =
+            synchronized(lock) {
+                if (!authorizedLocked(account, profile)) return null
+                grants.getOrPut(profile) { Any() }
+            }
+        return { synchronized(lock) { grants[profile] === token && authorizedLocked(account, profile) } }
+    }
+
+    fun replaceAuthorizedProfiles(
+        account: String?,
+        profiles: Set<String>?,
+    ) {
+        val dropped =
+            synchronized(lock) {
+                if (boundAccount != account) grants.clear()
+                boundAccount = account
+                allowedProfiles = profiles?.toSet()
+                if (profiles != null) grants.keys.retainAll(profiles)
+
+                fun matches(
+                    owner: String?,
+                    profile: String,
+                ) = account != null &&
+                    owner == account &&
+                    (profiles == null || profile in profiles)
+                val stale = entries.filterValues { !matches(it.prompt.accountIdentity, it.prompt.profile) }
+                stale.keys.forEach(entries::remove)
+                if (stale.isNotEmpty()) publishLocked()
+                mutableDeliveryNotice.value?.let { if (!matches(it.accountIdentity, it.profile)) mutableDeliveryNotice.value = null }
+                stale.values
+            }
+        dropped.forEach { safeSend(it.sendFrame, buildJsonRpcNotShownErrorFrame(it.prompt.requestId, it.prompt.method)) }
+    }
+
+    fun dismissDeliveryNotice(noticeId: Long) {
+        synchronized(lock) {
+            if (mutableDeliveryNotice.value?.id == noticeId) {
+                mutableDeliveryNotice.value = null
+            }
+        }
+    }
 
     fun setUiAttached(attached: Boolean) {
         val dropped =
             synchronized(lock) {
                 uiAttached = attached
                 if (!attached) {
+                    grants.clear()
                     val list = entries.values.toList()
                     entries.clear()
                     publishLocked()
@@ -718,7 +921,8 @@ internal class ServerRequestRouter(
             }
         // Fail fast any queued prompts when UI detaches so backend never waits 120-300s.
         dropped.forEach { entry ->
-            entry.sendFrame(
+            safeSend(
+                entry.sendFrame,
                 buildJsonRpcNotShownErrorFrame(
                     id = entry.prompt.requestId,
                     method = entry.prompt.method,
@@ -740,6 +944,7 @@ internal class ServerRequestRouter(
         profile: String,
         accountIdentity: String?,
         connectionGeneration: Long,
+        receivedAtMs: Long = clock(),
         sendFrame: (JSONObject) -> Boolean,
     ): Boolean {
         val nowMs = clock()
@@ -755,15 +960,16 @@ internal class ServerRequestRouter(
                 profile = profile,
                 accountIdentity = accountIdentity,
                 connectionGeneration = connectionGeneration,
-                nowMs = nowMs,
+                nowMs = receivedAtMs,
             )
         if (prompt == null) {
-            sendFrame(buildJsonRpcNotShownErrorFrame(requestId, method = method))
+            safeSend(sendFrame, buildJsonRpcNotShownErrorFrame(requestId, method = method))
             return false
         }
         val expiresAt = prompt.expiresAtMs
         if (expiresAt != null && nowMs >= expiresAt) {
-            sendFrame(
+            safeSend(
+                sendFrame,
                 buildJsonRpcNotShownErrorFrame(
                     id = requestId,
                     method = method,
@@ -775,7 +981,13 @@ internal class ServerRequestRouter(
         val compositeKey = compositeKey(profile, connectionGeneration, prompt.requestIdKey)
         val accepted =
             synchronized(lock) {
-                if (!uiAttached || entries.size >= MAX_PENDING_SERVER_REQUESTS) {
+                // A response carries only the typed request id. Two owners cannot share that address.
+                if (!authorizedLocked(accountIdentity, profile)) {
+                    false
+                } else if (entries.remove(compositeKey) != null) {
+                    publishLocked()
+                    false
+                } else if (entries.size >= MAX_PENDING_SERVER_REQUESTS) {
                     false
                 } else {
                     entries[compositeKey] = PendingEntry(prompt, sendFrame)
@@ -784,11 +996,12 @@ internal class ServerRequestRouter(
                 }
             }
         if (!accepted) {
-            sendFrame(
+            safeSend(
+                sendFrame,
                 buildJsonRpcNotShownErrorFrame(
                     id = requestId,
                     method = method,
-                    message = if (!uiAttached) "No interactive UI attached" else "Too many pending server requests",
+                    message = "No unambiguous interactive request owner",
                 ),
             )
         }
@@ -805,11 +1018,23 @@ internal class ServerRequestRouter(
     fun respond(
         prompt: ServerRequestPrompt,
         reply: ServerRequestReply,
-    ): Boolean {
+    ): Boolean = respondDetailed(prompt, reply) == ServerRequestRespondOutcome.SENT
+
+    fun respondDetailed(
+        prompt: ServerRequestPrompt,
+        reply: ServerRequestReply,
+    ): ServerRequestRespondOutcome {
         val nowMs = clock()
         val key = compositeKey(prompt.profile, prompt.connectionGeneration, prompt.requestIdKey)
+        var targetExpired = false
         val (expired, entry) =
             synchronized(lock) {
+                val existing = entries[key]
+                val matchesTarget = existing?.prompt === prompt
+                val deadline = prompt.expiresAtMs
+                if (matchesTarget && deadline != null && nowMs >= deadline) {
+                    targetExpired = true
+                }
                 val pruned = pruneExpiredLocked(nowMs)
                 // A delayed click from a replaced request cannot answer the replacement.
                 val removed = if (entries[key]?.prompt === prompt) entries.remove(key) else null
@@ -817,7 +1042,22 @@ internal class ServerRequestRouter(
                 pruned to removed
             }
         sendExpiredErrors(expired)
-        if (entry == null) return false
+        if (entry == null) {
+            val outcome =
+                if (targetExpired) {
+                    ServerRequestRespondOutcome.EXPIRED
+                } else {
+                    ServerRequestRespondOutcome.STALE_OR_CANCELLED
+                }
+            val message =
+                if (targetExpired) {
+                    "请求已过期，未发送你的答复。"
+                } else {
+                    "请求已取消或已更新，未发送你的答复。"
+                }
+            publishNotice(prompt, outcome, message)
+            return outcome
+        }
         val frame =
             when (reply) {
                 is ServerRequestReply.Result -> buildJsonRpcResultFrame(entry.prompt.requestId, reply.payload)
@@ -830,8 +1070,45 @@ internal class ServerRequestRouter(
                         method = reply.method ?: entry.prompt.method,
                     )
             }
-        return entry.sendFrame(frame)
+        val sent = safeSend(entry.sendFrame, frame)
+        if (!sent) {
+            publishNotice(
+                prompt = entry.prompt,
+                outcome = ServerRequestRespondOutcome.SEND_FAILED,
+                message = "请检查连接并核对原请求。网络恢复后不会自动重发。",
+            )
+            return ServerRequestRespondOutcome.SEND_FAILED
+        }
+        return ServerRequestRespondOutcome.SENT
     }
+
+    private fun publishNotice(
+        prompt: ServerRequestPrompt,
+        outcome: ServerRequestRespondOutcome,
+        message: String,
+    ) {
+        synchronized(lock) {
+            mutableDeliveryNotice.value =
+                ServerRequestDeliveryNotice(
+                    id = ++nextNoticeId,
+                    accountIdentity = prompt.accountIdentity,
+                    profile = prompt.profile,
+                    method = prompt.method,
+                    outcome = outcome,
+                    message = message,
+                )
+        }
+    }
+
+    private fun safeSend(
+        sendFrame: (JSONObject) -> Boolean,
+        frame: JSONObject,
+    ): Boolean =
+        try {
+            sendFrame(frame)
+        } catch (_: Exception) {
+            false
+        }
 
     private fun pruneExpiredLocked(nowMs: Long): List<PendingEntry> {
         val expiredEntries =
@@ -847,7 +1124,8 @@ internal class ServerRequestRouter(
 
     private fun sendExpiredErrors(expired: List<PendingEntry>) {
         expired.forEach { entry ->
-            entry.sendFrame(
+            safeSend(
+                entry.sendFrame,
                 buildJsonRpcNotShownErrorFrame(
                     id = entry.prompt.requestId,
                     method = entry.prompt.method,
@@ -862,16 +1140,32 @@ internal class ServerRequestRouter(
         connectionGeneration: Long,
         rawRequestId: String,
     ) {
-        val idKey = "s:$rawRequestId"
-        val key = compositeKey(profile, connectionGeneration, idKey)
-        synchronized(lock) {
-            val removed = entries.remove(key) != null
-            if (!removed) {
-                val numericKey = rawRequestId.toLongOrNull()?.let { compositeKey(profile, connectionGeneration, "n:$it") }
-                if (numericKey != null && entries.remove(numericKey) != null) publishLocked()
-            } else {
-                publishLocked()
+        cancelRequest(profile, connectionGeneration, rawRequestId as Any, method = null, sessionId = null)
+    }
+
+    fun cancelRequest(
+        profile: String,
+        connectionGeneration: Long,
+        rawRequestId: Any,
+        method: String? = null,
+        sessionId: String? = null,
+    ): Boolean {
+        // v1.0.8 issues string srq-* ids. An extension can use a JSON number, which
+        // is a distinct address even when a cancellation looks like its decimal text.
+        val id = extractJsonRpcRequestId(JSONObject().put("id", rawRequestId)) ?: return false
+        val key = compositeKey(profile, connectionGeneration, jsonRpcRequestIdKey(id))
+        return synchronized(lock) {
+            val entry = entries[key] ?: return false
+            if (method != null &&
+                method != entry.prompt.method ||
+                sessionId != null &&
+                sessionId != entry.prompt.sessionId
+            ) {
+                return false
             }
+            entries.remove(key)
+            publishLocked()
+            true
         }
     }
 
@@ -891,13 +1185,17 @@ internal class ServerRequestRouter(
     fun revokeProfile(profile: String) {
         val revoked =
             synchronized(lock) {
+                grants.remove(profile)
+                allowedProfiles = allowedProfiles?.minus(profile)
                 val matched = entries.entries.filter { it.value.prompt.profile == profile }
                 matched.forEach { entries.remove(it.key) }
+                if (mutableDeliveryNotice.value?.profile == profile) mutableDeliveryNotice.value = null
                 if (matched.isNotEmpty()) publishLocked()
                 matched.map { it.value }
             }
         revoked.forEach { entry ->
-            entry.sendFrame(
+            safeSend(
+                entry.sendFrame,
                 buildJsonRpcNotShownErrorFrame(
                     id = entry.prompt.requestId,
                     method = entry.prompt.method,
@@ -910,13 +1208,16 @@ internal class ServerRequestRouter(
     fun clearForAccountBoundary() {
         val cleared =
             synchronized(lock) {
+                grants.clear()
                 val all = entries.values.toList()
                 entries.clear()
+                mutableDeliveryNotice.value = null
                 publishLocked()
                 all
             }
         cleared.forEach { entry ->
-            entry.sendFrame(
+            safeSend(
+                entry.sendFrame,
                 buildJsonRpcNotShownErrorFrame(
                     id = entry.prompt.requestId,
                     method = entry.prompt.method,

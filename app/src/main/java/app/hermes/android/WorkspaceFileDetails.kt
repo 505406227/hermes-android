@@ -27,9 +27,15 @@ internal fun FileHint(text: String) {
 }
 
 @Composable
-internal fun FileScope(page: WorkspaceFileController, area: FileArea?, path: String?) {
+internal fun FileScope(
+    page: WorkspaceFileController,
+    area: FileArea?,
+    path: String?,
+) {
     Column(
-        Modifier.fillMaxWidth().hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large)
+        Modifier
+            .fillMaxWidth()
+            .hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -47,7 +53,10 @@ internal fun FileScope(page: WorkspaceFileController, area: FileArea?, path: Str
 }
 
 @Composable
-internal fun FileFeedback(page: WorkspaceFileController, connectivity: ServiceIssue?) {
+internal fun FileFeedback(
+    page: WorkspaceFileController,
+    connectivity: ServiceIssue?,
+) {
     val modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     if (connectivity != null) {
         Text(connectionProblem(connectivity), modifier, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -79,7 +88,11 @@ internal fun WorkspaceFileDetails(
                 Text(file.entry.name, style = MaterialTheme.typography.headlineSmall)
                 FileScope(page, file.area, file.path)
                 if (file.path != file.resolvedPath) FileHint("实际位置 ${file.resolvedPath}")
-                val scope = file.artifact?.latest?.let { "版本 ${it.versionNumber} · " }.orEmpty()
+                val scope =
+                    file.artifact
+                        ?.latest
+                        ?.let { "版本 ${it.versionNumber} · " }
+                        .orEmpty()
                 FileHint("$scope${formatArtifactSize(file.size)} · ${file.mime}")
                 if (file.entry.isRuleFile) FileHint("这是规则文件。保存更改可能影响 Bot 的后续操作。")
                 if (!permitted) Text(FILE_SOURCE_CHANGED, color = MaterialTheme.colorScheme.error)
@@ -100,7 +113,10 @@ internal fun WorkspaceFileDetails(
                     if (file.area == FileArea.Workspace) {
                         if (page.canInsertHere) {
                             WorkspaceFileButton(
-                                "引用到原对话草稿", enabled = canAct, icon = AppIconName.Comment, click = page::insert,
+                                "引用到原对话草稿",
+                                enabled = canAct,
+                                icon = AppIconName.Comment,
+                                click = page::insert,
                             )
                         } else {
                             FileHint("请先打开原对话，再将文件引用加入草稿。")
@@ -142,7 +158,11 @@ internal fun WorkspaceFileDetails(
 }
 
 @Composable
-private fun ExportOptions(page: WorkspaceFileController, document: WorkspaceDocument, canAct: Boolean) {
+private fun ExportOptions(
+    page: WorkspaceFileController,
+    document: WorkspaceDocument,
+    canAct: Boolean,
+) {
     val checked = document.preflight
     Column(
         Modifier.fillMaxWidth().hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large).padding(14.dp),
@@ -160,9 +180,10 @@ private fun ExportOptions(page: WorkspaceFileController, document: WorkspaceDocu
                 }
             }
             for (status in checked.formats.filterNot { it.available }.groupBy { it.reason }) {
-                val labels = status.value.mapNotNull { option ->
-                    ReportFormat.entries.find { it.extension == option.format }?.label
-                }
+                val labels =
+                    status.value.mapNotNull { option ->
+                        ReportFormat.entries.find { it.extension == option.format }?.label
+                    }
                 FileHint("${labels.joinToString("、")} · ${status.key ?: "当前不可用"}")
             }
             WorkspaceFileButton("重新检查", HermesButtonStyle.Text, canAct, click = page::formats)
@@ -183,7 +204,10 @@ private fun ExportOptions(page: WorkspaceFileController, document: WorkspaceDocu
  * and UTF-16 pairs, in the draft. Never write the displayed page as the whole file. */
 private const val EDITOR_PAGE = 8192
 
-internal fun workspacePageEnd(text: String, start: Int): Int {
+internal fun workspacePageEnd(
+    text: String,
+    start: Int,
+): Int {
     if (text.length - start <= EDITOR_PAGE) return text.length
     var end = start + EDITOR_PAGE
     for (index in end - 1 downTo start + EDITOR_PAGE / 2) {
@@ -194,7 +218,11 @@ internal fun workspacePageEnd(text: String, start: Int): Int {
 }
 
 @Composable
-private fun WorkspaceEditor(page: WorkspaceFileController, document: WorkspaceDocument, editable: Boolean) {
+private fun WorkspaceEditor(
+    page: WorkspaceFileController,
+    document: WorkspaceDocument,
+    editable: Boolean,
+) {
     val draft = document.draft
     val start = document.section.start
     val end = document.section.end

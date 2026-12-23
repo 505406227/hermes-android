@@ -63,9 +63,12 @@ private fun PhonePreview.enabledIn(value: PhonePrompts): Boolean =
 internal fun PhonePreview.canRefresh(value: PhonePrompts): Boolean {
     if (!enabledIn(value)) return false
     if (field != null) return this == PhonePreview.LOCATION || this == PhonePreview.TIME || this == PhonePreview.DEVICE
-    if (this != PhonePreview.FIRST && value.everyEnabled &&
+    if (this != PhonePreview.FIRST &&
+        value.everyEnabled &&
         (value.time || value.deviceState || value.location || "{{时间}}" in value.everyTurn)
-    ) return true
+    ) {
+        return true
+    }
     if (this != PhonePreview.EVERY && value.firstEnabled && "{{时间}}" in value.firstTurn) return true
     return value.activeBlocks(first = this != PhonePreview.EVERY).any { block ->
         (this != PhonePreview.FIRST || block.phase == PromptPhase.First) &&
@@ -85,19 +88,25 @@ internal fun ProfileSettingsPromptPreview(
     var activeItem by rememberSaveable(item) { mutableStateOf(item) }
     var refresh by remember(activeItem, value, chatContract) { mutableStateOf(0) }
     var consumed by remember(activeItem, value, chatContract) { mutableStateOf(0) }
-    val includesLocation = chatContract != NativeChatContract.PlainDesktop && value.everyEnabled && value.location &&
-        activeItem in listOf(PhonePreview.LOCATION, PhonePreview.FULL_FIRST, PhonePreview.EVERY)
+    val includesLocation =
+        chatContract != NativeChatContract.PlainDesktop &&
+            value.everyEnabled &&
+            value.location &&
+            activeItem in listOf(PhonePreview.LOCATION, PhonePreview.FULL_FIRST, PhonePreview.EVERY)
     // Never keep a precise location on screen after the user downgrades or revokes access in Android.
-    val locationAccess = if (includesLocation) {
-        val resume = rememberProfileResumeRevision()
-        remember(context, value.precision, resume, refresh) {
-            when {
-                context.allowsPhoneLocation(value, value.precision) -> value.precision
-                context.allowsPhoneLocation(value, PhoneLocationPrecision.APPROXIMATE) -> PhoneLocationPrecision.APPROXIMATE
-                else -> null
+    val locationAccess =
+        if (includesLocation) {
+            val resume = rememberProfileResumeRevision()
+            remember(context, value.precision, resume, refresh) {
+                when {
+                    context.allowsPhoneLocation(value, value.precision) -> value.precision
+                    context.allowsPhoneLocation(value, PhoneLocationPrecision.APPROXIMATE) -> PhoneLocationPrecision.APPROXIMATE
+                    else -> null
+                }
             }
+        } else {
+            null
         }
-    } else null
     var text by remember(activeItem, value, chatContract, locationAccess) { mutableStateOf<String?>(null) }
     var preview by remember(activeItem, value, chatContract, locationAccess) { mutableStateOf<PhonePromptPreview?>(null) }
     var loading by remember(activeItem, value, chatContract, locationAccess) { mutableStateOf(true) }
@@ -111,14 +120,19 @@ internal fun ProfileSettingsPromptPreview(
             } else if (activeItem.field == null && !activeItem.enabledIn(value)) {
                 text = "已关闭"
             } else if (activeItem.field != null) {
-                text = if (includesLocation && locationAccess == null) "暂时没有定位"
-                else previewPhoneField(context, value, requireNotNull(activeItem.field), manual)
+                text =
+                    if (includesLocation && locationAccess == null) {
+                        "暂时没有定位"
+                    } else {
+                        previewPhoneField(context, value, requireNotNull(activeItem.field), manual)
+                    }
             } else {
-                val scope = when {
-                    activeItem == PhonePreview.FIRST -> value.copy(everyEnabled = false)
-                    includesLocation && locationAccess == null -> value.copy(location = false)
-                    else -> value
-                }
+                val scope =
+                    when {
+                        activeItem == PhonePreview.FIRST -> value.copy(everyEnabled = false)
+                        includesLocation && locationAccess == null -> value.copy(location = false)
+                        else -> value
+                    }
                 preview = preparePhonePrompt(context, scope, first = activeItem != PhonePreview.EVERY, freshLocation = manual)
             }
         } catch (e: CancellationException) {
@@ -182,7 +196,10 @@ internal fun ProfileSettingsPromptPreview(
         },
         dismissButton = {
             if (chatContract != NativeChatContract.PlainDesktop && activeItem.canRefresh(value)) {
-                TextButton(enabled = !loading, onClick = { loading = true; refresh++ }) {
+                TextButton(enabled = !loading, onClick = {
+                    loading = true
+                    refresh++
+                }) {
                     Text("刷新")
                 }
             }
@@ -213,7 +230,9 @@ private fun PromptPreviewRows(preview: PhonePromptPreview) {
             val details =
                 if (expandable) {
                     Modifier.clickable { open = !open }.semantics { stateDescription = if (open) "已展开" else "已折叠" }
-                } else Modifier
+                } else {
+                    Modifier
+                }
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -222,7 +241,15 @@ private fun PromptPreviewRows(preview: PhonePromptPreview) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = row.title + " · " + row.reason + if (!expandable) "" else if (open) "  ▴" else "  ▾",
+                    text =
+                        row.title + " · " + row.reason +
+                            if (!expandable) {
+                                ""
+                            } else if (open) {
+                                "  ▴"
+                            } else {
+                                "  ▾"
+                            },
                     color = labelColor,
                     style = MaterialTheme.typography.labelLarge,
                 )

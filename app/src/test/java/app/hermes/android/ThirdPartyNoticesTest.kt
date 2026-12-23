@@ -18,9 +18,11 @@ class ThirdPartyNoticesTest {
 
         fun ver(key: String): String = versions[key] ?: error("Missing '$key' in libs.versions.toml")
 
+        val webRtc = "WebRTC Android SDK ${ver("webrtc")}"
         val expectedInNotices =
             listOf(
                 "Android Gradle Plugin ${ver("agp")}",
+                webRtc,
                 "Kotlin ${ver("kotlin")}",
                 "协程 ${ver("coroutines")}",
                 "Compose BOM ${ver("composeBom")}",
@@ -48,6 +50,7 @@ class ThirdPartyNoticesTest {
 
         val expectedInComponents =
             listOf(
+                webRtc,
                 "Kotlin ${ver("kotlin")}",
                 "协程 ${ver("coroutines")}",
                 "Compose BOM ${ver("composeBom")}",
@@ -70,6 +73,26 @@ class ThirdPartyNoticesTest {
             assertTrue("components.txt missing: $needle", components.contains(needle))
         }
 
+        val webRtcNotice = File(repoRoot, "gateway/notices/WebRTC.txt").readText(Charsets.UTF_8)
+        val coordinate = "io.github.webrtc-sdk:android-prefixed-stripped:${ver("webrtc")}"
+        assertTrue("components.txt missing $coordinate", components.contains(coordinate))
+        val expectedInWebRtc =
+            listOf(
+                webRtc,
+                coordinate,
+                "Copyright (c) 2023 WebRTC SDKs",
+                "Copyright (c) 2011, The WebRTC project authors.",
+                "Additional IP Rights Grant (Patents)",
+                "for this implementation of the WebRTC code package shall terminate",
+            )
+        for (needle in expectedInWebRtc) {
+            assertTrue("WebRTC.txt missing: $needle", webRtcNotice.contains(needle))
+        }
+        val dependencies = File(repoRoot, "gateway/notices/WebRTC-Dependencies.txt").readText(Charsets.UTF_8)
+        val android = File(repoRoot, "gateway/notices/WebRTC-Android.txt").readText(Charsets.UTF_8)
+        assertTrue(dependencies.contains(webRtc) && android.contains(webRtc))
+        assertTrue(dependencies.contains("This software is based in part on the work of the Independent JPEG Group."))
+        assertTrue(android.contains("android_toolchain/NOTICE"))
         assertTrue(
             "GeckoView.txt missing version ${ver("geckoview")}",
             geckoNotice.contains("GeckoView ${ver("geckoview")}"),

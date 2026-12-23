@@ -35,8 +35,12 @@ private const val PENDING = "pending"
 private val suffixPattern = Regex("(?:-[0-9a-f]{10})?")
 private val reportAttempt = Regex("[0-9a-f]{32}")
 
-
-internal data class VerifiedReportOutput(val path: String, val name: String, val suffix: String, val images: Int)
+internal data class VerifiedReportOutput(
+    val path: String,
+    val name: String,
+    val suffix: String,
+    val images: Int,
+)
 
 /** The snapshot hash belongs to the source, not to the generated document. Validate the
  * entire native receipt against the original read before offering the output for download. */
@@ -51,14 +55,24 @@ internal fun verifiedReportOutput(
     val requested = result.optJSONArray("requested") ?: return null
     val outputs = result.optJSONObject("outputs") ?: return null
     val output = outputs.optJSONObject(key) ?: return null
-    if (result.opt("ok") != true || result.opt("snapshot_sha256") != snapshotDigest ||
-        requested.length() != 1 || requested.opt(0) != key || outputs.length() != 1 ||
-        output.opt("verified") != true || accepted.opt("available") != true || accepted.has("reason")
-    ) return null
+    if (result.opt("ok") != true ||
+        result.opt("snapshot_sha256") != snapshotDigest ||
+        requested.length() != 1 ||
+        requested.opt(0) != key ||
+        outputs.length() != 1 ||
+        output.opt("verified") != true ||
+        accepted.opt("available") != true ||
+        accepted.has("reason")
+    ) {
+        return null
+    }
     for (node in listOf(result, accepted, output)) {
-        if (node.has("error") || node.has("ref") ||
+        if (node.has("error") ||
+            node.has("ref") ||
             listOf("ok", "accepted", "success", "verified").any { node.has(it) && node.opt(it) != true }
-        ) return null
+        ) {
+            return null
+        }
     }
     val stem = workspaceFileBasename(resolvedPath).substringBeforeLast('.')
     if (stem.isBlank()) return null
@@ -71,9 +85,12 @@ internal fun verifiedReportOutput(
     if (!suffixPattern.matches(suffix)) return null
     val path = workspaceJoinPath(target, name)
     if (path != output.opt("path")) return null
-    val images = if (format == ReportFormat.Markdown) {
-        output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return null
-    } else 0
+    val images =
+        if (format == ReportFormat.Markdown) {
+            output.nativeInteger("images")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return null
+        } else {
+            0
+        }
     return VerifiedReportOutput(path, name, suffix, images)
 }
 

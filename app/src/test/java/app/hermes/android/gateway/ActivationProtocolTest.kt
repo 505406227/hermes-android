@@ -3,7 +3,6 @@ package app.hermes.android.gateway
 import app.hermes.android.ProviderCatalog
 import app.hermes.android.ServiceIssue
 import app.hermes.android.localServiceTemplates
-import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 /** All endpoints use a one-test certificate. No configured service or real credential is used. */
 class ActivationProtocolTest {
@@ -86,10 +86,11 @@ class ActivationProtocolTest {
 
     @Test
     fun miniMaxDiscoveryAndConversationUseTheSameDestinationWithTheirOwnAuthContracts() {
-        val defaults = mapOf(
-            "minimax" to "https://api.minimax.io/anthropic",
-            "minimax-cn" to "https://api.minimax.cn/anthropic",
-        )
+        val defaults =
+            mapOf(
+                "minimax" to "https://api.minimax.io/anthropic",
+                "minimax-cn" to "https://api.minimax.cn/anthropic",
+            )
         val regions = requireNotNull(ProviderCatalog.byId("minimax")).regions
         for ((id, base) in defaults) {
             val region = regions.single { it.id == id }
@@ -99,10 +100,13 @@ class ActivationProtocolTest {
             assertEquals(region.apiMode, template.apiMode)
         }
         for (base in defaults.values + "https://api.minimaxi.com/anthropic") {
-            val provider = Provider(
-                requireNotNull(PhoneProtocol.endpoint(base)), "synthetic", "example",
-                apiMode = Provider.API_MODE_ANTHROPIC_MESSAGES,
-            )
+            val provider =
+                Provider(
+                    requireNotNull(PhoneProtocol.endpoint(base)),
+                    "synthetic",
+                    "example",
+                    apiMode = Provider.API_MODE_ANTHROPIC_MESSAGES,
+                )
             val saved = Provider.decode(provider.encode())
             assertEquals(base, saved.url.toString())
             val catalog = ProviderModels.request(saved)
@@ -120,10 +124,13 @@ class ActivationProtocolTest {
 
     @Test
     fun nativeAndExplicitCompatibleMessagesNeverBorrowAnotherServicesAuthentication() {
-        val compatible = Provider(
-            requireNotNull(PhoneProtocol.endpoint("https://proxy.invalid/org/anthropic/v1")), "synthetic", "example",
-            apiMode = Provider.API_MODE_ANTHROPIC_MESSAGES,
-        )
+        val compatible =
+            Provider(
+                requireNotNull(PhoneProtocol.endpoint("https://proxy.invalid/org/anthropic/v1")),
+                "synthetic",
+                "example",
+                apiMode = Provider.API_MODE_ANTHROPIC_MESSAGES,
+            )
         val native = compatible.copy(url = requireNotNull(PhoneProtocol.endpoint("https://api.anthropic.com/v1")))
         for (entry in listOf(compatible, native)) {
             val catalog = ProviderModels.request(entry)
@@ -182,16 +189,22 @@ class ActivationProtocolTest {
         val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
         val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
         val tls = HandshakeCertificates.Builder().heldCertificate(cert).build()
-        val client = OkHttpClient.Builder()
-            .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client =
+            OkHttpClient
+                .Builder()
+                .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
         val messages = mode == Provider.API_MODE_ANTHROPIC_MESSAGES
         MockWebServer().use { host ->
             host.useHttps(tls.sslSocketFactory(), false)
             host.start()
             val provider = Provider(host.url(root), "synthetic", "test-model-key", apiMode = mode)
-            fun verify(method: String, destination: String): RecordedRequest {
+
+            fun verify(
+                method: String,
+                destination: String,
+            ): RecordedRequest {
                 val sent = checkNotNull(host.takeRequest(2, TimeUnit.SECONDS))
                 assertEquals(method, sent.method)
                 assertEquals("/private/v1/$destination", sent.path)
@@ -217,11 +230,16 @@ class ActivationProtocolTest {
                 verify("GET", "models")
                 assertEquals(0, other.requestCount)
                 ModelRelay(provider, client).use { relay ->
-                    fun call(route: String, grant: String = relay.grant): Request {
-                        val request = Request.Builder()
-                            .url("http://127.0.0.1:${relay.port}/v1/$route")
-                            .header("X-Private-Only", "private-test-value")
-                            .header("Cookie", "device=user")
+                    fun call(
+                        route: String,
+                        grant: String = relay.grant,
+                    ): Request {
+                        val request =
+                            Request
+                                .Builder()
+                                .url("http://127.0.0.1:${relay.port}/v1/$route")
+                                .header("X-Private-Only", "private-test-value")
+                                .header("Cookie", "device=user")
                         if (messages) request.header("x-api-key", grant) else request.header("Authorization", "Bearer $grant")
                         if (route != "models") request.post(payload.toRequestBody("application/json".toMediaType()))
                         return request.build()

@@ -868,7 +868,10 @@ internal class TerminalClient(
         }
     }
 
-    private fun channel(session: LiveSession, closing: Boolean = false): ServiceTarget? =
+    private fun channel(
+        session: LiveSession,
+        closing: Boolean = false,
+    ): ServiceTarget? =
         services?.let {
             ServiceTarget(
                 ServiceId.HERMES_WS_TERMINAL,
@@ -1429,9 +1432,13 @@ internal class TerminalClient(
                     // Reattach only to the retained terminal. Never start a new shell, replay
                     // buffered input or repeat a close command because a connection recovered.
                     synchronized(lock) {
-                        if (session.intentionalClose || session.connectGeneration != gen ||
-                            session.terminalId.isNullOrBlank() || sessions[session.tabId] !== session
-                        ) return@launch
+                        if (session.intentionalClose ||
+                            session.connectGeneration != gen ||
+                            session.terminalId.isNullOrBlank() ||
+                            sessions[session.tabId] !== session
+                        ) {
+                            return@launch
+                        }
                     }
                     connectTab(session.tabId)
                 }

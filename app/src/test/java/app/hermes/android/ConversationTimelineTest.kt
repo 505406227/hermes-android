@@ -254,17 +254,25 @@ class ConversationTimelineTest {
         val first = userMsg("重复问题", sentAt = 12)
         val second = first.copy()
         val answer = assistantMsg("说明", 8)
-        val session = SessionState("chat").apply {
-            botProfile = "alpha"
-            sessionId = "s1"
-            messages = listOf(first, answer, second)
-        }
+        val session =
+            SessionState("chat").apply {
+                botProfile = "alpha"
+                sessionId = "s1"
+                messages = listOf(first, answer, second)
+            }
         assertNull(session.locateHistoryMessage(first.copy()))
         val location = requireNotNull(session.locateHistoryMessage(second))
         assertTrue(location.original === second)
         assertTrue(location.canReveal(session))
         assertNull(location.rowId)
-        assertFalse(location.belongsTo(SessionState("chat").apply { botProfile = "alpha"; sessionId = "s1" }))
+        assertFalse(
+            location.belongsTo(
+                SessionState("chat").apply {
+                    botProfile = "alpha"
+                    sessionId = "s1"
+                },
+            ),
+        )
         val rows = deriveLoadedTimelineNodes(session.messages)
         val old = ChatReadingPosition(listOf(ReadingMark(ReadingRow("assistant", 8, null, 0), "body:read", 44, 78)), 57)
         session.readingPosition = old
@@ -292,11 +300,12 @@ class ConversationTimelineTest {
     fun unknownIndexEntryOrNonQuestionCannotRevealAnotherMessage() {
         val remote = listOf(RemoteTimelineEntry(18, "问题"))
         val node = mergeTimelineWithServerIndex(emptyList(), remote).single()
-        val session = SessionState("chat").apply {
-            botProfile = "alpha"
-            sessionId = "s1"
-            messages = listOf(assistantMsg("同号回答", 18))
-        }
+        val session =
+            SessionState("chat").apply {
+                botProfile = "alpha"
+                sessionId = "s1"
+                messages = listOf(assistantMsg("同号回答", 18))
+            }
         val navigator = ConversationTimelineNavigator()
         assertNull(navigator.destination(session, node, emptyList()))
         val request = requireNotNull(navigator.destination(session, node, remote))
@@ -308,32 +317,34 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun timelineRefusesMissingOwnerOrRepeatedCursorBeforeAcceptingIndex() = runBlocking {
-        withDashboardTestApi { server, api ->
-            val client = ConversationTimelineClient(api.origin, api.authenticatedHttpClient, { api.identity })
-            val page = JSONObject()
-                .put("session_id", "s1")
-                .put("entries", JSONArray().put(JSONObject().put("row_id", 11).put("preview", "提问")))
-                .put("pagination", JSONObject().put("has_more", true).put("next_cursor", 3))
-            for (body in listOf(JSONObject(page.toString()), page.put("profile", "alpha"))) {
-                server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString()))
-                try {
-                    client.fetchIndex("s1", "alpha", afterRowId = 3)
-                    fail("Unverified index")
-                } catch (e: ApiException) {
-                    assertEquals(502, e.httpCode)
+    fun timelineRefusesMissingOwnerOrRepeatedCursorBeforeAcceptingIndex() =
+        runBlocking {
+            withDashboardTestApi { server, api ->
+                val client = ConversationTimelineClient(api.origin, api.authenticatedHttpClient, { api.identity })
+                val page =
+                    JSONObject()
+                        .put("session_id", "s1")
+                        .put("entries", JSONArray().put(JSONObject().put("row_id", 11).put("preview", "提问")))
+                        .put("pagination", JSONObject().put("has_more", true).put("next_cursor", 3))
+                for (body in listOf(JSONObject(page.toString()), page.put("profile", "alpha"))) {
+                    server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString()))
+                    try {
+                        client.fetchIndex("s1", "alpha", afterRowId = 3)
+                        fail("Unverified index")
+                    } catch (e: ApiException) {
+                        assertEquals(502, e.httpCode)
+                    }
+                    assertNull(client.cached("alpha", "s1"))
                 }
-                assertNull(client.cached("alpha", "s1"))
+                try {
+                    client.fetchIndex("s1", "alpha") { throw ApiException("已撤权", 403) }
+                    fail("Unexpected request")
+                } catch (e: ApiException) {
+                    assertEquals(403, e.httpCode)
+                }
+                assertEquals(2, server.requestCount)
             }
-            try {
-                client.fetchIndex("s1", "alpha") { throw ApiException("已撤权", 403) }
-                fail("Unexpected request")
-            } catch (e: ApiException) {
-                assertEquals(403, e.httpCode)
-            }
-            assertEquals(2, server.requestCount)
         }
-    }
 
     @Test
     fun bookmarkStoreIsolatesPerBotAndSessionAndPrunesRemovedBots() {
@@ -463,7 +474,9 @@ class ConversationTimelineTest {
                 assertNull(client.cached(profile = "alpha", sessionId = "sess-9"))
 
                 // TTL expiration drops cached entries cleanly.
-                server.enqueue(MockResponse().setResponseCode(403).addHeader("Content-Type", "application/json").setBody("""{"detail":"forbidden"}"""))
+                server.enqueue(
+                    MockResponse().setResponseCode(403).addHeader("Content-Type", "application/json").setBody("""{"detail":"forbidden"}"""),
+                )
                 nowMs += 120_000L
                 try {
                     client.fetchIndex(sessionId = "sess-9", profile = "alpha")
@@ -498,8 +511,12 @@ class ConversationTimelineTest {
                                 .put(JSONObject().put("row_id", 20).put("preview", "第二问").put("timestamp", 1734703600))
                                 .put(JSONObject().put("row_id", 30).put("preview", "尾部提问").put("timestamp", 1734707200)),
                         ).put("pagination", JSONObject().put("has_more", false).put("next_cursor", JSONObject.NULL).put("total", 3))
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(tailOnly.toString()))
-                server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(fullHistory.toString()))
+                server.enqueue(
+                    MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(tailOnly.toString()),
+                )
+                server.enqueue(
+                    MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(fullHistory.toString()),
+                )
                 server.start()
 
                 val client =

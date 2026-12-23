@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.Manifest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -183,50 +184,55 @@ class MobileGrantPolicyTest {
             // Step 11..15: 5 calendar mutations (2 creates with rich fields, 2 updates, 1 explicitly authorized auto-delete)
             val mutationSpecs =
                 listOf(
-                    "mut-1" to Pair(
-                        "calendar.create",
-                        JSONObject()
-                            .put("calendar_id", "personal")
-                            .put("title", "深度学习")
-                            .put("start", "2026-04-06T09:00:00+08:00")
-                            .put("end", "2026-04-06T11:00:00+08:00")
-                            .put("location", "书房")
-                            .put("reminder_minutes", JSONArray(listOf(15)))
-                            .put("recurrence", "FREQ=WEEKLY;BYDAY=MO,WE,FR")
-                            .put("notes", "系统学习两小时"),
-                    ),
-                    "mut-2" to Pair(
-                        "calendar.create",
-                        JSONObject()
-                            .put("calendar_id", "work")
-                            .put("title", "项目复盘")
-                            .put("start", "2026-04-07T14:00:00+08:00")
-                            .put("end", "2026-04-07T16:00:00+08:00")
-                            .put("attendees", JSONArray(listOf("alice@example.invalid"))),
-                    ),
-                    "mut-3" to Pair(
-                        "calendar.update",
-                        JSONObject()
-                            .put("event_id", "ev-101")
-                            .put("calendar_id", "personal")
-                            .put("start", "2026-04-08T10:00:00+08:00")
-                            .put("end", "2026-04-08T12:00:00+08:00")
-                            .put("title", "调整后的任务"),
-                    ),
-                    "mut-4" to Pair(
-                        "calendar.update",
-                        JSONObject()
-                            .put("event_id", "ev-102")
-                            .put("calendar_id", "work")
-                            .put("location", "会议室 B"),
-                    ),
-                    "mut-5" to Pair(
-                        "calendar.delete",
-                        JSONObject()
-                            .put("event_id", "ev-old-conflict")
-                            .put("calendar_id", "personal")
-                            .put("delete_series", false),
-                    ),
+                    "mut-1" to
+                        Pair(
+                            "calendar.create",
+                            JSONObject()
+                                .put("calendar_id", "personal")
+                                .put("title", "深度学习")
+                                .put("start", "2026-04-06T09:00:00+08:00")
+                                .put("end", "2026-04-06T11:00:00+08:00")
+                                .put("location", "书房")
+                                .put("reminder_minutes", JSONArray(listOf(15)))
+                                .put("recurrence", "FREQ=WEEKLY;BYDAY=MO,WE,FR")
+                                .put("notes", "系统学习两小时"),
+                        ),
+                    "mut-2" to
+                        Pair(
+                            "calendar.create",
+                            JSONObject()
+                                .put("calendar_id", "work")
+                                .put("title", "项目复盘")
+                                .put("start", "2026-04-07T14:00:00+08:00")
+                                .put("end", "2026-04-07T16:00:00+08:00")
+                                .put("attendees", JSONArray(listOf("alice@example.invalid"))),
+                        ),
+                    "mut-3" to
+                        Pair(
+                            "calendar.update",
+                            JSONObject()
+                                .put("event_id", "ev-101")
+                                .put("calendar_id", "personal")
+                                .put("start", "2026-04-08T10:00:00+08:00")
+                                .put("end", "2026-04-08T12:00:00+08:00")
+                                .put("title", "调整后的任务"),
+                        ),
+                    "mut-4" to
+                        Pair(
+                            "calendar.update",
+                            JSONObject()
+                                .put("event_id", "ev-102")
+                                .put("calendar_id", "work")
+                                .put("location", "会议室 B"),
+                        ),
+                    "mut-5" to
+                        Pair(
+                            "calendar.delete",
+                            JSONObject()
+                                .put("event_id", "ev-old-conflict")
+                                .put("calendar_id", "personal")
+                                .put("delete_series", false),
+                        ),
                 )
             for ((id, spec) in mutationSpecs) {
                 elapsedMs += 35_000L
@@ -877,7 +883,14 @@ class MobileGrantPolicyTest {
                     ),
                 )
             assertEquals("full_details", detailAnswer.getJSONObject("data").getString("coverage"))
-            assertEquals("项目 A 评审", detailAnswer.getJSONObject("data").getJSONArray("events").getJSONObject(0).getString("title"))
+            assertEquals(
+                "项目 A 评审",
+                detailAnswer
+                    .getJSONObject("data")
+                    .getJSONArray("events")
+                    .getJSONObject(0)
+                    .getString("title"),
+            )
 
             // Autonomous calendar + location read via MobileRequestProcessor runs with ZERO confirmation prompts!
             val prompts = AtomicInteger(0)
@@ -1532,5 +1545,662 @@ class MobileGrantPolicyTest {
         assertFalse(lease.isStillValid())
         assertEquals(0, coordinator.activeCount())
         assertEquals(MobileExecutionStatus.CANCELLED_BY_REVOCATION, coordinator.entriesFor(subjectA).first().status)
+    }
+
+    @Test
+    fun permanentRevocationAndSameNameRepairStartEmptyWithoutRestoringHighRiskGrants() {
+        val (store, coordinator, _) = newFixture()
+        val metadata = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+        store.upsert(fullCalendarGrant(subject = subjectA, allowBackground = true, allowScreenLocked = true))
+        store.upsert(fullCalendarGrant(subject = subjectOtherBot, allowBackground = true, allowScreenLocked = false))
+
+        assertTrue(hasPersistentBackgroundGrant(store, subjectA, baseWallMs))
+        assertTrue(hasPersistentBackgroundGrant(store, subjectOtherBot, baseWallMs))
+
+        // Permanent revocation clears subjectA grants without touching subjectOtherBot.
+        coordinator.revokeSubject(subjectA, baseWallMs + 10L)
+        assertTrue(store.activeGrantsFor(subjectA, baseWallMs + 10L).isEmpty())
+        assertTrue(ConnectorWireRegistration.fromActiveGrants(store.activeGrantsFor(subjectA, baseWallMs + 10L)).grants.isEmpty())
+        assertFalse(hasPersistentBackgroundGrant(store, subjectA, baseWallMs + 10L))
+        assertTrue(hasPersistentBackgroundGrant(store, subjectOtherBot, baseWallMs + 10L))
+
+        // Retiring subjectA (e.g., same-name Bot rebuild) leaves subjectOtherBot untouched and re-pairs empty.
+        retireMobileSubjects(
+            exit = MobileProfileExit(subjectA.normalizedOrigin, subjectA.accountIdentity) { it == subjectA.botProfile },
+            store = store,
+            metadata = metadata,
+            registrations = listOf(subjectA),
+        )
+        assertTrue(store.isRetired(subjectA))
+        assertFalse(store.isRetired(subjectOtherBot))
+        val gen = store.subjectGenerationFor(subjectA)
+        store.pairedEmpty(subjectA, gen)
+        assertFalse(store.isRetired(subjectA))
+        assertTrue(store.activeGrantsFor(subjectA, baseWallMs + 20L).isEmpty())
+        assertFalse(hasPersistentBackgroundGrant(store, subjectA, baseWallMs + 20L))
+    }
+
+    @Test
+    fun hasAnyPermittingGrantReflectsActiveRevokedDenyAndRetiredStates() {
+        val (store, coordinator, _) = newFixture()
+        assertFalse(hasAnyPermittingGrant(store, subjectA, baseWallMs))
+
+        store.upsert(fullCalendarGrant(subject = subjectA, allowBackground = false))
+        assertTrue(hasAnyPermittingGrant(store, subjectA, baseWallMs))
+
+        // DENY on the only granted capability causes hasAnyPermittingGrant to return false.
+        val deny =
+            store.upsert(
+                MobileCapabilityGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.CALENDAR,
+                    allowedOperations = emptySet(),
+                    dataScope = MobileDataScope(),
+                    confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                    duration = MobileGrantDuration.DENY,
+                    createdAtWallMs = baseWallMs,
+                ),
+            )
+        assertFalse(hasAnyPermittingGrant(store, subjectA, baseWallMs))
+
+        // Revoking DENY restores permitting state; revoking subject clears it immediately.
+        coordinator.revokeGrant(subjectA, deny.grantId, baseWallMs + 10L)
+        assertTrue(hasAnyPermittingGrant(store, subjectA, baseWallMs + 10L))
+        coordinator.revokeSubject(subjectA, baseWallMs + 20L)
+        assertFalse(hasAnyPermittingGrant(store, subjectA, baseWallMs + 20L))
+    }
+
+    @Test
+    fun singleCalendarCreateWithoutCalendarIdMatchesScopeWhileMultiCalendarAndUpdateDeleteFailClosed() {
+        val (store, _, engine) = newFixture()
+        store.upsert(fullCalendarGrant(calendarIds = setOf("cal-only"), allCalendars = false))
+
+        // Single authorized calendar: omitting calendar_id on calendar.create is unambiguous and in-scope.
+        val createWithoutCal =
+            MobileActionAccessRequest(
+                subject = subjectA,
+                capability = MobileCapability.CALENDAR,
+                operation = MobileOperationType.CREATE,
+                actionName = "calendar.create",
+                requestId = "single-create-omit",
+                nowWallMs = baseWallMs,
+                requestedCalendarIds = emptySet(),
+            )
+        assertTrue(engine.evaluate(createWithoutCal) is MobileGrantDecision.AllowAutonomous)
+
+        // Single authorized calendar: omitting calendar_id on calendar.update/delete still fails closed!
+        val updateWithoutCal =
+            createWithoutCal.copy(
+                operation = MobileOperationType.UPDATE,
+                actionName = "calendar.update",
+                requestId = "single-upd-omit",
+            )
+        val updateDecision = engine.evaluate(updateWithoutCal)
+        assertTrue(updateDecision is MobileGrantDecision.RequireConfirmation && updateDecision.reason == ConfirmationReason.OUT_OF_SCOPE)
+
+        val deleteWithoutCal =
+            createWithoutCal.copy(
+                operation = MobileOperationType.DELETE,
+                actionName = "calendar.delete",
+                requestId = "single-del-omit",
+            )
+        val deleteDecision = engine.evaluate(deleteWithoutCal)
+        assertTrue(deleteDecision is MobileGrantDecision.RequireConfirmation && deleteDecision.reason == ConfirmationReason.OUT_OF_SCOPE)
+
+        // Multiple authorized calendars: omitting calendar_id on calendar.create is ambiguous -> OutOfScope.
+        val (storeMulti, _, engineMulti) = newFixture()
+        storeMulti.upsert(fullCalendarGrant(calendarIds = setOf("cal-1", "cal-2"), allCalendars = false))
+        val multiCreateDecision = engineMulti.evaluate(createWithoutCal.copy(requestId = "multi-create-omit"))
+        assertTrue(
+            multiCreateDecision is MobileGrantDecision.RequireConfirmation && multiCreateDecision.reason == ConfirmationReason.OUT_OF_SCOPE,
+        )
+    }
+
+    @Test
+    fun wireRegistrationRespectsReadOnlyCalendarsCreateOnlyWriteDuringTaskExclusionAndMinimalReminderFeatures() {
+        // 1. UPDATE/DELETE-only calendar grant must NOT emit calendar.write (2.0.4 only supports calendar.create).
+        val updateDeleteOnly =
+            fullCalendarGrant(
+                operations = setOf(MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                calendarIds = setOf("cal-rw"),
+            )
+        val wireUpdateDelete = ConnectorWireRegistration.fromActiveGrants(listOf(updateDeleteOnly))
+        assertTrue(wireUpdateDelete.grants.isEmpty())
+        assertTrue(wireUpdateDelete.calendarAliases.isEmpty())
+
+        val readUpdateDelete =
+            fullCalendarGrant(
+                operations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE, MobileOperationType.DELETE),
+                calendarIds = setOf("cal-rw"),
+            )
+        val wireReadNoCreate = ConnectorWireRegistration.fromActiveGrants(listOf(readUpdateDelete))
+        assertEquals(setOf("calendar.read"), wireReadNoCreate.grants)
+        assertFalse(wireReadNoCreate.calendarAliases.single().writable)
+
+        // 2. Read-only calendar must NOT emit calendar.write even when CREATE is granted.
+        val readCreateGrant =
+            fullCalendarGrant(
+                operations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                calendarIds = setOf("cal-ro"),
+            )
+        val wireReadOnlyCal =
+            ConnectorWireRegistration.fromActiveGrants(
+                grants = listOf(readCreateGrant),
+                writableCalendarIds = setOf("cal-rw"),
+            )
+        assertEquals(setOf("calendar.read"), wireReadOnlyCal.grants)
+        assertEquals(1, wireReadOnlyCal.calendarAliases.size)
+        assertFalse(wireReadOnlyCal.calendarAliases.single().writable)
+
+        // Write-only on a read-only calendar emits nothing at all.
+        val createOnlyReadOnlyCal =
+            fullCalendarGrant(
+                operations = setOf(MobileOperationType.CREATE),
+                calendarIds = setOf("cal-ro"),
+            )
+        val wireEmptyRo =
+            ConnectorWireRegistration.fromActiveGrants(
+                grants = listOf(createOnlyReadOnlyCal),
+                writableCalendarIds = setOf("cal-rw"),
+            )
+        assertTrue(wireEmptyRo.grants.isEmpty())
+        assertTrue(wireEmptyRo.calendarAliases.isEmpty())
+
+        // Mixed writable + read-only calendars report accurate per-calendar writable flags.
+        val mixedAllCals =
+            fullCalendarGrant(
+                operations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                calendarIds = emptySet(),
+                allCalendars = true,
+            )
+        val wireMixed =
+            ConnectorWireRegistration.fromActiveGrants(
+                grants = listOf(mixedAllCals),
+                availableCalendarIds = setOf("cal-rw", "cal-ro"),
+                writableCalendarIds = setOf("cal-rw"),
+            )
+        assertEquals(setOf("calendar.read", "calendar.write"), wireMixed.grants)
+        val byId = wireMixed.calendarAliases.associateBy { it.id }
+        assertEquals(true, byId["cal-rw"]?.writable)
+        assertEquals(false, byId["cal-ro"]?.writable)
+
+        // Resolver marking a calendar read-only also prevents calendar.write even when writableCalendarIds is null.
+        val wireResolverRo =
+            ConnectorWireRegistration.fromActiveGrants(
+                grants = listOf(readCreateGrant),
+                calendarAliasResolver = { id, _ -> ConnectorCalendarAlias(id, "只读节假日", writable = false) },
+            )
+        assertEquals(setOf("calendar.read"), wireResolverRo.grants)
+        assertFalse(wireResolverRo.calendarAliases.single().writable)
+
+        // 3. DURING_TASK grants are excluded from connector v2.0.4 wire (no task_id/session_id in 2.0.4).
+        val duringTaskCal =
+            fullCalendarGrant(
+                duration = MobileGrantDuration.DURING_TASK,
+                boundTaskId = "task-local-1",
+            )
+        val wireDuringTask = ConnectorWireRegistration.fromActiveGrants(listOf(duringTaskCal))
+        assertTrue(wireDuringTask.grants.isEmpty())
+        assertTrue(wireDuringTask.calendarAliases.isEmpty())
+
+        // 4. REMINDERS emits minimal grants & features per operation (DELETE only -> alarms.manage, CREATE only -> no reminders.update).
+        fun remGrant(ops: Set<MobileOperationType>) =
+            MobileCapabilityGrant(
+                subject = subjectA,
+                capability = MobileCapability.REMINDERS,
+                allowedOperations = ops,
+                dataScope = MobileDataScope(allReminders = true),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                createdAtWallMs = baseWallMs,
+            )
+        val remDeleteOnly = ConnectorWireRegistration.fromActiveGrants(listOf(remGrant(setOf(MobileOperationType.DELETE))))
+        assertEquals(setOf("alarms.manage"), remDeleteOnly.grants)
+        assertTrue(remDeleteOnly.features.isEmpty())
+
+        val remCreateOnly = ConnectorWireRegistration.fromActiveGrants(listOf(remGrant(setOf(MobileOperationType.CREATE))))
+        assertEquals(setOf("reminders.write", "alarms.manage"), remCreateOnly.grants)
+        assertEquals(setOf("reminders.query"), remCreateOnly.features)
+
+        val remUpdateOnly = ConnectorWireRegistration.fromActiveGrants(listOf(remGrant(setOf(MobileOperationType.UPDATE))))
+        assertEquals(setOf("reminders.write"), remUpdateOnly.grants)
+        assertEquals(setOf("reminders.update"), remUpdateOnly.features)
+
+        // 5. FILES, NOTIFICATIONS, DEVICE_EXECUTION never map to connector wire.
+        val nonConnectorGrants =
+            listOf(
+                MobileCapabilityGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.FILES,
+                    allowedOperations = setOf(MobileOperationType.READ, MobileOperationType.UPDATE),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf("content://tree/a")),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = baseWallMs,
+                ),
+                MobileCapabilityGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.NOTIFICATIONS,
+                    allowedOperations = setOf(MobileOperationType.SEND),
+                    dataScope = MobileDataScope(),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = baseWallMs,
+                ),
+                MobileCapabilityGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.DEVICE_EXECUTION,
+                    allowedOperations = setOf(MobileOperationType.EXECUTE),
+                    dataScope = MobileDataScope(),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    createdAtWallMs = baseWallMs,
+                ),
+            )
+        assertTrue(ConnectorWireRegistration.fromActiveGrants(nonConnectorGrants).grants.isEmpty())
+    }
+
+    @Test
+    fun editorGrantSanitizationPreventsDenyInheritanceEnforcesLockDependencyAndRejectsUnsupportedDuringTask() {
+        // 1. Saving DENY strips all previous ops, scope, overrides, confirmation mode, and bg/lock flags.
+        val denied =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.CALENDAR,
+                    duration = MobileGrantDuration.DENY,
+                    selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE, MobileOperationType.DELETE),
+                    dataScope =
+                        MobileDataScope(
+                            allCalendars = true,
+                            calendarIds = setOf("cal-1"),
+                            calendarDetailLevel = CalendarDetailLevel.FULL_DETAILS,
+                        ),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    operationConfirmationOverrides = mapOf(MobileOperationType.DELETE to MobileConfirmationMode.ALWAYS_ASK),
+                    allowBackground = true,
+                    allowScreenLocked = true,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        assertEquals(MobileGrantDuration.DENY, denied.duration)
+        assertTrue(denied.allowedOperations.isEmpty())
+        assertEquals(MobileDataScope(), denied.dataScope)
+        assertEquals(MobileConfirmationMode.ALWAYS_ASK, denied.confirmationMode)
+        assertTrue(denied.operationConfirmationOverrides.isEmpty())
+        assertFalse(denied.allowBackground)
+        assertFalse(denied.allowScreenLocked)
+
+        // 2. allowScreenLocked requires allowBackground in editor sanitization, JSON deserialization, and policy engine.
+        val lockWithoutBg =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.CALENDAR,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(calendarIds = setOf("cal-1")),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    allowBackground = false,
+                    allowScreenLocked = true,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        assertFalse(lockWithoutBg.allowBackground)
+        assertFalse(lockWithoutBg.allowScreenLocked)
+
+        val brokenJson =
+            fullCalendarGrant(allowBackground = false, allowScreenLocked = true).toJson()
+        val parsed = requireNotNull(MobileCapabilityGrant.fromJson(brokenJson))
+        assertFalse(parsed.allowBackground)
+        assertFalse(parsed.allowScreenLocked)
+
+        val (store, _, engine) = newFixture()
+        store.upsert(fullCalendarGrant(allowBackground = false, allowScreenLocked = true))
+        val lockedDecision =
+            engine.evaluate(
+                MobileActionAccessRequest(
+                    subject = subjectA,
+                    capability = MobileCapability.CALENDAR,
+                    operation = MobileOperationType.READ,
+                    actionName = "calendar.events",
+                    requestId = "locked-no-bg",
+                    nowWallMs = baseWallMs,
+                    requestedCalendarIds = setOf("work"),
+                    inForeground = true,
+                    screenUnlocked = false,
+                ),
+            )
+        assertTrue(
+            lockedDecision is MobileGrantDecision.RequireConfirmation &&
+                lockedDecision.reason == ConfirmationReason.SCREEN_LOCKED_NOT_ALLOWED,
+        )
+
+        // 3. LOCATION and FILES clamp background & lockscreen to false due to OS/PhoneBridge constraints.
+        val locGrant =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.LOCATION,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.APPROXIMATE),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    allowBackground = true,
+                    allowScreenLocked = true,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        assertFalse(locGrant.allowBackground)
+        assertFalse(locGrant.allowScreenLocked)
+
+        val filesGrant =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.FILES,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf("content://tree/a")),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    allowBackground = true,
+                    allowScreenLocked = true,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        assertFalse(filesGrant.allowBackground)
+        assertFalse(filesGrant.allowScreenLocked)
+
+        // 4. DURING_TASK is rejected on connector capabilities (never silently replaced with permanent),
+        //    and allowed on FILES only when hostProvidesTaskLifecycle == true with a non-blank taskId.
+        assertFalse(supportsDuringTaskDuration(MobileCapability.CALENDAR, "task-1", hostProvidesTaskLifecycle = true))
+        assertNull(
+            buildSanitizedEditorGrant(
+                subject = subjectA,
+                capability = MobileCapability.CALENDAR,
+                duration = MobileGrantDuration.DURING_TASK,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(calendarIds = setOf("cal-1")),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                nowWallMs = baseWallMs,
+                boundTaskId = "task-1",
+                hostProvidesTaskLifecycle = true,
+            ),
+        )
+        assertFalse(supportsDuringTaskDuration(MobileCapability.FILES, "task-1", hostProvidesTaskLifecycle = false))
+        assertTrue(supportsDuringTaskDuration(MobileCapability.FILES, "task-1", hostProvidesTaskLifecycle = true))
+        val filesDuringTask =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.FILES,
+                    duration = MobileGrantDuration.DURING_TASK,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(fileAccessTier = FileAccessTier.SPECIFIC_FOLDERS, fileRoots = setOf("content://tree/a")),
+                    confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                    nowWallMs = baseWallMs,
+                    boundTaskId = "task-1",
+                    boundSessionId = "sess-1",
+                    hostProvidesTaskLifecycle = true,
+                ),
+            )
+        assertEquals(MobileGrantDuration.DURING_TASK, filesDuringTask.duration)
+        assertEquals("task-1", filesDuringTask.boundTaskId)
+
+        // 5. Unavailable capabilities cannot build grants; REMINDERS clamps allowSystemReminders=false.
+        assertNull(
+            buildSanitizedEditorGrant(
+                subject = subjectA,
+                capability = MobileCapability.NOTIFICATIONS,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                selectedOperations = setOf(MobileOperationType.SEND),
+                dataScope = MobileDataScope(),
+                confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                nowWallMs = baseWallMs,
+            ),
+        )
+        assertNull(
+            buildSanitizedEditorGrant(
+                subject = subjectA,
+                capability = MobileCapability.DEVICE_EXECUTION,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                selectedOperations = setOf(MobileOperationType.EXECUTE),
+                dataScope = MobileDataScope(),
+                confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                nowWallMs = baseWallMs,
+            ),
+        )
+        val remGrant =
+            requireNotNull(
+                buildSanitizedEditorGrant(
+                    subject = subjectA,
+                    capability = MobileCapability.REMINDERS,
+                    duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                    selectedOperations = setOf(MobileOperationType.READ),
+                    dataScope = MobileDataScope(allReminders = true, allowSystemReminders = true),
+                    confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+                    nowWallMs = baseWallMs,
+                ),
+            )
+        assertFalse(remGrant.dataScope.allowSystemReminders)
+    }
+
+    @Test
+    fun nonV2ServerPreservesLocalFilesChannelAndSeparatesUnavailableCapabilities() {
+        assertEquals(
+            CapabilityAvailabilityState.LOCAL_ONLY_WITHOUT_V2,
+            resolveCapabilityAvailability(MobileCapability.FILES, SharingAvailability.NotSupported),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.LOCAL_ONLY_WITHOUT_V2,
+            resolveCapabilityAvailability(MobileCapability.FILES, SharingAvailability.ReadOnly),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.READ_ONLY_V202,
+            resolveCapabilityAvailability(MobileCapability.CALENDAR, SharingAvailability.ReadOnly),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.READ_ONLY_V202,
+            resolveCapabilityAvailability(MobileCapability.LOCATION, SharingAvailability.ReadOnly),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.CONNECTOR_UNAVAILABLE,
+            resolveCapabilityAvailability(MobileCapability.CONTACTS, SharingAvailability.ReadOnly),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.CONNECTOR_UNAVAILABLE,
+            resolveCapabilityAvailability(MobileCapability.CALENDAR, SharingAvailability.NotSupported),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.NOT_OPEN_IN_BUILD,
+            resolveCapabilityAvailability(MobileCapability.NOTIFICATIONS, SharingAvailability.Ready),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.NOT_OPEN_IN_BUILD,
+            resolveCapabilityAvailability(MobileCapability.DEVICE_EXECUTION, SharingAvailability.Ready),
+        )
+    }
+
+    @Test
+    fun onDemandPermissionEvaluatorCoversAllStatesRecoveryAndFallbacksWithoutBatchRequests() {
+        // 1. Pure runtime state classifier covers all 5 transitions.
+        assertEquals(RuntimePermissionState.UNAVAILABLE, classifyRuntimePermissionState(false, false, false, available = false))
+        assertEquals(RuntimePermissionState.GRANTED, classifyRuntimePermissionState(true, false, true))
+        assertEquals(RuntimePermissionState.NOT_REQUESTED, classifyRuntimePermissionState(false, false, false))
+        assertEquals(RuntimePermissionState.DENIED_RETRYABLE, classifyRuntimePermissionState(false, true, true))
+        assertEquals(RuntimePermissionState.PERMANENTLY_DENIED, classifyRuntimePermissionState(false, false, true))
+
+        // 2. Contacts: first ask -> runtime READ_CONTACTS; permanent denial -> APP_DETAILS settings + fallback.
+        val contactsFresh =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.CONTACTS,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(contactFields = setOf("phone")),
+                allowBackground = false,
+                snapshot = MobileGrantOsPermissionSnapshot(contactsReadGranted = false),
+            ).single()
+        assertEquals(RuntimePermissionState.NOT_REQUESTED, contactsFresh.state)
+        assertEquals(
+            GrantPermissionActionKind.RequestRuntimePermissions(listOf(Manifest.permission.READ_CONTACTS)),
+            contactsFresh.action,
+        )
+        assertNotNull(contactsFresh.fallbackGuidance)
+
+        val contactsPermDenied =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.CONTACTS,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(contactFields = setOf("phone")),
+                allowBackground = false,
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        contactsReadGranted = false,
+                        requestedPermissions = setOf(Manifest.permission.READ_CONTACTS),
+                    ),
+            ).single()
+        assertEquals(RuntimePermissionState.PERMANENTLY_DENIED, contactsPermDenied.state)
+        assertEquals(
+            GrantPermissionActionKind.OpenSystemSettings(SystemPermissionRequest(SystemPermissionDestination.APP_DETAILS)),
+            contactsPermDenied.action,
+        )
+
+        // 3. Location: service disabled -> OPEN_LOCATION_SETTINGS; APPROXIMATE asks ONLY COARSE; PRECISE asks COARSE+FINE.
+        val locDisabledItems =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.LOCATION,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.APPROXIMATE),
+                allowBackground = false,
+                snapshot = MobileGrantOsPermissionSnapshot(locationServiceEnabled = false),
+            )
+        assertEquals(GrantPermissionActionKind.OpenLocationSettings, locDisabledItems.first { it.id == "location.source" }.action)
+        assertEquals(
+            GrantPermissionActionKind.RequestRuntimePermissions(listOf(Manifest.permission.ACCESS_COARSE_LOCATION)),
+            locDisabledItems.first { it.id == "location.access" }.action,
+        )
+
+        val locPrecisePartial =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.LOCATION,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(locationPrecision = LocationScopePrecision.PRECISE),
+                allowBackground = false,
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        locationServiceEnabled = true,
+                        locationCoarseGranted = true,
+                        locationFineGranted = false,
+                    ),
+            ).single()
+        assertEquals("仅获大致位置", locPrecisePartial.statusLabel)
+        assertEquals(
+            GrantPermissionActionKind.RequestRuntimePermissions(
+                listOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION),
+            ),
+            locPrecisePartial.action,
+        )
+
+        // 4. Reminders: channel disabled routes straight to NOTIFICATION_CHANNEL; missing alarm routes to EXACT_ALARM.
+        val remItems =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.REMINDERS,
+                selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(allReminders = true),
+                allowBackground = false,
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        postNotificationsGranted = true,
+                        reminderChannelEnabled = false,
+                        exactAlarmGranted = false,
+                    ),
+            )
+        val remNotif = remItems.first { it.id == "reminders.notifications" }
+        assertEquals(
+            GrantPermissionActionKind.OpenSystemSettings(
+                SystemPermissionRequest(SystemPermissionDestination.NOTIFICATION_CHANNEL, channelId = MOBILE_REMINDER_CHANNEL),
+            ),
+            remNotif.action,
+        )
+        val remAlarm = remItems.first { it.id == "reminders.exact_alarm" }
+        assertEquals(
+            GrantPermissionActionKind.OpenSystemSettings(SystemPermissionRequest(SystemPermissionDestination.EXACT_ALARM)),
+            remAlarm.action,
+        )
+
+        // 5. Health Connect: unavailable gives clear fallback; available requests only selected metrics + bg read + optional history.
+        val hcUnavailable =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.HEALTH,
+                selectedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(healthReadMetrics = setOf("steps")),
+                allowBackground = false,
+                snapshot = MobileGrantOsPermissionSnapshot(healthConnectAvailability = HealthConnectAvailability.Unavailable),
+            ).single()
+        assertEquals(RuntimePermissionState.UNAVAILABLE, hcUnavailable.state)
+        assertNotNull(hcUnavailable.fallbackGuidance)
+
+        val stepsPerm = HealthConnectPermissionCatalog.requiredReadPermissions(listOf("steps"))
+        val waterWritePerm = HealthConnectPermissionCatalog.requiredWritePermissions(listOf("water"))
+        val hcItems =
+            evaluateCapabilityPermissionItems(
+                capability = MobileCapability.HEALTH,
+                selectedOperations = setOf(MobileOperationType.READ, MobileOperationType.CREATE),
+                dataScope = MobileDataScope(healthReadMetrics = setOf("steps"), healthWriteMetrics = setOf("water")),
+                allowBackground = true,
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        healthConnectAvailability = HealthConnectAvailability.Available,
+                        healthConnectGrantedPermissions = stepsPerm,
+                        healthConnectPermissionsLoaded = true,
+                    ),
+            )
+        assertEquals(RuntimePermissionState.GRANTED, hcItems.first { it.id == "health.read" }.state)
+        assertEquals(
+            GrantPermissionActionKind.RequestHealthConnectPermissions(waterWritePerm),
+            hcItems.first { it.id == "health.write" }.action,
+        )
+        assertEquals(
+            GrantPermissionActionKind.RequestHealthConnectPermissions(setOf(HealthConnectPermissionCatalog.backgroundReadPermission)),
+            hcItems.first { it.id == "health.background" }.action,
+        )
+        val historyItem = hcItems.first { it.id == "health.history" }
+        assertFalse(historyItem.requiredForSelectedConfig)
+
+        // Overview OS readiness ignores optional history permission when all required permissions are granted.
+        val healthGrant =
+            MobileCapabilityGrant(
+                subject = subjectA,
+                capability = MobileCapability.HEALTH,
+                allowedOperations = setOf(MobileOperationType.READ),
+                dataScope = MobileDataScope(healthReadMetrics = setOf("steps")),
+                confirmationMode = MobileConfirmationMode.AUTO_IN_SCOPE,
+                duration = MobileGrantDuration.PERSISTENT_UNTIL_REVOKED,
+                allowBackground = false,
+                createdAtWallMs = baseWallMs,
+            )
+        assertNull(
+            summarizeCapabilityOsReadiness(
+                capability = MobileCapability.HEALTH,
+                grant = healthGrant,
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        healthConnectAvailability = HealthConnectAvailability.Available,
+                        healthConnectGrantedPermissions = stepsPerm,
+                        healthConnectPermissionsLoaded = true,
+                    ),
+            ),
+        )
+        assertNotNull(
+            summarizeCapabilityOsReadiness(
+                capability = MobileCapability.HEALTH,
+                grant = healthGrant.copy(allowBackground = true),
+                snapshot =
+                    MobileGrantOsPermissionSnapshot(
+                        healthConnectAvailability = HealthConnectAvailability.Available,
+                        healthConnectGrantedPermissions = stepsPerm,
+                        healthConnectPermissionsLoaded = true,
+                    ),
+            ),
+        )
     }
 }

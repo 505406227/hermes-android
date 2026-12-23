@@ -46,8 +46,16 @@ internal class ServerDiscoveryReads(
     private val services: (() -> ServiceAvailability)? = null,
 ) {
     private enum class Source { Health, Login, Cloud }
-    private data class Key(val origin: String, val source: Source)
-    private data class Owner(val auth: Int, val generation: Long)
+
+    private data class Key(
+        val origin: String,
+        val source: Source,
+    )
+
+    private data class Owner(
+        val auth: Int,
+        val generation: Long,
+    )
 
     private var owner: Owner? = null
     private var healthEpoch: Long? = null
@@ -83,53 +91,58 @@ internal class ServerDiscoveryReads(
         if (!force && finished[key]?.let { now() - it in 0L until 60_000L } == true) return
         val observer = if (key.source == Source.Health) services?.invoke() else null
         val epoch = observer?.routeEpoch
-        val task = scope.launch(start = CoroutineStart.LAZY) {
-            val job = currentCoroutineContext().job
-            fun current() = job.isActive && authorized(auth) && captured.generation == nativeGeneration()
-            fun guard() {
-                if (!current()) throw CancellationException("登录状态已变化")
-            }
-            try {
-                if (!current() || !valid()) {
-                    if (inFlight[key] === job) {
-                        if (!current()) clear() else forget(key.origin)
-                    }
-                    return@launch
+        val task =
+            scope.launch(start = CoroutineStart.LAZY) {
+                val job = currentCoroutineContext().job
+
+                fun current() = job.isActive && authorized(auth) && captured.generation == nativeGeneration()
+
+                fun guard() {
+                    if (!current()) throw CancellationException("登录状态已变化")
                 }
-                val result: Result<T> = try {
-                    Result.success(fetch(::guard))
-                } catch (cancelled: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    Result.failure(cancelled)
-                } catch (error: Exception) {
-                    Result.failure(error)
-                }
-                if (inFlight[key] !== job) return@launch
-                if (!current()) {
-                    clear()
-                } else if (observer != null && (observer !== services?.invoke() || epoch != observer.routeEpoch)) {
-                    if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
-                    healthChecks.remove(key.origin)
-                } else if (!valid()) {
-                    forget(key.origin)
-                } else {
-                    finished[key] = now()
-                    publish(result)
-                }
-            } finally {
-                if (inFlight[key] === job) {
-                    inFlight.remove(key)
-                    when (key.source) {
-                        Source.Health -> if (healthChecks[key.origin]?.checking == true) {
-                            healthChecks.remove(key.origin)
-                            if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
+                try {
+                    if (!current() || !valid()) {
+                        if (inFlight[key] === job) {
+                            if (!current()) clear() else forget(key.origin)
                         }
-                        Source.Login -> if (loginChecks[key.origin]?.checking == true) loginChecks.remove(key.origin)
-                        Source.Cloud -> Unit
+                        return@launch
+                    }
+                    val result: Result<T> =
+                        try {
+                            Result.success(fetch(::guard))
+                        } catch (cancelled: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            Result.failure(cancelled)
+                        } catch (error: Exception) {
+                            Result.failure(error)
+                        }
+                    if (inFlight[key] !== job) return@launch
+                    if (!current()) {
+                        clear()
+                    } else if (observer != null && (observer !== services?.invoke() || epoch != observer.routeEpoch)) {
+                        if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
+                        healthChecks.remove(key.origin)
+                    } else if (!valid()) {
+                        forget(key.origin)
+                    } else {
+                        finished[key] = now()
+                        publish(result)
+                    }
+                } finally {
+                    if (inFlight[key] === job) {
+                        inFlight.remove(key)
+                        when (key.source) {
+                            Source.Health ->
+                                if (healthChecks[key.origin]?.checking == true) {
+                                    healthChecks.remove(key.origin)
+                                    if (health[key.origin]?.state == ServerHealthState.CHECKING) health.remove(key.origin)
+                                }
+                            Source.Login -> if (loginChecks[key.origin]?.checking == true) loginChecks.remove(key.origin)
+                            Source.Cloud -> Unit
+                        }
                     }
                 }
             }
-        }
         if (task.isCancelled) return
         inFlight[key] = task
         start()
@@ -155,7 +168,11 @@ internal class ServerDiscoveryReads(
         health(listOf(server), auth, force = true)
     }
 
-    fun health(servers: List<DashboardServer>, auth: Int, force: Boolean) {
+    fun health(
+        servers: List<DashboardServer>,
+        auth: Int,
+        force: Boolean,
+    ) {
         if (!authorized(auth)) return
         val captured = Owner(auth, nativeGeneration())
         if (owner != captured) {
@@ -185,7 +202,9 @@ internal class ServerDiscoveryReads(
                 }
             }
             read(
-                Key(id, Source.Health), auth, force,
+                Key(id, Source.Health),
+                auth,
+                force,
                 start = {
                     healthChecks[id] = ServerCheck(checking = true)
                     if (id !in health) health[id] = ServerHealthSnapshot(id, ServerHealthState.CHECKING)
@@ -194,14 +213,15 @@ internal class ServerDiscoveryReads(
             ) { result ->
                 val sample = result.getOrNull()?.takeIf { it.originKey == id }
                 val state = observer?.state(target)
-                healthChecks[id] = if (sample != null) {
-                    ServerCheck()
-                } else {
-                    ServerCheck(
-                        issue = state?.issue ?: result.exceptionOrNull()?.let { transportIssue(it) } ?: ServiceIssue.INVALID_RESPONSE,
-                        retryAtMs = state?.retryAtMs,
-                    )
-                }
+                healthChecks[id] =
+                    if (sample != null) {
+                        ServerCheck()
+                    } else {
+                        ServerCheck(
+                            issue = state?.issue ?: result.exceptionOrNull()?.let { transportIssue(it) } ?: ServiceIssue.INVALID_RESPONSE,
+                            retryAtMs = state?.retryAtMs,
+                        )
+                    }
                 if (sample != null) {
                     health[id] = sample.copy(checkedAt = System.currentTimeMillis())
                 } else if (result.httpCode() in revokedCodes) {
@@ -222,7 +242,10 @@ internal class ServerDiscoveryReads(
     ) {
         val id = server.originKey
         read(
-            Key(id, Source.Login), auth, force, valid,
+            Key(id, Source.Login),
+            auth,
+            force,
+            valid,
             start = {
                 loginChecks[id] = ServerCheck(checking = true)
                 if (loginErrors.remove(id) != null && providers[id].isNullOrEmpty()) providers.remove(id)
@@ -236,27 +259,36 @@ internal class ServerDiscoveryReads(
             } else {
                 val code = result.httpCode()
                 val failure = result.exceptionOrNull()
-                val issue = when {
-                    failure is NativeSignInException && failure.issue != null -> failure.issue
-                    code in 400..599 -> httpIssue(code)
-                    else -> failure?.let { transportIssue(it) } ?: ServiceIssue.INVALID_RESPONSE
-                }
+                val issue =
+                    when {
+                        failure is NativeSignInException && failure.issue != null -> failure.issue
+                        code in 400..599 -> httpIssue(code)
+                        else -> failure?.let { transportIssue(it) } ?: ServiceIssue.INVALID_RESPONSE
+                    }
                 loginChecks[id] = ServerCheck(issue = issue, retryAtMs = (failure as? NativeSignInException)?.retryAtMs)
                 if (code in revokedCodes || providers[id].isNullOrEmpty()) {
                     providers[id] = emptyList()
-                    loginErrors[id] = when (code) {
-                        401, 403 -> "当前服务器不允许登录"
-                        404, 405, 501 -> "此服务器不支持手机登录"
-                        else -> connectionProblem(issue)
-                    }
+                    loginErrors[id] =
+                        when (code) {
+                            401, 403 -> "当前服务器不允许登录"
+                            404, 405, 501 -> "此服务器不支持手机登录"
+                            else -> connectionProblem(issue)
+                        }
                 }
             }
         }
     }
 
-    fun cloud(refresh: Boolean, auth: Int, force: Boolean, unauthorized: (Int) -> Unit) {
+    fun cloud(
+        refresh: Boolean,
+        auth: Int,
+        force: Boolean,
+        unauthorized: (Int) -> Unit,
+    ) {
         read(
-            Key(home, Source.Cloud), auth, force || refresh,
+            Key(home, Source.Cloud),
+            auth,
+            force || refresh,
             start = { cloud = cloud.copy(loading = true, error = null) },
             fetch = { check -> readCloud(refresh, check) },
         ) { result ->
@@ -305,11 +337,12 @@ internal class ServerDiscoveryReads(
         cloudChecked = false
     }
 
-    private fun Result<*>.httpCode() = when (val error = exceptionOrNull()) {
-        is ApiException -> error.httpCode
-        is NativeSignInException -> error.httpCode
-        else -> 0
-    }
+    private fun Result<*>.httpCode() =
+        when (val error = exceptionOrNull()) {
+            is ApiException -> error.httpCode
+            is NativeSignInException -> error.httpCode
+            else -> 0
+        }
 
     private companion object {
         val revokedCodes = setOf(401, 403, 404, 405, 501)
@@ -380,41 +413,55 @@ internal suspend fun probeServerHealth(
             .get()
             .build()
     val startedNs = System.nanoTime()
-    val statusJson = suspendCancellableCoroutine<JSONObject> { continuation ->
-        val call = probeClient.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
-                continuation.resumeWith(Result.failure(e))
-            }
+    val statusJson =
+        suspendCancellableCoroutine<JSONObject> { continuation ->
+            val call = probeClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(
+                        call: Call,
+                        e: IOException,
+                    ) {
+                        if (continuation.isActive) observation?.failure(transportIssue(e) ?: ServiceIssue.CONNECTION)
+                        continuation.resumeWith(Result.failure(e))
+                    }
 
-            override fun onResponse(call: Call, response: Response) {
-                val parsed = runCatching {
-                    response.use {
-                        if (it.code != 200) throw ApiException("暂时无法检查连接", it.code)
-                        val source = it.body.source()
-                        if (it.body.contentLength() > MAX_STATUS_HTTP_BYTES || source.request(MAX_STATUS_HTTP_BYTES + 1)) {
-                            throw ApiException("暂时无法检查连接", 502)
+                    override fun onResponse(
+                        call: Call,
+                        response: Response,
+                    ) {
+                        val parsed =
+                            runCatching {
+                                response.use {
+                                    if (it.code != 200) throw ApiException("暂时无法检查连接", it.code)
+                                    val source = it.body.source()
+                                    if (it.body.contentLength() > MAX_STATUS_HTTP_BYTES || source.request(MAX_STATUS_HTTP_BYTES + 1)) {
+                                        throw ApiException("暂时无法检查连接", 502)
+                                    }
+                                    val raw =
+                                        Charsets.UTF_8
+                                            .newDecoder()
+                                            .decode(ByteBuffer.wrap(source.readByteArray()))
+                                            .toString()
+                                    StrictJsonReader(raw, skipKeys = statusSkippedResponseKeys).read() as? JSONObject
+                                        ?: throw ApiException("暂时无法检查连接", 502)
+                                }
+                            }
+                        if (continuation.isActive && parsed.isFailure) {
+                            if (response.code != 200) {
+                                observation?.httpFailure(response)
+                            } else {
+                                val error = parsed.exceptionOrNull()
+                                val issue = if (error is IOException) transportIssue(error, opened = true) else null
+                                observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
+                            }
                         }
-                        val raw = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source.readByteArray())).toString()
-                        StrictJsonReader(raw, skipKeys = statusSkippedResponseKeys).read() as? JSONObject
-                            ?: throw ApiException("暂时无法检查连接", 502)
+                        continuation.resumeWith(parsed)
                     }
-                }
-                if (continuation.isActive && parsed.isFailure) {
-                    if (response.code != 200) {
-                        observation?.httpFailure(response)
-                    } else {
-                        val error = parsed.exceptionOrNull()
-                        val issue = if (error is IOException) transportIssue(error, opened = true) else null
-                        observation?.failure(issue ?: ServiceIssue.INVALID_RESPONSE)
-                    }
-                }
-                continuation.resumeWith(parsed)
-            }
-        })
-    }
+                },
+            )
+        }
     val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
     val sample = projectServerHealth(server.originKey, statusJson, latencyMs)
     when (sample.state) {

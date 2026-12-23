@@ -7,11 +7,21 @@ import java.util.UUID
 
 /** Process-local observations of *real* inference traffic. Neither a model name, a
  * user or session ID, a host nor a credential crosses the relay observation IPC. */
-internal fun relaySubject(generation: String, provider: String, model: String): String? {
+internal fun relaySubject(
+    generation: String,
+    provider: String,
+    model: String,
+): String? {
     if (!PhoneProtocol.instance.matches(generation) || !PhoneProtocol.modelId.matches(model)) return null
     val normalized = provider.lowercase().removePrefix("custom:")
-    if (normalized != "custom" && !(normalized.startsWith("phone-") &&
-            PhoneProtocol.instance.matches(normalized.removePrefix("phone-")))) return null
+    if (normalized != "custom" &&
+        !(
+            normalized.startsWith("phone-") &&
+                PhoneProtocol.instance.matches(normalized.removePrefix("phone-"))
+        )
+    ) {
+        return null
+    }
     return phoneTextDigest("$generation\u0000$normalized\u0000$model")
 }
 
@@ -36,9 +46,15 @@ internal class RelayEvidence(
         var retryMs: Long? = null,
     )
 
-    internal class Attempt(private val report: (ServiceIssue?, Long?) -> Unit) {
+    internal class Attempt(
+        private val report: (ServiceIssue?, Long?) -> Unit,
+    ) {
         fun success() = report(null, null)
-        fun failure(issue: ServiceIssue, waitMs: Long? = null) = report(issue, waitMs)
+
+        fun failure(
+            issue: ServiceIssue,
+            waitMs: Long? = null,
+        ) = report(issue, waitMs)
     }
 
     // A request whose model cannot be identified may belong to any open
@@ -49,7 +65,10 @@ internal class RelayEvidence(
     }
 
     @Synchronized
-    fun begin(provider: String, model: String): Attempt? {
+    fun begin(
+        provider: String,
+        model: String,
+    ): Attempt? {
         if (retired || !PhoneProtocol.instance.matches(provider)) return null
         val subject = relaySubject(generation, "phone-$provider", model) ?: return null
         val alias = if (provider == primary) relaySubject(generation, "custom", model) else null
@@ -74,7 +93,10 @@ internal class RelayEvidence(
     }
 
     @Synchronized
-    fun sample(key: String, since: Long?): JSONObject {
+    fun sample(
+        key: String,
+        since: Long?,
+    ): JSONObject {
         check(!retired)
         require(key.length == 64 && key.all { it in 'a'..'f' || it in '0'..'9' })
         val response = JSONObject().put("generation", generation).put("subject", key).put("cursor", sequence)

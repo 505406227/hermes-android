@@ -15,9 +15,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -169,13 +169,27 @@ internal fun SlashCommandCapabilities.issueFor(id: SlashCommandId): ControlIssue
     if (id == SlashCommandId.Journey) return null
     if (id == SlashCommandId.Retry && canRetryInFlight) return null
     if (!hasSession) return ControlIssue.NewSession
-    if (isRunning && id in setOf(
-            SlashCommandId.Compact, SlashCommandId.Undo, SlashCommandId.Rewind, SlashCommandId.Retry,
-            SlashCommandId.Fast, SlashCommandId.Handoff, SlashCommandId.Moa, SlashCommandId.Plan,
-            SlashCommandId.Refine, SlashCommandId.Branch, SlashCommandId.Rollback, SlashCommandId.Review,
-            SlashCommandId.Goal, SlashCommandId.Loop,
+    if (isRunning &&
+        id in
+        setOf(
+            SlashCommandId.Compact,
+            SlashCommandId.Undo,
+            SlashCommandId.Rewind,
+            SlashCommandId.Retry,
+            SlashCommandId.Fast,
+            SlashCommandId.Handoff,
+            SlashCommandId.Moa,
+            SlashCommandId.Plan,
+            SlashCommandId.Refine,
+            SlashCommandId.Branch,
+            SlashCommandId.Rollback,
+            SlashCommandId.Review,
+            SlashCommandId.Goal,
+            SlashCommandId.Loop,
         )
-    ) return ControlIssue.Busy
+    ) {
+        return ControlIssue.Busy
+    }
     if (id == SlashCommandId.Moa && !canMoa) return ControlIssue.Unsupported
     return when (id) {
         SlashCommandId.Btw -> if (canBtw) null else ControlIssue.Unsupported
@@ -183,8 +197,11 @@ internal fun SlashCommandCapabilities.issueFor(id: SlashCommandId): ControlIssue
         SlashCommandId.Review -> if (canReviewAttachments) null else ControlIssue.Unsupported
         SlashCommandId.Steer -> if (isRunning && canSteerRunning) null else ControlIssue.Missing
         SlashCommandId.Moa, SlashCommandId.Goal, SlashCommandId.Loop, SlashCommandId.Plan, SlashCommandId.Refine ->
-            if (supportedWorkflowCommands.any { it.trim().removePrefix("/").equals(id.command.drop(1), true) }) null
-            else ControlIssue.Unsupported
+            if (supportedWorkflowCommands.any { it.trim().removePrefix("/").equals(id.command.drop(1), true) }) {
+                null
+            } else {
+                ControlIssue.Unsupported
+            }
         SlashCommandId.Handoff -> if (canLoadHandoff) null else ControlIssue.Missing
         SlashCommandId.Compact -> if (canCompact) null else contextIssue ?: ControlIssue.Missing
         SlashCommandId.Context -> if (canViewContext) null else contextIssue ?: ControlIssue.Missing
@@ -541,10 +558,12 @@ internal fun filterSlashCommands(
     val allowed =
         SLASH_CATALOG
             .map { spec -> spec.checkedBy(capabilities) }
-            .sortedWith(compareBy(
-                { spec -> spec.allCommandTokens.none { it.drop(1).equals(query, ignoreCase = true) } },
-                { it.issue != null },
-            ))
+            .sortedWith(
+                compareBy(
+                    { spec -> spec.allCommandTokens.none { it.drop(1).equals(query, ignoreCase = true) } },
+                    { it.issue != null },
+                ),
+            )
     val matched =
         if (query.isEmpty()) {
             allowed

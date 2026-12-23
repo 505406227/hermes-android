@@ -180,8 +180,10 @@ internal fun projectFeed(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (failure is ApiException && failure.httpCode in setOf(401, 403, 404) ||
-                failure is NativeGatewayRpcException && failure.code == 4003
+            if (failure is ApiException &&
+                failure.httpCode in setOf(401, 403, 404) ||
+                failure is NativeGatewayRpcException &&
+                failure.code == 4003
             ) {
                 denied = true
                 ids = emptySet()

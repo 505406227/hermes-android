@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,9 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesIcon
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -48,12 +49,43 @@ import java.util.zip.ZipFile
 
 private const val UPSTREAM_HERMES = "https://github.com/NousResearch/hermes-agent"
 private const val NOUS_HOMEPAGE = "https://nousresearch.com/"
+private const val ML_KIT_TERMS = "https://developers.google.com/ml-kit/terms"
+private const val FIREFOX_SOURCE = "https://archive.mozilla.org/pub/firefox/releases/162.0.2/source/"
+
+internal const val SHARED_OFFLINE_LINKS_NOTICE = "手机已离线，外部网页可先复制链接。"
+
+internal fun shouldShareOfflineLinkNotice(issue: ServiceIssue?): Boolean = issue == ServiceIssue.OFFLINE
+
+internal data class ExternalAboutLink(
+    val title: String,
+    val copyLabel: String,
+    val url: String,
+)
+
+internal fun aboutExternalLinks(
+    repository: String,
+    includeLatestRelease: Boolean = true,
+): List<ExternalAboutLink> =
+    buildList {
+        add(ExternalAboutLink("查看 Hermes Agent 源码", "复制 Hermes Agent 源码链接", UPSTREAM_HERMES))
+        add(ExternalAboutLink("Nous Research 官网", "复制 Nous Research 官网链接", NOUS_HOMEPAGE))
+        add(ExternalAboutLink("Hermes Android 仓库", "复制 Hermes Android 仓库链接", repository))
+        if (includeLatestRelease) {
+            add(ExternalAboutLink("查看 Hermes Android 最新版本", "复制 Hermes Android 最新版本链接", "$repository/releases/latest"))
+        }
+        add(ExternalAboutLink("反馈问题", "复制反馈问题链接", "$repository/issues"))
+        add(ExternalAboutLink("文字识别与隐私", "复制文字识别与隐私链接", ML_KIT_TERMS))
+        add(ExternalAboutLink("浏览器源码", "复制浏览器源码链接", FIREFOX_SOURCE))
+    }
 
 internal const val DIAGNOSTIC_EXPORT_NOTICE =
     "文件包含诊断信息和应用更新记录。选择云端位置时，文件服务可能会同步这些内容。要保存在手机上，请选本机位置。"
 
 // Only for a remote gateway. A LAN can work without public Internet validation.
-internal fun remoteDiagnosticHint(route: NetworkEnvironment, originKey: String? = null): String? {
+internal fun remoteDiagnosticHint(
+    route: NetworkEnvironment,
+    originKey: String? = null,
+): String? {
     if (!route.disconnected) return null
     // A configured loopback server uses the same /api/status check without a phone route.
     val server = originKey?.let { (parseDashboardServer(it) as? DashboardServerInput.Valid)?.server }
@@ -109,10 +141,18 @@ internal class ClientBuild(
             }
             val check = selected?.healthCheck ?: ServerCheck()
             val checking = check.checking || health?.state == ServerHealthState.CHECKING
-            val previous = (checking || check.issue != null) && health != null &&
-                (health.checkedAt != null || health.state in setOf(
-                    ServerHealthState.HEALTHY, ServerHealthState.DEGRADED, ServerHealthState.GATEWAY_STOPPED,
-                ))
+            val previous =
+                (checking || check.issue != null) &&
+                    health != null &&
+                    (
+                        health.checkedAt != null ||
+                            health.state in
+                            setOf(
+                                ServerHealthState.HEALTHY,
+                                ServerHealthState.DEGRADED,
+                                ServerHealthState.GATEWAY_STOPPED,
+                            )
+                    )
             if (previous || (!checking && check.issue == null)) {
                 append(if (previous) "上次站点检测　" else "站点检测　")
                 appendLine(health?.state?.label ?: "未检测")
@@ -184,7 +224,8 @@ private fun packagedNotices(context: Context): List<Notice> {
                     when {
                         (name.startsWith("assets/licenses/") || name.startsWith("assets/notices/")) && name.endsWith(".txt") ->
                             name.substringAfterLast('/').removeSuffix(".txt")
-                        name.startsWith("META-INF/") && name.substringAfterLast('/') in setOf("LICENSE.txt", "NOTICE.txt", "LICENSE", "NOTICE") ->
+                        name.startsWith("META-INF/") &&
+                            name.substringAfterLast('/') in setOf("LICENSE.txt", "NOTICE.txt", "LICENSE", "NOTICE") ->
                             name.substringAfter('/').substringBeforeLast('/').replace('/', ':')
                         else -> continue
                     }
@@ -202,24 +243,57 @@ private fun packagedNotices(context: Context): List<Notice> {
 }
 
 @Composable
-private fun LinkRow(
-    title: String,
-    url: String,
-    links: ProjectLinks,
-) {
-    val target = remember(url) { projectLinkTarget(url) }
-    val state = rememberServiceState(links.services, target)
-    PublicPageLink(title, url, links, state)
+private fun rememberLinksOffline(links: ProjectLinks): Boolean {
+    val target = remember { projectLinkTarget(UPSTREAM_HERMES) }
+    return shouldShareOfflineLinkNotice(rememberServiceState(links.services, target).issue)
 }
 
 @Composable
-private fun FeedbackLink(repository: String, links: ProjectLinks) {
+private fun OfflineLinksNotice(modifier: Modifier = Modifier) {
+    Text(
+        SHARED_OFFLINE_LINKS_NOTICE,
+        modifier = modifier.fillMaxWidth().testTag("offline-links-notice"),
+        color = HermesDesign.colors.onSurfaceVariant,
+        style = HermesDesign.typography.bodyMedium,
+    )
+}
+
+@Composable
+private fun LinkRow(
+    title: String,
+    copyLabel: String,
+    url: String,
+    links: ProjectLinks,
+) {
+    val ctx = LocalContext.current
+    val target = remember(url) { projectLinkTarget(url) }
+    val state = rememberServiceState(links.services, target)
+    if (shouldShareOfflineLinkNotice(state.issue)) {
+        ProjectAction(
+            copyLabel,
+            HermesIcon.Copy,
+            actionLabel = copyLabel,
+        ) { ctx.copyForUser(title, url) }
+    } else {
+        PublicPageLink(title, url, links, state)
+    }
+}
+
+@Composable
+private fun FeedbackLink(
+    repository: String,
+    links: ProjectLinks,
+    showOfflineNotice: Boolean = true,
+) {
+    if (showOfflineNotice && rememberLinksOffline(links)) {
+        OfflineLinksNotice()
+    }
     Text(
         "GitHub 上的问题公开可见。请先移除密钥、账号信息和私人内容。",
         color = HermesDesign.colors.onSurfaceVariant,
         style = HermesDesign.typography.bodyMedium,
     )
-    LinkRow("反馈问题", "$repository/issues", links)
+    LinkRow("反馈问题", "复制反馈问题链接", "$repository/issues", links)
 }
 
 @Composable
@@ -237,15 +311,17 @@ internal fun AboutHermes(
     val scroll = rememberScrollState()
     var page by rememberSaveable { mutableStateOf("") }
     val back = { page = "" }
+    BackHandler(onBack = if (page.isEmpty()) onBack else back)
     when (page) {
         "diagnostics" -> {
             val current = server?.takeIf { signedIn && it.isCurrent }
             val remote = current?.takeUnless { it.isLocal }
             val healthWait = rememberServerRetryHint(remote?.healthCheck?.retryAtMs)
             val loginWait = rememberServerRetryHint(remote?.loginCheck?.retryAtMs)
-            val summary = remember(build, signedIn, current, healthWait, loginWait) {
-                build.diagnostics(Build.VERSION.RELEASE, signedIn, current)
-            }
+            val summary =
+                remember(build, signedIn, current, healthWait, loginWait) {
+                    build.diagnostics(Build.VERSION.RELEASE, signedIn, current)
+                }
             val export = rememberDiagnosticExport(summary)
             ProfileSettingsLayout("诊断信息", back) {
                 SelectionContainer { Text(summary) }
@@ -308,9 +384,13 @@ internal fun AboutHermes(
                 val colors = HermesDesign.colors
                 val styles = HermesDesign.typography
                 val updates = rememberAppUpdates()
+                val linksOffline = rememberLinksOffline(links)
                 Column(
-                    Modifier.align(Alignment.CenterHorizontally).widthIn(max = 560.dp)
-                        .fillMaxWidth().padding(horizontal = space.xs, vertical = space.lg),
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = space.sm, vertical = space.lg),
                     verticalArrangement = Arrangement.spacedBy(space.xxl),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
@@ -324,28 +404,22 @@ internal fun AboutHermes(
                         ) { ctx.copyForUser("版本", build.displayVersion) }
                         Text(
                             "Hermes Android 是基于 Hermes Agent 独立开发的非官方 Android 客户端。它并非基于官方移动客户端修改或二次开发。",
+                            color = colors.onSurfaceVariant,
                             style = styles.bodyMedium,
                         )
                         Text(
                             "本项目与 Nous Research 无隶属关系，未获其背书。两个客户端各自独立发展。",
-                            style = styles.bodyMedium,
-                        )
-                    }
-                    ProjectStory()
-                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
-                        ProjectHeading("上游项目")
-                        Text("Hermes Agent 由 Nous Research 和项目贡献者共同开发。", style = styles.bodyLarge)
-                        Text(
-                            "Hermes Agent · MIT 许可\nCopyright (c) 2025 Nous Research",
                             color = colors.onSurfaceVariant,
                             style = styles.bodyMedium,
                         )
-                        LinkRow("查看 Hermes Agent 源码", UPSTREAM_HERMES, links)
-                        LinkRow("Nous Research 官网", NOUS_HOMEPAGE, links)
-                        ProjectAction("许可、版权与第三方声明", HermesIcon.ChevronRight) { page = "notices" }
                     }
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
+                    ProjectStory()
                     Column(
-                        Modifier.fillMaxWidth().background(colors.surfaceContainerLow, HermesDesign.shapes.large)
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("about-official-mobile")
+                            .background(colors.surfaceContainerLow, HermesDesign.shapes.large)
                             .padding(space.lg),
                         verticalArrangement = Arrangement.spacedBy(space.sm),
                     ) {
@@ -356,12 +430,30 @@ internal fun AboutHermes(
                         )
                         OfficialMobileLink(links)
                     }
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
+                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                        if (linksOffline) {
+                            OfflineLinksNotice(Modifier.padding(bottom = space.xs))
+                        }
+                        ProjectHeading("上游项目")
+                        Text("Hermes Agent 由 Nous Research 和项目贡献者共同开发。", style = styles.bodyLarge)
+                        Text(
+                            "Hermes Agent · MIT 许可\nCopyright (c) 2025 Nous Research",
+                            color = colors.onSurfaceVariant,
+                            style = styles.bodyMedium,
+                        )
+                        LinkRow("查看 Hermes Agent 源码", "复制 Hermes Agent 源码链接", UPSTREAM_HERMES, links)
+                        LinkRow("Nous Research 官网", "复制 Nous Research 官网链接", NOUS_HOMEPAGE, links)
+                        ProjectAction("许可、版权与第三方声明", HermesIcon.ChevronRight) { page = "notices" }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
                         ProjectHeading("当前项目")
                         Text("从连接网关开始，Hermes Android 逐渐支持了本机运行、远程连接和手机操作。", style = styles.bodyLarge)
-                        LinkRow("Hermes Android 仓库", repository, links)
-                        if (updates == null) LinkRow("查看 Hermes Android 最新版本", "$repository/releases/latest", links)
-                        FeedbackLink(repository, links)
+                        LinkRow("Hermes Android 仓库", "复制 Hermes Android 仓库链接", repository, links)
+                        if (updates == null) {
+                            LinkRow("查看 Hermes Android 最新版本", "复制 Hermes Android 最新版本链接", "$repository/releases/latest", links)
+                        }
+                        FeedbackLink(repository, links, showOfflineNotice = false)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(space.md)) {
                         ProjectHeading("隐私与维护")
@@ -403,20 +495,24 @@ private fun ProjectStory() {
 }
 
 @Composable
-private fun NoticesScreen(onBack: () -> Unit, links: ProjectLinks) {
+private fun NoticesScreen(
+    onBack: () -> Unit,
+    links: ProjectLinks,
+) {
     val app = LocalContext.current.applicationContext
     var attempt by remember { mutableIntStateOf(0) }
     val notices by produceState<List<Notice>?>(null, app, attempt) {
         value = null
-        value = withContext(Dispatchers.IO) {
-            try {
-                packagedNotices(app)
-            } catch (stop: CancellationException) {
-                throw stop
-            } catch (_: Exception) {
-                emptyList()
+        value =
+            withContext(Dispatchers.IO) {
+                try {
+                    packagedNotices(app)
+                } catch (stop: CancellationException) {
+                    throw stop
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
-        }
     }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var browserNotices by remember { mutableStateOf(false) }
@@ -424,10 +520,13 @@ private fun NoticesScreen(onBack: () -> Unit, links: ProjectLinks) {
     ProfileSettingsLayout("许可、版权与第三方声明", onBack) {
         Text("本机运行环境和应用图标使用 Hermes Agent 项目的代码或图稿。各项许可只适用于对应组件。")
         Text("Hermes Agent · MIT 许可\nCopyright (c) 2025 Nous Research")
-        LinkRow("查看 Hermes Agent 源码", UPSTREAM_HERMES, links)
+        if (rememberLinksOffline(links)) {
+            OfflineLinksNotice()
+        }
+        LinkRow("查看 Hermes Agent 源码", "复制 Hermes Agent 源码链接", UPSTREAM_HERMES, links)
         ProfileSettingsRow("浏览器组件声明", "GeckoView") { browserNotices = true }
-        LinkRow("文字识别与隐私", "https://developers.google.com/ml-kit/terms", links)
-        LinkRow("浏览器源码", "https://archive.mozilla.org/pub/firefox/releases/162.0.2/source/", links)
+        LinkRow("文字识别与隐私", "复制文字识别与隐私链接", ML_KIT_TERMS, links)
+        LinkRow("浏览器源码", "复制浏览器源码链接", FIREFOX_SOURCE, links)
         SettingsSectionHeader("随安装包提供的声明")
         val current = notices
         when {
@@ -443,7 +542,7 @@ private fun NoticesScreen(onBack: () -> Unit, links: ProjectLinks) {
                         notice.modules,
                         showChevron = !open,
                     ) { expanded = if (open) null else notice.modules }
-                    if (open) SelectionContainer { Text(notice.body, style = MaterialTheme.typography.bodySmall) }
+                    if (open) SelectionContainer { Text(notice.body, style = HermesDesign.typography.bodySmall) }
                 }
         }
     }
@@ -451,29 +550,36 @@ private fun NoticesScreen(onBack: () -> Unit, links: ProjectLinks) {
 
 /** The system picker is the only destination. The app never attaches logs to a feedback URL. */
 @Composable
-internal fun rememberDiagnosticExport(summary: String? = null, updates: AppUpdates? = rememberAppUpdates()): () -> Unit {
+internal fun rememberDiagnosticExport(
+    summary: String? = null,
+    updates: AppUpdates? = rememberAppUpdates(),
+): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val base = summary ?: remember(context) {
-        "Hermes Android  ${context.versionInfo().version}\nAndroid ${Build.VERSION.RELEASE.substringBefore('.').toIntOrNull() ?: "未知"}"
-    }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val log = AndroidUpdates.journal(context).report()
-                    val mode = updates?.automatic?.value?.let { if (it) "自动" else "手动" } ?: "不可用"
-                    val content = "$base\nAPI ${Build.VERSION.SDK_INT}\n应用更新　$mode\n\n更新记录（UTC）\n$log\n"
-                    context.contentResolver.writeSettingsDocument(uri, content)
+    val base =
+        summary ?: remember(context) {
+            "Hermes Android  ${context.versionInfo().version}\nAndroid ${Build.VERSION.RELEASE
+                .substringBefore('.')
+                .toIntOrNull() ?: "未知"}"
+        }
+    val save =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val log = AndroidUpdates.journal(context).report()
+                        val mode = updates?.automatic?.value?.let { if (it) "自动" else "手动" } ?: "不可用"
+                        val content = "$base\nAPI ${Build.VERSION.SDK_INT}\n应用更新　$mode\n\n更新记录（UTC）\n$log\n"
+                        context.contentResolver.writeSettingsDocument(uri, content)
+                    }
+                } catch (stop: CancellationException) {
+                    throw stop
+                } catch (_: Exception) {
+                    Toast.makeText(context, "未能保存，请重新选择位置", Toast.LENGTH_SHORT).show()
                 }
-            } catch (stop: CancellationException) {
-                throw stop
-            } catch (_: Exception) {
-                Toast.makeText(context, "未能保存，请重新选择位置", Toast.LENGTH_SHORT).show()
             }
         }
-    }
     return {
         try {
             save.launch("Hermes-${BuildConfig.VERSION_CODE}-${System.currentTimeMillis()}.txt")

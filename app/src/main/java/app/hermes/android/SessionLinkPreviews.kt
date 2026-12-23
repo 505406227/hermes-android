@@ -25,8 +25,14 @@ import kotlinx.coroutines.sync.Semaphore
 
 internal sealed interface LinkPreviewState {
     data object Loading : LinkPreviewState
-    data class Ready(val data: ExternalIssuePreviewData) : LinkPreviewState
-    data class Failed(val notice: String) : LinkPreviewState
+
+    data class Ready(
+        val data: ExternalIssuePreviewData,
+    ) : LinkPreviewState
+
+    data class Failed(
+        val notice: String,
+    ) : LinkPreviewState
 }
 
 /** Scoped to one real, visible conversation. There is no background scan or retry queue. */
@@ -42,20 +48,26 @@ internal class SessionLinkPreviews(
     private val permits = Semaphore(2)
     private val results = mutableStateMapOf<String, LinkPreviewState>()
     private val history = state.current.historyEpoch
+
     private fun current(): Boolean = tasks.resolve(target) === state.current && history == state.current.historyEpoch
 
     val states: Map<String, LinkPreviewState>
         get() = if (current()) results else emptyMap()
 
-    fun request(ref: ExternalPreviewRef, available: () -> Boolean) {
+    fun request(
+        ref: ExternalPreviewRef,
+        available: () -> Boolean,
+    ) {
         val key = ref.cacheKey
         if (!current() || !available() || results[key] is LinkPreviewState.Loading) return
-        val path = when (ref) {
-            is ExternalPreviewRef.GitHubPr -> "/api/git/github-pr"
-            is ExternalPreviewRef.LinearIssue -> "/api/linear/issue"
-        }
+        val path =
+            when (ref) {
+                is ExternalPreviewRef.GitHubPr -> "/api/git/github-pr"
+                is ExternalPreviewRef.LinearIssue -> "/api/linear/issue"
+            }
         val service = api.services.rest(path, profile = target.owner.profile)
         val route = api.services.epochFor(service)
+
         fun guard() {
             if (!current() || !available() || route != api.services.epochFor(service)) {
                 throw CancellationException("链接来源已改变")
@@ -63,7 +75,10 @@ internal class SessionLinkPreviews(
             api.services.requireRead(service, manual = true)
         }
         if (results.size >= 64 && key !in results) {
-            results.entries.firstOrNull { it.value !is LinkPreviewState.Loading }?.key?.let { results.remove(it) }
+            results.entries
+                .firstOrNull { it.value !is LinkPreviewState.Loading }
+                ?.key
+                ?.let { results.remove(it) }
         }
         if (!permits.tryAcquire()) {
             results[key] = LinkPreviewState.Failed("正在读取其他预览。请稍后重试。")
@@ -80,13 +95,14 @@ internal class SessionLinkPreviews(
                 throw cancelled
             } catch (failure: Exception) {
                 if (!current()) return@launch
-                val notice = when ((failure as? ApiException)?.httpCode) {
-                    401 -> "请重新登录。"
-                    403, 404 -> "Hermes 无法读取此链接。可在手机上打开。"
-                    405, 501 -> "服务未提供预览。可在手机上打开。"
-                    429 -> "请求过多。请稍后重试。"
-                    else -> "未读到预览。可在手机上打开或稍后重试。"
-                }
+                val notice =
+                    when ((failure as? ApiException)?.httpCode) {
+                        401 -> "请重新登录。"
+                        403, 404 -> "Hermes 无法读取此链接。可在手机上打开。"
+                        405, 501 -> "服务未提供预览。可在手机上打开。"
+                        429 -> "请求过多。请稍后重试。"
+                        else -> "未读到预览。可在手机上打开或稍后重试。"
+                    }
                 results[key] = LinkPreviewState.Failed(notice)
                 if (failure is ApiException && failure.httpCode == 401) unauthorized(target.owner.login)
             } finally {
@@ -105,12 +121,13 @@ internal fun ExternalPreviewActions(
     openPage: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val label = remember(ref) {
-        when (ref) {
-            is ExternalPreviewRef.GitHubPr -> "${ref.owner}/${ref.repo} #${ref.number}"
-            is ExternalPreviewRef.LinearIssue -> "${ref.workspace} · ${ref.identifier}"
+    val label =
+        remember(ref) {
+            when (ref) {
+                is ExternalPreviewRef.GitHubPr -> "${ref.owner}/${ref.repo} #${ref.number}"
+                is ExternalPreviewRef.LinearIssue -> "${ref.workspace} · ${ref.identifier}"
+            }
         }
-    }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (state is LinkPreviewState.Ready) {
             ExternalIssuePreviewPill(data = state.data, onOpenBrowser = openPage)

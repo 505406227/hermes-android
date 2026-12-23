@@ -60,11 +60,17 @@ class WorkspaceDraftDeviceTest {
         private val names = mutableSetOf<String>()
 
         override fun getApplicationContext(): Context = this
+
         override fun getFilesDir(): File = root
+
         override fun getCacheDir(): File = root
+
         override fun getNoBackupFilesDir(): File = root
 
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        override fun getSharedPreferences(
+            name: String,
+            mode: Int,
+        ): SharedPreferences {
             val isolated = "$prefix-$name"
             synchronized(names) { names.add(isolated) }
             return baseContext.getSharedPreferences(isolated, mode)
@@ -86,16 +92,20 @@ class WorkspaceDraftDeviceTest {
     private val receipt =
         """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":${original.encodeToByteArray().size}}"""
     private val tool = Part.Tool("call", "write_file", "completed", "", receipt, 1L, false, serverMessageId = 9L)
-    private val item = requireNotNull(ServerDelivery.from(tool)?.artifact(profile, sid, "原对话", 1L))
-        .copy(writeDigest = phoneTextDigest(original))
+    private val item =
+        requireNotNull(ServerDelivery.from(tool)?.artifact(profile, sid, "原对话", 1L))
+            .copy(writeDigest = phoneTextDigest(original))
 
-    private inner class Journey(val viaLibrary: Boolean) : AutoCloseable {
+    private inner class Journey(
+        val viaLibrary: Boolean,
+    ) : AutoCloseable {
         private val app = Sandbox()
         val drafts = ComposerDraftStore(app.getSharedPreferences("chat", 0))
-        private val state = ChatState(drafts).apply {
-            logged = true
-            queueRestoreReady = true
-        }
+        private val state =
+            ChatState(drafts).apply {
+                logged = true
+                queueRestoreReady = true
+            }
         val target = state.trackSession(sid, profile, fromNativeCreate = true)
         val other = state.trackSession(sid, "dawn", fromNativeCreate = true)
         val writes = AtomicInteger()
@@ -104,6 +114,7 @@ class WorkspaceDraftDeviceTest {
         val revealed = AtomicInteger()
         val stats = CopyOnWriteArrayList<String>()
         val active = mutableStateOf(true)
+
         @Volatile var body = original
 
         private fun respond(request: Request): Response {
@@ -111,80 +122,133 @@ class WorkspaceDraftDeviceTest {
             val url = request.url
             check(url.host == "127.0.0.1" && url.queryParameter("profile") == profile)
             check(request.method == if (url.encodedPath == "/api/fs/write-text") "POST" else "GET")
-            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+            val response =
+                Response
+                    .Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("fixture")
             val length = body.encodeToByteArray().size
             val session = url.queryParameter("session_id")
-            val data = when (url.encodedPath) {
-                "/api/sessions/$sid/messages/9" -> {
-                    check(viaLibrary)
-                    val message = JSONObject().put("id", 9L).put("role", "tool").put("tool_name", "write_file")
-                        .put("tool_call_id", "call").put("content", receipt)
-                    JSONObject().put("profile", profile).put("session_id", sid).put("message", message).toString()
+            val data =
+                when (url.encodedPath) {
+                    "/api/sessions/$sid/messages/9" -> {
+                        check(viaLibrary)
+                        val message =
+                            JSONObject()
+                                .put("id", 9L)
+                                .put("role", "tool")
+                                .put("tool_name", "write_file")
+                                .put("tool_call_id", "call")
+                                .put("content", receipt)
+                        JSONObject()
+                            .put("profile", profile)
+                            .put("session_id", sid)
+                            .put("message", message)
+                            .toString()
+                    }
+                    "/api/files" -> {
+                        check(viaLibrary && url.queryParameter("path") == null)
+                        """{"path":"/work","locked_root":"/work","root":"/work","can_change_path":false,"entries":[]}"""
+                    }
+                    "/api/fs/default-cwd" -> """{"cwd":"/work"}"""
+                    "/api/fs/list" -> {
+                        check(!viaLibrary && url.queryParameter("path") == "/work")
+                        """{"entries":[{"name":"notes.txt","path":"$path","isDirectory":false}]}"""
+                    }
+                    "/api/fs/stat" -> {
+                        check(url.queryParameter("path") == path && (session == sid || !viaLibrary && session == null))
+                        stats.add(session ?: "directory")
+                        """{"path":"$path","size":$length,"stamp":"${writes.get()}"}"""
+                    }
+                    "/api/fs/download" -> {
+                        check(viaLibrary && session == sid && url.queryParameter("path") == path)
+                        downloads.incrementAndGet()
+                        return response
+                            .header("Content-Disposition", "attachment; filename=\"notes.txt\"")
+                            .body(body.toResponseBody("text/plain".toMediaType()))
+                            .build()
+                    }
+                    "/api/fs/read-text" -> {
+                        check(url.queryParameter("path") == path && session == if (viaLibrary) sid else null)
+                        JSONObject()
+                            .put("path", path)
+                            .put("text", body)
+                            .put("byteSize", length)
+                            .put("binary", false)
+                            .put("truncated", false)
+                            .toString()
+                    }
+                    "/api/fs/write-text" -> {
+                        val buffer = Buffer()
+                        requireNotNull(request.body).writeTo(buffer)
+                        val posted = JSONObject(buffer.readUtf8())
+                        check(viaLibrary && posted.getString("path") == path && posted.getString("session_id") == sid)
+                        body = posted.getString("content")
+                        writes.incrementAndGet()
+                        """{"ok":true,"path":"$path","byteSize":${body.encodeToByteArray().size}}"""
+                    }
+                    else -> error("Unexpected request ${url.encodedPath}")
                 }
-                "/api/files" -> {
-                    check(viaLibrary && url.queryParameter("path") == null)
-                    """{"path":"/work","locked_root":"/work","root":"/work","can_change_path":false,"entries":[]}"""
-                }
-                "/api/fs/default-cwd" -> """{"cwd":"/work"}"""
-                "/api/fs/list" -> {
-                    check(!viaLibrary && url.queryParameter("path") == "/work")
-                    """{"entries":[{"name":"notes.txt","path":"$path","isDirectory":false}]}"""
-                }
-                "/api/fs/stat" -> {
-                    check(url.queryParameter("path") == path && (session == sid || !viaLibrary && session == null))
-                    stats.add(session ?: "directory")
-                    """{"path":"$path","size":$length,"stamp":"${writes.get()}"}"""
-                }
-                "/api/fs/download" -> {
-                    check(viaLibrary && session == sid && url.queryParameter("path") == path)
-                    downloads.incrementAndGet()
-                    return response.header("Content-Disposition", "attachment; filename=\"notes.txt\"")
-                        .body(body.toResponseBody("text/plain".toMediaType())).build()
-                }
-                "/api/fs/read-text" -> {
-                    check(url.queryParameter("path") == path && session == if (viaLibrary) sid else null)
-                    JSONObject().put("path", path).put("text", body).put("byteSize", length)
-                        .put("binary", false).put("truncated", false).toString()
-                }
-                "/api/fs/write-text" -> {
-                    val buffer = Buffer()
-                    requireNotNull(request.body).writeTo(buffer)
-                    val posted = JSONObject(buffer.readUtf8())
-                    check(viaLibrary && posted.getString("path") == path && posted.getString("session_id") == sid)
-                    body = posted.getString("content")
-                    writes.incrementAndGet()
-                    """{"ok":true,"path":"$path","byteSize":${body.encodeToByteArray().size}}"""
-                }
-                else -> error("Unexpected request ${url.encodedPath}")
-            }
             return response.body(data.toResponseBody("application/json".toMediaType())).build()
         }
 
         private val origin = "https://127.0.0.1/".toHttpUrl()
         private val transport = OkHttpClient.Builder().addInterceptor { respond(it.request()) }.build()
         private val credentials = NativeCredentials("synthetic", "fixture", 4_000_000_000L, UUID.randomUUID().toString())
-        private val api = Api(origin, transport, HermesNativeAuth(origin, transport, object : NativeCredentialStore {
-            override fun read() = credentials
-            override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
-        }))
+        private val api =
+            Api(
+                origin,
+                transport,
+                HermesNativeAuth(
+                    origin,
+                    transport,
+                    object : NativeCredentialStore {
+                        override fun read() = credentials
+
+                        override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
+                    },
+                ),
+            )
         private val key = requireNotNull(api.taskAccountKey())
-        private val profiles = BotProfileStore(
-            BotProfileClient { _, _, _ -> error("Unexpected profile request") },
-            loadDirectory = { NativeProfileDirectory(profile, listOf(profile, "dawn")) },
-        )
-        private val sprint = SprintWorkspaceController(
-            app, api, key, state.appScope, { state.authGeneration }, { state.logged },
-        )
+        private val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("Unexpected profile request") },
+                loadDirectory = { NativeProfileDirectory(profile, listOf(profile, "dawn")) },
+            )
+        private val sprint =
+            SprintWorkspaceController(
+                app,
+                api,
+                key,
+                state.appScope,
+                { state.authGeneration },
+                { state.logged },
+            )
         private val access = TaskAccess(api, state, profiles, sprint)
-        private val controller = Wave2WorkspaceController(
-            app, api, sprint, key, state.appScope, { state.authGeneration }, { state.logged },
-            { access.owner(it) != null }, profiles::avatarGrant,
-        )
+        private val controller =
+            Wave2WorkspaceController(
+                app,
+                api,
+                sprint,
+                key,
+                state.appScope,
+                { state.authGeneration },
+                { state.logged },
+                { access.owner(it) != null },
+                profiles::avatarGrant,
+            )
         private val groups = HostedGroups(app, key, api.nativeGateway::withProfile)
-        private val library = AccountLibrary(
-            controller, groups, { access.active }, { access.owner(it) != null },
-            sprint::isPhysicalSessionDenied, { _, _ -> emptySet() },
-        )
+        private val library =
+            AccountLibrary(
+                controller,
+                groups,
+                { access.active },
+                { access.owner(it) != null },
+                sprint::isPhysicalSessionDenied,
+                { _, _ -> emptySet() },
+            )
         val nav = MobileNavigation(HomePage.Chat, key)
         lateinit var dispatcher: OnBackPressedDispatcher
         lateinit var parity: ParityRootState
@@ -210,13 +274,14 @@ class WorkspaceDraftDeviceTest {
             host.ownerForBot = access::owner
             val current = state.current
             val owner = requireNotNull(access.owner(profile))
-            val actions = remember(host) {
-                if (viaLibrary) {
-                    val proof = host.artifactTracker.recordVerifiedTools(owner.artifactScope(sid), "合成", listOf(tool))
-                    check(proof.single().latest.messageId == 9L)
+            val actions =
+                remember(host) {
+                    if (viaLibrary) {
+                        val proof = host.artifactTracker.recordVerifiedTools(owner.artifactScope(sid), "合成", listOf(tool))
+                        check(proof.single().latest.messageId == 9L)
+                    }
+                    library.actions(fileLink = { host.fileLink(it, access) }) { error("Unexpected jump to source") }
                 }
-                library.actions(fileLink = { host.fileLink(it, access) }) { error("Unexpected jump to source") }
-            }
 
             HermesTheme(darkTheme = viaLibrary) {
                 if (nav.workspace == null && nav.page == HomePage.Chat) {
@@ -226,7 +291,9 @@ class WorkspaceDraftDeviceTest {
                         if (priorDetail != null) nav.resumeDetail(priorDetail)
                     }
                     ChatComposer(
-                        p = LocalPalette.current, session = current, queue = current.queue,
+                        p = LocalPalette.current,
+                        session = current,
+                        queue = current.queue,
                         actions = ComposerQueueActions({}, { _, _ -> }, {}, { _, _ -> }, { _, _ -> }, {}, {}, { _, _ -> }, {}),
                         runningInput = RunningInput.Queue,
                         onSend = { error("A draft must not send") },
@@ -235,18 +302,38 @@ class WorkspaceDraftDeviceTest {
                 }
                 WorkspaceLayer(nav.workspace, nav::closeWorkspace) { workspace ->
                     when (workspace) {
-                        is HermesWorkspace.Directory -> WorkspaceDirectory(
-                            tab = workspace.tab, instance = "合成", services = api.services, profiles = profiles,
-                            directory = state.directory, inbox = emptyList(), running = emptyList(), results = emptyList(),
-                            deliveries = 0, artifacts = library.visible, bots = listOf(SidebarBotFilterOption(profile, "Rose")),
-                            onSearch = {}, onOpenModule = { check(host.openForBot(it, owner)) }, onOpenResult = {},
-                            onOpenPrompt = {}, onOpenRun = {}, onOpenSchedule = {},
-                            onOpenLibrary = { nav.showDetail(HermesWorkspace.Library(profile, it?.id)) },
-                            onOpenProjects = {}, checkingProfiles = false, onRetryDirectory = {}, onBack = nav::closeWorkspace,
-                        )
-                        is HermesWorkspace.Library -> LibraryArtifactsScreen(
-                            library.visible, actions, initialArtifactId = workspace.artifactId, onBack = nav::closeWorkspace,
-                        )
+                        is HermesWorkspace.Directory ->
+                            WorkspaceDirectory(
+                                tab = workspace.tab,
+                                instance = "合成",
+                                services = api.services,
+                                profiles = profiles,
+                                directory = state.directory,
+                                inbox = emptyList(),
+                                running = emptyList(),
+                                results = emptyList(),
+                                deliveries = 0,
+                                artifacts = library.visible,
+                                bots = listOf(SidebarBotFilterOption(profile, "Rose")),
+                                onSearch = {},
+                                onOpenModule = { check(host.openForBot(it, owner)) },
+                                onOpenResult = {},
+                                onOpenPrompt = {},
+                                onOpenRun = {},
+                                onOpenSchedule = {},
+                                onOpenLibrary = { nav.showDetail(HermesWorkspace.Library(profile, it?.id)) },
+                                onOpenProjects = {},
+                                checkingProfiles = false,
+                                onRetryDirectory = {},
+                                onBack = nav::closeWorkspace,
+                            )
+                        is HermesWorkspace.Library ->
+                            LibraryArtifactsScreen(
+                                library.visible,
+                                actions,
+                                initialArtifactId = workspace.artifactId,
+                                onBack = nav::closeWorkspace,
+                            )
                         else -> error("Unexpected destination")
                     }
                 }
@@ -258,8 +345,17 @@ class WorkspaceDraftDeviceTest {
                         val route = page.route as ParityRoute.WorkspaceFiles
                         WorkspaceDialog(onClose = dismiss) {
                             WorkspaceFilesRoute(
-                                api, page.owner, current, access, sprint, host.artifactTracker, "Rose", "合成",
-                                route.initialPath, page.focus as? RouteFocus.File, remember { WorkspaceFileBack() },
+                                api,
+                                page.owner,
+                                current,
+                                access,
+                                sprint,
+                                host.artifactTracker,
+                                "Rose",
+                                "合成",
+                                route.initialPath,
+                                page.focus as? RouteFocus.File,
+                                remember { WorkspaceFileBack() },
                                 onInsertDraft = { text ->
                                     attempts.incrementAndGet()
                                     page.targetsDraft(nav, editor, current, access, bound) &&
@@ -307,10 +403,17 @@ class WorkspaceDraftDeviceTest {
             assertNull(actions.editor(report))
 
             controller.libraryIndex.verifiedProfiles(setOf("dawn", profile))
-            val replacement = controller.libraryIndex.indexSessionMessages(
-                profile, sid, "新来源",
-                listOf(SessionMessage("assistant", "", serverId = 10L, orderedParts = listOf(operation))),
-            ).single()
+            val cached = SessionMessage("assistant", "", serverId = 10L, orderedParts = listOf(operation))
+            assertTrue(controller.libraryIndex.indexSessionMessages(profile, sid, "旧缓存", listOf(cached)).isEmpty())
+            val source = requireNotNull(controller.libraryIndex.sourceOwner(profile))
+            val replacement =
+                controller.libraryIndex
+                    .indexSessionMessages(
+                        profile,
+                        sid,
+                        "新来源",
+                        listOf(cached.withSourceOwner(source, profileSessionKey(profile, sid))),
+                    ).single()
             assertFalse(replacement.indexOwner == report.indexOwner)
             assertFalse(actions.matchesReplyOwner(report))
             assertTrue(actions.matchesReplyOwner(replacement))
@@ -350,11 +453,30 @@ class WorkspaceDraftDeviceTest {
     }
 
     private fun openDirectoryItem(tag: String) {
-        val list = if (tag == "resources-files" &&
-            ui.onAllNodes(hasTestTag("directory-tools")).fetchSemanticsNodes().isNotEmpty()
-        ) "directory-tools" else "directory-Resources"
-        ui.onNodeWithTag(list).performScrollToNode(hasTestTag(tag))
-        ui.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().performClick()
+        if (tag == "resources-files") {
+            val wide = ui.onAllNodes(hasTestTag("directory-tools")).fetchSemanticsNodes().isNotEmpty()
+            val list =
+                if (wide) {
+                    "directory-tools"
+                } else {
+                    ui.onNodeWithTag("workspace-action-trigger").assertIsDisplayed().performClick()
+                    await(hasTestTag("workspace-action-list"))
+                    "workspace-action-list"
+                }
+            ui.onNodeWithTag(list).performScrollToNode(hasTestTag(tag))
+            ui
+                .onNodeWithTag(tag)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            return
+        }
+        ui.onNodeWithTag("directory-Resources").performScrollToNode(hasTestTag(tag))
+        ui
+            .onNodeWithTag(tag)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
     }
 
     private fun openEditor(journey: Journey) {
@@ -365,7 +487,11 @@ class WorkspaceDraftDeviceTest {
             await(file)
             ui.onNode(file).performClick()
             await(hasTestTag("library-text-body"))
-            ui.onNodeWithText("编辑原文件").performScrollTo().assertIsDisplayed().performClick()
+            ui
+                .onNodeWithText("编辑原文件")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
         } else {
             openDirectoryItem("resources-files")
             val file = hasText("notes.txt") and hasAnyAncestor(hasTestTag("workspace-grid"))
@@ -380,7 +506,11 @@ class WorkspaceDraftDeviceTest {
     private fun addToDraft() {
         val action = hasText("引用到原对话草稿") and hasAnyAncestor(hasTestTag("workspace-document"))
         ui.onNodeWithTag("workspace-document").performScrollToNode(action)
-        ui.onNode(action).performScrollTo().assertIsDisplayed().performClick()
+        ui
+            .onNode(action)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
     }
 
     private fun verifyDestination(journey: Journey) {
@@ -416,8 +546,12 @@ class WorkspaceDraftDeviceTest {
             ui.onNode(hasText("保存并核对") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
             ui.waitUntil(12_000) {
                 val ref = (journey.nav.overlay as? NavigationOverlay.Page)?.focus as? RouteFocus.File
-                ref != null && journey.parity.artifactTracker.artifactsForSession(ref.artifact.scope)
-                    .singleOrNull()?.latest?.edited == true
+                ref != null &&
+                    journey.parity.artifactTracker
+                        .artifactsForSession(ref.artifact.scope)
+                        .singleOrNull()
+                        ?.latest
+                        ?.edited == true
             }
             ui.waitForIdle()
             ui.runOnIdle {

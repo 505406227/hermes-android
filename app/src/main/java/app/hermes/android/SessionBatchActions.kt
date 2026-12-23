@@ -40,8 +40,11 @@ internal data class BatchTarget(
     val key = profileSessionKey(profile, id)
 
     fun accepts() =
-        owner.profile == profile && profile != "all" && nativeProfileName.matches(profile) &&
-            validatePhysicalSessionIdForMutation(id) == null && key in keys &&
+        owner.profile == profile &&
+            profile != "all" &&
+            nativeProfileName.matches(profile) &&
+            validatePhysicalSessionIdForMutation(id) == null &&
+            key in keys &&
             keys.all { it.sessionProfile() == profile && validatePhysicalSessionIdForMutation(it.rawSessionId()) == null } &&
             isVerifiedDirectSource(source)
 
@@ -55,8 +58,14 @@ internal data class BatchTarget(
             val profile = row.storedSessionId.sessionProfile() ?: return null
             return BatchTarget(
                 profile,
-                row.storedSessionId.rawSessionId(), owner, row.allKnownKeys() + row.deletionLineage, row.title,
-                row.source, row.pinned, row.archived, row.unread,
+                row.storedSessionId.rawSessionId(),
+                owner,
+                row.allKnownKeys() + row.deletionLineage,
+                row.title,
+                row.source,
+                row.pinned,
+                row.archived,
+                row.unread,
             ).takeIf { it.accepts() }
         }
 
@@ -69,8 +78,15 @@ internal data class BatchTarget(
             val keys = row?.allKnownKeys().orEmpty() + row?.deletionLineage.orEmpty() + item.sessionIds
             if (!assessBulkDeleteEligibility(item, null).selectable || row == null && keys.size != 1) return null
             return BatchTarget(
-                profile, id, owner, keys, item.title, row?.source ?: item.sourceChannel,
-                row?.pinned == true || item.cloudPinned, row?.archived == true || item.cloudArchived, row?.unread,
+                profile,
+                id,
+                owner,
+                keys,
+                item.title,
+                row?.source ?: item.sourceChannel,
+                row?.pinned == true || item.cloudPinned,
+                row?.archived == true || item.cloudArchived,
+                row?.unread,
             ).takeIf { it.accepts() }
         }
     }
@@ -97,13 +113,14 @@ internal data class BatchSnapshot(
             else -> null
         }
 
-    fun updated(receipt: SessionPatchResult) = copy(
-        revision = requireNotNull(receipt.revision),
-        generation = requireNotNull(receipt.generation),
-        pinned = receipt.pinned ?: pinned,
-        archived = receipt.archived ?: archived,
-        unread = receipt.unread ?: unread,
-    )
+    fun updated(receipt: SessionPatchResult) =
+        copy(
+            revision = requireNotNull(receipt.revision),
+            generation = requireNotNull(receipt.generation),
+            pinned = receipt.pinned ?: pinned,
+            archived = receipt.archived ?: archived,
+            unread = receipt.unread ?: unread,
+        )
 
     override fun toString() = "BatchSnapshot"
 }
@@ -135,6 +152,7 @@ internal data class BatchRow(
     val valid: () -> Boolean = { true },
 ) {
     val segments get() = snapshot?.segments.orEmpty()
+
     override fun toString() = "BatchRow($phase)"
 }
 
@@ -178,20 +196,29 @@ internal class SessionBatchController(
     fun toggle(key: String) {
         if (busy || reviewing != null) return
         val row = rows[key] ?: return
-        selection = if (key in selection) {
-            selection - key
-        } else {
-            if (!visible(row) || row.phase == BatchPhase.Deleted || selection.size >= MAX_BULK_DELETE_BATCH) return
-            selection + key
-        }
+        selection =
+            if (key in selection) {
+                selection - key
+            } else {
+                if (!visible(row) || row.phase == BatchPhase.Deleted || selection.size >= MAX_BULK_DELETE_BATCH) return
+                selection + key
+            }
     }
 
     fun selectAll(clear: Boolean) {
         if (busy || reviewing != null) return
-        selection = if (clear) emptySet() else keys.asSequence().filter { key ->
-            val row = rows.getValue(key)
-            row.phase != BatchPhase.Deleted && visible(row)
-        }.take(MAX_BULK_DELETE_BATCH).toSet()
+        selection =
+            if (clear) {
+                emptySet()
+            } else {
+                keys
+                    .asSequence()
+                    .filter { key ->
+                        val row = rows.getValue(key)
+                        row.phase != BatchPhase.Deleted && visible(row)
+                    }.take(MAX_BULK_DELETE_BATCH)
+                    .toSet()
+            }
     }
 
     fun protectPinned(value: Boolean) {
@@ -267,22 +294,33 @@ internal class SessionBatchController(
         for (id in others.take(3)) {
             val item = rows[profileSessionKey(target.profile, id)]
             val other = item?.target ?: access.knownTarget(target.owner, id) ?: continue
-            if (!other.accepts() || other.id != id || other.owner != target.owner ||
-                other.pinned || item?.snapshot?.pinned == true || item?.phase == BatchPhase.Deleted
-            ) continue
+            if (!other.accepts() ||
+                other.id != id ||
+                other.owner != target.owner ||
+                other.pinned ||
+                item?.snapshot?.pinned == true ||
+                item?.phase == BatchPhase.Deleted
+            ) {
+                continue
+            }
             val scope = item?.segments.orEmpty()
             val valid = item?.valid ?: access.capture(other, scope)
             val route = access.route(other)
-            fun canRead() = valid() && access.retains(other, scope) &&
-                access.route(other) == route && access.mayVerify(other) &&
-                access.blocked(other, scope, SessionBatchAction.DELETE, true) == null
+
+            fun canRead() =
+                valid() &&
+                    access.retains(other, scope) &&
+                    access.route(other) == route &&
+                    access.mayVerify(other) &&
+                    access.blocked(other, scope, SessionBatchAction.DELETE, true) == null
             guard()
             if (!canRead()) continue
             try {
-                val snapshot = access.controller.fetchMutationSnapshot(other.profile, id) {
-                    guard()
-                    if (!canRead()) throw BatchStopped()
-                }
+                val snapshot =
+                    access.controller.fetchMutationSnapshot(other.profile, id) {
+                        guard()
+                        if (!canRead()) throw BatchStopped()
+                    }
                 guard()
                 if (!canRead()) continue
                 if (snapshot.exists) {
@@ -325,25 +363,40 @@ internal class SessionBatchController(
                 val profile = target.profile
                 var sent = false
                 var segments = row.segments
+
                 fun current() = row.valid() && access.retains(target, segments)
-                fun interrupted() = stopping || !current() || access.route(target) != route ||
-                    !access.permitted(target, action, write)
+
+                fun interrupted() =
+                    stopping ||
+                        !current() ||
+                        access.route(target) != route ||
+                        !access.permitted(target, action, write)
+
                 fun block() = access.blocked(target, segments, action, keepPinned)
+
                 fun guard() {
                     if (interrupted() || block() != null) throw BatchStopped()
                 }
-                fun fail(message: String, uncertain: Boolean = false) {
-                    rows[key] = row.copy(
-                        phase = if (uncertain) BatchPhase.Unconfirmed else BatchPhase.Rejected,
-                        status = message, undo = null, reviewRoute = null,
-                    )
+
+                fun fail(
+                    message: String,
+                    uncertain: Boolean = false,
+                ) {
+                    rows[key] =
+                        row.copy(
+                            phase = if (uncertain) BatchPhase.Unconfirmed else BatchPhase.Rejected,
+                            status = message,
+                            undo = null,
+                            reviewRoute = null,
+                        )
                     if (uncertain && current()) access.changed(profile)
                 }
                 if (!current()) {
                     fail("无权访问。请重新打开列表。")
                     continue
                 }
-                if (write && action == SessionBatchAction.DELETE &&
+                if (write &&
+                    action == SessionBatchAction.DELETE &&
                     (target.keys.any(disputed::contains) || segments.any { profileSessionKey(profile, it) in disputed })
                 ) {
                     fail("另一条删除回执提到了这条对话。请重新核对。")
@@ -373,69 +426,88 @@ internal class SessionBatchController(
                         segments = snapshot.segments
                         guard()
                         val captured = access.capture(target, segments)
-                        val reviewed = row.copy(snapshot = snapshot, reviewRoute = route, undo = null, valid = { row.valid() && captured() })
-                        rows[key] = when {
-                            action == SessionBatchAction.DELETE && keepPinned && snapshot.pinned ->
-                                reviewed.copy(phase = BatchPhase.Skipped, status = "已保留置顶对话")
-                            action.field != null && snapshot.flag(action) == null ->
-                                reviewed.copy(phase = BatchPhase.Rejected, status = "未返回标记。请刷新列表。")
-                            action.field != null && snapshot.flag(action) == action.value -> {
-                                reviewed.copy(phase = BatchPhase.Unchanged, status = "状态相同，无需修改")
+                        val reviewed =
+                            row.copy(
+                                snapshot = snapshot,
+                                reviewRoute = route,
+                                undo = null,
+                                valid = { row.valid() && captured() },
+                            )
+                        rows[key] =
+                            when {
+                                action == SessionBatchAction.DELETE && keepPinned && snapshot.pinned ->
+                                    reviewed.copy(phase = BatchPhase.Skipped, status = "已保留置顶对话")
+                                action.field != null && snapshot.flag(action) == null ->
+                                    reviewed.copy(phase = BatchPhase.Rejected, status = "未返回标记。请刷新列表。")
+                                action.field != null && snapshot.flag(action) == action.value -> {
+                                    reviewed.copy(phase = BatchPhase.Unchanged, status = "状态相同，无需修改")
+                                }
+                                else -> reviewed.copy(phase = BatchPhase.Reviewed, status = "待确认 · ${action.label}")
                             }
-                            else -> reviewed.copy(phase = BatchPhase.Reviewed, status = "待确认 · ${action.label}")
-                        }
                         continue
                     }
                     val snapshot = row.snapshot ?: throw BatchStopped()
                     rows[key] = row.copy(phase = BatchPhase.Writing, status = "正在${action.label}", undo = null)
-                    val receipt = if (action == SessionBatchAction.DELETE) {
-                        access.controller.deleteSession(
-                            profile, target.id, knownPinned = snapshot.pinned,
-                            pinnedDeleteConfirmed = !keepPinned, reviewed = snapshot,
-                            expectedRevision = snapshot.revision, expectedGeneration = snapshot.generation, keepPinned = keepPinned,
-                            beforeSend = {
+                    val receipt =
+                        if (action == SessionBatchAction.DELETE) {
+                            access.controller.deleteSession(
+                                profile,
+                                target.id,
+                                knownPinned = snapshot.pinned,
+                                pinnedDeleteConfirmed = !keepPinned,
+                                reviewed = snapshot,
+                                expectedRevision = snapshot.revision,
+                                expectedGeneration = snapshot.generation,
+                                keepPinned = keepPinned,
+                                beforeSend = {
+                                    guard()
+                                    sent = true
+                                },
+                            )
+                        } else {
+                            access.controller.updateReviewedFlag(snapshot, action) {
                                 guard()
                                 sent = true
-                            },
-                        )
-                    } else {
-                        access.controller.updateReviewedFlag(snapshot, action) {
-                            guard()
-                            sent = true
+                            }
                         }
-                    }
                     if (!current() || access.route(target) != route || block() != null) {
                         fail("结果待核实。请刷新对话。", uncertain = sent)
                         break
                     }
                     when (receipt) {
-                        is SessionMutationOutcome.Applied -> when (val value = receipt.value) {
-                            is SessionDeleteResult -> {
-                                value.unreviewedIds.mapTo(disputed) { profileSessionKey(profile, it) }
-                                val summary = verifyOtherClaims(target, value.unreviewedIds, ::guard)
-                                val confirmed = value.deletedIds.intersect(snapshot.deletionScope())
-                                if (target.id !in confirmed || !current() || access.route(target) != route ||
-                                    !access.retains(target, confirmed) || block() != null ||
-                                    access.blocked(target, confirmed, action, keepPinned) != null
-                                ) {
-                                    fail("已删除。请先核对本机草稿和权限。", true)
-                                    break
+                        is SessionMutationOutcome.Applied ->
+                            when (val value = receipt.value) {
+                                is SessionDeleteResult -> {
+                                    value.unreviewedIds.mapTo(disputed) { profileSessionKey(profile, it) }
+                                    val summary = verifyOtherClaims(target, value.unreviewedIds, ::guard)
+                                    val confirmed = value.deletedIds.intersect(snapshot.deletionScope())
+                                    if (target.id !in confirmed ||
+                                        !current() ||
+                                        access.route(target) != route ||
+                                        !access.retains(target, confirmed) ||
+                                        block() != null ||
+                                        access.blocked(target, confirmed, action, keepPinned) != null
+                                    ) {
+                                        fail("已删除。请先核对本机草稿和权限。", true)
+                                        break
+                                    }
+                                    selection = selection - key
+                                    rows[key] = row.copy(phase = BatchPhase.Deleted, status = summary, undo = null)
+                                    access.deleted(profile, confirmed)
                                 }
-                                selection = selection - key
-                                rows[key] = row.copy(phase = BatchPhase.Deleted, status = summary, undo = null)
-                                access.deleted(profile, confirmed)
+                                is SessionPatchResult -> {
+                                    rows[key] =
+                                        row.copy(
+                                            snapshot = snapshot.updated(value),
+                                            phase = BatchPhase.Applied,
+                                            status = if (undo) "已撤销" else "已${action.label}",
+                                            undo = if (undo) null else action.inverse,
+                                        )
+                                    selection = selection - key
+                                    access.changed(profile)
+                                }
+                                else -> fail("结果待核实。请刷新对话。", true)
                             }
-                            is SessionPatchResult -> {
-                                rows[key] = row.copy(
-                                    snapshot = snapshot.updated(value),
-                                    phase = BatchPhase.Applied, status = if (undo) "已撤销" else "已${action.label}",
-                                    undo = if (undo) null else action.inverse,
-                                )
-                                selection = selection - key
-                                access.changed(profile)
-                            }
-                            else -> fail("结果待核实。请刷新对话。", true)
-                        }
                         is SessionMutationOutcome.Conflict -> fail("状态已变化。请重新核对。")
                         is SessionMutationOutcome.UnknownOutcome -> fail("结果待核实。请刷新对话。", true)
                         is SessionMutationOutcome.Rejected -> fail(receipt.reason)
@@ -469,10 +541,13 @@ internal class SessionBatchController(
             notStarted.forEach { key ->
                 val row = rows.getValue(key)
                 if (row.phase != BatchPhase.Unconfirmed) {
-                    rows[key] = row.copy(
-                        phase = BatchPhase.Rejected, status = "尚未处理。请重新核对。",
-                        undo = null, reviewRoute = null,
-                    )
+                    rows[key] =
+                        row.copy(
+                            phase = BatchPhase.Rejected,
+                            status = "尚未处理。请重新核对。",
+                            undo = null,
+                            reviewRoute = null,
+                        )
                 }
             }
             busy = false

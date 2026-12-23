@@ -8,9 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,13 +22,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -91,10 +91,14 @@ internal fun ModelCatalogSnapshot.uniqueRoutes(): List<DesensitizedModelProvider
     }
 }
 
-internal fun ModelCatalogSnapshot.selectedRoute(provider: String, model: String): String? =
-    uniqueRoutes().singleOrNull {
-        (provider.isBlank() || it.slug.equals(provider, ignoreCase = true)) && model in it.models
-    }?.slug
+internal fun ModelCatalogSnapshot.selectedRoute(
+    provider: String,
+    model: String,
+): String? =
+    uniqueRoutes()
+        .singleOrNull {
+            (provider.isBlank() || it.slug.equals(provider, ignoreCase = true)) && model in it.models
+        }?.slug
 
 internal fun filterModelCatalogProviders(
     catalog: ModelCatalogSnapshot,
@@ -270,7 +274,11 @@ internal fun ModelStar(
 }
 
 @Composable
-internal fun ModelSortMenu(sort: ModelCatalogSort, enabled: Boolean, onChoose: (ModelCatalogSort) -> Unit) {
+internal fun ModelSortMenu(
+    sort: ModelCatalogSort,
+    enabled: Boolean,
+    onChoose: (ModelCatalogSort) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(
@@ -328,9 +336,10 @@ internal fun ModelCatalogSearchContent(
     var authenticatedOnly by remember(providerSlugFilter) { mutableStateOf(false) }
     var localSort by remember(sortMode) { mutableStateOf(sortMode) }
     val activeSort = if (onSelectSortMode != null) sortMode else localSort
-    val selectedRoute = remember(catalog, selectedProvider, selectedModel) {
-        catalog.selectedRoute(selectedProvider, selectedModel)
-    }
+    val selectedRoute =
+        remember(catalog, selectedProvider, selectedModel) {
+            catalog.selectedRoute(selectedProvider, selectedModel)
+        }
 
     val entries =
         remember(catalog, query, favoriteModels, activeSort, favoritesOnly, authenticatedOnly, providerSlugFilter) {
@@ -500,7 +509,11 @@ internal fun ModelCatalogSearchContent(
 }
 
 @Composable
-private fun CatalogHeading(title: String, catalog: ModelCatalogSnapshot, watch: ModelCatalogWatch?) {
+private fun CatalogHeading(
+    title: String,
+    catalog: ModelCatalogSnapshot,
+    watch: ModelCatalogWatch?,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         PickerQuotaButton(catalog, watch)
@@ -533,7 +546,15 @@ internal fun ModelCatalogPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
+        shape =
+            MaterialTheme.shapes.extraLarge.copy(
+                bottomStart =
+                    androidx.compose.foundation.shape
+                        .CornerSize(0.dp),
+                bottomEnd =
+                    androidx.compose.foundation.shape
+                        .CornerSize(0.dp),
+            ),
         containerColor = scheme.surfaceContainer,
         contentColor = scheme.onSurface,
         dragHandle = { HermesBottomSheetHandle() },
@@ -597,7 +618,15 @@ internal fun ProviderCatalogPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.extraLarge.copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp), bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
+        shape =
+            MaterialTheme.shapes.extraLarge.copy(
+                bottomStart =
+                    androidx.compose.foundation.shape
+                        .CornerSize(0.dp),
+                bottomEnd =
+                    androidx.compose.foundation.shape
+                        .CornerSize(0.dp),
+            ),
         containerColor = scheme.surfaceContainer,
         contentColor = scheme.onSurface,
         dragHandle = { HermesBottomSheetHandle() },

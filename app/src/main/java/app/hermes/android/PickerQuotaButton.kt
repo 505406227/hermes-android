@@ -125,8 +125,12 @@ internal fun PickerQuotaButton(
     if (issue != null || source == null) {
         var explain by remember(issue) { mutableStateOf(false) }
         IconButton(onClick = { explain = true }, modifier = Modifier.size(48.dp)) {
-            AppIcon(AppIconName.Analytics, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                contentDescription = "订阅额度不可用，查看原因")
+            AppIcon(
+                AppIconName.Analytics,
+                size = 20.dp,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentDescription = "订阅额度不可用，查看原因",
+            )
         }
         if (explain) {
             AlertDialog(

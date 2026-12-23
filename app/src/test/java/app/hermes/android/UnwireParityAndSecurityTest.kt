@@ -95,34 +95,48 @@ class UnwireParityAndSecurityTest {
 
         val oversizedReason = JSONObject(withReason.toString()).put("reason", "x".repeat(501))
         assertFalse(chatCallAllowed(NativeChatContract.SessionAuthority, "approval.respond", oversizedReason))
-        assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "approval.respond", JSONObject(plainWithReason.toString()).put("reason", "x".repeat(501))))
-        assertFalse(chatCallAllowed(NativeChatContract.PlainDesktop, "approval.respond", JSONObject(plainWithReason.toString()).put("choice", "once")))
+        assertFalse(
+            chatCallAllowed(
+                NativeChatContract.PlainDesktop,
+                "approval.respond",
+                JSONObject(plainWithReason.toString()).put("reason", "x".repeat(501)),
+            ),
+        )
+        assertFalse(
+            chatCallAllowed(
+                NativeChatContract.PlainDesktop,
+                "approval.respond",
+                JSONObject(plainWithReason.toString()).put("choice", "once"),
+            ),
+        )
     }
 
     @Test
-    fun desktopDenialIncludesOnlyTheApprovedReasonAndExactIdentity() = runBlocking {
-        val wire = AuthoritySocketFixture { method, params ->
-            assertEquals("approval.respond", method)
-            assertEquals(setOf("profile", "session_id", "request_id", "choice", "reason"), params.keys().asSequence().toSet())
-            assertEquals("default", params.getString("profile"))
-            assertEquals("a", params.getString("session_id"))
-            assertEquals("apr-1", params.getString("request_id"))
-            assertEquals("deny", params.getString("choice"))
-            assertEquals("Do not delete temp dir", params.getString("reason"))
-            JSONObject().put("resolved", 1)
+    fun desktopDenialIncludesOnlyTheApprovedReasonAndExactIdentity() =
+        runBlocking {
+            val wire =
+                AuthoritySocketFixture { method, params ->
+                    assertEquals("approval.respond", method)
+                    assertEquals(setOf("profile", "session_id", "request_id", "choice", "reason"), params.keys().asSequence().toSet())
+                    assertEquals("default", params.getString("profile"))
+                    assertEquals("a", params.getString("session_id"))
+                    assertEquals("apr-1", params.getString("request_id"))
+                    assertEquals("deny", params.getString("choice"))
+                    assertEquals("Do not delete temp dir", params.getString("reason"))
+                    JSONObject().put("resolved", 1)
+                }
+            val conn = wire.attach(sessionAuthority = false)
+            try {
+                val card = Part.Approval("apr-1", "delete", "Dangerous action", listOf("once", "deny"), kind = "access", path = "/tmp/demo")
+                assertEquals(NativeChatContract.PlainDesktop, conn.contract)
+                assertEquals(NativePromptStatus.Resolved, conn.respondNativeApproval("a", null, card, "deny", "  Do not delete temp dir  "))
+                assertTrue(runCatching { conn.respondNativeApproval("a", null, card, "once", "No") }.isFailure)
+                assertTrue(runCatching { conn.respondNativeApproval("a", null, card.copy(kind = null), "deny", "No") }.isFailure)
+                assertEquals(listOf("session.resume", "approval.respond"), wire.methods)
+            } finally {
+                conn.close()
+            }
         }
-        val conn = wire.attach(sessionAuthority = false)
-        try {
-            val card = Part.Approval("apr-1", "delete", "Dangerous action", listOf("once", "deny"), kind = "access", path = "/tmp/demo")
-            assertEquals(NativeChatContract.PlainDesktop, conn.contract)
-            assertEquals(NativePromptStatus.Resolved, conn.respondNativeApproval("a", null, card, "deny", "  Do not delete temp dir  "))
-            assertTrue(runCatching { conn.respondNativeApproval("a", null, card, "once", "No") }.isFailure)
-            assertTrue(runCatching { conn.respondNativeApproval("a", null, card.copy(kind = null), "deny", "No") }.isFailure)
-            assertEquals(listOf("session.resume", "approval.respond"), wire.methods)
-        } finally {
-            conn.close()
-        }
-    }
 
     @Test
     fun respondNativeApprovalWithReasonValidatesSessionAuthorityContract() =
@@ -144,9 +158,10 @@ class UnwireParityAndSecurityTest {
                         description = "Dangerous action",
                         choices = listOf("once", "deny"),
                     )
-                val rejected = runCatching {
-                    conn.respondNativeApproval("a", 4L, prompt, "deny", "Do not send this to a canonical session")
-                }
+                val rejected =
+                    runCatching {
+                        conn.respondNativeApproval("a", 4L, prompt, "deny", "Do not send this to a canonical session")
+                    }
                 assertTrue(rejected.exceptionOrNull() is IllegalArgumentException)
                 assertTrue(captured.isEmpty())
                 val resolved =
@@ -157,7 +172,14 @@ class UnwireParityAndSecurityTest {
                         choice = "deny",
                     )
                 assertEquals(NativePromptStatus.Resolved, resolved)
-                assertEquals(setOf("profile", "session_id", "execution_generation", "prompt_id", "choice"), captured.last().keys().asSequence().toSet())
+                assertEquals(
+                    setOf("profile", "session_id", "execution_generation", "prompt_id", "choice"),
+                    captured
+                        .last()
+                        .keys()
+                        .asSequence()
+                        .toSet(),
+                )
                 assertEquals("default", captured.last().getString("profile"))
                 assertEquals("a", captured.last().getString("session_id"))
                 assertEquals(4L, captured.last().getLong("execution_generation"))
@@ -181,9 +203,10 @@ class UnwireParityAndSecurityTest {
                 assertTrue(prompt.copy(kind = "network").offersDenialReason(NativeChatContract.PlainDesktop))
                 assertFalse(prompt.copy(kind = "access").offersDenialReason(NativeChatContract.SessionAuthority))
                 val previous = captured.size
-                val refused = runCatching {
-                    conn.respondNativeApproval("a", 4L, prompt, "deny") { error("grant changed") }
-                }.exceptionOrNull()
+                val refused =
+                    runCatching {
+                        conn.respondNativeApproval("a", 4L, prompt, "deny") { error("grant changed") }
+                    }.exceptionOrNull()
                 assertTrue(refused != null)
                 assertEquals(previous, captured.size)
 
@@ -234,7 +257,10 @@ class UnwireParityAndSecurityTest {
                     sessionId = "sess-1",
                     rpc = { method, params ->
                         seenMethods.add(method to params)
-                        assertTrue("chatCallAllowed must accept $method", chatCallAllowed(NativeChatContract.SessionAuthority, method, params))
+                        assertTrue(
+                            "chatCallAllowed must accept $method",
+                            chatCallAllowed(NativeChatContract.SessionAuthority, method, params),
+                        )
                         when (method) {
                             "media.attach_bytes" -> {
                                 val fn = params.getString("filename")
@@ -303,7 +329,12 @@ class UnwireParityAndSecurityTest {
                     allowUpload = { true },
                 )
             assertEquals(listOf("pdf.attach", "file.attach"), methods)
-            assertEquals("@file:legacy.pdf", staged.uploads.receipts.single().reference)
+            assertEquals(
+                "@file:legacy.pdf",
+                staged.uploads.receipts
+                    .single()
+                    .reference,
+            )
         }
 
     @Test
@@ -347,14 +378,22 @@ class UnwireParityAndSecurityTest {
                 chatCallAllowed(
                     NativeChatContract.SessionAuthority,
                     "prompt.submit",
-                    JSONObject().put("session_id", "s1").put("text", "hi").put("submission_id", "sub1").put("attachments", clipRows),
+                    JSONObject()
+                        .put("session_id", "s1")
+                        .put("text", "hi")
+                        .put("submission_id", "sub1")
+                        .put("attachments", clipRows),
                 ),
             )
             assertFalse(
                 chatCallAllowed(
                     NativeChatContract.SessionAuthority,
                     "session.steer",
-                    JSONObject().put("session_id", "s1").put("execution_generation", 2).put("text", "hi").put("attachments", clipRows),
+                    JSONObject()
+                        .put("session_id", "s1")
+                        .put("execution_generation", 2)
+                        .put("text", "hi")
+                        .put("attachments", clipRows),
                 ),
             )
             assertFalse(

@@ -13,10 +13,13 @@ import app.hermes.android.designsystem.HermesThemePackSpec
 import app.hermes.android.designsystem.HermesWallpaperAreasState
 import app.hermes.android.designsystem.HermesWallpaperKind
 import app.hermes.android.designsystem.resolveHermesColorScheme
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -479,6 +482,438 @@ class ThemeLibraryTest {
         assertEquals(2, library.installed.value.size)
         assertTrue(library.removeInstalled(requireNotNull(reopened.config.installedKey)))
         assertEquals(base, reopened.config)
+    }
+
+    @Test
+    fun minimalModeSimplifiesDecorativeEffectsWithoutLosingAccessibilityOrWritingBack() {
+        val prefs = InMemoryThemePrefs()
+        val preferences = HermesThemePreferences(prefs) { true }
+        val photoBytes = byteArrayOf(7, 8, 9)
+        val full =
+            HermesThemePackSpec(
+                name = "夜间精读",
+                themePack = HermesThemePack.Paper,
+                themeMode = HermesThemeMode.Dark,
+                darkBase = HermesDarkBase.PureBlack,
+                fontFamilyMode = HermesFontFamilyMode.NotoSerif,
+                readingSize = HermesReadingSize.Large,
+                density = HermesDensity.Roomy,
+                bubbleShapeStyle = HermesBubbleShapeStyle.Tail,
+                botBubbleEnabled = true,
+                wallpaperKind = HermesWallpaperKind.Photo,
+                wallpaperSha256 = imageDigest(photoBytes),
+                wallpaperAreas = HermesWallpaperAreasState(chat = true, messages = false, workbench = true, settings = true),
+                wallpaperDimPercent = 55,
+                wallpaperBlur = 3,
+                wallpaperOpacityPercent = 18,
+                wallpaperZoomPercent = 160,
+                wallpaperFocusLeftPercent = 25,
+                wallpaperFocusTopPercent = 75,
+                reduceMotion = false,
+                accent = AccentSelection.Preset(AccentSwatch.CYAN),
+                tintBackground = false,
+                customLight = HermesThemePack.Paper.skin(false),
+                customDark = HermesThemePack.Forest.skin(true),
+                source = "canonical-skin",
+                skinEtag = "etag-minimal",
+            )
+        assertTrue(preferences.useAppearance(full))
+        val commitsBeforeMinimal = prefs.commitCount
+
+        assertEquals(full, preferences.config.forMode(false))
+        val minimal = preferences.config.forMode(true)
+        assertTrue(minimal.reduceMotion)
+        assertEquals(HermesWallpaperKind.Plain, minimal.wallpaperKind)
+        assertNull(minimal.wallpaperSha256)
+        assertEquals(full.themePack, minimal.themePack)
+        assertEquals(full.themeMode, minimal.themeMode)
+        assertEquals(HermesDarkBase.PureBlack, minimal.darkBase)
+        assertEquals(HermesFontFamilyMode.NotoSerif, minimal.fontFamilyMode)
+        assertEquals(HermesReadingSize.Large, minimal.readingSize)
+        assertEquals(HermesDensity.Roomy, minimal.density)
+        assertEquals(HermesBubbleShapeStyle.Tail, minimal.bubbleShapeStyle)
+        assertTrue(minimal.botBubbleEnabled)
+        assertEquals(full.accent, minimal.accent)
+        assertEquals(full.tintBackground, minimal.tintBackground)
+        assertEquals(full.customLight, minimal.customLight)
+        assertEquals(full.customDark, minimal.customDark)
+        assertEquals(minimal, minimal.forMode(true))
+
+        val darkScheme = minimal.resolveColorScheme(isDark = true)
+        assertEquals(0xFF000000.toInt(), darkScheme.surface.toArgb())
+        val window = resolveWindowAppearance(context = null, config = minimal, systemDark = false)
+        assertTrue(window.isDark)
+        assertEquals(0xFF000000.toInt(), window.backgroundArgb)
+        assertFalse(window.lightStatusBars)
+        assertFalse(window.lightNavigationBars)
+
+        // Switching to minimal projection never mutates or writes back preferences, and full settings survive restart.
+        assertEquals(commitsBeforeMinimal, prefs.commitCount)
+        assertEquals(full, preferences.config)
+        val reopened = HermesThemePreferences(prefs) { true }
+        assertEquals(full, reopened.config)
+        assertEquals(HermesWallpaperKind.Photo, reopened.config.wallpaperKind)
+        assertEquals(imageDigest(photoBytes), reopened.config.wallpaperSha256)
+        assertFalse(reopened.config.reduceMotion)
+    }
+
+    @Test
+    fun accentSelectionStrictlyRejectsLegacyUnprefixedAndCorruptedValues() {
+        assertEquals(AccentSelection.ThemeDefault, AccentSelection.parseOrNull("default"))
+        assertEquals(AccentSelection.ThemeDefault, AccentSelection.decode("default"))
+        for (swatch in AccentSwatch.entries) {
+            val encoded = AccentSelection.Preset(swatch).encode()
+            assertEquals("preset:${swatch.id}", encoded)
+            assertEquals(AccentSelection.Preset(swatch), AccentSelection.parseOrNull(encoded))
+            assertEquals(AccentSelection.Preset(swatch), AccentSelection.decode(encoded))
+            // Legacy unprefixed swatch IDs are strictly eliminated.
+            assertNull(AccentSelection.parseOrNull(swatch.id))
+            assertEquals(AccentSelection.ThemeDefault, AccentSelection.decode(swatch.id))
+        }
+        assertEquals(AccentSelection.Custom("#22C55E"), AccentSelection.parseOrNull("custom:#22C55E"))
+        assertEquals(AccentSelection.Custom("#22C55E"), AccentSelection.parseOrNull("custom:#22c55e"))
+        assertEquals(AccentSelection.Custom("#22C55E"), AccentSelection.decode("custom:#22c55e"))
+        assertTrue(runCatching { AccentSelection.Custom(" #22C55E ") }.isFailure)
+
+        val rejectedAccents =
+            listOf(
+                null,
+                "",
+                "   ",
+                "DEFAULT",
+                " default ",
+                "green",
+                "mono",
+                "#22C55E",
+                "#0f766e",
+                "preset:",
+                "preset:unknown",
+                "preset:GREEN",
+                "preset: green",
+                "custom:",
+                "custom:22C55E",
+                "custom:#FFF",
+                "custom:#22C55EFF",
+                "custom:#ZZZZZZ",
+                "custom: #22C55E",
+                "custom:#22C55E ",
+            )
+        val baseManifest = HermesThemePackSpec(themePack = HermesThemePack.Forest).toManifestJson()
+        for (raw in rejectedAccents) {
+            assertNull("Expected parseOrNull to reject '$raw'", AccentSelection.parseOrNull(raw))
+            assertEquals(AccentSelection.ThemeDefault, AccentSelection.decode(raw))
+            if (raw != null) {
+                val manifest = JSONObject(baseManifest.toString()).put("accent", raw)
+                val decoded = runCatching { decodeThemeManifest(manifest) }
+                assertTrue("Expected decodeThemeManifest to reject accent '$raw'", decoded.isFailure)
+                assertNotEquals(HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE, decoded.exceptionOrNull()?.message)
+                assertTrue(runCatching { readThemeText(manifest.toString()) }.isFailure)
+                assertTrue(runCatching { readThemePack(themeZip("theme.json", manifest, null)) }.isFailure)
+            }
+        }
+
+        // Corrupted or legacy stored theme records are safely rejected on restart without migration or writeback.
+        val validInstalled = HermesThemePackSpec(themePack = HermesThemePack.Paper, accent = AccentSelection.Preset(AccentSwatch.VIOLET))
+        val legacyActive = JSONObject().put("format", "hermes-mobile-theme").put("version", 1).put("themeMode", "dark")
+        val corruptFavorite = JSONObject(baseManifest.toString()).put("accent", "green")
+        val corruptInstalled = JSONObject(baseManifest.toString()).put("accent", "#22C55E")
+        val prefs = InMemoryThemePrefs()
+        prefs
+            .edit()
+            .putString("active_spec", legacyActive.toString())
+            .putString("favorite_spec", corruptFavorite.toString())
+            .putString(
+                "installed_specs",
+                JSONArray()
+                    .put(validInstalled.forInstallation().toManifestJson(local = true))
+                    .put(legacyActive)
+                    .put(corruptInstalled)
+                    .toString(),
+            ).commit()
+        val commitsBeforeLoad = prefs.commitCount
+        val reopened = HermesThemePreferences(prefs)
+        val library = ThemeLibrary(reopened)
+        assertEquals(HermesThemePackSpec(), reopened.config)
+        assertNull(reopened.favorite)
+        assertEquals(listOf(validInstalled.forInstallation()), library.installed.value)
+        assertEquals(commitsBeforeLoad, prefs.commitCount)
+    }
+
+    @Test
+    fun personalSettingsSafelyRejectsLegacyAndUnrecognizedAppearanceWithoutDamagingValidSettings() {
+        val accountPrefs = InMemoryThemePrefs()
+        val themePrefs = InMemoryThemePrefs()
+        accountPrefs.edit().putString("private_profile_note", "keep-private").commit()
+        themePrefs.edit().putString("legacy_theme_v1", "untouched").commit()
+
+        val theme = HermesThemePreferences(themePrefs) { true }
+        val existingAppearance =
+            photoSpec(byteArrayOf(9, 10, 11)).copy(
+                themePack = HermesThemePack.Forest,
+                themeMode = HermesThemeMode.Dark,
+                darkBase = HermesDarkBase.PureBlack,
+                fontFamilyMode = HermesFontFamilyMode.NotoSerif,
+                readingSize = HermesReadingSize.Large,
+                botBubbleEnabled = true,
+            )
+        assertTrue(theme.useAppearance(existingAppearance))
+
+        val store = PersonalSettingsStore(BotProfilePreferences(accountPrefs, "synthetic"), TranscriptDisplaySettings(accountPrefs), theme)
+        val initial = store.snapshot()
+        val nextRunningInput = RunningInput.entries.first { it != initial.runningInput }
+        val nextTranscript = TranscriptDisplayMode.entries.first { it != initial.transcript }
+        val prompt = SavedPrompt("保留模板", listOf(PromptBlock(body = "非主题配置内容")), snippet = true)
+        val themeCommitsBefore = themePrefs.commitCount
+
+        // 1. Legacy appearance in preferences is rejected per-item with feedback while valid non-theme settings apply.
+        val withLegacyAppearance =
+            JSONObject()
+                .put("format", "hermes-mobile-preferences")
+                .put("version", 1)
+                .put("appearance", JSONObject().put("format", "hermes-mobile-theme").put("version", 1).put("themeMode", "light"))
+                .put("runningInput", nextRunningInput.name)
+                .put("transcript", nextTranscript.name)
+                .put("templates", encodePromptItems(listOf(prompt)))
+        val legacyReview = store.preview(withLegacyAppearance.toString())
+        assertEquals(1, legacyReview.skipped)
+        assertFalse(legacyReview.imageMissing)
+        assertEquals(HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE, legacyReview.appearanceRejectedReason)
+        assertEquals(existingAppearance, legacyReview.after.appearance)
+        assertEquals(nextRunningInput, legacyReview.after.runningInput)
+        assertEquals(nextTranscript, legacyReview.after.transcript)
+        assertEquals(listOf(prompt), legacyReview.after.templates)
+        assertTrue(store.apply(legacyReview))
+        assertEquals(themeCommitsBefore, themePrefs.commitCount)
+
+        // Verify both unchanged PureBlack+Large+Photo appearance and applied non-theme settings across restart.
+        val reopenedTheme = HermesThemePreferences(themePrefs) { true }
+        val reopenedStore =
+            PersonalSettingsStore(BotProfilePreferences(accountPrefs, "synthetic"), TranscriptDisplaySettings(accountPrefs), reopenedTheme)
+        val afterRestart = reopenedStore.snapshot()
+        assertEquals(existingAppearance, afterRestart.appearance)
+        assertEquals(nextRunningInput, afterRestart.runningInput)
+        assertEquals(nextTranscript, afterRestart.transcript)
+        assertEquals(listOf(prompt), afterRestart.templates)
+        assertEquals("keep-private", accountPrefs.getString("private_profile_note", null))
+        assertEquals("untouched", themePrefs.getString("legacy_theme_v1", null))
+
+        // 2. Unrecognized appearance fields, legacy unprefixed accent, leaked installedKey, and wrong types are safely rejected per-item.
+        val invalidAppearances: List<Any> =
+            listOf(
+                HermesThemePackSpec(themePack = HermesThemePack.Paper)
+                    .toManifestJson()
+                    .put("photoOmitted", true)
+                    .put("unknownAppearanceField", true),
+                HermesThemePackSpec(themePack = HermesThemePack.Paper).toManifestJson().put("accent", "green"),
+                HermesThemePackSpec(themePack = HermesThemePack.Paper).toManifestJson().put("accent", "#22C55E"),
+                HermesThemePackSpec(themePack = HermesThemePack.Paper)
+                    .toManifestJson()
+                    .put("wallpaperAreas", JSONObject().put("chat", true).put("futureArea", true)),
+                HermesThemePackSpec(themePack = HermesThemePack.Paper)
+                    .toManifestJson()
+                    .put("installedKey", "a".repeat(64)),
+                JSONObject().put("colorSource", "WARM_PAPER").put("themeMode", "DARK"),
+                "dark",
+            )
+        for ((index, badAppearance) in invalidAppearances.withIndex()) {
+            val extraPrompt = SavedPrompt("片段$index", listOf(PromptBlock(body = "合法内容$index")), snippet = true)
+            val payload =
+                JSONObject()
+                    .put("format", "hermes-mobile-preferences")
+                    .put("version", 1)
+                    .put("legacyTopLevelTheme", "warm_paper")
+                    .put("appearance", badAppearance)
+                    .put("templates", encodePromptItems(listOf(extraPrompt)))
+            val review = reopenedStore.preview(payload.toString())
+            assertEquals("Expected top-level + appearance skip for case $index", 2, review.skipped)
+            assertFalse("Rejected appearance must not report imageMissing for case $index", review.imageMissing)
+            assertNotNull("Expected rejection feedback for case $index", review.appearanceRejectedReason)
+            assertEquals(existingAppearance, review.after.appearance)
+            assertEquals(listOf(extraPrompt), review.added)
+        }
+
+        // 3. Appearance-only rejected payload produces no-op review and zero writes.
+        val onlyRejectedAppearance =
+            JSONObject()
+                .put("format", "hermes-mobile-preferences")
+                .put("version", 1)
+                .put("appearance", HermesThemePackSpec().toManifestJson().put("unknownKey", 1))
+        val noOpReview = reopenedStore.preview(onlyRejectedAppearance.toString())
+        assertEquals(1, noOpReview.skipped)
+        assertEquals(noOpReview.before, noOpReview.after)
+        assertNotNull(noOpReview.appearanceRejectedReason)
+        val accountCommitsBeforeNoOp = accountPrefs.commitCount
+        assertFalse(reopenedStore.apply(noOpReview))
+        assertEquals(accountCommitsBeforeNoOp, accountPrefs.commitCount)
+        assertEquals(themeCommitsBefore, themePrefs.commitCount)
+
+        // 4. Valid current PureBlack + Large + NotoSerif + Cyan accent round-trips and survives restart.
+        val validPortable =
+            HermesThemePackSpec(
+                themePack = HermesThemePack.Paper,
+                themeMode = HermesThemeMode.Dark,
+                darkBase = HermesDarkBase.PureBlack,
+                fontFamilyMode = HermesFontFamilyMode.NotoSerif,
+                readingSize = HermesReadingSize.Large,
+                accent = AccentSelection.Preset(AccentSwatch.CYAN),
+                botBubbleEnabled = true,
+            )
+        val validPayload =
+            JSONObject()
+                .put("format", "hermes-mobile-preferences")
+                .put("version", 1)
+                .put("appearance", validPortable.toManifestJson())
+        val validReview = reopenedStore.preview(validPayload.toString())
+        assertEquals(0, validReview.skipped)
+        assertNull(validReview.appearanceRejectedReason)
+        assertEquals(validPortable, validReview.after.appearance)
+        assertTrue(reopenedStore.apply(validReview))
+        assertEquals(validPortable, HermesThemePreferences(themePrefs) { true }.config)
+        assertEquals(nextRunningInput, reopenedStore.snapshot().runningInput)
+        assertEquals(nextTranscript, reopenedStore.snapshot().transcript)
+    }
+
+    @Test
+    fun colorOnlyThemesDeduplicateByPaletteAndPreserveNewUserPreferencesOnReselect() {
+        val prefs = InMemoryThemePrefs()
+        val preferences = HermesThemePreferences(prefs) { true }
+        val library = ThemeLibrary(preferences)
+        val rawVsCode =
+            """{"name":"Ocean Dark","type":"dark","colors":""" +
+                """{"editor.background":"#0F172A","editor.foreground":"#E2E8F0","button.background":"#38BDF8"}}"""
+        val parsed = parsePastedThemeImport(rawVsCode)
+        assertEquals(ThemeApplyScope.ColorOnly, parsed.scope)
+        assertEquals(ThemeOriginKind.PastedJson, parsed.origin.kind)
+        val initialEntry =
+            InstalledThemeEntry(
+                spec = parsed.archives.single().pack,
+                scope = ThemeApplyScope.ColorOnly,
+                origin = ThemeOrigin(ThemeOriginKind.Marketplace, "enkia"),
+            )
+        assertTrue(library.installEntries(listOf(initialEntry)))
+        val installedKey = requireNotNull(preferences.config.installedKey)
+        assertEquals(1, library.installedEntries.value.size)
+        assertEquals(
+            installedKey,
+            library.installedEntries.value
+                .single()
+                .key,
+        )
+
+        // User edits reading size, font, motion, dark base and wallpaper after installing the color skin.
+        val customized =
+            preferences.config.copy(
+                readingSize = HermesReadingSize.Large,
+                fontFamilyMode = HermesFontFamilyMode.NotoSerif,
+                reduceMotion = true,
+                darkBase = HermesDarkBase.PureBlack,
+                wallpaperKind = HermesWallpaperKind.Mist,
+            )
+        assertTrue(preferences.useAppearance(customized))
+        assertEquals(installedKey, preferences.config.installedKey)
+
+        // Re-importing the exact same palette from another reading state deduplicates cleanly.
+        val reimported =
+            InstalledThemeEntry(
+                spec =
+                    parsed.archives
+                        .single()
+                        .pack
+                        .copy(readingSize = HermesReadingSize.Compact),
+                scope = ThemeApplyScope.ColorOnly,
+                origin = ThemeOrigin(ThemeOriginKind.Marketplace, "enkia"),
+            )
+        assertTrue(library.installEntries(listOf(reimported)))
+        assertEquals(1, library.installedEntries.value.size)
+        assertEquals(
+            installedKey,
+            library.installedEntries.value
+                .single()
+                .key,
+        )
+
+        // Switching away and reselecting after restart must apply colors without reverting reading/wallpaper/motion.
+        val paper = preferences.config.withThemePack(HermesThemePack.Paper)
+        assertTrue(library.select(paper))
+        val reopened = HermesThemePreferences(prefs) { true }
+        val reopenedLibrary = ThemeLibrary(reopened)
+        val savedEntry = reopenedLibrary.installedEntries.value.single()
+        assertEquals(ThemeApplyScope.ColorOnly, savedEntry.scope)
+        assertEquals(ThemeOrigin(ThemeOriginKind.Marketplace, "enkia"), savedEntry.origin)
+        assertTrue(reopenedLibrary.selectEntry(savedEntry))
+        assertEquals(HermesThemeMode.Dark, reopened.config.themeMode)
+        assertEquals(HermesReadingSize.Large, reopened.config.readingSize)
+        assertEquals(HermesFontFamilyMode.NotoSerif, reopened.config.fontFamilyMode)
+        assertTrue(reopened.config.reduceMotion)
+        assertEquals(HermesDarkBase.PureBlack, reopened.config.darkBase)
+        assertEquals(HermesWallpaperKind.Mist, reopened.config.wallpaperKind)
+        assertEquals(installedKey, reopened.config.installedKey)
+
+        // Removal falls back to Window colors while keeping user preferences; restore recovers both atomically.
+        val beforeRemove = reopened.config
+        assertTrue(reopenedLibrary.removeInstalled(installedKey))
+        assertTrue(reopenedLibrary.installedEntries.value.isEmpty())
+        assertTrue(reopened.config.isBuiltin(HermesThemePack.Window))
+        assertEquals(HermesReadingSize.Large, reopened.config.readingSize)
+        assertEquals(HermesWallpaperKind.Mist, reopened.config.wallpaperKind)
+        assertTrue(reopenedLibrary.restoreInstalled(savedEntry, activeConfig = beforeRemove))
+        assertEquals(listOf(savedEntry), reopenedLibrary.installedEntries.value)
+        assertEquals(beforeRemove, reopened.config)
+    }
+
+    @Test
+    fun parserBranchesDetermineScopeAndOriginWithoutTrustingManifestSource() {
+        val spoofedPack =
+            HermesThemePackSpec(themePack = HermesThemePack.Forest, source = "vscode-marketplace")
+                .toManifestJson()
+                .toString()
+        val parsedLocalPack = parseLocalThemeImport("spoofed.json", spoofedPack.encodeToByteArray())
+        assertEquals(ThemeApplyScope.FullPack, parsedLocalPack.scope)
+        assertEquals(ThemeOrigin(ThemeOriginKind.LocalPack), parsedLocalPack.origin)
+        assertEquals("本地主题包", parsedLocalPack.origin.label())
+
+        val noSourceManifest =
+            HermesThemePackSpec(themePack = HermesThemePack.Paper)
+                .toManifestJson()
+                .apply { remove("source") }
+        val decodedExternal = decodeThemeManifest(noSourceManifest)
+        assertNotEquals("builtin", decodedExternal.source)
+
+        val vsixBytes =
+            ByteArrayOutputStream()
+                .also { out ->
+                    ZipOutputStream(out).use { zip ->
+                        zip.putNextEntry(ZipEntry("extension/package.json"))
+                        zip.write(
+                            """{"publisher":"acme","name":"duo","contributes":{"themes":[{"label":"Dark","uiTheme":"vs-dark","path":"./d.json"}]}}"""
+                                .encodeToByteArray(),
+                        )
+                        zip.closeEntry()
+                        zip.putNextEntry(ZipEntry("extension/d.json"))
+                        zip.write("""{"colors":{"editor.background":"#181818"}}""".encodeToByteArray())
+                        zip.closeEntry()
+                    }
+                }.toByteArray()
+        val parsedVsix = parseLocalThemeImport("duo.vsix", vsixBytes)
+        assertEquals(ThemeApplyScope.ColorOnly, parsedVsix.scope)
+        assertEquals(ThemeOrigin(ThemeOriginKind.LocalVsix), parsedVsix.origin)
+        assertEquals("本地 VSIX", parsedVsix.origin.label())
+
+        val pastedVsCode =
+            parsePastedThemeImport("""{"name":"Fake","source":"builtin","type":"dark","colors":{"editor.background":"#111213"}}""")
+        assertEquals(ThemeApplyScope.ColorOnly, pastedVsCode.scope)
+        assertEquals(ThemeOrigin(ThemeOriginKind.PastedJson), pastedVsCode.origin)
+        assertEquals("粘贴 JSON", pastedVsCode.origin.label())
+
+        val pastedHermes = parsePastedThemeImport(spoofedPack)
+        assertEquals(ThemeApplyScope.FullPack, pastedHermes.scope)
+        assertEquals(ThemeOrigin(ThemeOriginKind.PastedJson), pastedHermes.origin)
+        assertEquals("粘贴 JSON", pastedHermes.origin.label())
+
+        val withLocalScope = JSONObject(spoofedPack).put("applyScope", "color-only")
+        val withLocalOrigin = JSONObject(spoofedPack).put("originKind", "marketplace")
+        assertTrue(runCatching { decodeThemeManifest(withLocalScope) }.isFailure)
+        assertTrue(runCatching { decodeThemeManifest(withLocalOrigin) }.isFailure)
     }
 
     private fun themeZip(

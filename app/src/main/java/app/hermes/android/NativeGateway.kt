@@ -2,6 +2,7 @@ package app.hermes.android
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -45,6 +46,12 @@ internal const val WS_PROTOCOL_HEADER = "Sec-WebSocket-Protocol"
 private const val MAX_TICKET_BYTES = 4096L
 private val ticketFormat = Regex("[a-zA-Z0-9_-]+")
 
+// A management page can reach only the login that issued its client. Never a newer one.
+private val issuedManagementClients = java.util.WeakHashMap<AgentDistributionClient, NativeGateway>()
+
+internal fun AgentDistributionClient.issuingGateway(): NativeGateway? =
+    synchronized(issuedManagementClients) { issuedManagementClients[this] }
+
 // Only documented machine reasons cross the boundary; diagnostics can echo request data.
 
 private class GatewayFamily(
@@ -73,6 +80,7 @@ private class GatewayFamily(
     val stoppedPhoneWork =
         StoppedPhoneWork { deviceContext?.getSharedPreferences(STOPPED_PHONE_WORK, android.content.Context.MODE_PRIVATE) }
     var storage: AccountStorageScope? = null
+
     @Volatile var phoneAccessActive = false
     var generation = 0L
     var connectionGeneration = 0L
@@ -81,11 +89,13 @@ private class GatewayFamily(
 
     // A roster can revoke access independently of the subsequent active-profile lookup.
     var observedProfiles: Set<String>? = null
+
     // Updated only after the full local teardown succeeds, so a storage failure remains retryable.
     var cleanedRoster: Pair<String, Set<String>>? = null
     val restrictions = mutableSetOf<(Set<String>) -> Unit>()
     val phoneGrants = PhoneProfileGrants()
     val discovery = Mutex()
+
     // Issued and published under discovery. Slow management reads run outside the
     // mutex and must not narrow a newer, already verified directory.
     var rosterSerial = 0L
@@ -169,7 +179,10 @@ internal class NativeGateway private constructor(
         get() = synchronized(poolLock) { pooled?.connection?.connectionGeneration ?: 0L }
 
     /** Only an already attached chat can prove execution. Never open or attach to poll activity. */
-    internal fun observesExecution(sessionId: String, authentication: Long): Boolean {
+    internal fun observesExecution(
+        sessionId: String,
+        authentication: Long,
+    ): Boolean {
         val active = synchronized(poolLock) { if (family.generation == authentication) pooled?.connection else null }
         return active?.executionScope(sessionId) != null
     }
@@ -259,7 +272,10 @@ internal class NativeGateway private constructor(
         }
     }
 
-    internal fun installPhoneAccess(context: android.content.Context, active: Boolean = false) {
+    internal fun installPhoneAccess(
+        context: android.content.Context,
+        active: Boolean = false,
+    ) {
         family.deviceContext = context
         family.phoneAccessActive = active
     }
@@ -420,15 +436,19 @@ internal class NativeGateway private constructor(
     internal suspend fun foregroundDirectory(): NativeProfileDirectory {
         val services = family.services?.invoke() ?: return readDirectory(automatic = true)
         val generation = authenticationGeneration
-        val directory = services.checks.foregroundDirectory(family.foregroundReads) {
-            if (family.services?.invoke() !== services || generation != authenticationGeneration) throw nativeAuthenticationChanged()
-            readDirectory(automatic = true)
-        }
+        val directory =
+            services.checks.foregroundDirectory(family.foregroundReads) {
+                if (family.services?.invoke() !== services || generation != authenticationGeneration) throw nativeAuthenticationChanged()
+                readDirectory(automatic = true)
+            }
         if (family.services?.invoke() !== services || generation != authenticationGeneration) throw nativeAuthenticationChanged()
         return directory
     }
 
-    internal fun mayRefreshProfile(profile: String, method: String): Boolean {
+    internal fun mayRefreshProfile(
+        profile: String,
+        method: String,
+    ): Boolean {
         val services = family.services?.invoke() ?: return true
         return services.gatewayReads(profile).all { services.mayRead(it) } && services.mayRead(services.rpc(method, profile))
     }
@@ -461,7 +481,11 @@ internal class NativeGateway private constructor(
         }
     }
 
-    private fun checkRosterSlot(generation: Long, owner: String, account: String) {
+    private fun checkRosterSlot(
+        generation: Long,
+        owner: String,
+        account: String,
+    ) {
         if (family.accountIdentity() != owner) throw nativeAuthenticationChanged()
         synchronized(poolLock) {
             requireAuthentication(generation)
@@ -475,10 +499,13 @@ internal class NativeGateway private constructor(
     internal fun agentDistributionClient(): AgentDistributionClient {
         val generation = authenticationGeneration
         val source = synchronized(poolLock) { family.storage } ?: throw nativeAuthenticationChanged()
+
         fun verify() = checkRosterSlot(generation, source.identity, source.key)
         verify()
         val reader = managementRoster(generation, source.identity, source.key)
-        return AgentDistributionClient(base, client, reader, ::verify)
+        return AgentDistributionClient(base, client, reader, ::verify).also {
+            synchronized(issuedManagementClients) { issuedManagementClients[it] = this }
+        }
     }
 
     private fun managementRoster(
@@ -488,12 +515,14 @@ internal class NativeGateway private constructor(
         alreadyLocked: Boolean = false,
     ) = AgentRosterReader { fetch, verifyCaller ->
         fun verifySlot() = checkRosterSlot(generation, owner, account)
+
         fun issue(): Long {
             verifySlot()
             return ++family.rosterSerial
         }
         val serial = if (alreadyLocked) issue() else family.discovery.withLock { issue() }
         val roster = fetch()
+
         suspend fun publish() {
             verifySlot()
             if (serial <= family.publishedRoster) throw BotProfileProblem("Bot 名单已变化，请重新核对。")
@@ -522,85 +551,196 @@ internal class NativeGateway private constructor(
         client: AgentDistributionClient,
         plan: ReviewedBotChange,
         allowed: DeliveryPermission,
-    ): BotChangeReceipt = family.discovery.withLock {
-        val generation = plan.owner.authentication
+    ): BotChangeReceipt =
+        family.discovery.withLock {
+            val generation = plan.owner.authentication
+            val site = base.toString().trimEnd('/')
+            val owner = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+            val app = family.deviceContext ?: throw BotProfileProblem("无法核对手机授权，请重新打开此账号")
+
+            fun verifySlot() = checkRosterSlot(generation, owner, plan.owner.account)
+
+            fun requireOriginal() {
+                verifySlot()
+                if (plan.owner.peerRevision != null ||
+                    site != plan.owner.server.trimEnd('/') ||
+                    site != client.serverLabel ||
+                    plan.id !in knownDirectory?.profiles.orEmpty() ||
+                    !allowed()
+                ) {
+                    throw BotProfileProblem(CHANGED_ROUTE_OWNER)
+                }
+            }
+            check(plan.retiresIdentity)
+            requireOriginal()
+            val artifacts = ProfileArtifacts(app, plan.owner.account, site)
+            val submission = BotIdentitySubmission(plan)
+            var stopping = false
+            var held: ArtifactReview? = null
+            var refused = false
+            var stillHeld = false
+            val receipt =
+                try {
+                    val reader = managementRoster(generation, owner, plan.owner.account, alreadyLocked = true)
+                    val guarded =
+                        client
+                            .guarded {
+                                verifySlot()
+                                allowed()
+                            }.observing(reader)
+                    guarded
+                        .applyReviewedBotChange(plan, submission) {
+                            if (artifacts.pending(plan.id)) throw BotProfileProblem("上次更改待核，请先核对服务器和 Bot 名单。")
+                            currentCoroutineContext().ensureActive()
+                            requireOriginal()
+                            stopping = true
+                            family.phoneGrants.restrict(knownDirectory?.profiles.orEmpty() - plan.id)
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                try {
+                                    app.retireMobileProfiles(
+                                        MobileProfileExit(site, owner) { it == plan.id },
+                                        removedProfiles = listOf(plan.id),
+                                    )
+                                } finally {
+                                    PhoneFolders(app).revokeProfile(owner, plan.id)
+                                }
+                            }
+                            currentCoroutineContext().ensureActive()
+                            requireOriginal()
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                held = artifacts.beginReview(plan.id) ?: throw BotProfileProblem("请检查手机存储，再核对 Bot 名单。")
+                            }
+                            currentCoroutineContext().ensureActive()
+                            requireOriginal()
+                        }.let { it.copy(message = "${it.message} 原 ID 的本机授权已停用，请另行核对远端设备登记。") }
+                } catch (failure: Exception) {
+                    if (failure is CancellationException || !stopping) throw failure
+                    // Neither a guard exception after a response nor a generic HTTP failure
+                    // proves the old identity survived. Never infer that from a name match.
+                    refused = submission.outcome == BotIdentityOutcome.Rejected && runCatching { requireOriginal() }.isSuccess
+                    when {
+                        submission.outcome == BotIdentityOutcome.NotSent ->
+                            BotChangeReceipt("未提交。请核对本机权限和文件夹共享。", pending = true)
+                        refused -> BotChangeReceipt("更改未执行。原成果保留。本机手机权限已停用，请重新授权。", pending = true)
+                        else -> BotChangeReceipt("本机手机权限已停用。更改结果待核，请刷新名单并核对服务器。", pending = true)
+                    }
+                } finally {
+                    if (submission.outcome == BotIdentityOutcome.Accepted) {
+                        withContext(NonCancellable) {
+                            verifySlot()
+                            val current =
+                                synchronized(poolLock) {
+                                    family.observedProfiles?.toList() ?: family.directory?.profiles.orEmpty()
+                                }
+                            if (plan.id in current) family.primary.restrictRoutes(generation, current - plan.id, owner)
+                        }
+                    } else if (submission.outcome == BotIdentityOutcome.NotSent || refused) {
+                        held?.let { original ->
+                            stillHeld =
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    !artifacts.releaseRejected(plan.id, original) && artifacts.pending(plan.id)
+                                }
+                        }
+                    }
+                    // No receipt: retain the original bytes and review marker. A later authoritative
+                    // omission can retire this owner. Neither a timeout nor a name match can do so.
+                }
+            if (stillHeld) receipt.copy(message = "${receipt.message} 原成果仍待核。请检查手机存储并核对名单。") else receipt
+        }
+
+    private class UnsettledIdentityTarget(
+        val artifacts: ProfileArtifacts,
+        val review: UnsettledIdentityReview,
+        val held: HeldArtifactOwner,
+        val verify: () -> Unit,
+    )
+
+    /** Same login, same held owner, and a fresh roster that still lists the name. Under the
+     * discovery mutex, so no other reader can settle or restore the hold meanwhile. */
+    private suspend fun unsettledIdentity(
+        client: AgentDistributionClient,
+        owner: TaskOwner,
+        allowed: DeliveryPermission,
+    ): UnsettledIdentityTarget {
+        val generation = owner.authentication
         val site = base.toString().trimEnd('/')
-        val owner = family.accountIdentity() ?: throw nativeAuthenticationChanged()
-        val app = family.deviceContext ?: throw BotProfileProblem("无法核对手机授权，请重新打开此账号")
-        fun verifySlot() = checkRosterSlot(generation, owner, plan.owner.account)
+        val account = family.accountIdentity() ?: throw nativeAuthenticationChanged()
+        val app = family.deviceContext ?: throw BotProfileProblem("无法核对本机记录，请重新打开此账号")
+
+        fun verifySlot() = checkRosterSlot(generation, account, owner.account)
+
         fun requireOriginal() {
             verifySlot()
-            if (plan.owner.peerRevision != null || site != plan.owner.server.trimEnd('/') || site != client.serverLabel ||
-                plan.id !in knownDirectory?.profiles.orEmpty() || !allowed()
-            ) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
+            if (owner.peerRevision != null ||
+                site != owner.server.trimEnd('/') ||
+                site != client.serverLabel ||
+                owner.profile !in knownDirectory?.profiles.orEmpty() ||
+                !allowed()
+            ) {
+                throw BotProfileProblem(CHANGED_ROUTE_OWNER)
+            }
         }
-        check(plan.retiresIdentity)
         requireOriginal()
-        val artifacts = ProfileArtifacts(app, plan.owner.account, site)
-        val submission = BotIdentitySubmission(plan)
-        var stopping = false
-        var held: ArtifactReview? = null
-        var refused = false
-        var stillHeld = false
-        val receipt = try {
-            val reader = managementRoster(generation, owner, plan.owner.account, alreadyLocked = true)
-            val guarded = client.guarded {
-                verifySlot()
-                allowed()
-            }.observing(reader)
-            guarded.applyReviewedBotChange(plan, submission) {
-                if (artifacts.pending(plan.id)) throw BotProfileProblem("上次更改待核，请先核对服务器和 Bot 名单。")
-                currentCoroutineContext().ensureActive()
-                requireOriginal()
-                stopping = true
-                family.phoneGrants.restrict(knownDirectory?.profiles.orEmpty() - plan.id)
-                withContext(NonCancellable + Dispatchers.IO) {
-                    try {
-                        app.retireMobileProfiles(MobileProfileExit(site, owner) { it == plan.id })
-                    } finally {
-                        PhoneFolders(app).revokeProfile(owner, plan.id)
-                    }
-                }
-                currentCoroutineContext().ensureActive()
-                requireOriginal()
-                withContext(NonCancellable + Dispatchers.IO) {
-                    held = artifacts.beginReview(plan.id) ?: throw BotProfileProblem("请检查手机存储，再核对 Bot 名单。")
-                }
-                currentCoroutineContext().ensureActive()
-                requireOriginal()
-            }.let { it.copy(message = "${it.message} 原 ID 的本机授权已停用，请另行核对远端设备登记。") }
-        } catch (failure: Exception) {
-            if (failure is CancellationException || !stopping) throw failure
-            // Neither a guard exception after a response nor a generic HTTP failure
-            // proves the old identity survived. Never infer that from a name match.
-            refused = submission.outcome == BotIdentityOutcome.Rejected && runCatching { requireOriginal() }.isSuccess
-            when {
-                submission.outcome == BotIdentityOutcome.NotSent ->
-                    BotChangeReceipt("未提交。请核对本机权限和文件夹共享。", pending = true)
-                refused -> BotChangeReceipt("更改未执行。原成果保留。本机手机权限已停用，请重新授权。", pending = true)
-                else -> BotChangeReceipt("本机手机权限已停用。更改结果待核，请刷新名单并核对服务器。", pending = true)
-            }
-        } finally {
-            if (submission.outcome == BotIdentityOutcome.Accepted) {
-                withContext(NonCancellable) {
+        val artifacts = ProfileArtifacts(app, owner.account, site)
+        val held = artifacts.heldIdentity(owner.profile) ?: throw BotProfileProblem("没有待核的更改。请刷新后再看。")
+        val reader = managementRoster(generation, account, owner.account, alreadyLocked = true)
+        val roster =
+            client
+                .guarded {
                     verifySlot()
-                    val current = synchronized(poolLock) {
-                        family.observedProfiles?.toList() ?: family.directory?.profiles.orEmpty()
+                    allowed()
+                }.observing(reader)
+                .listProfiles()
+        currentCoroutineContext().ensureActive()
+        requireOriginal()
+        val latest = artifacts.heldIdentity(owner.profile)
+        val review = reviewUnsettledIdentity(owner, roster, latest?.owner, latest?.request)
+        if (latest == null || latest.owner != held.owner || latest.request !== held.request) {
+            throw BotProfileProblem("待核记录已变化，请重新核对。")
+        }
+        return UnsettledIdentityTarget(artifacts, review, latest, ::requireOriginal)
+    }
+
+    internal suspend fun prepareIdentityContinuation(
+        client: AgentDistributionClient,
+        owner: TaskOwner,
+        allowed: DeliveryPermission,
+    ): UnsettledIdentityReview = family.discovery.withLock { unsettledIdentity(client, owner, allowed).review }
+
+    /** Never resubmits the unconfirmed change and never modifies server or phone grants. */
+    internal suspend fun continueAsNewIdentity(
+        client: AgentDistributionClient,
+        review: UnsettledIdentityReview,
+        allowed: DeliveryPermission,
+        io: CoroutineDispatcher = Dispatchers.IO,
+    ): BotChangeReceipt =
+        family.discovery.withLock {
+            val target = unsettledIdentity(client, review.owner, allowed)
+            if (target.review != review) throw BotProfileProblem("Bot 名单或待核记录已变化。请重新打开确认页核对。")
+            val caller = currentCoroutineContext()
+            caller.ensureActive()
+            withContext(io) {
+                caller.ensureActive()
+                val saved =
+                    target.artifacts.continueAsNew(review.id, target.held) {
+                        caller.ensureActive()
+                        target.verify()
+                        caller.ensureActive()
                     }
-                    if (plan.id in current) family.primary.restrictRoutes(generation, current - plan.id, owner)
-                }
-            } else if (submission.outcome == BotIdentityOutcome.NotSent || refused) {
-                held?.let { original ->
-                    stillHeld = withContext(NonCancellable + Dispatchers.IO) {
-                        !artifacts.releaseRejected(plan.id, original) && artifacts.pending(plan.id)
+                if (!saved) {
+                    caller.ensureActive()
+                    val latest = target.artifacts.heldIdentity(review.id)
+                    if (latest == null || latest.owner != review.held || latest.request !== review.request) {
+                        throw BotProfileProblem("待核记录已变化。请重新打开确认页核对。")
                     }
+                    throw BotProfileProblem("未能完成保存。原记录仍待核。请检查手机存储后再试。")
                 }
             }
-            // No receipt: retain the original bytes and review marker. A later authoritative
-            // omission can retire this owner. Neither a timeout nor a name match can do so.
+            BotChangeReceipt(
+                "已为 @${review.id} 建立新的资料身份，单独保存新成果。前次更改仍无法确认，没有重新提交。" +
+                    "原记录保留在本机，不会交给这个 Bot。不修改服务器和手机授权。此前停用的权限不会恢复。",
+            )
         }
-        if (stillHeld) receipt.copy(message = "${receipt.message} 原成果仍待核。请检查手机存储并核对名单。") else receipt
-    }
 
     private suspend fun fetchDirectory(
         generation: Long,
@@ -608,7 +748,10 @@ internal class NativeGateway private constructor(
         services: ServiceAvailability?,
         automatic: Boolean,
     ): NativeProfileDirectory {
-        suspend fun read(path: String, limit: Long): JSONObject {
+        suspend fun read(
+            path: String,
+            limit: Long,
+        ): JSONObject {
             val request = Request.Builder().url(requireNotNull(base.resolve(path))).build()
             if (services == null) return dashboardJson(request, limit)
             if (family.services?.invoke() !== services) throw nativeAuthenticationChanged()
@@ -675,7 +818,10 @@ internal class NativeGateway private constructor(
                             .mapNotNull { it.pooled?.connection },
                     )
                 }
-                previous = family.observedProfiles ?: family.directory?.profiles.orEmpty().toSet()
+                previous = family.observedProfiles ?: family.directory
+                    ?.profiles
+                    .orEmpty()
+                    .toSet()
                 source = family.storage?.takeIf { it.identity == owner }
                 family.observedProfiles = allowed
                 family.services?.invoke()?.restrictProfiles(allowed)
@@ -726,7 +872,10 @@ internal class NativeGateway private constructor(
                                 }
                             } finally {
                                 try {
-                                    app.retireMobileProfiles(MobileProfileExit(base.toString(), owner) { it !in allowed })
+                                    app.retireMobileProfiles(
+                                        MobileProfileExit(base.toString(), owner) { it !in allowed },
+                                        retainedProfiles = names,
+                                    )
                                 } finally {
                                     PhoneFolders(app).retainProfiles(owner, names)
                                 }
@@ -758,9 +907,13 @@ internal class NativeGateway private constructor(
     /** Apply the phone owner's explicit MCP changes to its own running profile only. */
     internal suspend fun refreshPhoneTools(): JSONObject {
         check(family.phone?.identity != null)
-        val handle = withProfile("default").openScoped(
-            authenticationGeneration, false, false, NativeWorkspaceAccess.PhoneTools,
-        )
+        val handle =
+            withProfile("default").openScoped(
+                authenticationGeneration,
+                false,
+                false,
+                NativeWorkspaceAccess.PhoneTools,
+            )
         return try {
             handle.call("reload.mcp", JSONObject().put("confirm", true)) {
                 check(family.phone.identity != null)
@@ -903,9 +1056,10 @@ internal class NativeGateway private constructor(
         expectedAuthentication: Long,
         viewer: List<String>?,
         beforeSend: () -> Unit,
-    ): List<String>? = withReadOnlySessionProbe(profile, event.session, expectedAuthentication, beforeSend) { read ->
-        lookupRequestSections(profile, event, viewer, read)
-    }
+    ): List<String>? =
+        withReadOnlySessionProbe(profile, event.session, expectedAuthentication, beforeSend) { read ->
+            lookupRequestSections(profile, event, viewer, read)
+        }
 
     /** events.since affects the physical connection's next open. This isolated, read-only lease
      * must never attach, acquire prompt ownership, send user input or share a chat's cursor. */
@@ -1025,7 +1179,11 @@ internal class NativeGateway private constructor(
     ): JSONObject = withGroupConnection { call -> call(method, params) }
 
     /** An explicitly selected room attachment. Never queue or reopen it when connectivity changes. */
-    internal suspend fun readGroupFile(profile: String, params: JSONObject, allowed: () -> Boolean): JSONObject {
+    internal suspend fun readGroupFile(
+        profile: String,
+        params: JSONObject,
+        allowed: () -> Boolean,
+    ): JSONObject {
         require(profile == routeProfile)
         val method = "groups.attachment.download"
         val login = authenticationGeneration
@@ -1033,6 +1191,7 @@ internal class NativeGateway private constructor(
         val services = family.services?.invoke()
         val target = services?.groupTarget(method, profile, params)
         val epoch = if (services != null && target != null) services.epochFor(target) else null
+
         fun verify() {
             check(authenticationGeneration == login && grant.current && allowed()) { "群聊或附件权限已变化" }
             if (services != null && target != null) {

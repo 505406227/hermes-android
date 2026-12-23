@@ -11,10 +11,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** An observation belongs to an admitted turn, not a new source of admission.
  * Losing an observation must never delay, fail, reconnect or retry that turn. */
-internal class RelayWindow(private val release: (Boolean) -> Unit) {
+internal class RelayWindow(
+    private val release: (Boolean) -> Unit,
+) {
     private val closed = AtomicBoolean()
+
     @Volatile private var admitted = false
-    fun admitted() { admitted = true }
+
+    fun admitted() {
+        admitted = true
+    }
+
     fun finish() {
         if (closed.compareAndSet(false, true)) release(admitted)
     }
@@ -30,14 +37,26 @@ internal class RelayMonitor(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val active = mutableSetOf<Window>()
-    private class Window(val subject: String, val selector: String, val generic: Boolean) {
+
+    private class Window(
+        val subject: String,
+        val selector: String,
+        val generic: Boolean,
+    ) {
         @Volatile var ambiguous = false
     }
 
-    fun target(profile: String, provider: String, model: String): ServiceTarget? {
+    fun target(
+        profile: String,
+        provider: String,
+        model: String,
+    ): ServiceTarget? {
         val subject = relaySubject(generation, provider, model) ?: return null
         return owner.downstream(
-            ServiceId.MODEL_CHAT, ServiceAction.CHECK, ServiceScope.of(subject, generation), profile,
+            ServiceId.MODEL_CHAT,
+            ServiceAction.CHECK,
+            ServiceScope.of(subject, generation),
+            profile,
         )
     }
 
@@ -52,6 +71,7 @@ internal class RelayMonitor(
         val subject = relaySubject(generation, provider, model) ?: return null
         val target = target(profile, provider, model) ?: return null
         val epoch = owner.epochFor(target)
+
         fun valid() = access.current && owner.isCurrent(target) && epoch == owner.epochFor(target) && current()
         if (!valid()) return null
         var remaining = 60_000L
@@ -71,48 +91,57 @@ internal class RelayMonitor(
             active.add(window)
         }
 
-        fun read(after: Long?): JSONObject? = try {
-            if (!valid() || window.ambiguous) null else sample(subject, after).takeIf {
-                it.opt("generation") == generation && it.opt("subject") == subject && it.opt("busy") != true
+        fun read(after: Long?): JSONObject? =
+            try {
+                if (!valid() || window.ambiguous) {
+                    null
+                } else {
+                    sample(subject, after).takeIf {
+                        it.opt("generation") == generation && it.opt("subject") == subject && it.opt("busy") != true
+                    }
+                }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            null
-        }
 
         val first = scope.async(io) { read(null)?.nativeInteger("cursor")?.takeIf { it >= 0 } }
         return RelayWindow { admitted ->
-            scope.launch(io) {
-                try {
-                    if (!admitted || !valid()) return@launch
-                    val cursor = first.await()
-                    val readAt = elapsed()
-                    val report = cursor?.let { read(it) }
-                    if (!valid()) return@launch
-                    if (cursor == null || report == null || window.ambiguous || (report.nativeInteger("cursor") ?: -1L) <= cursor) {
-                        observation.unknown()
-                        return@launch
-                    }
-                    val cost = (elapsed() - readAt).coerceAtLeast(0)
-                    val lifetime = (report.nativeInteger("validFor") ?: 0L).coerceIn(0L, 60_000L) - cost
-                    if (lifetime <= 0L) {
-                        observation.unknown()
-                        return@launch
-                    }
-                    remaining = lifetime
-                    val retry = report.nativeInteger("retryAfter")?.let { (it.coerceIn(0L, 86_400_000L) - cost).coerceAtLeast(0) }
-                    when (val result = report.opt("outcome")) {
-                        "success" -> observation.success()
-                        else -> {
-                            val issue = ServiceIssue.entries.singleOrNull { it.name == result }
-                            if (issue == null || issue == ServiceIssue.INVALID_RESPONSE) observation.unknown()
-                            else observation.failure(issue, retry)
+            scope
+                .launch(io) {
+                    try {
+                        if (!admitted || !valid()) return@launch
+                        val cursor = first.await()
+                        val readAt = elapsed()
+                        val report = cursor?.let { read(it) }
+                        if (!valid()) return@launch
+                        if (cursor == null || report == null || window.ambiguous || (report.nativeInteger("cursor") ?: -1L) <= cursor) {
+                            observation.unknown()
+                            return@launch
                         }
+                        val cost = (elapsed() - readAt).coerceAtLeast(0)
+                        val lifetime = (report.nativeInteger("validFor") ?: 0L).coerceIn(0L, 60_000L) - cost
+                        if (lifetime <= 0L) {
+                            observation.unknown()
+                            return@launch
+                        }
+                        remaining = lifetime
+                        val retry = report.nativeInteger("retryAfter")?.let { (it.coerceIn(0L, 86_400_000L) - cost).coerceAtLeast(0) }
+                        when (val result = report.opt("outcome")) {
+                            "success" -> observation.success()
+                            else -> {
+                                val issue = ServiceIssue.entries.singleOrNull { it.name == result }
+                                if (issue == null || issue == ServiceIssue.INVALID_RESPONSE) {
+                                    observation.unknown()
+                                } else {
+                                    observation.failure(issue, retry)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Observation is an optional side channel. A retired binding
+                        // carries no evidence into the next one.
                     }
-                } catch (_: Exception) {
-                    // Observation is an optional side channel. A retired binding
-                    // carries no evidence into the next one.
-                }
-            }.invokeOnCompletion { synchronized(active) { active.remove(window) } }
+                }.invokeOnCompletion { synchronized(active) { active.remove(window) } }
         }
     }
 }

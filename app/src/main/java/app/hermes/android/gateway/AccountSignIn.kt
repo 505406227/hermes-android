@@ -8,9 +8,10 @@ import java.util.concurrent.TimeUnit
 
 internal fun accountCatalog(json: JSONObject): List<String> {
     val list = json.optJSONArray("models") ?: return emptyList()
-    return (0 until minOf(600, list.length())).mapNotNull {
-        (list.opt(it) as? String)?.takeIf(PhoneProtocol.modelId::matches)
-    }.distinct()
+    return (0 until minOf(600, list.length()))
+        .mapNotNull {
+            (list.opt(it) as? String)?.takeIf(PhoneProtocol.modelId::matches)
+        }.distinct()
 }
 
 /** A sign-in belongs to a single bound service and to the screen that started it. */
@@ -19,7 +20,10 @@ internal class AccountSignIn(
     private val watchdog: ScheduledExecutorService,
     private val launch: (AccountProvider) -> Process,
 ) : Closeable {
-    private class Attempt(val id: String, val provider: AccountProvider) {
+    private class Attempt(
+        val id: String,
+        val provider: AccountProvider,
+    ) {
         var response = """{"status":"starting"}"""
         var active = true
         var child: Process? = null
@@ -32,7 +36,10 @@ internal class AccountSignIn(
     @Synchronized fun busy() = current?.active == true
 
     @Synchronized
-    fun start(request: JSONObject, save: (AccountProvider, String) -> String): String {
+    fun start(
+        request: JSONObject,
+        save: (AccountProvider, String) -> String,
+    ): String {
         check(!disposed && !busy())
         val id = request.getString("id")
         require(PhoneProtocol.instance.matches(id))
@@ -82,15 +89,23 @@ internal class AccountSignIn(
         }
     }
 
-    private fun request(provider: AccountProvider, action: String, read: CatalogRead? = null): JSONObject {
-        val task = synchronized(this) {
-            check(!disposed && !busy())
-            io.submit<JSONObject> { run(provider, action, read = read) }
-        }
+    private fun request(
+        provider: AccountProvider,
+        action: String,
+        read: CatalogRead? = null,
+    ): JSONObject {
+        val task =
+            synchronized(this) {
+                check(!disposed && !busy())
+                io.submit<JSONObject> { run(provider, action, read = read) }
+            }
         return task.get()
     }
 
-    fun models(provider: AccountProvider, read: CatalogRead? = null): List<String> {
+    fun models(
+        provider: AccountProvider,
+        read: CatalogRead? = null,
+    ): List<String> {
         synchronized(this) { catalogs.remove(provider)?.let { return it } }
         val reply = request(provider, "models", read)
         check(reply.optString("status") == "models")
@@ -122,14 +137,19 @@ internal class AccountSignIn(
                 child.outputStream.write((request.toString() + "\n").toByteArray())
                 child.outputStream.flush()
                 val reader = child.inputStream.bufferedReader()
+
                 fun receive() = JSONObject(requireNotNull(reader.readLine()?.takeIf { it.length < 150000 }))
                 val first = receive()
                 if (attempt == null || first.optString("status") != "code") return first
                 val challenge = AccountChallenge.read(provider, first)
                 synchronized(this) {
                     check(current === attempt && attempt.active)
-                    attempt.response = JSONObject().put("status", "code").put("code", challenge.code)
-                        .put("link", challenge.link).toString()
+                    attempt.response =
+                        JSONObject()
+                            .put("status", "code")
+                            .put("code", challenge.code)
+                            .put("link", challenge.link)
+                            .toString()
                 }
                 return receive()
             } finally {

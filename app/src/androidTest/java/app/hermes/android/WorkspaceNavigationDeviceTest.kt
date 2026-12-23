@@ -1,11 +1,17 @@
 package app.hermes.android
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,15 +33,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -45,10 +56,14 @@ import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.HermesThemePackSpec
 import app.hermes.android.designsystem.LocalHermesReducedMotion
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.UUID
 
 class WorkspaceNavigationDeviceTest {
     @get:Rule val ui = createComposeRule()
@@ -87,7 +102,18 @@ class WorkspaceNavigationDeviceTest {
                     ) {
                         HermesIconButton(AppIconName.More, "更多会话操作", { actions.add("more") })
                     }
-                    DrawerNavigation { actions.add(it.name) }
+                    SidebarWorkbenchStrip(
+                        destinations =
+                            DrawerDestinations(
+                                total = UnreadSnapshot(),
+                                rows = emptyMap(),
+                                prepareMark = { null },
+                                select = { actions.add(it.name) },
+                                onOpenSchedule = { actions.add("Schedule") },
+                                onOpenKanban = { actions.add("Kanban") },
+                            ),
+                        onClose = {},
+                    )
                 }
             }
         }
@@ -101,11 +127,11 @@ class WorkspaceNavigationDeviceTest {
         ui.onNodeWithText("关闭").performClick()
         ui.onNodeWithTag("chat-search").assertIsDisplayed().performClick()
         ui.onNodeWithContentDescription("更多会话操作").assertIsDisplayed().performClick()
-        for (tab in HomeTab.entries) {
-            ui.onNodeWithTag("drawer-${tab.name}").assertIsDisplayed().performClick()
+        for (tag in listOf("drawer-Activity", "drawer-Resources", "drawer-Schedule", "drawer-Kanban")) {
+            ui.onNodeWithTag(tag).assertIsDisplayed().performClick()
         }
         ui.runOnIdle {
-            assertEquals(listOf("drawer", "search", "more") + HomeTab.entries.map { it.name }, actions)
+            assertEquals(listOf("drawer", "search", "more", "Activity", "Resources", "Schedule", "Kanban"), actions)
             execution = "仅查看"
         }
         ui.onNodeWithTag("chat-execution-state", useUnmergedTree = true).assertDoesNotExist()
@@ -387,6 +413,544 @@ class WorkspaceNavigationDeviceTest {
                 swipe(center - offset, center + offset)
             }
             ui.runOnIdle { assertEquals(SplitSecondaryPane.LIBRARY, selected) }
+        }
+    }
+
+    private class DirectoryFixture : AutoCloseable {
+        private val origin = "https://127.0.0.1/".toHttpUrl()
+        private val transport = OkHttpClient.Builder().addInterceptor { error("Unexpected network call") }.build()
+        private val credentials = NativeCredentials("synthetic", "fixture", 4_000_000_000L, UUID.randomUUID().toString())
+        val api =
+            Api(
+                origin,
+                transport,
+                HermesNativeAuth(
+                    origin,
+                    transport,
+                    object : NativeCredentialStore {
+                        override fun read() = credentials
+
+                        override fun write(credentials: NativeCredentials?) = error("Unexpected sign-in")
+                    },
+                ),
+            )
+        val profiles =
+            BotProfileStore(
+                BotProfileClient { _, _, _ -> error("Unexpected profile request") },
+                loadDirectory = { NativeProfileDirectory("rose", listOf("rose", "dawn")) },
+            )
+        val bots = listOf(SidebarBotFilterOption("rose", "Rose"), SidebarBotFilterOption("dawn", "Dawn"))
+
+        init {
+            runBlocking { profiles.refreshDirectory() }
+        }
+
+        fun artifact(
+            index: Int,
+            title: String,
+            kept: Boolean,
+            timestampMs: Long,
+            sessionTitle: String,
+            profile: String = "rose",
+        ): SafeLibraryArtifact {
+            val path = "/work/item-$index.txt"
+            val receipt = """{"resolved_path":"$path","files_modified":["$path"],"bytes_written":6}"""
+            val tool = Part.Tool("call-$index", "write_file", "completed", "", receipt, 1L, false, serverMessageId = index.toLong())
+            return requireNotNull(ServerDelivery.from(tool)?.artifact(profile, "s-$index", sessionTitle, timestampMs))
+                .copy(title = title, kept = kept)
+        }
+
+        override fun close() {
+            profiles.close()
+            api.deactivate()
+            transport.dispatcher.executorService.shutdown()
+            transport.connectionPool.evictAll()
+        }
+    }
+
+    @Test
+    fun narrowDoubleTypeShortActivityLongListOpensTaskDetailAndActionPanelWithBack() {
+        DirectoryFixture().use { fixture ->
+            val openedRuns = mutableListOf<String>()
+            val openedResults = mutableListOf<String>()
+            val openedModules = mutableListOf<ParityRoute>()
+            val openedSchedules = mutableListOf<String>()
+            var workspaceBacks = 0
+            lateinit var dispatcher: OnBackPressedDispatcher
+            val running =
+                listOf(
+                    MessageFeedRow(
+                        item = SessionSidebarItem("run-1", "部署核查", "运行中", false, 0L, {}, profileName = "rose"),
+                        summary = MessageSummary("正在校验发布清单", 0L, 0, MessageStatus.Idle),
+                        shelf = null,
+                        local =
+                            SessionState("run-1").apply {
+                                botProfile = "rose"
+                                title = "部署核查"
+                            },
+                    ),
+                )
+            val results =
+                listOf(
+                    TaskResult(
+                        source = ResultSource(ResultKind.Native, "rose", "s-fail", "task-fail", "构建任务"),
+                        occurred = 1_700_000_200_000L,
+                        label = "任务失败",
+                        body = "编译超时，请核对日志",
+                        failed = true,
+                    ),
+                ) +
+                    (1..16).map { index ->
+                        TaskResult(
+                            source = ResultSource(ResultKind.Native, "rose", "s-done-$index", "task-$index", "完成任务 $index"),
+                            occurred = 1_700_000_000_000L + (20 - index) * 1_000L,
+                            label = "任务已完成",
+                            body = "第 $index 项处理结果",
+                            unread = index == 1,
+                        )
+                    }
+            ui.setContent {
+                dispatcher = requireNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    HermesTheme(HermesThemePackSpec(), darkTheme = true) {
+                        CompositionLocalProvider(LocalHermesReducedMotion provides true) {
+                            Box(Modifier.size(320.dp, 280.dp).consumeWindowInsets(WindowInsets.systemBars)) {
+                                WorkspaceDirectory(
+                                    tab = HomeTab.Activity,
+                                    instance = "本机",
+                                    services = fixture.api.services,
+                                    profiles = fixture.profiles,
+                                    directory = SessionDirectory(stored = emptyList()),
+                                    inbox = emptyList(),
+                                    running = running,
+                                    results = results,
+                                    deliveries = 3,
+                                    artifacts = emptyList(),
+                                    bots = fixture.bots,
+                                    onSearch = {},
+                                    onOpenModule = { openedModules.add(it) },
+                                    onOpenResult = { openedResults.add(it.source.title) },
+                                    onOpenPrompt = {},
+                                    onOpenRun = { openedRuns.add(it.key) },
+                                    onOpenSchedule = { openedSchedules.add(it) },
+                                    onOpenLibrary = {},
+                                    onOpenProjects = {},
+                                    checkingProfiles = false,
+                                    onRetryDirectory = {},
+                                    onBack = { workspaceBacks++ },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("directory-tools").assertDoesNotExist()
+            ui.onNodeWithTag("activity-idle").assertDoesNotExist()
+            ui.onNodeWithText("查看进度").assertDoesNotExist()
+            ui.onNodeWithTag("workspace-action-trigger").assertIsDisplayed()
+
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("部署核查"))
+            ui.onNodeWithText("部署核查").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals(listOf("run-1"), openedRuns) }
+
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("完成任务 16"))
+            ui.onNodeWithText("完成任务 16").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals(listOf("完成任务 16"), openedResults) }
+
+            ui.onNodeWithTag("workspace-action-trigger").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-panel").assertIsDisplayed()
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.waitForIdle()
+            ui.onNodeWithTag("workspace-action-panel").assertDoesNotExist()
+            ui.runOnIdle { assertEquals(0, workspaceBacks) }
+
+            ui.onNodeWithTag("workspace-action-trigger").performClick()
+            ui.onNodeWithTag("workspace-action-close").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-panel").assertDoesNotExist()
+
+            ui.onNodeWithTag("workspace-action-trigger").performClick()
+            ui.onNodeWithTag("workspace-action-list").performScrollToNode(hasTestTag("activity-command-center"))
+            ui.onNodeWithTag("activity-command-center").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-panel").assertDoesNotExist()
+            ui.runOnIdle { assertEquals(listOf(ParityRoute.CommandCenter), openedModules) }
+
+            ui.onNodeWithTag("workspace-action-trigger").performClick()
+            ui.onNodeWithTag("workspace-action-list").performScrollToNode(hasTestTag("activity-schedule"))
+            ui.onNodeWithTag("activity-schedule").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-list").performScrollToNode(hasTestTag("activity-schedule-bot-dawn"))
+            ui.onNodeWithTag("activity-schedule-bot-dawn").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-panel").assertDoesNotExist()
+            ui.runOnIdle { assertEquals(listOf("dawn"), openedSchedules) }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun narrowDoubleTypeResourcesSeparatesStarredRecentAndReachesAllTools() {
+        DirectoryFixture().use { fixture ->
+            val openedArtifacts = mutableListOf<String?>()
+            val openedModules = mutableListOf<ParityRoute>()
+            val oldStarred =
+                (1..6).map { index ->
+                    fixture.artifact(
+                        index = index,
+                        title = "旧收藏规范 $index",
+                        kept = true,
+                        timestampMs = 1_690_000_000_000L + index * 1_000L,
+                        sessionTitle = "历史归档 $index",
+                        profile = "rose",
+                    )
+                }
+            val latestNew =
+                listOf(
+                    fixture.artifact(
+                        index = 20,
+                        title = "最新发版报告",
+                        kept = false,
+                        timestampMs = 1_700_000_900_000L,
+                        sessionTitle = "新版本校验",
+                        profile = "rose",
+                    ),
+                    fixture.artifact(
+                        index = 21,
+                        title = "接口日志分析",
+                        kept = false,
+                        timestampMs = 1_700_000_800_000L,
+                        sessionTitle = "联调排查",
+                        profile = "dawn",
+                    ),
+                ) +
+                    (22..29).map { index ->
+                        fixture.artifact(
+                            index = index,
+                            title = "整理文档 $index",
+                            kept = false,
+                            timestampMs = 1_700_000_700_000L - index * 1_000L,
+                            sessionTitle = "日常协作 $index",
+                            profile = "rose",
+                        )
+                    }
+            val artifacts = oldStarred + latestNew + listOf(oldStarred.first().copy(kept = false))
+            val feedCheck = buildResourcesFeed(artifacts)
+            assertEquals(16, feedCheck.totalCount)
+            assertEquals(6, feedCheck.starred.size)
+            assertEquals(latestNew.first().id, feedCheck.latestId)
+            assertEquals(
+                feedCheck.allByRecency.size,
+                feedCheck.allByRecency
+                    .map { it.id }
+                    .toSet()
+                    .size,
+            )
+            val metaCheck = formatArtifactMeta(latestNew[1], mapOf("rose" to "Rose", "dawn" to "Dawn"))
+            assertEquals(latestNew[1].kind.label, metaCheck.typeLabel)
+            assertTrue(!metaCheck.timeLabel.isNullOrBlank())
+            assertEquals("Dawn · 联调排查", metaCheck.sourceLabel)
+
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    HermesTheme(HermesThemePackSpec(), darkTheme = true) {
+                        CompositionLocalProvider(LocalHermesReducedMotion provides true) {
+                            Box(Modifier.size(320.dp, 460.dp).consumeWindowInsets(WindowInsets.systemBars)) {
+                                WorkspaceDirectory(
+                                    tab = HomeTab.Resources,
+                                    instance = "本机",
+                                    services = fixture.api.services,
+                                    profiles = fixture.profiles,
+                                    directory = SessionDirectory(stored = emptyList()),
+                                    inbox = emptyList(),
+                                    running = emptyList(),
+                                    results = emptyList(),
+                                    deliveries = 0,
+                                    artifacts = artifacts,
+                                    bots = fixture.bots,
+                                    onSearch = {},
+                                    onOpenModule = { openedModules.add(it) },
+                                    onOpenResult = {},
+                                    onOpenPrompt = {},
+                                    onOpenRun = {},
+                                    onOpenSchedule = {},
+                                    onOpenLibrary = { openedArtifacts.add(it?.title) },
+                                    onOpenProjects = {},
+                                    checkingProfiles = false,
+                                    onRetryDirectory = {},
+                                    onBack = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("directory-tools").assertDoesNotExist()
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasTestTag("resources-library"))
+            ui.onNodeWithTag("resources-library").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasTestTag("resource-latest"))
+            ui.onNodeWithTag("resource-latest").assertIsDisplayed().assertTextContains("最新发版报告", substring = true)
+            ui.onNodeWithText("Rose · 新版本校验").assertIsDisplayed()
+            assertEquals(1, ui.onAllNodesWithText("最新发版报告").fetchSemanticsNodes().size)
+
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasText("接口日志分析"))
+            ui.onNodeWithText("接口日志分析").assertIsDisplayed()
+            ui.onNodeWithText("Dawn · 联调排查").assertIsDisplayed()
+
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasTestTag("resources-starred-filter"))
+            ui.onNodeWithTag("resources-starred-filter").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("resource-latest").assertDoesNotExist()
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasText("旧收藏规范 6"))
+            ui.onNodeWithText("旧收藏规范 6").assertIsDisplayed()
+            assertEquals(1, ui.onAllNodesWithText("旧收藏规范 6").fetchSemanticsNodes().size)
+            ui.onNodeWithText("最新发版报告").assertDoesNotExist()
+
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasTestTag("resources-starred-filter"))
+            ui.onNodeWithTag("resources-starred-filter").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasTestTag("resource-latest"))
+            ui.onNodeWithTag("resource-latest").assertIsDisplayed().assertTextContains("最新发版报告", substring = true)
+            ui.onNodeWithTag("directory-Resources").performScrollToNode(hasText("整理文档 29"))
+            ui.onNodeWithText("整理文档 29").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals(listOf(null, "整理文档 29"), openedArtifacts) }
+
+            ui.onNodeWithTag("workspace-action-trigger").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-panel").assertIsDisplayed()
+            val closeButton = ui.onNodeWithTag("workspace-action-close")
+            closeButton.performSemanticsAction(SemanticsActions.RequestFocus)
+            closeButton.performKeyInput {
+                keyDown(Key.Escape)
+                keyUp(Key.Escape)
+            }
+            ui.onNodeWithTag("workspace-action-panel").assertDoesNotExist()
+
+            ui.onNodeWithTag("workspace-action-trigger").performClick()
+            ui.onNodeWithTag("workspace-action-list").performScrollToNode(hasTestTag("resources-files"))
+            ui.onNodeWithTag("resources-files").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("workspace-action-trigger").performClick()
+            ui.onNodeWithTag("workspace-action-list").performScrollToNode(hasTestTag("resources-bot-screen"))
+            ui.onNodeWithTag("resources-bot-screen").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals(listOf(ParityRoute.WorkspaceFiles(), ParityRoute.BotScreen), openedModules) }
+        }
+    }
+
+    @Test
+    fun sameGroupPendingSendApprovalAndRetryStayDistinctLocateExactlyAndUpdateCount() {
+        DirectoryFixture().use { fixture ->
+            val memberA = HostedGroupMember("rose", id = "member-a", label = "成员 A")
+            val memberB = HostedGroupMember("dawn", id = "member-b", label = "成员 B")
+            val room =
+                HostedGroupRoom(
+                    profile = "rose",
+                    id = "room-release",
+                    name = "发布群",
+                    members = listOf(memberA, memberB),
+                    created = true,
+                    updatedAt = 1_700_000_000_000L,
+                    needsAction = true,
+                )
+            val pendingSend = InboxItem(room.name, "消息待确认", "", InboxTarget.Group(room, pendingSend = true))
+            val approvalA = HostedGroupAction("approval", memberA.id, "task-a", 1, "req-a", approval = null)
+            val retryB = HostedGroupAction("retry", memberB.id, "task-b", 1, "", approval = null)
+            val generated = groupInboxItems(room, listOf(approvalA, retryB), pendingDelivery = null)
+            val approvalItem = generated[0].copy(detail = "成员 A · 运行发布脚本")
+            val retryItem = generated[1]
+            val duplicateApproval = approvalItem.copy(target = InboxTarget.Group(room.copy(updatedAt = 1_700_000_010_000L), approvalA))
+
+            var inbox by mutableStateOf(listOf(pendingSend, approvalItem, retryItem, duplicateApproval))
+            val previewed = mutableListOf<InboxItem>()
+            var executedAuth = 0
+            ui.setContent {
+                Compact {
+                    Box(Modifier.size(320.dp, 460.dp).consumeWindowInsets(WindowInsets.systemBars)) {
+                        WorkspaceDirectory(
+                            tab = HomeTab.Activity,
+                            instance = "本机",
+                            services = fixture.api.services,
+                            profiles = fixture.profiles,
+                            directory = SessionDirectory(stored = emptyList()),
+                            inbox = inbox,
+                            running = emptyList(),
+                            results = emptyList(),
+                            deliveries = 0,
+                            artifacts = emptyList(),
+                            bots = fixture.bots,
+                            onSearch = {},
+                            onOpenModule = { executedAuth++ },
+                            onOpenResult = { executedAuth++ },
+                            onOpenPrompt = { executedAuth++ },
+                            onOpenRun = { executedAuth++ },
+                            onOpenSchedule = { executedAuth++ },
+                            onOpenLibrary = { executedAuth++ },
+                            onOpenProjects = { executedAuth++ },
+                            checkingProfiles = false,
+                            onRetryDirectory = {},
+                            onBack = {},
+                            onPreviewPrompt = { previewed.add(it) },
+                        )
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("activity-idle").assertDoesNotExist()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("需要操作"))
+            ui.onNodeWithText("3", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("消息待确认"))
+            ui.onNodeWithText("消息待确认").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("群聊待审批"))
+            ui.onNodeWithText("成员 A · 运行发布脚本").assertIsDisplayed()
+            ui.onNodeWithText("群聊待审批").assertIsDisplayed().performClick()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("成员任务待重试"))
+            ui.onNodeWithText("成员 B").assertIsDisplayed()
+            ui.onNodeWithText("成员任务待重试").assertIsDisplayed().performClick()
+
+            ui.runOnIdle {
+                assertEquals(0, executedAuth)
+                assertEquals(
+                    listOf(pendingSend.actionIdentity(), approvalItem.actionIdentity(), retryItem.actionIdentity()),
+                    previewed.map { it.actionIdentity() },
+                )
+                assertEquals(3, buildActivityFeed(inbox, emptyList(), emptyList()).actionNeeded.size)
+                inbox = listOf(pendingSend, retryItem)
+            }
+            ui.waitForIdle()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("需要操作"))
+            ui.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+            ui.onNodeWithText("3", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("群聊待审批").assertDoesNotExist()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("成员任务待重试"))
+            ui.onNodeWithText("成员任务待重试").assertIsDisplayed().performClick()
+            ui.runOnIdle {
+                assertEquals(retryItem.actionIdentity(), previewed.last().actionIdentity())
+                assertEquals(2, buildActivityFeed(inbox, emptyList(), emptyList()).actionNeeded.size)
+                inbox = emptyList()
+            }
+            ui.waitForIdle()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasTestTag("activity-idle"))
+            ui.onNodeWithTag("activity-idle").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(0, executedAuth) }
+        }
+    }
+
+    @Test
+    fun wideWorkspaceDedicatesAuxiliaryColumnForActivityAndResources() {
+        DirectoryFixture().use { fixture ->
+            var tab by mutableStateOf(HomeTab.Activity)
+            val openedModules = mutableListOf<ParityRoute>()
+            val artifacts = listOf(fixture.artifact(1, "季度复盘", kept = true, timestampMs = 1_700_000_000_000L, sessionTitle = "复盘"))
+            ui.setContent {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val density = Density(constraints.maxWidth / 840f, 1.4f)
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        HermesTheme(HermesThemePackSpec()) {
+                            CompositionLocalProvider(LocalHermesReducedMotion provides true) {
+                                Box(Modifier.width(840.dp).fillMaxHeight().consumeWindowInsets(WindowInsets.systemBars)) {
+                                    WorkspaceDirectory(
+                                        tab = tab,
+                                        instance = "工作站",
+                                        services = fixture.api.services,
+                                        profiles = fixture.profiles,
+                                        directory = SessionDirectory(stored = emptyList()),
+                                        inbox = emptyList(),
+                                        running = emptyList(),
+                                        results = emptyList(),
+                                        deliveries = 2,
+                                        artifacts = artifacts,
+                                        bots = fixture.bots,
+                                        onSearch = {},
+                                        onOpenModule = { openedModules.add(it) },
+                                        onOpenResult = {},
+                                        onOpenPrompt = {},
+                                        onOpenRun = {},
+                                        onOpenSchedule = {},
+                                        onOpenLibrary = {},
+                                        onOpenProjects = {},
+                                        checkingProfiles = false,
+                                        onRetryDirectory = {},
+                                        onBack = {},
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("directory-Activity").assertIsDisplayed()
+            ui.onNodeWithTag("directory-tools").assertIsDisplayed()
+            ui.onNodeWithTag("workspace-action-trigger").assertDoesNotExist()
+            ui.onNodeWithTag("directory-tools").performScrollToNode(hasTestTag("activity-kanban"))
+            ui.onNodeWithTag("activity-kanban").assertIsDisplayed().performClick()
+
+            ui.runOnIdle { tab = HomeTab.Resources }
+            ui.onNodeWithTag("directory-Resources").assertIsDisplayed()
+            ui.onNodeWithTag("directory-tools").assertIsDisplayed()
+            ui.onNodeWithTag("workspace-action-trigger").assertDoesNotExist()
+            ui.onNodeWithTag("directory-tools").performScrollToNode(hasTestTag("resources-files"))
+            ui.onNodeWithTag("resources-files").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals(listOf(ParityRoute.Kanban, ParityRoute.WorkspaceFiles()), openedModules) }
+        }
+    }
+
+    @Test
+    fun activityEmptyStateOnlyAppearsWhenAuthorizedAndTrulyEmpty() {
+        DirectoryFixture().use { fixture ->
+            var directory by mutableStateOf(SessionDirectory())
+            var checking by mutableStateOf(false)
+            var results by mutableStateOf<List<TaskResult>>(emptyList())
+            val completed =
+                TaskResult(
+                    source = ResultSource(ResultKind.Native, "rose", "s1", "task-1", "日报汇总"),
+                    occurred = 1_700_000_000_000L,
+                    label = "任务已完成",
+                    body = "已整理完毕",
+                    unread = false,
+                )
+            ui.setContent {
+                Compact {
+                    Box(Modifier.size(320.dp, 460.dp).consumeWindowInsets(WindowInsets.systemBars)) {
+                        WorkspaceDirectory(
+                            tab = HomeTab.Activity,
+                            instance = "本机",
+                            services = fixture.api.services,
+                            profiles = fixture.profiles,
+                            directory = directory,
+                            inbox = emptyList(),
+                            running = emptyList(),
+                            results = results,
+                            deliveries = 0,
+                            artifacts = emptyList(),
+                            bots = fixture.bots,
+                            onSearch = {},
+                            onOpenModule = {},
+                            onOpenResult = {},
+                            onOpenPrompt = {},
+                            onOpenRun = {},
+                            onOpenSchedule = {},
+                            onOpenLibrary = {},
+                            onOpenProjects = {},
+                            checkingProfiles = checking,
+                            onRetryDirectory = {},
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+
+            ui.onNodeWithTag("activity-idle").assertDoesNotExist()
+            ui.runOnIdle {
+                directory = SessionDirectory(stored = emptyList())
+                checking = true
+            }
+            ui.onNodeWithTag("activity-idle").assertDoesNotExist()
+            ui.runOnIdle {
+                checking = false
+                results = listOf(completed)
+            }
+            ui.onNodeWithTag("activity-idle").assertDoesNotExist()
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasText("日报汇总"))
+            ui.onNodeWithText("日报汇总").assertIsDisplayed()
+
+            ui.runOnIdle { results = emptyList() }
+            ui.onNodeWithTag("directory-Activity").performScrollToNode(hasTestTag("activity-idle"))
+            ui.onNodeWithTag("activity-idle").assertIsDisplayed()
         }
     }
 }

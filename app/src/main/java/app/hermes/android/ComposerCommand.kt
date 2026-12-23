@@ -19,27 +19,47 @@ internal class ComposerCommandDraft(
     val input = editor.toString()
 
     fun ownsTarget() =
-        session.composerSlot == slot && session.botProfile == profile && session.sessionId == identity &&
-            session.live === turn && turn?.finished == finished && session.accessRevision == revision && !session.directoryViewOnly &&
-            !session.stale && !session.previewUnavailable && session.hostedRoomKey == null && permitted()
+        session.composerSlot == slot &&
+            session.botProfile == profile &&
+            session.sessionId == identity &&
+            session.live === turn &&
+            turn?.finished == finished &&
+            session.accessRevision == revision &&
+            !session.directoryViewOnly &&
+            !session.stale &&
+            !session.previewUnavailable &&
+            session.hostedRoomKey == null &&
+            permitted()
 
     fun current() =
-        ownsTarget() && session.composerEditor.text === editor && session.queue === queue &&
-            session.draftAttachments === files && !session.workflow.writing && !session.replacement.writing &&
-            session.sideImageDispatch == null && queue.steering?.keptDraft != true
+        ownsTarget() &&
+            session.composerEditor.text === editor &&
+            session.queue === queue &&
+            session.draftAttachments === files &&
+            !session.workflow.writing &&
+            !session.replacement.writing &&
+            session.sideImageDispatch == null &&
+            queue.steering?.keptDraft != true
 
     fun sameHistory() =
-        current() && history == session.appliedHistory && session.messages === messages &&
-            session.historyRequest == null && !session.showingPreview
+        current() &&
+            history == session.appliedHistory &&
+            session.messages === messages &&
+            session.historyRequest == null &&
+            !session.showingPreview
 
     fun place(text: String): Boolean = current() && session.saveComposer(queue, text)
 
     fun discardWaiting(): Boolean =
-        current() && queue.clearableCount > 0 && queue.steering == null && !session.holdingQueue &&
+        current() &&
+            queue.clearableCount > 0 &&
+            queue.steering == null &&
+            !session.holdingQueue &&
             session.saveComposer(queue.discardWaiting(), "")
 
     fun enqueue(body: String): Boolean =
-        current() && (body.isNotBlank() || files.isNotEmpty()) &&
+        current() &&
+            (body.isNotBlank() || files.isNotEmpty()) &&
             session.enqueuePrompt(body, consumedInput = input)
 }
 
@@ -49,7 +69,15 @@ internal class ComposerCommand(
     val selected: Boolean,
 ) {
     val id get() = spec.id
-    val argument = if (selected) "" else draft.input.trim().dropWhile { !it.isWhitespace() }.trim()
+    val argument =
+        if (selected) {
+            ""
+        } else {
+            draft.input
+                .trim()
+                .dropWhile { !it.isWhitespace() }
+                .trim()
+        }
 
     fun issue(): String? =
         when {
@@ -75,21 +103,35 @@ internal class ComposerCommand(
     }
 
     companion object {
-        private val fileCommands = setOf(
-            SlashCommandId.Queue, SlashCommandId.Steer, SlashCommandId.Btw,
-            SlashCommandId.Bg, SlashCommandId.Review, SlashCommandId.Refine,
-        )
-        private val sendsContent = fileCommands + setOf(
-            SlashCommandId.Moa, SlashCommandId.Goal, SlashCommandId.Loop, SlashCommandId.Plan,
-        )
+        private val fileCommands =
+            setOf(
+                SlashCommandId.Queue,
+                SlashCommandId.Steer,
+                SlashCommandId.Btw,
+                SlashCommandId.Bg,
+                SlashCommandId.Review,
+                SlashCommandId.Refine,
+            )
+        private val sendsContent =
+            fileCommands +
+                setOf(
+                    SlashCommandId.Moa,
+                    SlashCommandId.Goal,
+                    SlashCommandId.Loop,
+                    SlashCommandId.Plan,
+                )
     }
 }
 
 internal fun NativeComposerActions.queueCommand(command: ComposerCommand): Boolean {
     val draft = command.draft
     val target = access.locate(session) ?: return false
-    return session === draft.session && state.current === session && access.actionable(target) === session &&
-        access.maySubmit(target) && owner.allowed() && draft.enqueue(command.argument)
+    return session === draft.session &&
+        state.current === session &&
+        access.actionable(target) === session &&
+        access.maySubmit(target) &&
+        owner.allowed() &&
+        draft.enqueue(command.argument)
 }
 
 internal fun NativeComposerActions.steerCommand(command: ComposerCommand): String? {
@@ -97,23 +139,41 @@ internal fun NativeComposerActions.steerCommand(command: ComposerCommand): Strin
     val target = access.locate(session)
     val route = access.routeEpoch
     val turn = session.live
-    if (target == null || turn == null || session !== draft.session || state.current !== session ||
-        !draft.current() || draft.queue.hasSources || draft.files.isNotEmpty() || command.argument.isBlank()
-    ) return "任务或草稿已变化。请重新选择。"
+    if (target == null ||
+        turn == null ||
+        session !== draft.session ||
+        state.current !== session ||
+        !draft.current() ||
+        draft.queue.hasSources ||
+        draft.files.isNotEmpty() ||
+        command.argument.isBlank()
+    ) {
+        return "任务或草稿已变化。请重新选择。"
+    }
     access.interjectionIssue(target, session, route)?.let { return it }
     var staged = false
     steerPrompt(
-        state, session, turn, command.argument, separateDraft = true, commandInput = draft.input,
+        state,
+        session,
+        turn,
+        command.argument,
+        separateDraft = true,
+        commandInput = draft.input,
         onStaged = { staged = true },
         allowSend = {
-            (if (staged) draft.ownsTarget() else draft.current()) && owner.allowed() && state.current === session &&
+            (if (staged) draft.ownsTarget() else draft.current()) &&
+                owner.allowed() &&
+                state.current === session &&
                 access.interjectionIssue(target, session, route, staged) == null
         },
     )
     return if (staged) null else "未能插话。请核对本轮任务和手机存储。"
 }
 
-internal fun nextMessageTimeDisplay(current: Boolean, argument: String): Boolean? =
+internal fun nextMessageTimeDisplay(
+    current: Boolean,
+    argument: String,
+): Boolean? =
     when (argument.lowercase()) {
         "", "toggle" -> !current
         "on" -> true

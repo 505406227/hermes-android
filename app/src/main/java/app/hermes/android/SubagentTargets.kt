@@ -33,32 +33,55 @@ internal fun executionStamp(stamp: Any?): String? {
 internal fun JSONObject.rosterEchoesAgree(vararg fields: String): Boolean {
     if (!actionSignalsAgree()) return false
     val ref = optJSONObject("ref") ?: return true
-    return !ref.has("ref") && fields.all { field ->
-        !ref.has(field) || has(field) &&
-            (ref.opt(field) == opt(field) ||
-                (field == "started_at" || field == "started_epoch") &&
-                executionStamp(opt(field))?.let { it == executionStamp(ref.opt(field)) } == true)
-    }
+    return !ref.has("ref") &&
+        fields.all { field ->
+            !ref.has(field) ||
+                has(field) &&
+                (
+                    ref.opt(field) == opt(field) ||
+                        (field == "started_at" || field == "started_epoch") &&
+                        executionStamp(opt(field))?.let { it == executionStamp(ref.opt(field)) } == true
+                )
+        }
 }
 
 internal fun JSONObject.completeRoster(): Boolean =
-    actionSignalsAgree() && optJSONObject("ref")?.has("ref") != true && listOfNotNull(this, optJSONObject("ref")).all { row ->
-        (!row.has("truncated") || row.opt("truncated") == false) &&
-            (!row.has("has_more") || row.opt("has_more") == false)
-    }
+    actionSignalsAgree() &&
+        optJSONObject("ref")?.has("ref") != true &&
+        listOfNotNull(this, optJSONObject("ref")).all { row ->
+            (!row.has("truncated") || row.opt("truncated") == false) &&
+                (!row.has("has_more") || row.opt("has_more") == false)
+        }
 
 /** parent_id is a worker in the delegation tree. Only parent_session_id names the owning chat. */
-internal fun JSONObject.matchesTaskParent(profile: String, parent: String): Boolean =
-    matchesActionOwner(profile, parent) && listOfNotNull(this, optJSONObject("ref")).all {
-        !it.has("parent_session_id") || it.opt("parent_session_id") == parent
-    }
+internal fun JSONObject.matchesTaskParent(
+    profile: String,
+    parent: String,
+): Boolean =
+    matchesActionOwner(profile, parent) &&
+        listOfNotNull(this, optJSONObject("ref")).all {
+            !it.has("parent_session_id") || it.opt("parent_session_id") == parent
+        }
 
-internal fun JSONObject.consistentChildSelection(profile: String, parent: String, child: String): Boolean =
-    matchesTaskParent(profile, parent) && opt("subagent_id") == child &&
+internal fun JSONObject.consistentChildSelection(
+    profile: String,
+    parent: String,
+    child: String,
+): Boolean =
+    matchesTaskParent(profile, parent) &&
+        opt("subagent_id") == child &&
         (isNull("accepting_steer") || opt("accepting_steer") is Boolean) &&
         rosterEchoesAgree(
-            "subagent_id", "started_at", "execution_generation", "delegation_id", "parent_id", "child_session_id",
-            "status", "accepting_steer", "goal", "model",
+            "subagent_id",
+            "started_at",
+            "execution_generation",
+            "delegation_id",
+            "parent_id",
+            "child_session_id",
+            "status",
+            "accepting_steer",
+            "goal",
+            "model",
         )
 
 internal fun JSONObject.subagentExecution(): SubagentExecution? {
@@ -79,7 +102,10 @@ internal fun JSONObject.subagentExecution(): SubagentExecution? {
 }
 
 /** v1.0.8 subagent.list is scoped to a parent session, including its nested workers. */
-internal fun JSONObject.ownedChildren(profile: String, parent: String): List<SubagentRosterItem> {
+internal fun JSONObject.ownedChildren(
+    profile: String,
+    parent: String,
+): List<SubagentRosterItem> {
     if (!matchesTaskParent(profile, parent) || !completeRoster()) {
         throw NativeTurnUnconfirmed()
     }
@@ -110,17 +136,23 @@ internal fun JSONObject.ownedChildren(profile: String, parent: String): List<Sub
 }
 
 internal val SubagentRosterItem.controlEligible: Boolean
-    get() = !ownerProfile.isNullOrBlank() && execution != null && startedAtEpochMs != null &&
-        subStateOf(status) in setOf(SubState.RUNNING, SubState.QUEUED)
+    get() =
+        !ownerProfile.isNullOrBlank() &&
+            execution != null &&
+            startedAtEpochMs != null &&
+            subStateOf(status) in setOf(SubState.RUNNING, SubState.QUEUED)
 
 /** The profile summary can contain a shortened goal and omits child transcript and delegation fields. */
 internal fun SubagentRosterItem.matchesSummary(summary: SubagentRosterItem): Boolean {
     val actual = execution ?: return false
     val shown = summary.execution ?: return false
-    return sessionId == summary.sessionId && subagentId == summary.subagentId && controlEligible &&
+    return sessionId == summary.sessionId &&
+        subagentId == summary.subagentId &&
+        controlEligible &&
         subStateOf(summary.status) in setOf(SubState.RUNNING, SubState.QUEUED) &&
         (summary.ownerProfile == null || ownerProfile == summary.ownerProfile) &&
-        startedAtEpochMs == summary.startedAtEpochMs && actual.startedAt == shown.startedAt &&
+        startedAtEpochMs == summary.startedAtEpochMs &&
+        actual.startedAt == shown.startedAt &&
         (summary.model == null || summary.model == model) &&
         (shown.delegation == null || shown.delegation == actual.delegation) &&
         (shown.parent == null || shown.parent == actual.parent) &&
@@ -129,13 +161,21 @@ internal fun SubagentRosterItem.matchesSummary(summary: SubagentRosterItem): Boo
 }
 
 internal fun SubagentRosterItem.sameInstance(other: SubagentRosterItem): Boolean =
-    execution != null && ownerProfile == other.ownerProfile && sessionId == other.sessionId &&
-        subagentId == other.subagentId && execution == other.execution && goal == other.goal && model == other.model
+    execution != null &&
+        ownerProfile == other.ownerProfile &&
+        sessionId == other.sessionId &&
+        subagentId == other.subagentId &&
+        execution == other.execution &&
+        goal == other.goal &&
+        model == other.model
 
 internal fun SubagentRosterItem.sameChild(other: SubagentRosterItem): Boolean =
     controlEligible && other.controlEligible && sameInstance(other)
 
-internal fun SprintWorkspaceController.retainChild(profile: String, child: SubagentRosterItem): () -> Boolean {
+internal fun SprintWorkspaceController.retainChild(
+    profile: String,
+    child: SubagentRosterItem,
+): () -> Boolean {
     val keys = setOfNotNull(child.sessionId, child.subagentId, child.execution?.transcript)
     val retained = captureSessionRecheck(profile, keys)
     return {
@@ -149,7 +189,13 @@ internal fun JSONObject.consistentExecution(expected: SubagentRosterItem): Boole
     if (!matchesTaskParent(profile, expected.sessionId)) return false
     return listOfNotNull(this, optJSONObject("ref")).all { row ->
         (!row.has("started_at") || row.subagentExecution()?.startedAt == stamp.startedAt) &&
-            (!row.has("execution_generation") || stamp.generation != null && row.nativeInteger("execution_generation") == stamp.generation) &&
+            (
+                !row.has(
+                    "execution_generation",
+                ) ||
+                    stamp.generation != null &&
+                    row.nativeInteger("execution_generation") == stamp.generation
+            ) &&
             (!row.has("delegation_id") || row.childId("delegation_id") == stamp.delegation) &&
             (!row.has("parent_id") || row.childId("parent_id") == stamp.parent) &&
             (!row.has("child_session_id") || row.childId("child_session_id") == stamp.transcript)

@@ -136,18 +136,19 @@ internal fun ChatStatusBarConfig.liveItems(
     live: SessionLiveMetrics,
     modelPicker: Boolean,
 ): List<ChatStatusBarMetric> =
-    visibleItems().filter { item ->
-        when (item) {
-            ChatStatusBarMetric.MODEL -> !modelPicker && !live.model.isNullOrBlank()
-            ChatStatusBarMetric.CONTEXT_OCCUPANCY -> live.contextOccupancyFraction != null
-            ChatStatusBarMetric.GENERATION_SPEED -> live.tokensPerSecond?.isFinite() == true
-            ChatStatusBarMetric.SESSION_COST -> live.actualCostUsd?.isFinite() == true || live.estimatedCostUsd?.isFinite() == true
-            ChatStatusBarMetric.CACHE_HIT_RATE -> live.cacheHitRate?.isFinite() == true
-            ChatStatusBarMetric.REASONING_EFFORT -> !live.reasoningEffort.isNullOrBlank()
-            ChatStatusBarMetric.TOKENS_IO -> live.inputTokens != null || live.outputTokens != null
-            ChatStatusBarMetric.ACTIVE_PROFILE -> !live.activeProfile.isNullOrBlank()
-        }
-    }.take(maxPortraitSlots.coerceIn(1, 8))
+    visibleItems()
+        .filter { item ->
+            when (item) {
+                ChatStatusBarMetric.MODEL -> !modelPicker && !live.model.isNullOrBlank()
+                ChatStatusBarMetric.CONTEXT_OCCUPANCY -> live.contextOccupancyFraction != null
+                ChatStatusBarMetric.GENERATION_SPEED -> live.tokensPerSecond?.isFinite() == true
+                ChatStatusBarMetric.SESSION_COST -> live.actualCostUsd?.isFinite() == true || live.estimatedCostUsd?.isFinite() == true
+                ChatStatusBarMetric.CACHE_HIT_RATE -> live.cacheHitRate?.isFinite() == true
+                ChatStatusBarMetric.REASONING_EFFORT -> !live.reasoningEffort.isNullOrBlank()
+                ChatStatusBarMetric.TOKENS_IO -> live.inputTokens != null || live.outputTokens != null
+                ChatStatusBarMetric.ACTIVE_PROFILE -> !live.activeProfile.isNullOrBlank()
+            }
+        }.take(maxPortraitSlots.coerceIn(1, 8))
 
 internal fun formatChatStatusBarChip(
     metric: ChatStatusBarMetric,

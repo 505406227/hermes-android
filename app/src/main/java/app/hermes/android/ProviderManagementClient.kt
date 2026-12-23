@@ -135,15 +135,21 @@ internal fun EndpointValidationResult.credentialSummary(): String =
     }
 
 internal fun checkedEndpointOrigin(raw: String): HttpUrl? =
-    raw.trim().takeIf { value ->
-        (value.startsWith("https://", true) || value.startsWith("http://", true)) &&
-            value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }
-    }?.toHttpUrlOrNull()?.takeIf {
-        it.username.isBlank() && it.password.isBlank() && it.query == null && it.fragment == null
-    }?.resolve("/")
+    raw
+        .trim()
+        .takeIf { value ->
+            (value.startsWith("https://", true) || value.startsWith("http://", true)) &&
+                value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }
+        }?.toHttpUrlOrNull()
+        ?.takeIf {
+            it.username.isBlank() && it.password.isBlank() && it.query == null && it.fragment == null
+        }?.resolve("/")
 
 /** The API may resolve only the typed endpoint's /v1 variant, never another host. */
-internal fun resolvedDiscoveryBase(typed: String, suggested: String): String? {
+internal fun resolvedDiscoveryBase(
+    typed: String,
+    suggested: String,
+): String? {
     val base = typed.trim().trimEnd('/')
     val candidate = suggested.trim().trimEnd('/')
     val origin = checkedEndpointOrigin(base) ?: return null
@@ -293,7 +299,11 @@ internal fun nextOAuthPollAction(
 ): OAuthPollAction {
     val safeInterval = currentIntervalSeconds.coerceIn(2, Int.MAX_VALUE - 5)
     val status = result.status.trim().lowercase()
-    val reason = result.reason?.trim()?.lowercase().orEmpty()
+    val reason =
+        result.reason
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
     return when {
         status == "approved" -> OAuthPollAction.Approved
         status == "slow_down" || reason == "slow_down" -> {
@@ -399,8 +409,14 @@ internal class ProviderManagementClient(
                                     JSONObject()
                                         .put("id", detail.id.trim())
                                         .apply {
-                                            detail.canonicalModel?.trim()?.takeIf { it.isNotEmpty() }?.let { put("canonical_model", it) }
-                                            detail.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }?.let { put("reasoning_effort", it) }
+                                            detail.canonicalModel
+                                                ?.trim()
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?.let { put("canonical_model", it) }
+                                            detail.reasoningEffort
+                                                ?.trim()
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?.let { put("reasoning_effort", it) }
                                         }
                                 },
                             ),
@@ -474,15 +490,19 @@ internal class ProviderManagementClient(
                     if (apiMode != null) put("api_mode", apiMode)
                 }
         val url = requireNotNull(origin.resolve("/api/providers/custom-endpoints/validate"))
-        val observation = access?.let { owner ->
-            owner.verify()
-            val route = owner.services.downstream(
-                ServiceId.MODEL_DISCOVERY, ServiceAction.DISCOVER,
-                ServiceScope.of(cleanBase, apiMode), owner.profile,
-            )
-            owner.services.requireRead(route, manual = true)
-            owner.services.begin(route)
-        }
+        val observation =
+            access?.let { owner ->
+                owner.verify()
+                val route =
+                    owner.services.downstream(
+                        ServiceId.MODEL_DISCOVERY,
+                        ServiceAction.DISCOVER,
+                        ServiceScope.of(cleanBase, apiMode),
+                        owner.profile,
+                    )
+                owner.services.requireRead(route, manual = true)
+                owner.services.begin(route)
+            }
         val result = parseValidationResult(executeJsonObject(url, method = "POST", body = body))
         if (result.resolvedBaseUrl.isNotBlank() && resolvedDiscoveryBase(cleanBase, result.resolvedBaseUrl) == null) {
             observation?.failure(ServiceIssue.INVALID_RESPONSE)
@@ -518,14 +538,19 @@ internal class ProviderManagementClient(
                     validatedProfile(profile)?.let { put("profile", it) }
                 }
         val url = requireNotNull(origin.resolve("/api/providers/validate"))
-        val observation = access?.let { owner ->
-            owner.verify()
-            val route = owner.services.downstream(
-                ServiceId.MODEL_DISCOVERY, ServiceAction.CHECK, ServiceScope.of(cleanKey), owner.profile,
-            )
-            owner.services.requireRead(route, manual = true)
-            owner.services.begin(route)
-        }
+        val observation =
+            access?.let { owner ->
+                owner.verify()
+                val route =
+                    owner.services.downstream(
+                        ServiceId.MODEL_DISCOVERY,
+                        ServiceAction.CHECK,
+                        ServiceScope.of(cleanKey),
+                        owner.profile,
+                    )
+                owner.services.requireRead(route, manual = true)
+                owner.services.begin(route)
+            }
         val result = parseValidationResult(executeJsonObject(url, method = "POST", body = body))
         val failure = result.discoveryIssue()
         when {
@@ -693,9 +718,13 @@ internal class ProviderManagementClient(
                 .build()
         val body = JSONObject().put("session_id", safeSession).put("code", cleanCode)
         val obj = executeJsonObject(url, method = "POST", body = body, beforeSend = beforeSend)
-        if (obj.has("session_id") && obj.opt("session_id") != safeSession ||
-            obj.has("provider") && obj.opt("provider") != safeProvider
-        ) throw ApiException("授权对象已变化。请重新核对。", 409)
+        if (obj.has("session_id") &&
+            obj.opt("session_id") != safeSession ||
+            obj.has("provider") &&
+            obj.opt("provider") != safeProvider
+        ) {
+            throw ApiException("授权对象已变化。请重新核对。", 409)
+        }
         return OAuthSubmitResult(
             ok = obj.opt("ok") == true,
             status = obj.nativeText("status"),
@@ -721,9 +750,12 @@ internal class ProviderManagementClient(
         }
         val obj = executeJsonObject(builder.build(), method = "GET")
         if (obj.opt("session_id") != safeSession ||
-            obj.has("provider") && obj.opt("provider") != safeProvider ||
+            obj.has("provider") &&
+            obj.opt("provider") != safeProvider ||
             obj.nativeText("status").isBlank()
-        ) throw ApiException("授权会话已变化。请返回服务商重新核对。", 409)
+        ) {
+            throw ApiException("授权会话已变化。请返回服务商重新核对。", 409)
+        }
         return OAuthPollResult(
             sessionId = obj.nativeText("session_id").ifBlank { safeSession },
             status = obj.nativeText("status").ifBlank { "pending" },
@@ -768,10 +800,14 @@ internal class ProviderManagementClient(
             status = state,
             updatedAt = obj.nativeText("updated_at").ifBlank { null },
             message = sanitizeFreeTextHostPaths(obj.nativeText("message")),
-            moved = obj.optBoolean("moved", false) ||
-                (obj.nativeText("connectors_kind") in setOf("moved", "swapped") && obj.stringList("moved_toolkits").isNotEmpty()),
-            reconnectRequired = obj.optBoolean("reconnect", false) || obj.optBoolean("reconnect_required", false) ||
-                obj.stringList("dropped_toolkits").isNotEmpty() || obj.nativeText("connectors_kind") == "conflict",
+            moved =
+                obj.optBoolean("moved", false) ||
+                    (obj.nativeText("connectors_kind") in setOf("moved", "swapped") && obj.stringList("moved_toolkits").isNotEmpty()),
+            reconnectRequired =
+                obj.optBoolean("reconnect", false) ||
+                    obj.optBoolean("reconnect_required", false) ||
+                    obj.stringList("dropped_toolkits").isNotEmpty() ||
+                    obj.nativeText("connectors_kind") == "conflict",
         )
     }
 
@@ -1062,12 +1098,13 @@ internal class ProviderManagementClient(
                     } else if (url.encodedPath == "/api/providers/validate") {
                         forServiceObject(access?.profile, body?.nativeText("key"))
                     }
-                }
-                .tag(NativeWriteGuard::class.java, NativeWriteGuard {
-                    access?.verify()
-                    beforeSend()
-                })
-                .build()
+                }.tag(
+                    NativeWriteGuard::class.java,
+                    NativeWriteGuard {
+                        access?.verify()
+                        beforeSend()
+                    },
+                ).build()
         access?.beforeRequest(request)
         beforeSend()
         return access.withAccess {

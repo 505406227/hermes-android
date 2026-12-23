@@ -49,8 +49,13 @@ internal fun AutoArchiveSettingsSection(
 ) {
     val scheme = MaterialTheme.colorScheme
     val policy = uiState.policy
-    val editable = !uiState.saving && !uiState.loading && !uiState.readOnly && !uiState.unsupported &&
-        uiState.error == null && policy.source == AutoArchiveConfigSource.ServerShared
+    val editable =
+        !uiState.saving &&
+            !uiState.loading &&
+            !uiState.readOnly &&
+            !uiState.unsupported &&
+            uiState.error == null &&
+            policy.source == AutoArchiveConfigSource.ServerShared
     val options = remember(policy) { policy.selectableDaysOptions() }
     val preview =
         remember(policy, previewSessions, nowEpochSec) {

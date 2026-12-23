@@ -94,8 +94,7 @@ internal data class MobileGrantSubject(
         require(botProfile.isNotBlank()) { "botProfile must not be blank" }
     }
 
-    fun storageKey(): String =
-        phoneTextDigest("grant-v2\u0000$normalizedOrigin\u0000$accountIdentity\u0000$deviceId\u0000$botProfile")
+    fun storageKey(): String = phoneTextDigest("grant-v2\u0000$normalizedOrigin\u0000$accountIdentity\u0000$deviceId\u0000$botProfile")
 
     fun matches(other: MobileGrantSubject): Boolean =
         normalizedOrigin == other.normalizedOrigin &&
@@ -123,6 +122,33 @@ internal data class MobileGrantSubject(
     }
 }
 
+internal enum class MobileCapabilityChannel {
+    /** Official hermes-mobile-app-connector v2.0.4 REST bridge (no task_id/session_id on wire). */
+    CONNECTOR_V2,
+
+    /** Independent WebSocket device bridge (PhoneBridge / PhoneFolder: 1 folder, 6 MiB, unlocked-only) & local SAF. */
+    LOCAL_FILES_BRIDGE,
+
+    /** Not exposed by connector v2.0.4 and has no active grant consumer on Android in this build. */
+    UNAVAILABLE_IN_CURRENT_BUILD,
+}
+
+internal data class MobileCapabilityBackgroundPolicy(
+    val supportsBackground: Boolean,
+    val supportsScreenLocked: Boolean,
+    val isSensitive: Boolean,
+    val backgroundNote: String,
+    val lockScreenNote: String,
+)
+
+internal enum class CapabilityAvailabilityState {
+    AVAILABLE,
+    LOCAL_ONLY_WITHOUT_V2,
+    READ_ONLY_V202,
+    CONNECTOR_UNAVAILABLE,
+    NOT_OPEN_IN_BUILD,
+}
+
 internal enum class MobileCapability(
     val wireKey: String,
     val label: String,
@@ -134,13 +160,278 @@ internal enum class MobileCapability(
     CONTACTS("contacts", "联系人", "按指定字段查询联系人信息"),
     HEALTH("health", "健康与运动", "读取健康汇总或记录健康指标"),
     FILES("files", "手机文件", "在授权文件夹或文件范围内读写与执行"),
-    NOTIFICATIONS("notifications", "通知与投递", "任务状态提醒与结果投递"),
-    DEVICE_EXECUTION("device_execution", "设备执行", "受控命令执行与屏幕辅助"),
+    NOTIFICATIONS("notifications", "通知与投递", "当前版本未开放此能力策略"),
+    DEVICE_EXECUTION("device_execution", "设备执行", "当前版本未开放此能力策略"),
     ;
+
+    fun channel(): MobileCapabilityChannel =
+        when (this) {
+            CALENDAR,
+            REMINDERS,
+            LOCATION,
+            CONTACTS,
+            HEALTH,
+            -> MobileCapabilityChannel.CONNECTOR_V2
+            FILES -> MobileCapabilityChannel.LOCAL_FILES_BRIDGE
+            NOTIFICATIONS,
+            DEVICE_EXECUTION,
+            -> MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD
+        }
+
+    fun supportsConnectorWire(): Boolean = channel() == MobileCapabilityChannel.CONNECTOR_V2
 
     companion object {
         fun fromWireKey(key: String): MobileCapability? = entries.firstOrNull { it.wireKey == key }
     }
+}
+
+internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapabilityBackgroundPolicy =
+    when (capability) {
+        MobileCapability.CALENDAR ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = true,
+                supportsScreenLocked = true,
+                isSensitive = false,
+                backgroundNote = "离开应用后可按授权范围响应日历请求；后台连接服务受 Android dataSync 6 小时单次上限约束。",
+                lockScreenNote = "需先开启后台执行；锁屏期间仅按上述最小日历范围响应，撤权后立即停止。",
+            )
+        MobileCapability.REMINDERS ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = true,
+                supportsScreenLocked = true,
+                isSensitive = false,
+                backgroundNote = "离开应用后可响应本应用私有提醒与闹钟请求；后台连接服务受 Android dataSync 6 小时单次上限约束。",
+                lockScreenNote = "需先开启后台执行；锁屏期间按本应用提醒范围响应，撤权后立即停止。",
+            )
+        MobileCapability.CONTACTS ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = true,
+                supportsScreenLocked = true,
+                isSensitive = true,
+                backgroundNote = "联系人属敏感个人数据，离开应用后仅返回已勾选字段；受 Android dataSync 6 小时单次上限约束。",
+                lockScreenNote = "需先开启后台执行；允许锁屏查询联系人属高敏感设置，请确认后再开启。",
+            )
+        MobileCapability.HEALTH ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = true,
+                supportsScreenLocked = true,
+                isSensitive = true,
+                backgroundNote = "后台读取健康汇总需另授 Health Connect 后台读取权限；写入通常受系统前台限制，且后台服务受 dataSync 6 小时上限约束。",
+                lockScreenNote = "需先开启后台执行并授予 Health Connect 后台读取权限；健康数据属高敏感信息，请谨慎开启。",
+            )
+        MobileCapability.LOCATION ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = false,
+                supportsScreenLocked = false,
+                isSensitive = true,
+                backgroundNote = "Android 14+ 后台定位需要后台定位权限与 location 前台服务，当前版本未申请，仅支持应用在前台且屏幕解锁时读取位置。",
+                lockScreenNote = "锁屏定位在当前版本未开放，仅屏幕解锁且位于前台时响应。",
+            )
+        MobileCapability.FILES ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = false,
+                supportsScreenLocked = false,
+                isSensitive = true,
+                backgroundNote = "手机文件走本机 WebSocket 通道（单文件夹、单文件 ≤ 6 MiB），不通过连接器后台服务运行。",
+                lockScreenNote = "手机文件通道在锁屏时立即中断并撤销临时许可，不支持锁屏执行。",
+            )
+        MobileCapability.NOTIFICATIONS,
+        MobileCapability.DEVICE_EXECUTION,
+        ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = false,
+                supportsScreenLocked = false,
+                isSensitive = true,
+                backgroundNote = "当前版本未开放此能力授权策略。",
+                lockScreenNote = "当前版本未开放此能力授权策略。",
+            )
+    }
+
+/**
+ * `DURING_TASK` is ONLY offered when the channel carries and enforces a reliable task identity
+ * (including automatic `revokeTask` teardown). Upstream `hermes-mobile-app-connector` v2.0.4 has
+ * no `task_id`/`session_id` fields on claimed requests, so connector capabilities must disable it.
+ */
+internal fun supportsDuringTaskDuration(
+    capability: MobileCapability,
+    verifiedTaskId: String?,
+    hostProvidesTaskLifecycle: Boolean = false,
+): Boolean =
+    hostProvidesTaskLifecycle &&
+        capability.channel() == MobileCapabilityChannel.LOCAL_FILES_BRIDGE &&
+        !verifiedTaskId.isNullOrBlank()
+
+internal fun resolveCapabilityAvailability(
+    capability: MobileCapability,
+    connectorAvailability: SharingAvailability?,
+): CapabilityAvailabilityState =
+    when (capability.channel()) {
+        MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ->
+            CapabilityAvailabilityState.NOT_OPEN_IN_BUILD
+        MobileCapabilityChannel.LOCAL_FILES_BRIDGE ->
+            when (connectorAvailability) {
+                null,
+                SharingAvailability.Ready,
+                -> CapabilityAvailabilityState.AVAILABLE
+                else -> CapabilityAvailabilityState.LOCAL_ONLY_WITHOUT_V2
+            }
+        MobileCapabilityChannel.CONNECTOR_V2 ->
+            when (connectorAvailability) {
+                null,
+                SharingAvailability.Ready,
+                -> CapabilityAvailabilityState.AVAILABLE
+                SharingAvailability.ReadOnly ->
+                    if (capability == MobileCapability.CALENDAR || capability == MobileCapability.LOCATION) {
+                        CapabilityAvailabilityState.READ_ONLY_V202
+                    } else {
+                        CapabilityAvailabilityState.CONNECTOR_UNAVAILABLE
+                    }
+                SharingAvailability.NotSupported,
+                SharingAvailability.Incompatible,
+                SharingAvailability.UnverifiedVersion,
+                -> CapabilityAvailabilityState.CONNECTOR_UNAVAILABLE
+                SharingAvailability.Starting,
+                SharingAvailability.InvalidScope,
+                SharingAvailability.Unlisted,
+                SharingAvailability.LoginRequired,
+                SharingAvailability.Denied,
+                SharingAvailability.Offline,
+                -> CapabilityAvailabilityState.AVAILABLE
+            }
+    }
+
+/**
+ * Produces a sanitized [MobileCapabilityGrant] from editor inputs:
+ * - Refuses permitting grants for unavailable capabilities (`NOTIFICATIONS`, `DEVICE_EXECUTION`).
+ * - Strips all operations, data scope, overrides, confirmation mode, and background/lockscreen
+ *   flags when saving `DENY` so rejected rules never retain or pass on stale selections.
+ * - Refuses `DURING_TASK` unless [supportsDuringTaskDuration] is true (never silently substitutes
+ *   `PERSISTENT_UNTIL_REVOKED`).
+ * - Enforces `allowScreenLocked` strictly requires `allowBackground` AND capability support.
+ */
+internal fun buildSanitizedEditorGrant(
+    grantId: String = UUID.randomUUID().toString(),
+    subject: MobileGrantSubject,
+    capability: MobileCapability,
+    duration: MobileGrantDuration,
+    selectedOperations: Set<MobileOperationType>,
+    dataScope: MobileDataScope,
+    confirmationMode: MobileConfirmationMode,
+    operationConfirmationOverrides: Map<MobileOperationType, MobileConfirmationMode> = emptyMap(),
+    allowBackground: Boolean = false,
+    allowScreenLocked: Boolean = false,
+    nowWallMs: Long,
+    customDurationMs: Long? = null,
+    boundTaskId: String? = null,
+    boundSessionId: String? = null,
+    hostProvidesTaskLifecycle: Boolean = false,
+): MobileCapabilityGrant? {
+    if (capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD) {
+        return null
+    }
+    if (duration == MobileGrantDuration.DENY) {
+        return MobileCapabilityGrant(
+            grantId = grantId,
+            subject = subject,
+            capability = capability,
+            allowedOperations = emptySet(),
+            dataScope = MobileDataScope(),
+            confirmationMode = MobileConfirmationMode.ALWAYS_ASK,
+            operationConfirmationOverrides = emptyMap(),
+            duration = MobileGrantDuration.DENY,
+            allowBackground = false,
+            allowScreenLocked = false,
+            createdAtWallMs = nowWallMs,
+            expiresAtWallMs = null,
+            customDurationMs = null,
+            boundTaskId = null,
+            boundSessionId = null,
+        )
+    }
+    if (selectedOperations.isEmpty()) return null
+    if (duration == MobileGrantDuration.DURING_TASK &&
+        !supportsDuringTaskDuration(capability, boundTaskId, hostProvidesTaskLifecycle)
+    ) {
+        return null
+    }
+    if (duration == MobileGrantDuration.TIMED_CUSTOM && (customDurationMs == null || customDurationMs <= 0L)) {
+        return null
+    }
+    val bgPolicy = backgroundPolicyFor(capability)
+    val effectiveBg = bgPolicy.supportsBackground && allowBackground
+    val effectiveLocked = effectiveBg && bgPolicy.supportsScreenLocked && allowScreenLocked
+    val sanitizedScope =
+        when (capability) {
+            MobileCapability.CALENDAR ->
+                dataScope.copy(
+                    calendarIds = if (dataScope.allCalendars) emptySet() else dataScope.calendarIds,
+                )
+            MobileCapability.REMINDERS ->
+                dataScope.copy(
+                    allowSystemReminders = false,
+                )
+            MobileCapability.LOCATION ->
+                dataScope.copy(
+                    locationPrecision = dataScope.locationPrecision,
+                )
+            MobileCapability.CONTACTS ->
+                dataScope.copy(
+                    contactFields = dataScope.contactFields.intersect(UPSTREAM_CONTACT_FIELDS),
+                )
+            MobileCapability.HEALTH ->
+                dataScope.copy(
+                    healthReadMetrics =
+                        if (MobileOperationType.READ in selectedOperations) {
+                            dataScope.healthReadMetrics.intersect(ANDROID_HEALTH_CONNECT_METRICS)
+                        } else {
+                            emptySet()
+                        },
+                    healthWriteMetrics =
+                        if (MobileOperationType.CREATE in selectedOperations) {
+                            dataScope.healthWriteMetrics.intersect(UPSTREAM_HEALTH_WRITE_METRICS)
+                        } else {
+                            emptySet()
+                        },
+                )
+            MobileCapability.FILES ->
+                dataScope.copy(
+                    fileRoots =
+                        if (dataScope.fileAccessTier == FileAccessTier.SPECIFIC_FOLDERS) {
+                            dataScope.fileRoots
+                        } else {
+                            emptySet()
+                        },
+                )
+            MobileCapability.NOTIFICATIONS,
+            MobileCapability.DEVICE_EXECUTION,
+            -> MobileDataScope()
+        }
+    val effectiveCustomDurationMs =
+        if (duration == MobileGrantDuration.TIMED_CUSTOM) customDurationMs else null
+    val expiresAt = effectiveCustomDurationMs?.let { nowWallMs + it }
+    val effectiveOverrides =
+        if (confirmationMode == MobileConfirmationMode.AUTO_IN_SCOPE) {
+            operationConfirmationOverrides.filterKeys { it in selectedOperations }
+        } else {
+            emptyMap()
+        }
+    return MobileCapabilityGrant(
+        grantId = grantId,
+        subject = subject,
+        capability = capability,
+        allowedOperations = selectedOperations,
+        dataScope = sanitizedScope,
+        confirmationMode = confirmationMode,
+        operationConfirmationOverrides = effectiveOverrides,
+        duration = duration,
+        allowBackground = effectiveBg,
+        allowScreenLocked = effectiveLocked,
+        createdAtWallMs = nowWallMs,
+        expiresAtWallMs = expiresAt,
+        customDurationMs = effectiveCustomDurationMs,
+        boundTaskId = if (duration == MobileGrantDuration.DURING_TASK) boundTaskId else null,
+        boundSessionId = if (duration == MobileGrantDuration.DURING_TASK) boundSessionId else null,
+    )
 }
 
 internal enum class MobileOperationType(
@@ -318,7 +609,17 @@ internal data class MobileDataScope(
                 return ScopeMatchResult.OutOfScope("未配置允许访问的日历范围")
             }
             if (request.operation.isMutating && request.requestedCalendarIds.isEmpty()) {
-                return ScopeMatchResult.OutOfScope("未明确目标日历，无法确认写入或删除在已授权日历范围内")
+                val singleCalendarCreate =
+                    request.operation == MobileOperationType.CREATE && calendarIds.size == 1
+                if (!singleCalendarCreate) {
+                    return ScopeMatchResult.OutOfScope(
+                        if (request.operation == MobileOperationType.CREATE) {
+                            "已授权多个日历且未指定目标日历，无法确认写入目标"
+                        } else {
+                            "未明确目标日历，无法确认写入或删除在已授权日历范围内"
+                        },
+                    )
+                }
             }
             if (request.requestedCalendarIds.isNotEmpty() && !request.requestedCalendarIds.all { it in calendarIds }) {
                 return ScopeMatchResult.OutOfScope("目标日历超出已授权日历列表")
@@ -556,8 +857,7 @@ internal data class MobileCapabilityGrant(
     fun isActiveAt(nowWallMs: Long): Boolean = !isRevoked && !isConsumed && !isExpired(nowWallMs)
 
     /** True ONLY if this entry actively permits execution (explicitly excludes DENY). */
-    fun isPermittingAt(nowWallMs: Long): Boolean =
-        duration != MobileGrantDuration.DENY && isActiveAt(nowWallMs)
+    fun isPermittingAt(nowWallMs: Long): Boolean = duration != MobileGrantDuration.DENY && isActiveAt(nowWallMs)
 
     fun effectiveConfirmationMode(operation: MobileOperationType): MobileConfirmationMode =
         operationConfirmationOverrides[operation] ?: confirmationMode
@@ -609,7 +909,8 @@ internal data class MobileCapabilityGrant(
                     MobileConfirmationMode.fromWireKey(json.getString("confirmation_mode"))
                         ?: MobileConfirmationMode.ALWAYS_ASK
                 val ops =
-                    json.optStringSet("allowed_operations")
+                    json
+                        .optStringSet("allowed_operations")
                         .mapNotNull(MobileOperationType::fromWireKey)
                         .toSet()
                 val overrides = linkedMapOf<MobileOperationType, MobileConfirmationMode>()
@@ -620,6 +921,7 @@ internal data class MobileCapabilityGrant(
                         if (op != null && mode != null) overrides[op] = mode
                     }
                 }
+                val parsedAllowBackground = json.optBoolean("allow_background", false)
                 MobileCapabilityGrant(
                     grantId = json.getString("grant_id"),
                     subject = subject,
@@ -629,8 +931,8 @@ internal data class MobileCapabilityGrant(
                     confirmationMode = confirmationMode,
                     operationConfirmationOverrides = overrides,
                     duration = duration,
-                    allowBackground = json.optBoolean("allow_background", false),
-                    allowScreenLocked = json.optBoolean("allow_screen_locked", false),
+                    allowBackground = parsedAllowBackground,
+                    allowScreenLocked = parsedAllowBackground && json.optBoolean("allow_screen_locked", false),
                     createdAtWallMs = json.getLong("created_at_wall_ms"),
                     expiresAtWallMs = json.optLongOrNull("expires_at_wall_ms"),
                     customDurationMs = json.optLongOrNull("custom_duration_ms"),
@@ -734,7 +1036,8 @@ internal class MobileGrantPolicyEngine(
             )
         }
         val activeForCapability =
-            store.activeGrantsFor(request.subject, request.nowWallMs)
+            store
+                .activeGrantsFor(request.subject, request.nowWallMs)
                 .filter { it.capability == request.capability }
                 .filter { it.subject.matches(request.subject) }
 
@@ -806,12 +1109,12 @@ internal class MobileGrantPolicyEngine(
                 }
                 continue
             }
-            if (!request.screenUnlocked && !grant.allowScreenLocked) {
+            if (!request.screenUnlocked && !(grant.allowBackground && grant.allowScreenLocked)) {
                 val candidate =
                     MobileGrantDecision.RequireConfirmation(
                         ConfirmationReason.SCREEN_LOCKED_NOT_ALLOWED,
                         grant,
-                        "当前授权未开启锁屏执行，需解锁设备或允许锁屏执行。",
+                        "当前授权未开启后台与锁屏执行，需解锁设备或先开启后台及锁屏执行。",
                     )
                 if (4 < bestFallbackPriority) {
                     bestFallback = candidate
@@ -947,8 +1250,11 @@ internal class MobileGrantRuntime private constructor() {
 
         @Synchronized
         fun forStorage(storage: MobileGrantStorage): MobileGrantRuntime =
-            if (storage is SharedPreferencesMobileGrantStorage) android
-            else isolated.getOrPut(storage) { MobileGrantRuntime() }
+            if (storage is SharedPreferencesMobileGrantStorage) {
+                android
+            } else {
+                isolated.getOrPut(storage) { MobileGrantRuntime() }
+            }
     }
 }
 
@@ -1287,7 +1593,10 @@ internal class MobileExecutionCoordinator(
         }
     }
 
-    internal fun retireSubject(subject: MobileGrantSubject, nowWallMs: Long = clockWallMs()) {
+    internal fun retireSubject(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = clockWallMs(),
+    ) {
         try {
             store.retire(subject, nowWallMs)
         } finally {
@@ -1432,8 +1741,7 @@ internal data class ConnectorWireRegistration(
                             JSONObject().put("id", it.id).put("title", it.title).put("writable", it.writable)
                         },
                     ),
-                )
-                .put("health_metrics", JSONArray(healthMetrics.sorted()))
+                ).put("health_metrics", JSONArray(healthMetrics.sorted()))
                 .put("health_write_metrics", JSONArray(healthWriteMetrics.sorted()))
                 .put("contact_fields", JSONArray(contactFields.sorted()))
                 .put("features", JSONArray(features.sorted()))
@@ -1514,8 +1822,15 @@ internal data class ConnectorWireRegistration(
             calendarAliasResolver: (String, Boolean) -> ConnectorCalendarAlias = { id, writable ->
                 ConnectorCalendarAlias(id, if (writable) "已授权日历" else "手机日历", writable)
             },
+            writableCalendarIds: Set<String>? = null,
+            nowWallMs: Long? = null,
         ): ConnectorWireRegistration {
-            val live = grants.filter { !it.isRevoked && !it.isConsumed }
+            val live =
+                grants.filter {
+                    !it.isRevoked &&
+                        !it.isConsumed &&
+                        (nowWallMs == null || !it.isExpired(nowWallMs))
+                }
             val deniedByCap = mutableMapOf<MobileCapability, MutableSet<MobileOperationType>>()
             val deniedWholeCap = mutableSetOf<MobileCapability>()
             for (deny in live.filter { it.duration == MobileGrantDuration.DENY }) {
@@ -1531,9 +1846,17 @@ internal data class ConnectorWireRegistration(
                 op: MobileOperationType,
             ): Boolean = cap in deniedWholeCap || deniedByCap[cap]?.contains(op) == true
 
-            val active = live.filter { it.duration != MobileGrantDuration.DENY }
+            // Connector v2.0.4 requests carry no task_id/session_id, so DURING_TASK grants cannot
+            // match on the wire and must never be published to PUT /devices/{id}.
+            val active =
+                live.filter {
+                    it.duration != MobileGrantDuration.DENY &&
+                        it.duration != MobileGrantDuration.DURING_TASK
+                }
             val wireGrants = linkedSetOf<String>()
             val calendarMap = linkedMapOf<String, ConnectorCalendarAlias>()
+            var anyCalendarRead = false
+            var anyCalendarWrite = false
             val healthRead = linkedSetOf<String>()
             val healthWrite = linkedSetOf<String>()
             val contactFields = linkedSetOf<String>()
@@ -1545,42 +1868,59 @@ internal data class ConnectorWireRegistration(
                 when (grant.capability) {
                     MobileCapability.CALENDAR -> {
                         val canRead = MobileOperationType.READ in effectiveOps
-                        val canWrite =
-                            effectiveOps.any {
-                                it == MobileOperationType.CREATE ||
-                                    it == MobileOperationType.UPDATE ||
-                                    it == MobileOperationType.DELETE
-                            }
+                        // Upstream connector v2.0.4 maps only `calendar.create` to `calendar.write`;
+                        // UPDATE/DELETE-only grants must NOT advertise `calendar.write`.
+                        val canWrite = MobileOperationType.CREATE in effectiveOps
+                        if (!canRead && !canWrite) continue
                         val targetCalendars =
                             if (grant.dataScope.allCalendars) {
                                 grant.dataScope.calendarIds + availableCalendarIds
                             } else {
                                 grant.dataScope.calendarIds
                             }
-                        if (targetCalendars.isNotEmpty()) {
-                            if (canRead) wireGrants.add("calendar.read")
-                            if (canWrite) wireGrants.add("calendar.write")
-                            for (calId in targetCalendars.take(128)) {
-                                val existing = calendarMap[calId]
-                                val mergedWritable = (existing?.writable == true) || canWrite
-                                calendarMap[calId] = calendarAliasResolver(calId, mergedWritable)
-                            }
+                        for (calId in targetCalendars) {
+                            if (calId !in calendarMap && calendarMap.size >= 128) break
+                            val existing = calendarMap[calId]
+                            val osAllowsWrite = writableCalendarIds == null || calId in writableCalendarIds
+                            val requestedWritable = (existing?.writable == true) || (canWrite && osAllowsWrite)
+                            val resolved = calendarAliasResolver(calId, requestedWritable)
+                            val effectiveAlias =
+                                if (!osAllowsWrite && resolved.writable) {
+                                    resolved.copy(writable = false)
+                                } else {
+                                    resolved
+                                }
+                            if (existing == null && !canRead && !effectiveAlias.writable) continue
+                            calendarMap[calId] =
+                                if (existing != null && existing.writable && !effectiveAlias.writable && osAllowsWrite) {
+                                    effectiveAlias.copy(writable = true)
+                                } else {
+                                    effectiveAlias
+                                }
+                            if (canRead) anyCalendarRead = true
+                            if (canWrite && calendarMap[calId]?.writable == true) anyCalendarWrite = true
                         }
                     }
                     MobileCapability.REMINDERS -> {
                         val canRead = MobileOperationType.READ in effectiveOps
-                        val canWrite = effectiveOps.any { it.isMutating }
+                        val canCreate = MobileOperationType.CREATE in effectiveOps
+                        val canUpdate = MobileOperationType.UPDATE in effectiveOps
+                        val canDelete = MobileOperationType.DELETE in effectiveOps
                         if (canRead) {
                             wireGrants.add("reminders.read")
+                            wireGrants.add("alarms.manage")
                             features.add("reminders.query")
                         }
-                        if (canWrite) {
+                        if (canCreate) {
                             wireGrants.add("reminders.write")
                             wireGrants.add("alarms.manage")
                             features.add("reminders.query")
+                        }
+                        if (canUpdate) {
+                            wireGrants.add("reminders.write")
                             features.add("reminders.update")
                         }
-                        if (canRead && !canWrite) {
+                        if (canDelete) {
                             wireGrants.add("alarms.manage")
                         }
                     }
@@ -1605,7 +1945,7 @@ internal data class ConnectorWireRegistration(
                             wireGrants.add("health.read")
                             healthRead.addAll(validRead)
                         }
-                        if (effectiveOps.any { it.isMutating } && validWrite.isNotEmpty()) {
+                        if (MobileOperationType.CREATE in effectiveOps && validWrite.isNotEmpty()) {
                             wireGrants.add("health.write")
                             healthWrite.addAll(validWrite)
                         }
@@ -1615,6 +1955,12 @@ internal data class ConnectorWireRegistration(
                     MobileCapability.DEVICE_EXECUTION,
                     -> Unit
                 }
+            }
+            if (anyCalendarRead && calendarMap.isNotEmpty()) {
+                wireGrants.add("calendar.read")
+            }
+            if (anyCalendarWrite && calendarMap.values.any { it.writable }) {
+                wireGrants.add("calendar.write")
             }
             return ConnectorWireRegistration(
                 grants = wireGrants,

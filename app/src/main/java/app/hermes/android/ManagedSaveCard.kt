@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +33,9 @@ internal fun ManagedSaveCard(
 ) {
     val reference = file.deliveryReference()?.takeIf { it.large || it.media } ?: return
     if (!allowed()) return
-    val owner = file.saveOwner(actions.owner)
+    val record = actions.resolveGenerated(file) ?: file
+    val edited = record.let(actions.editor)?.edited == true
+    val owner = record.saveOwner(actions.owner)
     key(owner) {
         val client = actions.deliveries
         Column(
@@ -57,15 +60,16 @@ internal fun ManagedSaveCard(
             )
             val message =
                 when {
+                    edited -> "已在手机上编辑"
                     !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话核对文件。"
                     client == null -> "无法核对来源，请回到原会话检查连接。"
                     reference.media -> "可直接保存原图。服务端上限为 25 MiB。"
                     else -> "保存原件需另留 32 MiB 空间。请保持此页打开。"
                 }
             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (reference.canStage && client != null) {
-                ManagedSaveActions(file, actions, owner, allowed, file.title, reference.mime) { cache, permitted ->
-                    client.prepareManagedSave(file, cache, permitted)
+            if (!edited && reference.canStage && client != null) {
+                ManagedSaveActions(record, actions, owner, allowed, file.title, reference.mime) { cache, permitted ->
+                    client.prepareManagedSave(record, cache, permitted)
                 }
             }
         }
@@ -84,9 +88,14 @@ internal fun ManagedSaveActions(
     prepare: suspend (File, DeliveryPermission) -> ManagedSave,
 ) {
     val context = LocalContext.current
+    val edited = (actions.resolveGenerated(file) ?: file).let(actions.editor)?.edited == true
     var job by remember(owner) { mutableStateOf<Job?>(null) }
     var status by remember(owner) { mutableStateOf<String?>(null) }
     var saved by remember(owner) { mutableStateOf<SavedDelivery?>(null) }
+    if (edited) {
+        LaunchedEffect(owner) { job?.cancel() }
+        return
+    }
     val target =
         rememberDeliveryTarget(
             owner,
@@ -95,10 +104,14 @@ internal fun ManagedSaveActions(
                 val canonical = actions.resolveGenerated(file)
                 if (canonical != null) {
                     actions.captureItem(canonical, transfer = true)
+                } else if (actions.editor(file)?.edited == true) {
+                    { false }
                 } else {
                     val grant = actions.capture(file.profile, file.sessionId)
                     val network = actions.networkGrant()
-                    val check: DeliveryPermission = { grant?.invoke() == true && network() && allowed() }
+                    val check: DeliveryPermission = {
+                        grant?.invoke() == true && network() && allowed() && actions.editor(file)?.edited != true
+                    }
                     check
                 }
             },
@@ -152,7 +165,10 @@ internal fun ManagedSaveActions(
 }
 
 @Composable
-internal fun OpenSavedDelivery(delivery: SavedDelivery, report: (String) -> Unit) {
+internal fun OpenSavedDelivery(
+    delivery: SavedDelivery,
+    report: (String) -> Unit,
+) {
     val context = LocalContext.current
     TextButton(onClick = {
         val intent = delivery.viewIntent()

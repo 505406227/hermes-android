@@ -58,7 +58,11 @@ internal fun MinimalConversationMenu(
     }
 }
 
-private enum class ConversationToolGroup(val title: String, val icon: HermesIcon, val summary: String) {
+private enum class ConversationToolGroup(
+    val title: String,
+    val icon: HermesIcon,
+    val summary: String,
+) {
     Read("回看对话", HermesIcon.Clock, "时间线、输入历史和成果"),
     Create("输入与执行", HermesIcon.Prompt, "队列、语音、任务模板和粘贴"),
     Organize("整理对话", HermesIcon.Group, "伙伴和批量管理"),

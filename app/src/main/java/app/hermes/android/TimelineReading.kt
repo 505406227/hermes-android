@@ -42,8 +42,13 @@ internal class TimelineReading(
         private set
 
     fun current(): Boolean =
-        state.logged && state.authGeneration == login && state.current === session && session.hostedRoomKey == null &&
-            bound.belongsTo(session) && canRead() && unchanged?.invoke() != false &&
+        state.logged &&
+            state.authGeneration == login &&
+            state.current === session &&
+            session.hostedRoomKey == null &&
+            bound.belongsTo(session) &&
+            canRead() &&
+            unchanged?.invoke() != false &&
             (owner == null || tasks.retains(owner, sid))
 
     fun locate(node: ConversationTimelineNode): TimelineLocation? {
@@ -75,6 +80,7 @@ internal class TimelineReading(
         }
         val service = api.services.rest("/api/sessions/$sid/timeline", profile = profile)
         val route = api.services.epochFor(service)
+
         fun guard() {
             if (!current() || !tasks.retains(owner, sid) || route != api.services.epochFor(service)) {
                 throw CancellationException("时间轴来源已改变")
@@ -91,13 +97,14 @@ internal class TimelineReading(
             throw cancelled
         } catch (failure: Exception) {
             if (!current()) return
-            error = when ((failure as? ApiException)?.httpCode) {
-                401 -> "请重新登录。"
-                403 -> "无权读取这条对话的提问目录。"
-                404, 405 -> "服务未提供提问目录。可在对话中上翻。"
-                429 -> "请求过多。请稍后重试。"
-                else -> if (failure is ServiceReadDeferred) failure.message else "尚未读到完整目录。检查连接后重试。"
-            }
+            error =
+                when ((failure as? ApiException)?.httpCode) {
+                    401 -> "请重新登录。"
+                    403 -> "无权读取这条对话的提问目录。"
+                    404, 405 -> "服务未提供提问目录。可在对话中上翻。"
+                    429 -> "请求过多。请稍后重试。"
+                    else -> if (failure is ServiceReadDeferred) failure.message else "尚未读到完整目录。检查连接后重试。"
+                }
             if (failure is ApiException && failure.httpCode == 401) unauthorized(login)
         } finally {
             busy = false
@@ -123,9 +130,10 @@ internal fun SessionQuestionTimeline(
     val entries = reading.index?.entries.orEmpty()
     val visible = session.displayHistory
     val marks = reading.bookmarks
-    val nodes = remember(visible, marks, entries) {
-        mergeTimelineWithServerIndex(deriveLoadedTimelineNodes(visible, marks), entries, marks)
-    }
+    val nodes =
+        remember(visible, marks, entries) {
+            mergeTimelineWithServerIndex(deriveLoadedTimelineNodes(visible, marks), entries, marks)
+        }
     ConversationTimelineSheet(
         nodes = nodes,
         activeIndex = session.activeQuestion(nodes),

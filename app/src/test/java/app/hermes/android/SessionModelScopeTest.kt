@@ -13,15 +13,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionModelScopeTest {
-    private val catalog = ModelCatalogSnapshot(
-        listOf(
-            DesensitizedModelProvider("a", "同名", listOf("shared", "Shared", "shared") + (1..250).map { "model-$it" }),
-            DesensitizedModelProvider("b", "同名", listOf("shared", "vision"), efforts = mapOf("shared" to listOf("low", "high"))),
-            DesensitizedModelProvider("none", "未配置", listOf("shared"), authenticated = false),
-        ),
-        currentProvider = "a",
-        currentModel = "shared",
-    )
+    private val catalog =
+        ModelCatalogSnapshot(
+            listOf(
+                DesensitizedModelProvider("a", "同名", listOf("shared", "Shared", "shared") + (1..250).map { "model-$it" }),
+                DesensitizedModelProvider("b", "同名", listOf("shared", "vision"), efforts = mapOf("shared" to listOf("low", "high"))),
+                DesensitizedModelProvider("none", "未配置", listOf("shared"), authenticated = false),
+            ),
+            currentProvider = "a",
+            currentModel = "shared",
+        )
 
     @Test
     fun searchTopDoesNotMoveDuringFoldsAndImeResize() {
@@ -68,15 +69,19 @@ class SessionModelScopeTest {
     @Test
     fun paletteRequiresOriginalOwnerEvenWhenDraftSessionIdsAreBothNull() {
         val dispatched = mutableListOf<CommandPaletteTarget>()
-        val controller = CommandPaletteController(
-            CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
-            onDispatchTarget = { target, _ -> dispatched.add(target) },
-        )
-        fun snapshot() = CommandPaletteDataSourceSnapshot(
-            scope = CommandPaletteScope("https://instance.example", "account", "p", null, SessionModelOwner()),
-            models = catalog.paletteModels("a", "shared", emptySet()),
-        )
+        val controller =
+            CommandPaletteController(
+                CommandPaletteUsageTracker(InMemoryCommandPaletteUsageStore()),
+                onDispatchTarget = { target, _ -> dispatched.add(target) },
+            )
+
+        fun snapshot() =
+            CommandPaletteDataSourceSnapshot(
+                scope = CommandPaletteScope("https://instance.example", "account", "p", null, SessionModelOwner()),
+                models = catalog.paletteModels("a", "shared", emptySet()),
+            )
         controller.updateSnapshot(snapshot())
+
         fun select() = controller.currentHits(500).single { it.item.id == "model:b:shared" }.item
         val old = select()
         assertTrue(controller.submit(old) is CommandPaletteDispatchResult.NeedsConfirmation)
@@ -92,12 +97,18 @@ class SessionModelScopeTest {
     @Test
     fun modelCommandUsesOriginalProviderAndNeverChangesBotDefaults() {
         val calls = mutableListOf<String>()
-        val controls = SessionChoiceControls(
-            state = SessionParameterState(visible = true, provider = "a", model = "shared", canSwitchModel = true),
-            menu = null, catalog = catalog, summary = null, busy = false,
-            open = { calls.add(it.name) }, dismiss = {}, selectEffort = {},
-            selectModel = { provider, model -> calls.add("$provider/$model") },
-        )
+        val controls =
+            SessionChoiceControls(
+                state = SessionParameterState(visible = true, provider = "a", model = "shared", canSwitchModel = true),
+                menu = null,
+                catalog = catalog,
+                summary = null,
+                busy = false,
+                open = { calls.add(it.name) },
+                dismiss = {},
+                selectEffort = {},
+                selectModel = { provider, model -> calls.add("$provider/$model") },
+            )
         var live: SessionChoiceControls? = controls
         val binding = SessionModelCommands { live }
         val owner = CommandPaletteScope(modelOwner = binding.owner)
@@ -117,10 +128,19 @@ class SessionModelScopeTest {
     @Test
     fun unavailableNetworkAllowsCachedBrowseOnlyWhileProfileGrantRemains() {
         val current = SessionParameterState(visible = true, canSwitchModel = true)
-        fun access(issue: ControlIssue) = SessionChoiceControls(
-            state = current.withRestrictions(issue, null), menu = null, catalog = catalog, summary = null,
-            busy = false, open = {}, dismiss = {}, selectModel = { _, _ -> error("offline write") }, selectEffort = {},
-        )
+
+        fun access(issue: ControlIssue) =
+            SessionChoiceControls(
+                state = current.withRestrictions(issue, null),
+                menu = null,
+                catalog = catalog,
+                summary = null,
+                busy = false,
+                open = {},
+                dismiss = {},
+                selectModel = { _, _ -> error("offline write") },
+                selectEffort = {},
+            )
         for (issue in listOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown, ControlIssue.Checking)) {
             assertTrue(access(issue).canShow(SessionMenu.Models))
             assertFalse(access(issue).accepts(SessionMenu.Models))
@@ -149,6 +169,7 @@ class SessionModelScopeTest {
     fun returnToModelRestoresOnlyAdvertisedParametersWithoutCrossingDraftOrProvider() {
         val defaults = ModelPreferencesStore(InMemoryModelPreferencesBacking())
         defaults.rememberBoth("b", "shared", "low", "normal")
+
         fun session(slot: String) = SessionModelPreferences(defaults, "p", null, slot, 1L to 2L, 3L)
         val first = session("first")
         val second = session("second")

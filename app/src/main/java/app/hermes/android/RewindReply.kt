@@ -77,16 +77,28 @@ internal class ReviewedRewrite(
     private val head = rows.lastOrNull { it.serverId != null }
 
     fun current(): Boolean =
-        permitted() && session.botProfile == profile && sid != null && session.sessionId == sid &&
-            transcript == session.historySessionId && history == session.historyEpoch && slot == session.composerSlot &&
-            access == session.accessRevision && turn === session.live && turn?.finished != false &&
-            !session.directoryViewOnly && !session.previewUnavailable && !session.stale &&
-            !session.showingPreview && session.forkPreview.isEmpty() && session.historyRequest == null &&
-            !session.replaceHistoryOnNextFetch && expected == session.appliedHistory &&
-            session.messages === rows && rows.singleOrNull { it.serverId == target.serverId }?.sameRewriteSource(target) == true
+        permitted() &&
+            session.botProfile == profile &&
+            sid != null &&
+            session.sessionId == sid &&
+            transcript == session.historySessionId &&
+            history == session.historyEpoch &&
+            slot == session.composerSlot &&
+            access == session.accessRevision &&
+            turn === session.live &&
+            turn?.finished != false &&
+            !session.directoryViewOnly &&
+            !session.previewUnavailable &&
+            !session.stale &&
+            !session.showingPreview &&
+            session.forkPreview.isEmpty() &&
+            session.historyRequest == null &&
+            !session.replaceHistoryOnNextFetch &&
+            expected == session.appliedHistory &&
+            session.messages === rows &&
+            rows.singleOrNull { it.serverId == target.serverId }?.sameRewriteSource(target) == true
 
-    fun matches(attached: NativeAttachment) =
-        current() && sid == attached.sessionId && transcript == attached.storedSessionId
+    fun matches(attached: NativeAttachment) = current() && sid == attached.sessionId && transcript == attached.storedSessionId
 
     fun requireCurrent() {
         if (!current()) throw ApiException(REWIND_HISTORY_CHANGED)
@@ -95,9 +107,13 @@ internal class ReviewedRewrite(
     fun matchesLatest(latest: List<ChatMsg>): Boolean {
         val reviewed = head ?: return false
         val last = latest.lastOrNull { it.serverId != null } ?: return false
-        if (reviewed.serverId != last.serverId || reviewed.role != last.role ||
-            reviewed.messageUid != null && reviewed.messageUid != last.messageUid
-        ) return false
+        if (reviewed.serverId != last.serverId ||
+            reviewed.role != last.role ||
+            reviewed.messageUid != null &&
+            reviewed.messageUid != last.messageUid
+        ) {
+            return false
+        }
         val id = target.serverId ?: return false
         val recent = latest.filter { it.serverId == id }
         val remote = recent.singleOrNull() ?: return false
@@ -106,8 +122,13 @@ internal class ReviewedRewrite(
     }
 }
 
-internal fun ChatMsg.recoverableForRewind(files: List<ComposerAttachment>, ready: Boolean): Boolean =
-    ready && isRewindableUserRow(this) && files.map { it.id } == attachmentIds &&
+internal fun ChatMsg.recoverableForRewind(
+    files: List<ComposerAttachment>,
+    ready: Boolean,
+): Boolean =
+    ready &&
+        isRewindableUserRow(this) &&
+        files.map { it.id } == attachmentIds &&
         (plainText.isNotBlank() || files.isNotEmpty())
 
 /** Persist before the destructive operation. A later edit cancels the write instead of replacing the new draft. */
@@ -118,11 +139,23 @@ internal fun SessionState.stageUndoDraft(
     store: ComposerDraftStore,
     profile: String,
 ): Boolean {
-    if (boundDraftSlot(store, profile) == null || composerEditor.text.isNotEmpty() || draftAttachments.isNotEmpty() ||
-        queue.hasSources || queue.entries.isNotEmpty() || queue.steering != null || holdingQueue ||
-        rewrite != null || rewriteText != null || workflow.writing || replacement.writing || sideImageDispatch != null ||
-        !original.recoverableForRewind(files, ready = true) || original.rewriteReply(this) != reply
-    ) return false
+    if (boundDraftSlot(store, profile) == null ||
+        composerEditor.text.isNotEmpty() ||
+        draftAttachments.isNotEmpty() ||
+        queue.hasSources ||
+        queue.entries.isNotEmpty() ||
+        queue.steering != null ||
+        holdingQueue ||
+        rewrite != null ||
+        rewriteText != null ||
+        workflow.writing ||
+        replacement.writing ||
+        sideImageDispatch != null ||
+        !original.recoverableForRewind(files, ready = true) ||
+        original.rewriteReply(this) != reply
+    ) {
+        return false
+    }
     return saveComposer(queue.copy(draftReply = reply), original.plainText, files)
 }
 

@@ -7,8 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -197,9 +197,10 @@ internal fun PhoneAccountLogin(
                     Text(pending.code, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                     HermesIconButton(AppIconName.Copy, "复制授权码", {
                         val clip = ClipData.newPlainText("授权码", pending.code)
-                        clip.description.extras = PersistableBundle().apply {
-                            putBoolean("android.content.extra.IS_SENSITIVE", true)
-                        }
+                        clip.description.extras =
+                            PersistableBundle().apply {
+                                putBoolean("android.content.extra.IS_SENSITIVE", true)
+                            }
                         runCatching { context.getSystemService(ClipboardManager::class.java)!!.setPrimaryClip(clip) }
                             .onSuccess { copied++ }
                     }, feedback = copied)

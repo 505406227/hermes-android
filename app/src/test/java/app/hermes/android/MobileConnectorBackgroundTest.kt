@@ -382,7 +382,10 @@ class MobileConnectorBackgroundTest {
                 enqueued,
             )
             assertEquals(1, scheduler.oneTimeCalls.size)
-            assertTrue(scheduler.oneTimeCalls[0].third.workSpec.expedited)
+            assertTrue(
+                scheduler.oneTimeCalls[0]
+                    .third.workSpec.expedited,
+            )
 
             // Revoked request tombstone must NOT be executed when wake worker runs
             store.recordRevokedRequests(subject, listOf("revoked-req"), nowWallMs = 2_000L)
@@ -690,5 +693,227 @@ class MobileConnectorBackgroundTest {
                 )
             val busyRes = MobileConnectorWakeHandler.executeWakePass(payload, exec503Binding, clockWallMs = { 2_000L })
             assertTrue(busyRes is ConnectorWakeRunResult.RetryableFailure)
+        }
+
+    @Test
+    fun tokenRejectedResetsTransportCacheAndProtocolErrorsNeverLeaveZombieRuntime() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
+            val coordinator = MobileExecutionCoordinator(store) { 2_000L }
+            store.upsert(grant("bg-rem", MobileCapability.REMINDERS, allowBackground = true))
+            val lock = FakePhoneLock(initialUnlocked = true)
+
+            // 1. 403 resets transport registration fingerprint cache before single re-register retry.
+            val cacheResets = AtomicInteger(0)
+            val syncCount = AtomicInteger(0)
+            val claimCalls = AtomicInteger(0)
+            val retryTransport =
+                object : ConnectorBackgroundTransport {
+                    override fun resetRegistrationCache() {
+                        cacheResets.incrementAndGet()
+                    }
+
+                    override suspend fun syncRegistration(registration: ConnectorWireRegistration) {
+                        syncCount.incrementAndGet()
+                    }
+
+                    override suspend fun claimPending(): List<MobileClaimedRequest> {
+                        if (claimCalls.getAndIncrement() == 0) throw MobileDeviceTokenRejectedException()
+                        return emptyList()
+                    }
+
+                    override suspend fun executeAndSubmit(
+                        request: MobileClaimedRequest,
+                        screenUnlocked: Boolean,
+                    ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                }
+            val retryRuntime =
+                ConnectorBackgroundRuntime(
+                    binding = ConnectorBackgroundBinding(subject, "dev_phone_1", store, coordinator, retryTransport, lock),
+                    scope = backgroundScope,
+                    clockWallMs = { 2_000L },
+                )
+            assertEquals(0, retryRuntime.pollOnce())
+            assertEquals(1, cacheResets.get())
+            assertEquals(2, syncCount.get())
+            assertEquals(0, retryRuntime.pollOnce())
+            retryRuntime.close()
+
+            // 2. 503 ApiException backs off without stopping; 404 ApiException stops cleanly without zombie state.
+            val stopped = AtomicBoolean(false)
+            val failCode = AtomicInteger(503)
+            val errorTransport =
+                object : ConnectorBackgroundTransport {
+                    override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
+
+                    override suspend fun claimPending(): List<MobileClaimedRequest> = throw ApiException("server", failCode.get())
+
+                    override suspend fun executeAndSubmit(
+                        request: MobileClaimedRequest,
+                        screenUnlocked: Boolean,
+                    ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                }
+            val errRuntime =
+                ConnectorBackgroundRuntime(
+                    binding = ConnectorBackgroundBinding(subject, "dev_phone_1", store, coordinator, errorTransport, lock),
+                    scope = backgroundScope,
+                    clockWallMs = { 2_000L },
+                    onShouldStopSelf = { stopped.set(true) },
+                )
+            assertTrue(errRuntime.start())
+            assertEquals(0, errRuntime.pollOnce())
+            assertFalse(stopped.get())
+            assertTrue(errRuntime.isRunning)
+
+            failCode.set(404)
+            assertEquals(0, errRuntime.pollOnce())
+            assertTrue(stopped.get())
+            assertFalse(errRuntime.isRunning)
+            errRuntime.close()
+        }
+
+    @Test
+    fun pausedRegistrationBlocksRestoreAndWakeWithoutClearingMetadataAndIsolatesOtherBots() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
+            val coordinator = MobileExecutionCoordinator(store) { 2_000L }
+            store.upsert(grant("bg-rem", MobileCapability.REMINDERS, allowBackground = true))
+            val lock = FakePhoneLock(initialUnlocked = true)
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            val persisted = ConnectorPersistedBindingMeta.fromSubject(subject, "dev_phone_1")
+            assertTrue(metaStore.save(persisted))
+
+            val noopTransport =
+                object : ConnectorBackgroundTransport {
+                    override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
+
+                    override suspend fun claimPending(): List<MobileClaimedRequest> = emptyList()
+
+                    override suspend fun executeAndSubmit(
+                        request: MobileClaimedRequest,
+                        screenUnlocked: Boolean,
+                    ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                }
+
+            try {
+                // Paused registration refuses cold-start restore WITHOUT erasing persisted metadata.
+                val pausedRestore =
+                    MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                        metadataStore = metaStore,
+                        grantStore = store,
+                        accountOrigin = subject.normalizedOrigin,
+                        accountIdentity = subject.accountIdentity,
+                        registrationWithdrawnOrPending = false,
+                        registrationPaused = true,
+                        deviceBindingResolver = { MobileBinding("dev_phone_1", "t".repeat(40)) },
+                        phoneLock = lock,
+                        transportBuilder = { _, _, _, _, _ -> noopTransport },
+                        clockWallMs = { 2_000L },
+                    )
+                assertNull(pausedRestore)
+                assertNotNull(metaStore.load())
+
+                // Resuming restores cleanly and isolates isServiceRuntimeActiveFor per subject.
+                val restored =
+                    MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                        metadataStore = metaStore,
+                        grantStore = store,
+                        accountOrigin = subject.normalizedOrigin,
+                        accountIdentity = subject.accountIdentity,
+                        registrationWithdrawnOrPending = false,
+                        registrationPaused = false,
+                        deviceBindingResolver = { MobileBinding("dev_phone_1", "t".repeat(40)) },
+                        phoneLock = lock,
+                        transportBuilder = { _, _, _, _, _ -> noopTransport },
+                        clockWallMs = { 2_000L },
+                    )
+                assertNotNull(restored)
+                val runtime = ConnectorBackgroundRuntime(restored!!, backgroundScope, clockWallMs = { 2_000L })
+                assertTrue(runtime.start())
+                MobileConnectorBackgroundRegistry.attachRuntime(runtime)
+                assertTrue(MobileConnectorBackgroundRegistry.isServiceRuntimeActiveFor(subject))
+                assertFalse(MobileConnectorBackgroundRegistry.isServiceRuntimeActiveFor(subject.copy(botProfile = "other")))
+                runtime.close()
+
+                // Paused in-memory binding blocks wake dispatch & execution fail-closed.
+                val pausedBinding = restored.copy(isPaused = { true })
+                val scheduler = RecordingWorkScheduler()
+                assertEquals(
+                    ConnectorWakeDispatchOutcome.IgnoredNotEligible,
+                    MobileConnectorWakeHandler.dispatch(
+                        payload = ConnectorWakePayload("dev_phone_1", "default"),
+                        scheduler = scheduler,
+                        bindingProvider = { pausedBinding },
+                        nudgeRunningService = { false },
+                        clockWallMs = { 2_000L },
+                    ),
+                )
+                assertEquals(
+                    ConnectorWakeRunResult.SkippedIneligible,
+                    MobileConnectorWakeHandler.executeWakePass(
+                        payload = ConnectorWakePayload("dev_phone_1", "default"),
+                        binding = pausedBinding,
+                        clockWallMs = { 2_000L },
+                    ),
+                )
+            } finally {
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+            }
+        }
+
+    @Test
+    fun activeRuntimeSubjectFlowTracksLifecycleAndAuthExpiredPreservesPersistedMetadata() =
+        runTest {
+            val store = MobileGrantStore(InMemoryMobileGrantStorage()) { 2_000L }
+            store.upsert(grant("bg-rem", MobileCapability.REMINDERS, allowBackground = true))
+            val lock = FakePhoneLock(initialUnlocked = true)
+            val metaStore = ConnectorBindingMetadataStore(InMemoryConnectorBindingMetadataStorage())
+            assertTrue(metaStore.save(ConnectorPersistedBindingMeta.fromSubject(subject, "dev_phone_1")))
+            val noopTransport =
+                object : ConnectorBackgroundTransport {
+                    override suspend fun syncRegistration(registration: ConnectorWireRegistration) = Unit
+
+                    override suspend fun claimPending(): List<MobileClaimedRequest> = emptyList()
+
+                    override suspend fun executeAndSubmit(
+                        request: MobileClaimedRequest,
+                        screenUnlocked: Boolean,
+                    ): ConnectorBackgroundExecResult = ConnectorBackgroundExecResult.Completed
+                }
+
+            try {
+                assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+                val restored =
+                    requireNotNull(
+                        MobileConnectorBackgroundRegistry.restoreBindingFromPersistedMeta(
+                            metadataStore = metaStore,
+                            grantStore = store,
+                            accountOrigin = subject.normalizedOrigin,
+                            accountIdentity = subject.accountIdentity,
+                            registrationWithdrawnOrPending = false,
+                            registrationPaused = false,
+                            deviceBindingResolver = { MobileBinding("dev_phone_1", "t".repeat(40)) },
+                            phoneLock = lock,
+                            transportBuilder = { _, _, _, _, _ -> noopTransport },
+                            clockWallMs = { 2_000L },
+                        ),
+                    )
+                val runtime = ConnectorBackgroundRuntime(restored, backgroundScope, clockWallMs = { 2_000L })
+                assertTrue(runtime.start())
+                MobileConnectorBackgroundRegistry.attachRuntime(runtime)
+                assertEquals(subject, MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+
+                // Stopping the runtime updates the StateFlow immediately without manual registry clear.
+                runtime.close()
+                assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+
+                // 401 onAuthExpired stops runtime & clears in-memory binding WITHOUT wiping persisted metadata.
+                restored.onAuthExpired()
+                assertNull(MobileConnectorBackgroundRegistry.currentBinding())
+                assertNull(MobileConnectorBackgroundRegistry.activeRuntimeSubject.value)
+                assertNotNull(metaStore.load())
+            } finally {
+                MobileConnectorBackgroundRegistry.clearBinding(metadataStore = metaStore)
+            }
         }
 }

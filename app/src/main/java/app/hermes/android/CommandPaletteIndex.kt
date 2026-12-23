@@ -27,8 +27,7 @@ internal interface CommandPaletteUsageStore {
 internal class InMemoryCommandPaletteUsageStore : CommandPaletteUsageStore {
     private val byScope = mutableMapOf<String, Map<String, CommandPaletteUsageRecord>>()
 
-    override fun load(scopeKey: String): Map<String, CommandPaletteUsageRecord> =
-        byScope[scopeKey].orEmpty()
+    override fun load(scopeKey: String): Map<String, CommandPaletteUsageRecord> = byScope[scopeKey].orEmpty()
 
     override fun save(
         scopeKey: String,
@@ -229,20 +228,22 @@ internal object CommandPaletteIndexBuilder {
                 id = "setting:current_model",
                 route = CommandPaletteSettingRoute.CURRENT_MODEL,
                 category = CommandPaletteCategory.MODEL,
-                subtitle = snapshot.currentModelLabel?.let { "$it · 只影响${snapshot.modelScopeLabel}" }
-                    ?: "选择本次对话使用的模型",
-                aliases = listOf(
-                    "current model",
-                    "switch model",
-                    "model",
-                    "模型",
-                    "当前模型",
-                    "切换模型",
-                    "推理",
-                    "reasoning",
-                    "moxing",
-                    "dqmx",
-                ),
+                subtitle =
+                    snapshot.currentModelLabel?.let { "$it · 只影响${snapshot.modelScopeLabel}" }
+                        ?: "选择本次对话使用的模型",
+                aliases =
+                    listOf(
+                        "current model",
+                        "switch model",
+                        "model",
+                        "模型",
+                        "当前模型",
+                        "切换模型",
+                        "推理",
+                        "reasoning",
+                        "moxing",
+                        "dqmx",
+                    ),
                 icon = AppIconName.Sparkle,
                 scope = scope,
                 priority = 95,
@@ -252,19 +253,21 @@ internal object CommandPaletteIndexBuilder {
                 id = "setting:default_model",
                 route = CommandPaletteSettingRoute.DEFAULT_MODEL,
                 category = CommandPaletteCategory.MODEL,
-                subtitle = snapshot.defaultModelLabel?.let { "Bot 默认模型 · $it" }
-                    ?: "在 Bot 设置中选择默认模型",
-                aliases = listOf(
-                    "default model",
-                    "global model",
-                    "model",
-                    "模型",
-                    "默认模型",
-                    "全局模型",
-                    "回退模型",
-                    "fallback",
-                    "mrmx",
-                ),
+                subtitle =
+                    snapshot.defaultModelLabel?.let { "Bot 默认模型 · $it" }
+                        ?: "在 Bot 设置中选择默认模型",
+                aliases =
+                    listOf(
+                        "default model",
+                        "global model",
+                        "model",
+                        "模型",
+                        "默认模型",
+                        "全局模型",
+                        "回退模型",
+                        "fallback",
+                        "mrmx",
+                    ),
                 icon = AppIconName.Sparkle,
                 scope = scope,
                 priority = 92,
@@ -274,24 +277,26 @@ internal object CommandPaletteIndexBuilder {
                 id = "setting:providers",
                 route = CommandPaletteSettingRoute.PROVIDERS,
                 category = CommandPaletteCategory.PROVIDER,
-                subtitle = if (snapshot.providers.isNotEmpty()) {
-                    "已配置 ${snapshot.providers.count { it.authenticated }} / ${snapshot.providers.size} 个模型提供商"
-                } else {
-                    "管理 OpenAI、Anthropic、Gemini、Nous 及自定义模型提供商"
-                },
-                aliases = listOf(
-                    "providers",
-                    "model providers",
-                    "provider",
-                    "model",
-                    "模型",
-                    "提供商",
-                    "供应商",
-                    "模型提供商",
-                    "api key",
-                    "endpoint",
-                    "tgs",
-                ),
+                subtitle =
+                    if (snapshot.providers.isNotEmpty()) {
+                        "已配置 ${snapshot.providers.count { it.authenticated }} / ${snapshot.providers.size} 个模型提供商"
+                    } else {
+                        "管理 OpenAI、Anthropic、Gemini、Nous 及自定义模型提供商"
+                    },
+                aliases =
+                    listOf(
+                        "providers",
+                        "model providers",
+                        "provider",
+                        "model",
+                        "模型",
+                        "提供商",
+                        "供应商",
+                        "模型提供商",
+                        "api key",
+                        "endpoint",
+                        "tgs",
+                    ),
                 icon = AppIconName.Cloud,
                 scope = scope,
                 priority = 91,
@@ -301,19 +306,21 @@ internal object CommandPaletteIndexBuilder {
                 id = "setting:subagent_models",
                 route = CommandPaletteSettingRoute.SUBAGENT_MODELS,
                 category = CommandPaletteCategory.MODEL,
-                subtitle = snapshot.subagentModelLabel?.let { "当前：$it · 配置子代理模型、推理与并发" }
-                    ?: "配置子代理继承或独立使用的模型、提供商与并发",
-                aliases = listOf(
-                    "subagent models",
-                    "subagent model",
-                    "subagent",
-                    "model",
-                    "模型",
-                    "子代理",
-                    "子代理模型",
-                    "代理模型",
-                    "zdlmx",
-                ),
+                subtitle =
+                    snapshot.subagentModelLabel?.let { "当前：$it · 配置子代理模型、推理与并发" }
+                        ?: "配置子代理继承或独立使用的模型、提供商与并发",
+                aliases =
+                    listOf(
+                        "subagent models",
+                        "subagent model",
+                        "subagent",
+                        "model",
+                        "模型",
+                        "子代理",
+                        "子代理模型",
+                        "代理模型",
+                        "zdlmx",
+                    ),
                 icon = AppIconName.Robot,
                 scope = scope,
                 priority = 90,
@@ -323,20 +330,22 @@ internal object CommandPaletteIndexBuilder {
                 id = "setting:auxiliary_models",
                 route = CommandPaletteSettingRoute.AUXILIARY_MODELS,
                 category = CommandPaletteCategory.MODEL,
-                subtitle = snapshot.auxiliaryModelLabel?.let { "当前：$it · 标题/压缩/建议/视觉任务模型" }
-                    ?: "配置标题生成、上下文压缩、输入建议与图像理解辅助模型",
-                aliases = listOf(
-                    "auxiliary models",
-                    "aux models",
-                    "helper model",
-                    "model",
-                    "模型",
-                    "辅助模型",
-                    "标题模型",
-                    "压缩模型",
-                    "视觉模型",
-                    "fzmx",
-                ),
+                subtitle =
+                    snapshot.auxiliaryModelLabel?.let { "当前：$it · 标题/压缩/建议/视觉任务模型" }
+                        ?: "配置标题生成、上下文压缩、输入建议与图像理解辅助模型",
+                aliases =
+                    listOf(
+                        "auxiliary models",
+                        "aux models",
+                        "helper model",
+                        "model",
+                        "模型",
+                        "辅助模型",
+                        "标题模型",
+                        "压缩模型",
+                        "视觉模型",
+                        "fzmx",
+                    ),
                 icon = AppIconName.Sparkle,
                 scope = scope,
                 priority = 89,
@@ -347,20 +356,21 @@ internal object CommandPaletteIndexBuilder {
                 route = CommandPaletteSettingRoute.USAGE_AND_STATS,
                 category = CommandPaletteCategory.SETTING,
                 subtitle = snapshot.usageSummary ?: "查看模型 Token 用量、调用次数、缓存命中与费用统计",
-                aliases = listOf(
-                    "usage",
-                    "model usage",
-                    "stats",
-                    "cost",
-                    "tokens",
-                    "model",
-                    "模型",
-                    "用量",
-                    "统计",
-                    "费用",
-                    "模型用量",
-                    "yongliang",
-                ),
+                aliases =
+                    listOf(
+                        "usage",
+                        "model usage",
+                        "stats",
+                        "cost",
+                        "tokens",
+                        "model",
+                        "模型",
+                        "用量",
+                        "统计",
+                        "费用",
+                        "模型用量",
+                        "yongliang",
+                    ),
                 icon = AppIconName.Analytics,
                 scope = scope,
                 priority = 88,
@@ -371,23 +381,24 @@ internal object CommandPaletteIndexBuilder {
                 route = CommandPaletteSettingRoute.BALANCE_AND_QUOTA,
                 category = CommandPaletteCategory.SETTING,
                 subtitle = snapshot.quotaSummary ?: "查看账户余额、订阅额度、充值限额与重置时间",
-                aliases = listOf(
-                    "balance",
-                    "quota",
-                    "credits",
-                    "plan",
-                    "billing",
-                    "model quota",
-                    "model",
-                    "模型",
-                    "余额",
-                    "额度",
-                    "套餐",
-                    "配额",
-                    "余额与额度",
-                    "yue",
-                    "edu",
-                ),
+                aliases =
+                    listOf(
+                        "balance",
+                        "quota",
+                        "credits",
+                        "plan",
+                        "billing",
+                        "model quota",
+                        "model",
+                        "模型",
+                        "余额",
+                        "额度",
+                        "套餐",
+                        "配额",
+                        "余额与额度",
+                        "yue",
+                        "edu",
+                    ),
                 icon = AppIconName.Analytics,
                 scope = scope,
                 priority = 88,
@@ -399,17 +410,18 @@ internal object CommandPaletteIndexBuilder {
                 id = "action:export_session",
                 action = CommandPaletteSystemAction.EXPORT_SESSION,
                 subtitle = "查看当前对话，选择分享内容和格式。",
-                aliases = listOf(
-                    "export session",
-                    "export chat",
-                    "export conversation",
-                    "export",
-                    "导出",
-                    "导出会话",
-                    "导出对话",
-                    "导出聊天",
-                    "daochu",
-                ),
+                aliases =
+                    listOf(
+                        "export session",
+                        "export chat",
+                        "export conversation",
+                        "export",
+                        "导出",
+                        "导出会话",
+                        "导出对话",
+                        "导出聊天",
+                        "daochu",
+                    ),
                 icon = AppIconName.Share,
                 scope = scope,
                 sessionId = snapshot.activeSessionId,
@@ -420,17 +432,18 @@ internal object CommandPaletteIndexBuilder {
                 id = "action:export_agent",
                 action = CommandPaletteSystemAction.EXPORT_AGENT,
                 subtitle = "按官方分发格式导出 Agent（人格、技能、配置，剔除密钥）",
-                aliases = listOf(
-                    "export agent",
-                    "export bot",
-                    "agent distribution",
-                    "export",
-                    "导出",
-                    "导出 Agent",
-                    "导出机器人",
-                    "导出配置",
-                    "daochu",
-                ),
+                aliases =
+                    listOf(
+                        "export agent",
+                        "export bot",
+                        "agent distribution",
+                        "export",
+                        "导出",
+                        "导出 Agent",
+                        "导出机器人",
+                        "导出配置",
+                        "daochu",
+                    ),
                 icon = AppIconName.Robot,
                 scope = scope,
                 profileId = snapshot.activeProfileId,
@@ -441,17 +454,18 @@ internal object CommandPaletteIndexBuilder {
                 id = "action:export_memory",
                 action = CommandPaletteSystemAction.EXPORT_MEMORY,
                 subtitle = "在记忆星图选择分享布局，或核对后复制含原文的备份",
-                aliases = listOf(
-                    "export memory",
-                    "export starmap",
-                    "export knowledge",
-                    "export",
-                    "导出",
-                    "导出记忆",
-                    "导出知识",
-                    "导出星图",
-                    "daochu",
-                ),
+                aliases =
+                    listOf(
+                        "export memory",
+                        "export starmap",
+                        "export knowledge",
+                        "export",
+                        "导出",
+                        "导出记忆",
+                        "导出知识",
+                        "导出星图",
+                        "daochu",
+                    ),
                 icon = AppIconName.Download,
                 scope = scope,
                 profileId = snapshot.activeProfileId,
@@ -462,17 +476,18 @@ internal object CommandPaletteIndexBuilder {
                 id = "action:export_theme",
                 action = CommandPaletteSystemAction.EXPORT_THEME,
                 subtitle = "导出配色与字号。可选择附带本机壁纸。",
-                aliases = listOf(
-                    "export theme",
-                    "theme pack",
-                    "export appearance",
-                    "export",
-                    "导出",
-                    "导出主题",
-                    "导出外观",
-                    "主题包",
-                    "daochu",
-                ),
+                aliases =
+                    listOf(
+                        "export theme",
+                        "theme pack",
+                        "export appearance",
+                        "export",
+                        "导出",
+                        "导出主题",
+                        "导出外观",
+                        "主题包",
+                        "daochu",
+                    ),
                 icon = AppIconName.Download,
                 scope = scope,
                 priority = 89,
@@ -482,19 +497,20 @@ internal object CommandPaletteIndexBuilder {
                 id = "action:create_backup",
                 action = CommandPaletteSystemAction.CREATE_BACKUP,
                 subtitle = "创建 Hermes 完整配置与数据备份（支持导出与迁移）",
-                aliases = listOf(
-                    "backup",
-                    "create backup",
-                    "export backup",
-                    "export",
-                    "导出",
-                    "备份",
-                    "创建备份",
-                    "数据备份",
-                    "导出备份",
-                    "beifen",
-                    "daochu",
-                ),
+                aliases =
+                    listOf(
+                        "backup",
+                        "create backup",
+                        "export backup",
+                        "export",
+                        "导出",
+                        "备份",
+                        "创建备份",
+                        "数据备份",
+                        "导出备份",
+                        "beifen",
+                        "daochu",
+                    ),
                 icon = AppIconName.Archive,
                 scope = scope,
                 priority = 88,
@@ -899,18 +915,32 @@ internal object CommandPaletteIndexBuilder {
                 CommandPaletteItem(
                     // The order token only de-duplicates Compose keys for conflicting upstream rows.
                     // The source ChatMsg and its verified history are the sole navigation authority.
-                    id = "message:" + taskKey(
-                        msg.profileId, msg.sessionId, msg.messageId, msg.proof?.history?.location?.sessionKey, ordinal.toString(),
-                    ),
+                    id =
+                        "message:" +
+                            taskKey(
+                                msg.profileId,
+                                msg.sessionId,
+                                msg.messageId,
+                                msg.proof
+                                    ?.history
+                                    ?.location
+                                    ?.sessionKey,
+                                ordinal.toString(),
+                            ),
                     proof = msg.proof,
                     category = CommandPaletteCategory.MESSAGE,
                     title = msg.snippet.trim().ifBlank { msg.sessionTitle },
-                    subtitle = listOfNotNull(msg.profileId, msg.sessionTitle, if (msg.role == "user") "我的提问" else "助手回复")
-                        .joinToString(" · "),
-                    aliases = listOfNotNull(
-                        msg.sessionTitle, msg.messageId.takeIf { msg.proof == null || msg.proof.row.serverId != null },
-                        "message", "消息", "聊天记录",
-                    ),
+                    subtitle =
+                        listOfNotNull(msg.profileId, msg.sessionTitle, if (msg.role == "user") "我的提问" else "助手回复")
+                            .joinToString(" · "),
+                    aliases =
+                        listOfNotNull(
+                            msg.sessionTitle,
+                            msg.messageId.takeIf { msg.proof == null || msg.proof.row.serverId != null },
+                            "message",
+                            "消息",
+                            "聊天记录",
+                        ),
                     icon = AppIconName.Search,
                     target =
                         CommandPaletteTarget.JumpToMessage(
@@ -931,18 +961,20 @@ internal object CommandPaletteIndexBuilder {
                     id = "agent:${agent.profileId}",
                     category = CommandPaletteCategory.AGENT,
                     title = agent.displayName.ifBlank { agent.profileId },
-                    subtitle = listOfNotNull(
-                        agent.description.takeIf(String::isNotBlank),
-                        agent.currentModel?.takeIf(String::isNotBlank)?.let { "模型：$it" },
-                    ).joinToString(" · "),
-                    aliases = listOfNotNull(
-                        agent.profileId,
-                        agent.currentModel,
-                        "agent",
-                        "bot",
-                        "代理",
-                        "机器人",
-                    ),
+                    subtitle =
+                        listOfNotNull(
+                            agent.description.takeIf(String::isNotBlank),
+                            agent.currentModel?.takeIf(String::isNotBlank)?.let { "模型：$it" },
+                        ).joinToString(" · "),
+                    aliases =
+                        listOfNotNull(
+                            agent.profileId,
+                            agent.currentModel,
+                            "agent",
+                            "bot",
+                            "代理",
+                            "机器人",
+                        ),
                     badge = if (agent.isCurrent) "当前" else null,
                     icon = AppIconName.Robot,
                     target =
@@ -979,17 +1011,34 @@ internal object CommandPaletteIndexBuilder {
         snapshot.projects.forEach { project ->
             items +=
                 CommandPaletteItem(
-                    id = "project:" + taskKey(project.proof?.listing?.project?.profile, project.projectId),
+                    id =
+                        "project:" +
+                            taskKey(
+                                project.proof
+                                    ?.listing
+                                    ?.project
+                                    ?.profile,
+                                project.projectId,
+                            ),
                     proof = project.proof,
                     category = CommandPaletteCategory.PROJECT,
                     title = project.name,
-                    subtitle = listOfNotNull(
-                        project.proof?.listing?.project?.profile,
-                        project.pathOrSummary.takeIf(String::isNotBlank),
-                        project.sharedBotCount.takeIf { it > 0 }?.let { "共享给 $it 个 Agent" },
-                    ).joinToString(" · "),
-                    aliases = listOf(project.projectId, project.pathOrSummary, "project", "项目", "工作区") +
-                        project.proof?.listing?.project?.directories.orEmpty(),
+                    subtitle =
+                        listOfNotNull(
+                            project.proof
+                                ?.listing
+                                ?.project
+                                ?.profile,
+                            project.pathOrSummary.takeIf(String::isNotBlank),
+                            project.sharedBotCount.takeIf { it > 0 }?.let { "共享给 $it 个 Agent" },
+                        ).joinToString(" · "),
+                    aliases =
+                        listOf(project.projectId, project.pathOrSummary, "project", "项目", "工作区") +
+                            project.proof
+                                ?.listing
+                                ?.project
+                                ?.directories
+                                .orEmpty(),
                     icon = AppIconName.Kanban,
                     target =
                         CommandPaletteTarget.OpenProject(
@@ -997,16 +1046,27 @@ internal object CommandPaletteIndexBuilder {
                             serverOrigin = scope.serverOrigin.ifBlank { null },
                         ),
                     safety = CommandPaletteExecutionSafety.NAVIGATE_ONLY,
-                    scope = scope.copy(profileId = project.proof?.listing?.project?.profile ?: scope.profileId),
+                    scope =
+                        scope.copy(
+                            profileId =
+                                project.proof
+                                    ?.listing
+                                    ?.project
+                                    ?.profile ?: scope.profileId,
+                        ),
                 )
         }
 
         snapshot.artifacts.forEach { artifact ->
             items +=
                 CommandPaletteItem(
-                    id = "artifact:" + taskKey(
-                        artifact.profileId, artifact.artifactId, (artifact.proof as? PaletteProof.Tracked)?.item?.sessionId,
-                    ),
+                    id =
+                        "artifact:" +
+                            taskKey(
+                                artifact.profileId,
+                                artifact.artifactId,
+                                (artifact.proof as? PaletteProof.Tracked)?.item?.sessionId,
+                            ),
                     proof = artifact.proof,
                     category = CommandPaletteCategory.ARTIFACT,
                     title = artifact.title,
@@ -1028,8 +1088,11 @@ internal object CommandPaletteIndexBuilder {
         snapshot.files.forEach { file ->
             items +=
                 CommandPaletteItem(
-                    id = "file:" + (file.proof?.item?.let { phoneTextDigest(it.key) }
-                        ?: taskKey(file.profileId, file.sessionId, file.path)),
+                    id =
+                        "file:" + (
+                            file.proof?.item?.let { phoneTextDigest(it.key) }
+                                ?: taskKey(file.profileId, file.sessionId, file.path)
+                        ),
                     proof = file.proof,
                     category = CommandPaletteCategory.FILE,
                     title = file.displayName.ifBlank { file.path.substringAfterLast('/') },
@@ -1071,10 +1134,11 @@ internal object CommandPaletteIndexBuilder {
                     id = "tool:" + taskKey(tool.profileId, tool.toolsetOrServer, tool.toolName),
                     category = CommandPaletteCategory.TOOL,
                     title = tool.displayName.ifBlank { tool.toolName },
-                    subtitle = listOfNotNull(
-                        tool.toolsetOrServer?.takeIf(String::isNotBlank),
-                        tool.description.takeIf(String::isNotBlank),
-                    ).joinToString(" · "),
+                    subtitle =
+                        listOfNotNull(
+                            tool.toolsetOrServer?.takeIf(String::isNotBlank),
+                            tool.description.takeIf(String::isNotBlank),
+                        ).joinToString(" · "),
                     aliases = listOfNotNull(tool.toolName, tool.toolsetOrServer, "tool", "mcp", "工具"),
                     icon = AppIconName.Tool,
                     target = CommandPaletteTarget.OpenTool(tool.toolName, tool.toolsetOrServer, tool.profileId),
@@ -1120,18 +1184,20 @@ internal object CommandPaletteIndexBuilder {
                     category = CommandPaletteCategory.MODEL,
                     title = model.displayName.ifBlank { shortModelDisplayName(model.modelId) },
                     englishTitle = model.modelId,
-                    subtitle = listOfNotNull(
-                        model.providerName.takeIf(String::isNotBlank),
-                        model.contextSummary.takeIf(String::isNotBlank),
-                    ).joinToString(" · "),
-                    aliases = listOf(
-                        model.modelId,
-                        model.providerSlug,
-                        model.providerName,
-                        "model",
-                        "模型",
-                        "切换模型",
-                    ),
+                    subtitle =
+                        listOfNotNull(
+                            model.providerName.takeIf(String::isNotBlank),
+                            model.contextSummary.takeIf(String::isNotBlank),
+                        ).joinToString(" · "),
+                    aliases =
+                        listOf(
+                            model.modelId,
+                            model.providerSlug,
+                            model.providerName,
+                            "model",
+                            "模型",
+                            "切换模型",
+                        ),
                     badge = badge,
                     icon = AppIconName.Sparkle,
                     target =
@@ -1156,31 +1222,34 @@ internal object CommandPaletteIndexBuilder {
                     category = CommandPaletteCategory.PROVIDER,
                     title = provider.name,
                     englishTitle = provider.slug,
-                    subtitle = listOfNotNull(
+                    subtitle =
+                        listOfNotNull(
+                            when {
+                                !provider.configurationKnown -> "服务商目录"
+                                provider.authenticated -> "已存凭据"
+                                else -> "未配置凭据"
+                            },
+                            provider.modelCount.takeIf { it > 0 }?.let { "$it 个模型" },
+                            provider.quotaSummary.takeIf(String::isNotBlank),
+                        ).joinToString(" · "),
+                    aliases =
+                        listOf(
+                            provider.slug,
+                            provider.name,
+                            "provider",
+                            "model",
+                            "提供商",
+                            "供应商",
+                            "模型",
+                            "额度",
+                            "quota",
+                        ) + provider.searchTerms,
+                    badge =
                         when {
-                            !provider.configurationKnown -> "服务商目录"
-                            provider.authenticated -> "已存凭据"
-                            else -> "未配置凭据"
+                            !provider.configurationKnown -> null
+                            provider.authenticated -> "已配置"
+                            else -> "未配置"
                         },
-                        provider.modelCount.takeIf { it > 0 }?.let { "$it 个模型" },
-                        provider.quotaSummary.takeIf(String::isNotBlank),
-                    ).joinToString(" · "),
-                    aliases = listOf(
-                        provider.slug,
-                        provider.name,
-                        "provider",
-                        "model",
-                        "提供商",
-                        "供应商",
-                        "模型",
-                        "额度",
-                        "quota",
-                    ) + provider.searchTerms,
-                    badge = when {
-                        !provider.configurationKnown -> null
-                        provider.authenticated -> "已配置"
-                        else -> "未配置"
-                    },
                     icon = AppIconName.Cloud,
                     target =
                         CommandPaletteTarget.OpenProvider(
@@ -1227,41 +1296,45 @@ internal object CommandPaletteIndexBuilder {
             if (spec.id == SlashCommandId.Stop) continue
             val current = spec.checkedBy(caps)
             val issue = snapshot.commandIssue ?: current.issueText
-            list += CommandPaletteItem(
-                id = "cmd:${spec.command}",
-                category = CommandPaletteCategory.QUICK_COMMAND,
-                title = "${spec.command} · ${spec.description}",
-                englishTitle = spec.command,
-                subtitle = "只填入草稿。核对后再发送。",
-                aliases = spec.allCommandTokens + spec.keywords + listOf("command", "slash", "命令", "快捷命令"),
-                icon = AppIconName.Terminal,
-                target = CommandPaletteTarget.RunQuickCommand(spec.command, spec.id, insertOnly = true),
-                safety = CommandPaletteExecutionSafety.DIRECT_SAFE,
-                availability = issue?.let { CommandPaletteAvailability.Unavailable(it) }
-                    ?: CommandPaletteAvailability.Available,
-                scope = scope,
-            )
+            list +=
+                CommandPaletteItem(
+                    id = "cmd:${spec.command}",
+                    category = CommandPaletteCategory.QUICK_COMMAND,
+                    title = "${spec.command} · ${spec.description}",
+                    englishTitle = spec.command,
+                    subtitle = "只填入草稿。核对后再发送。",
+                    aliases = spec.allCommandTokens + spec.keywords + listOf("command", "slash", "命令", "快捷命令"),
+                    icon = AppIconName.Terminal,
+                    target = CommandPaletteTarget.RunQuickCommand(spec.command, spec.id, insertOnly = true),
+                    safety = CommandPaletteExecutionSafety.DIRECT_SAFE,
+                    availability =
+                        issue?.let { CommandPaletteAvailability.Unavailable(it) }
+                            ?: CommandPaletteAvailability.Available,
+                    scope = scope,
+                )
         }
 
         val run = snapshot.activeRun
-        list += activeRunItem(
-            action = CommandPaletteActiveRunAction.STOP_ENTIRE_TASK,
-            subtitle = "查看可停止的任务，选择要停止的范围",
-            aliases = listOf("/stop", "stop", "abort", "停止", "中止", "快捷命令"),
-            run = run,
-            scope = scope,
-            icon = AppIconName.Stop,
-        ).copy(
-            id = "cmd:/stop",
-            category = CommandPaletteCategory.QUICK_COMMAND,
-            title = "/stop · 选择停止范围",
-            englishTitle = "/stop",
-            availability = when {
-                !run.isRunning -> CommandPaletteAvailability.Unavailable("当前没有正在运行的任务")
-                run.location == null -> CommandPaletteAvailability.Unavailable("请先核对原任务。")
-                else -> CommandPaletteAvailability.Available
-            },
-        )
+        list +=
+            activeRunItem(
+                action = CommandPaletteActiveRunAction.STOP_ENTIRE_TASK,
+                subtitle = "查看可停止的任务，选择要停止的范围",
+                aliases = listOf("/stop", "stop", "abort", "停止", "中止", "快捷命令"),
+                run = run,
+                scope = scope,
+                icon = AppIconName.Stop,
+            ).copy(
+                id = "cmd:/stop",
+                category = CommandPaletteCategory.QUICK_COMMAND,
+                title = "/stop · 选择停止范围",
+                englishTitle = "/stop",
+                availability =
+                    when {
+                        !run.isRunning -> CommandPaletteAvailability.Unavailable("当前没有正在运行的任务")
+                        run.location == null -> CommandPaletteAvailability.Unavailable("请先核对原任务。")
+                        else -> CommandPaletteAvailability.Available
+                    },
+            )
 
         return list
     }
@@ -1347,25 +1420,32 @@ internal object CommandPaletteIndexBuilder {
             aliases = aliases + listOf(action.titleZh, action.titleEn, "active", "run", "当前"),
             badge = badge,
             icon = icon,
-            target = CommandPaletteTarget.RunActiveRunAction(
-                action, run.runId, run.sessionId, run.location,
-                reviewed = when (action) {
-                    CommandPaletteActiveRunAction.INSPECT_SUBAGENTS -> run.childRun
-                    CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL -> run.approval
-                    CommandPaletteActiveRunAction.REVIEW_PENDING_CLARIFICATION -> run.clarification
-                    else -> null
-                },
-                recovery = run.recovery.takeIf { action == CommandPaletteActiveRunAction.INSPECT_ERROR_RECOVERY },
-            ),
+            target =
+                CommandPaletteTarget.RunActiveRunAction(
+                    action,
+                    run.runId,
+                    run.sessionId,
+                    run.location,
+                    reviewed =
+                        when (action) {
+                            CommandPaletteActiveRunAction.INSPECT_SUBAGENTS -> run.childRun
+                            CommandPaletteActiveRunAction.REVIEW_PENDING_APPROVAL -> run.approval
+                            CommandPaletteActiveRunAction.REVIEW_PENDING_CLARIFICATION -> run.clarification
+                            else -> null
+                        },
+                    recovery = run.recovery.takeIf { action == CommandPaletteActiveRunAction.INSPECT_ERROR_RECOVERY },
+                ),
             safety = action.safety,
-            availability = when (action) {
-                CommandPaletteActiveRunAction.STOP_CURRENT_TURN -> run.stopUnavailable
-                CommandPaletteActiveRunAction.STEER_ACTIVE_RUN -> run.steerUnavailable
-                else -> null
-            }?.let { CommandPaletteAvailability.Unavailable(it) } ?: CommandPaletteAvailability.Available,
-            confirmationMessage = action.confirmationMessage?.let { message ->
-                listOf(run.statusSummary, message, run.stopImpact).filter { it.isNotBlank() }.joinToString("\n")
-            },
+            availability =
+                when (action) {
+                    CommandPaletteActiveRunAction.STOP_CURRENT_TURN -> run.stopUnavailable
+                    CommandPaletteActiveRunAction.STEER_ACTIVE_RUN -> run.steerUnavailable
+                    else -> null
+                }?.let { CommandPaletteAvailability.Unavailable(it) } ?: CommandPaletteAvailability.Available,
+            confirmationMessage =
+                action.confirmationMessage?.let { message ->
+                    listOf(run.statusSummary, message, run.stopImpact).filter { it.isNotBlank() }.joinToString("\n")
+                },
             scope = scope,
             basePriority = 110,
         )
@@ -1538,9 +1618,13 @@ internal class CommandPaletteSearchEngine(
         // Every token in the query must match at least one field (directly, via bilingual
         // synonym expansion, subsequence, or bounded typo distance).
         var tokenScoreTotal = 0.0
-        val allWordTokens = if (item.category == CommandPaletteCategory.MESSAGE) emptyList() else
-            (tokenize(titleNorm) + tokenize(englishNorm) + aliasNorms.flatMap(::tokenize) + tokenize(subtitleNorm))
-                .distinct()
+        val allWordTokens =
+            if (item.category == CommandPaletteCategory.MESSAGE) {
+                emptyList()
+            } else {
+                (tokenize(titleNorm) + tokenize(englishNorm) + aliasNorms.flatMap(::tokenize) + tokenize(subtitleNorm))
+                    .distinct()
+            }
 
         for (token in queryTokens) {
             val expanded = expandBilingualTerms(token)
@@ -1783,11 +1867,9 @@ internal class CommandPaletteSearchEngine(
 
         private val TOKEN_SPLIT = Regex("[\\s\\p{Z}_\\-·:：,，/|]+")
 
-        internal fun normalizeText(text: String): String =
-            Normalizer.normalize(text, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
+        internal fun normalizeText(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
 
-        internal fun tokenize(normalized: String): List<String> =
-            normalized.split(TOKEN_SPLIT).filter { it.isNotEmpty() }.distinct()
+        internal fun tokenize(normalized: String): List<String> = normalized.split(TOKEN_SPLIT).filter { it.isNotEmpty() }.distinct()
 
         private val BILINGUAL_SYNONYMS: Map<String, List<String>> =
             mapOf(

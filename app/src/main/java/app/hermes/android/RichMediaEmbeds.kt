@@ -4,9 +4,6 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,46 +11,49 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -102,10 +102,14 @@ internal data class RichUrlEmbedDescriptor(
 ) {
     // A map entry can resolve to different publishers. Consent for one site cannot cover another.
     val site: String?
-        get() = if (provider == RichEmbedProvider.MAPS || provider == RichEmbedProvider.GENERIC_WEB) {
-            canonicalUrl.toHttpUrlOrNull()?.let { if (it.port == 443) it.host else "${it.host}:${it.port}" }
-        } else null
+        get() =
+            if (provider == RichEmbedProvider.MAPS || provider == RichEmbedProvider.GENERIC_WEB) {
+                canonicalUrl.toHttpUrlOrNull()?.let { if (it.port == 443) it.host else "${it.host}:${it.port}" }
+            } else {
+                null
+            }
     val consentLabel: String get() = site ?: provider.displayName
+
     override fun toString() = "RichUrlEmbedDescriptor($provider)"
 }
 
@@ -155,18 +159,27 @@ internal class RichEmbedConsentStore(
     private val siteChanges = mutableStateMapOf<Pair<String, String>, Long>()
     private val sites = mutableStateMapOf<Pair<String, String>, Boolean>()
 
-    internal fun revision(accountKey: String, descriptor: RichUrlEmbedDescriptor): Long {
+    internal fun revision(
+        accountKey: String,
+        descriptor: RichUrlEmbedDescriptor,
+    ): Long {
         val account = accountKey.trim()
         return revision(account) + (providerChanges[account to descriptor.provider] ?: 0L) +
             (descriptor.site?.let { siteChanges[account to it] } ?: 0L)
     }
 
-    fun allowPreview(accountKey: String, descriptor: RichUrlEmbedDescriptor) {
+    fun allowPreview(
+        accountKey: String,
+        descriptor: RichUrlEmbedDescriptor,
+    ) {
         val site = descriptor.site
         if (site == null) allowProvider(accountKey, descriptor.provider) else sites[accountKey.trim() to site] = true
     }
 
-    fun revokePreview(accountKey: String, descriptor: RichUrlEmbedDescriptor) {
+    fun revokePreview(
+        accountKey: String,
+        descriptor: RichUrlEmbedDescriptor,
+    ) {
         val site = descriptor.site
         if (site == null) return revokeProvider(accountKey, descriptor.provider)
         val key = accountKey.trim() to site
@@ -174,7 +187,11 @@ internal class RichEmbedConsentStore(
         siteChanges[key] = (siteChanges[key] ?: 0L) + 1
     }
 
-    fun canPreview(accountKey: String, descriptor: RichUrlEmbedDescriptor, once: Boolean = false): Boolean =
+    fun canPreview(
+        accountKey: String,
+        descriptor: RichUrlEmbedDescriptor,
+        once: Boolean = false,
+    ): Boolean =
         isFetchPermitted(accountKey, descriptor.provider, once) ||
             (modeFor(accountKey) == RichEmbedPrivacyMode.ASK && descriptor.site?.let { sites[accountKey.trim() to it] } == true)
 
@@ -271,7 +288,12 @@ internal object RichEmbedUrlClassifier {
         val cleanUrl = parsed.toString()
 
         // YouTube
-        if (host == "youtu.be" || host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com" || host == "music.youtube.com") {
+        if (host == "youtu.be" ||
+            host == "youtube.com" ||
+            host == "www.youtube.com" ||
+            host == "m.youtube.com" ||
+            host == "music.youtube.com"
+        ) {
             val videoId =
                 when {
                     host == "youtu.be" -> segments.firstOrNull()
@@ -513,8 +535,7 @@ internal object RichEmbedUrlClassifier {
         return false
     }
 
-    private fun encodeParam(value: String): String =
-        java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
+    private fun encodeParam(value: String): String = java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
 }
 
 /**
@@ -568,19 +589,26 @@ internal class RichEmbedMetadataClient(
     ): TranscriptStream {
         require(item.isRemote)
         val url = requireNotNull(RichEmbedUrlClassifier.isSafePublicHttpsUrl(item.sourceUri, allowLoopbackForTest))
+
         fun authorized() =
-            grant.current && consentStore.revision(accountKey) == revision &&
+            grant.current &&
+                consentStore.revision(accountKey) == revision &&
                 consentStore.modeFor(accountKey) != RichEmbedPrivacyMode.OFF
         check(authorized())
-        val target = ServiceTarget.phone(
-            ServiceId.MEDIA_REMOTE,
-            ServiceAction.STREAM,
-            ServiceScope.of(mediaReference(item.sourceUri)),
-        ).copy(profile = ServiceScope.of(profile))
+        val target =
+            ServiceTarget
+                .phone(
+                    ServiceId.MEDIA_REMOTE,
+                    ServiceAction.STREAM,
+                    ServiceScope.of(mediaReference(item.sourceUri)),
+                ).copy(profile = ServiceScope.of(profile))
         services.requireRead(target, manual = true)
-        val client = http.newBuilder()
-            .callTimeout(0, TimeUnit.SECONDS)
-            .build().observing(services, target)
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(0, TimeUnit.SECONDS)
+                .build()
+                .observing(services, target)
         return TranscriptStream(url, client, services, target, ::authorized)
     }
 
@@ -595,7 +623,10 @@ internal class RichEmbedMetadataClient(
         val grant: PhoneProfileAccess?,
     )
 
-    private class Preview(val target: ServiceTarget, var metadata: RichEmbedMetadata? = null)
+    private class Preview(
+        val target: ServiceTarget,
+        var metadata: RichEmbedMetadata? = null,
+    )
 
     private val cacheLock = Any()
     private val cache = LinkedHashMap<Key, Preview>()
@@ -616,7 +647,15 @@ internal class RichEmbedMetadataClient(
                     }
             }
         // No canonical URL, map query or account identifier enters the availability registry.
-        return ServiceTarget.phone(service, ServiceAction.GET, ServiceScope.of(java.util.UUID.randomUUID().toString()))
+        return ServiceTarget.phone(
+            service,
+            ServiceAction.GET,
+            ServiceScope.of(
+                java.util.UUID
+                    .randomUUID()
+                    .toString(),
+            ),
+        )
     }
 
     suspend fun fetchMetadata(
@@ -635,10 +674,15 @@ internal class RichEmbedMetadataClient(
                 RichEmbedFetchResult.ConsentRequired(descriptor)
             }
         }
-        val cacheKey = Key(
-            accountKey.trim(), descriptor.provider, descriptor.site, mediaReference(descriptor.canonicalUrl),
-            consentStore.revision(accountKey, descriptor), grant,
-        )
+        val cacheKey =
+            Key(
+                accountKey.trim(),
+                descriptor.provider,
+                descriptor.site,
+                mediaReference(descriptor.canonicalUrl),
+                consentStore.revision(accountKey, descriptor),
+                grant,
+            )
         val targetUrl = overrideEndpointUrl ?: descriptor.oEmbedEndpoint ?: descriptor.canonicalUrl
         val safeUrl =
             RichEmbedUrlClassifier.isSafePublicHttpsUrl(targetUrl, allowLoopbackForTest = allowLoopbackForTest)
@@ -651,8 +695,10 @@ internal class RichEmbedMetadataClient(
                     Preview(previewTarget(descriptor))
                 }
             }
+
         fun allowed(): Boolean =
-            grant?.current != false && consentStore.revision(accountKey, descriptor) == cacheKey.revision &&
+            grant?.current != false &&
+                consentStore.revision(accountKey, descriptor) == cacheKey.revision &&
                 consentStore.canPreview(accountKey, descriptor, explicitOneShotConsent) &&
                 synchronized(cacheLock) { cache[cacheKey] === entry }
 
@@ -711,21 +757,26 @@ internal class RichEmbedMetadataClient(
     }
 
     fun clearGrantCache(grant: PhoneProfileAccess) {
-        val removed = synchronized(cacheLock) {
-            val expired = cache.filterKeys { it.grant === grant }
-            cache.keys.removeAll(expired.keys)
-            expired.values
-        }
+        val removed =
+            synchronized(cacheLock) {
+                val expired = cache.filterKeys { it.grant === grant }
+                cache.keys.removeAll(expired.keys)
+                expired.values
+            }
         removed.forEach { services.forget(it.target) }
     }
 
-    fun clearAccountCache(accountKey: String, descriptor: RichUrlEmbedDescriptor? = null) {
+    fun clearAccountCache(
+        accountKey: String,
+        descriptor: RichUrlEmbedDescriptor? = null,
+    ) {
         val removed =
             synchronized(cacheLock) {
-                val entries = cache.filterKeys {
-                    it.account == accountKey.trim() &&
-                        (descriptor == null || (it.provider == descriptor.provider && it.site == descriptor.site))
-                }
+                val entries =
+                    cache.filterKeys {
+                        it.account == accountKey.trim() &&
+                            (descriptor == null || (it.provider == descriptor.provider && it.site == descriptor.site))
+                    }
                 cache.keys.removeAll(entries.keys)
                 entries.values
             }
@@ -872,8 +923,7 @@ internal class TranscriptPlaybackMemory(
     private val entries = LinkedHashMap<String, RememberedMediaPlayback>()
     private val speedByAccount = LinkedHashMap<String, Float>()
 
-    fun preferredSpeed(accountKey: String): Float =
-        synchronized(lock) { speedByAccount[accountKey.trim()] ?: 1.0f }
+    fun preferredSpeed(accountKey: String): Float = synchronized(lock) { speedByAccount[accountKey.trim()] ?: 1.0f }
 
     fun setPreferredSpeed(
         accountKey: String,
@@ -937,9 +987,17 @@ internal fun nextTranscriptSpeed(speed: Float): Float {
 }
 
 internal sealed interface TranscriptSpeedResult {
-    data class Pending(val selected: Float) : TranscriptSpeedResult
-    data class Applied(val speed: Float) : TranscriptSpeedResult
-    data class Unsupported(val measured: Float?) : TranscriptSpeedResult
+    data class Pending(
+        val selected: Float,
+    ) : TranscriptSpeedResult
+
+    data class Applied(
+        val speed: Float,
+    ) : TranscriptSpeedResult
+
+    data class Unsupported(
+        val measured: Float?,
+    ) : TranscriptSpeedResult
 }
 
 /** Android may start a prepared/paused player when given a positive speed. Never set it before Play. */
@@ -951,11 +1009,13 @@ internal fun confirmTranscriptSpeed(
 ): TranscriptSpeedResult {
     require(requested.isFinite() && requested in 0.5f..2.5f)
     if (!playing) return TranscriptSpeedResult.Pending(requested)
-    fun measure() = try {
-        read().takeIf { it.isFinite() && it > 0f }
-    } catch (_: RuntimeException) {
-        null
-    }
+
+    fun measure() =
+        try {
+            read().takeIf { it.isFinite() && it > 0f }
+        } catch (_: RuntimeException) {
+            null
+        }
     val actual = measure()
     if (actual != null && kotlin.math.abs(actual - requested) <= 0.001f) return TranscriptSpeedResult.Applied(actual)
     try {
@@ -1022,13 +1082,16 @@ internal fun TranscriptMediaCard(
     }
 
     fun current(): Boolean =
-        grant.current && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-            revision == consentStore.revision(accountKey) && !blocked
+        grant.current &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            revision == consentStore.revision(accountKey) &&
+            !blocked
 
     DisposableEffect(mediaKey, grant, lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) stop()
-        }
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) stop()
+            }
         lifecycle.addObserver(observer)
         val revoke = grant.onRevoked { scope.launch { stop() } }
         onDispose {
@@ -1057,21 +1120,27 @@ internal fun TranscriptMediaCard(
     fun failed() {
         val issue = stream?.issue
         stop()
-        error = when (issue) {
-            ServiceIssue.INVALID_RESPONSE -> "无法读取此媒体。请检查格式或链接。"
-            null -> "无法播放。请检查媒体格式或重试。"
-            else -> connectionProblem(issue)
-        }
+        error =
+            when (issue) {
+                ServiceIssue.INVALID_RESPONSE -> "无法读取此媒体。请检查格式或链接。"
+                null -> "无法播放。请检查媒体格式或重试。"
+                else -> connectionProblem(issue)
+            }
     }
 
-    fun applySpeed(requested: Float, rememberChoice: Boolean) {
+    fun applySpeed(
+        requested: Float,
+        rememberChoice: Boolean,
+    ) {
         if (!current()) return
         val mp = player
-        val result = confirmTranscriptSpeed(
-            requested, playing && mp != null && runCatching { mp.isPlaying }.getOrDefault(false),
-            set = { value -> if (mp != null && player === mp && current()) mp.playbackParams = mp.playbackParams.setSpeed(value) },
-            read = { requireNotNull(mp).playbackParams.speed },
-        )
+        val result =
+            confirmTranscriptSpeed(
+                requested,
+                playing && mp != null && runCatching { mp.isPlaying }.getOrDefault(false),
+                set = { value -> if (mp != null && player === mp && current()) mp.playbackParams = mp.playbackParams.setSpeed(value) },
+                read = { requireNotNull(mp).playbackParams.speed },
+            )
         if (!current() || mp !== player) return
         speedChoice = null
         speedNotice = null
@@ -1118,8 +1187,7 @@ internal fun TranscriptMediaCard(
                     .onSuccess {
                         playing = false
                         playbackMemory.rememberPosition(accountKey, item.id, positionMs, paused = true, speed = speed)
-                    }
-                    .onFailure { failed() }
+                    }.onFailure { failed() }
             }
             return
         }
@@ -1200,7 +1268,8 @@ internal fun TranscriptMediaCard(
 
     Column(
         modifier =
-            modifier.fillMaxWidth()
+            modifier
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(p.surface)
                 .border(1.dp, p.line, RoundedCornerShape(16.dp))
@@ -1213,33 +1282,46 @@ internal fun TranscriptMediaCard(
                 modifier = Modifier.fillMaxWidth().aspectRatio(aspect).background(p.chip),
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
-                        this.holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(value: SurfaceHolder) {
-                                playbackSurface = value
-                                runCatching { player?.setDisplay(value) }
-                            }
-                            override fun surfaceChanged(value: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                            override fun surfaceDestroyed(value: SurfaceHolder) {
-                                if (playbackSurface === value) {
-                                    playbackSurface = null
-                                    runCatching { player?.setDisplay(null) }
+                        this.holder.addCallback(
+                            object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(value: SurfaceHolder) {
+                                    playbackSurface = value
+                                    runCatching { player?.setDisplay(value) }
                                 }
-                            }
-                        })
+
+                                override fun surfaceChanged(
+                                    value: SurfaceHolder,
+                                    format: Int,
+                                    width: Int,
+                                    height: Int,
+                                ) = Unit
+
+                                override fun surfaceDestroyed(value: SurfaceHolder) {
+                                    if (playbackSurface === value) {
+                                        playbackSurface = null
+                                        runCatching { player?.setDisplay(null) }
+                                    }
+                                }
+                            },
+                        )
                     }
                 },
             )
         }
         val label = if (video) "视频" else "音频"
-        val action = when {
-            preparing -> "取消加载"
-            playing -> "暂停$label"
-            else -> "播放$label"
-        }
+        val action =
+            when {
+                preparing -> "取消加载"
+                playing -> "暂停$label"
+                else -> "播放$label"
+            }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
                 modifier =
-                    Modifier.size(48.dp).clip(CircleShape).background(if (blocked) p.chip else p.accent)
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (blocked) p.chip else p.accent)
                         .clickable(enabled = !blocked, onClickLabel = action) { toggle() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1253,22 +1335,24 @@ internal fun TranscriptMediaCard(
             Column(Modifier.weight(1f)) {
                 Text(item.title.ifBlank { label }, color = p.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    text = when {
-                        blocked -> "外链媒体预览已关闭"
-                        error != null -> error.orEmpty()
-                        preparing -> "正在加载$label…"
-                        player == null && item.isRemote -> "点按播放后从该网站加载$label"
-                        else -> formatMediaClock(positionMs) + " / " + formatMediaClock(durationMs)
-                    },
+                    text =
+                        when {
+                            blocked -> "外链媒体预览已关闭"
+                            error != null -> error.orEmpty()
+                            preparing -> "正在加载$label…"
+                            player == null && item.isRemote -> "点按播放后从该网站加载$label"
+                            else -> formatMediaClock(positionMs) + " / " + formatMediaClock(durationMs)
+                        },
                     color = if (error != null) p.danger else p.ink2,
                     fontSize = 12.sp,
                 )
             }
-            val shownSpeed = when {
-                speedChoice != null -> "$speedChoice×"
-                speedKnown -> "$speed×"
-                else -> "倍速"
-            }
+            val shownSpeed =
+                when {
+                    speedChoice != null -> "$speedChoice×"
+                    speedKnown -> "$speed×"
+                    else -> "倍速"
+                }
             TextButton(
                 enabled = !blocked,
                 modifier = Modifier.semantics { contentDescription = "切换播放速度，$shownSpeed" },
@@ -1280,8 +1364,10 @@ internal fun TranscriptMediaCard(
         }
         speedNotice?.let { notice ->
             Text(
-                notice, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = p.ink2, fontSize = 13.sp,
+                notice,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = p.ink2,
+                fontSize = 13.sp,
             )
         }
         if (durationMs > 0L) {
@@ -1293,12 +1379,14 @@ internal fun TranscriptMediaCard(
                 },
                 onValueChangeFinished = {
                     scrubbing = false
-                    if (current() && !preparing) player?.let { mp ->
-                        try {
-                            mp.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST_SYNC)
-                        } catch (_: RuntimeException) {
-                            positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
-                            error = "无法跳转。请重新选择播放位置。"
+                    if (current() && !preparing) {
+                        player?.let { mp ->
+                            try {
+                                mp.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST_SYNC)
+                            } catch (_: RuntimeException) {
+                                positionMs = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                                error = "无法跳转。请重新选择播放位置。"
+                            }
                         }
                     }
                 },
@@ -1355,13 +1443,14 @@ internal fun RichUrlEmbedCard(
         if (result !is RichEmbedFetchResult.Loaded) {
             loading = true
             try {
-                result = metadataClient.fetchMetadata(
-                    accountKey,
-                    descriptor,
-                    explicitOneShotConsent = oneShotAllowed,
-                    manual = oneShotAllowed || retry > 0,
-                    grant = grant,
-                )
+                result =
+                    metadataClient.fetchMetadata(
+                        accountKey,
+                        descriptor,
+                        explicitOneShotConsent = oneShotAllowed,
+                        manual = oneShotAllowed || retry > 0,
+                        grant = grant,
+                    )
             } finally {
                 loading = false
             }

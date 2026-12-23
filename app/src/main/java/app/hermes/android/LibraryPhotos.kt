@@ -29,15 +29,20 @@ import kotlinx.coroutines.withContext
 /** Small in-memory cache scoped to this account and this screen. No private file URLs or raw paths. */
 internal class LibraryPhotos {
     private val reads = Semaphore(2)
+
     private class Preview(
         val source: SafeLibraryArtifact,
         val authorized: DeliveryPermission,
         val bitmap: Bitmap,
     )
 
-    private val previews = object : LruCache<String, Preview>(12 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Preview): Int = value.bitmap.allocationByteCount
-    }
+    private val previews =
+        object : LruCache<String, Preview>(12 * 1024 * 1024) {
+            override fun sizeOf(
+                key: String,
+                value: Preview,
+            ): Int = value.bitmap.allocationByteCount
+        }
 
     fun retain(items: List<SafeLibraryArtifact>) {
         val visible = items.associateBy { it.id }

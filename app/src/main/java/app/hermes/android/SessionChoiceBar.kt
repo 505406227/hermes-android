@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -104,8 +105,11 @@ internal data class SessionChoiceControls(
     fun canShow(target: SessionMenu): Boolean =
         when (target) {
             SessionMenu.Models ->
-                state.canSwitchModel && state.modelIssue == null ||
-                    catalog != null && state.modelIssue in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown, ControlIssue.Checking)
+                state.canSwitchModel &&
+                    state.modelIssue == null ||
+                    catalog != null &&
+                    state.modelIssue in
+                    setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Unknown, ControlIssue.Checking)
             SessionMenu.Reasoning ->
                 state.canSwitchReasoning &&
                     state.reasoningIssue == null &&
@@ -114,9 +118,99 @@ internal data class SessionChoiceControls(
         }
 
     fun accepts(menu: SessionMenu): Boolean =
-        enabled && canShow(menu) &&
+        enabled &&
+            canShow(menu) &&
             (menu != SessionMenu.Models || state.canSwitchModel && state.modelIssue == null) &&
             (pending == null || pending.review != ChoiceReview.Waiting || pending.menu == menu)
+}
+
+internal enum class ChoiceStatusTone { Neutral, Active, Warning, Error }
+
+internal data class ChoiceButtonStatus(
+    val label: String,
+    val description: String,
+    val tone: ChoiceStatusTone = ChoiceStatusTone.Neutral,
+)
+
+internal data class ModelButtonPresentation(
+    val label: String,
+    val providerHint: String?,
+    val description: String,
+)
+
+internal fun resolveModelButtonPresentation(
+    state: SessionParameterState,
+    catalog: ModelCatalogSnapshot?,
+): ModelButtonPresentation {
+    val rawModel = state.model.trim()
+    val title = shortModelDisplayName(rawModel).ifBlank { "模型" }
+    val label = if (state.serviceTier == "fast") "$title · 极速" else title
+    val providerHint =
+        if (rawModel.isNotBlank() && state.provider.isNotBlank() && catalog != null) {
+            val routes =
+                catalog.uniqueRoutes().filter {
+                    it.authenticated || it.slug.equals(state.provider, ignoreCase = true)
+                }
+            val matches =
+                routes.filter { route ->
+                    rawModel in route.models || route.models.any { shortModelDisplayName(it) == title }
+                }
+            if (matches.size > 1) {
+                val active = routes.singleOrNull { it.slug.equals(state.provider, ignoreCase = true) }
+                active?.name?.ifBlank { active.slug } ?: state.provider.trim()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    val modelText = rawModel.ifBlank { "未知" }
+    val description =
+        buildString {
+            append("选择模型，当前 ")
+            if (!providerHint.isNullOrBlank()) {
+                append(providerHint)
+                append("，")
+            }
+            append(modelText)
+            if (state.serviceTier == "fast") {
+                append("，极速")
+            }
+        }
+    return ModelButtonPresentation(label = label, providerHint = providerHint, description = description)
+}
+
+internal fun resolveEffortStatus(controls: SessionChoiceControls): ChoiceButtonStatus? {
+    val pending = controls.pending?.takeIf { it.menu == SessionMenu.Reasoning }
+    return when {
+        controls.state.applying -> ChoiceButtonStatus("切换中", "正在切换", ChoiceStatusTone.Active)
+        pending != null ->
+            when (pending.review) {
+                ChoiceReview.Waiting ->
+                    ChoiceButtonStatus("待切 · ${reasoningEffortLabel(pending.effort)}", pending.hint, ChoiceStatusTone.Active)
+                ChoiceReview.Unverified -> ChoiceButtonStatus("待核对", pending.hint, ChoiceStatusTone.Warning)
+                ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
+            }
+        controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
+        controls.busy -> ChoiceButtonStatus("执行中", "任务执行中，暂不可切换", ChoiceStatusTone.Active)
+        else -> null
+    }
+}
+
+internal fun resolveModelStatus(controls: SessionChoiceControls): ChoiceButtonStatus? {
+    val pending = controls.pending?.takeIf { it.menu == SessionMenu.Models }
+    return when {
+        controls.state.applying -> ChoiceButtonStatus("切换中", "正在切换", ChoiceStatusTone.Active)
+        pending != null ->
+            when (pending.review) {
+                ChoiceReview.Waiting -> ChoiceButtonStatus("待切换", pending.hint, ChoiceStatusTone.Active)
+                ChoiceReview.Unverified -> ChoiceButtonStatus("待核对", pending.hint, ChoiceStatusTone.Warning)
+                ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
+            }
+        controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
+        controls.busy -> ChoiceButtonStatus("执行中", "任务执行中，暂不可切换", ChoiceStatusTone.Active)
+        else -> null
+    }
 }
 
 internal class AboveControlPosition(
@@ -136,8 +230,11 @@ internal class AboveControlPosition(
         // Search is an input surface. IME animation, filtering and folding must resize the
         // results below it, never move the text field or the user's current touch target.
         val y =
-            if (pinnedSearch) insetTop + gap
-            else minOf(anchorBounds.top, keyboardTop, windowSize.height) - gap - popupContentSize.height
+            if (pinnedSearch) {
+                insetTop + gap
+            } else {
+                minOf(anchorBounds.top, keyboardTop, windowSize.height) - gap - popupContentSize.height
+            }
         return IntOffset(x.coerceIn(gap, right), y.coerceAtLeast(insetTop + gap))
     }
 }
@@ -170,21 +267,34 @@ private fun ChoiceAnchor(
                 if (searchable) room else room.coerceAtMost(464.dp)
             }
         val available = with(density) { (window.width - 4 * gap).coerceAtLeast(1).toDp() }
+        val positionKeyboardTop = if (searchable) Int.MAX_VALUE else keyboardTop
         Popup(
             popupPositionProvider =
-                remember(gap, status, keyboardTop, searchable) {
-                    AboveControlPosition(gap, status, keyboardTop, pinnedSearch = searchable)
+                remember(gap, status, positionKeyboardTop, searchable) {
+                    AboveControlPosition(gap, status, positionKeyboardTop, pinnedSearch = searchable)
                 },
             onDismissRequest = { if (!controls.state.applying) controls.dismiss() },
             properties = PopupProperties(focusable = true),
         ) {
             val frame =
-                Modifier.testTag("choice-popup").widthIn(max = available)
+                Modifier
+                    .testTag("choice-popup")
+                    .widthIn(max = available)
                     .then(if (searchable) Modifier.height(height) else Modifier.heightIn(max = height))
             if (target == SessionMenu.Reasoning) {
                 Box(frame) { popup(available) }
             } else {
-                Box(frame.glassSurface(MaterialTheme.shapes.large).clip(MaterialTheme.shapes.large)) { popup(available) }
+                val popupShape =
+                    androidx.compose.foundation.shape
+                        .RoundedCornerShape(20.dp)
+                Box(
+                    frame
+                        .matteTonalSurface(
+                            shape = popupShape,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            elevation = 6.dp,
+                        ).clip(popupShape),
+                ) { popup(available) }
             }
         }
     }
@@ -234,14 +344,40 @@ internal fun SessionChoiceBar(
         // reasoning, usage and retry controls would otherwise consume its width.
         val level = reasoningEffortLabel(state.reasoningEffort)
         val effortLabel = "思考 · $level"
-        val effortWidth = if (controls.canShow(SessionMenu.Reasoning)) {
-            val pixels = androidx.compose.ui.text.rememberTextMeasurer().measure(
-                effortLabel, MaterialTheme.typography.labelLarge, softWrap = false, maxLines = 1,
-            ).size.width
-            (with(LocalDensity.current) { pixels.toDp() } + 32.dp).coerceIn(80.dp, 216.dp)
-        } else {
-            80.dp
-        }
+        val effortStatus = resolveEffortStatus(controls)
+        val modelButton =
+            remember(state.provider, state.model, state.serviceTier, controls.catalog) {
+                resolveModelButtonPresentation(state, controls.catalog)
+            }
+        val modelStatus = resolveModelStatus(controls)
+        val effortWidth =
+            if (controls.canShow(SessionMenu.Reasoning)) {
+                val measurer =
+                    androidx.compose.ui.text
+                        .rememberTextMeasurer()
+                val density = LocalDensity.current
+                val labelPixels =
+                    measurer
+                        .measure(
+                            effortLabel,
+                            MaterialTheme.typography.labelLarge,
+                            softWrap = false,
+                            maxLines = 1,
+                        ).size.width
+                val statusPixels =
+                    effortStatus?.label?.let {
+                        measurer
+                            .measure(
+                                it,
+                                MaterialTheme.typography.labelSmall,
+                                softWrap = false,
+                                maxLines = 1,
+                            ).size.width + with(density) { 10.dp.roundToPx() }
+                    } ?: 0
+                (with(density) { maxOf(labelPixels, statusPixels).toDp() } + 32.dp).coerceIn(80.dp, 216.dp)
+            } else {
+                80.dp
+            }
         // Leave the full effort label visible next to the model at large font scales.
         // Keep a full model touch target, both outer insets and the gap before the selector.
         val modelSpace = (maxWidth - effortWidth).coerceIn(HandTarget + 8.dp, 102.dp)
@@ -260,13 +396,14 @@ internal fun SessionChoiceBar(
                 SessionMenu.Models,
                 Modifier.weight(1f),
                 button = {
-                    val title = shortModelDisplayName(state.model).ifBlank { "模型" }
                     ChoiceButton(
                         tag = "session-model",
-                        label = if (state.serviceTier == "fast") "$title · 极速" else title,
-                        description = "选择模型，当前 ${state.model.ifBlank { "未知" }}",
+                        label = modelButton.label,
+                        description = modelButton.description,
                         enabled = !state.applying && controls.canShow(SessionMenu.Models),
                         issue = state.modelIssue,
+                        supporting = modelButton.providerHint,
+                        status = modelStatus,
                         onClick = { controls.open(SessionMenu.Models) },
                     )
                 },
@@ -287,12 +424,19 @@ internal fun SessionChoiceBar(
                     SessionMenu.Reasoning,
                     Modifier.widthIn(max = effortWidth),
                     button = {
-                        ChoiceButton("session-reasoning", effortLabel, "思考强度，$level", !state.applying) {
+                        ChoiceButton(
+                            tag = "session-reasoning",
+                            label = effortLabel,
+                            description = "思考强度，$level",
+                            enabled = !state.applying,
+                            status = effortStatus,
+                        ) {
                             controls.open(SessionMenu.Reasoning)
                         }
                     },
                 ) {
                     val choices = state.supportedReasoningEfforts.let { if (PERSISTENT_EFFORT in it) it else it + PERSISTENT_EFFORT }
+                    val pendingReasoning = controls.pending?.takeIf { it.menu == SessionMenu.Reasoning }
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -306,10 +450,58 @@ internal fun SessionChoiceBar(
                                 color = scheme.error,
                             )
                         }
+                        val statusNotice =
+                            when {
+                                pendingReasoning != null -> pendingReasoning.hint
+                                state.applying -> "正在切换思考强度…"
+                                controls.compacting -> "正在整理上下文，暂不可切换"
+                                controls.busy -> "任务执行中，暂不可切换"
+                                else -> null
+                            }
+                        statusNotice?.let { noticeText ->
+                            Row(
+                                Modifier
+                                    .widthIn(max = 224.dp)
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .background(scheme.surface)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("reasoning-status-notice"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    noticeText,
+                                    Modifier.weight(1f, fill = false),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color =
+                                        when (pendingReasoning?.review) {
+                                            ChoiceReview.Different -> scheme.error
+                                            ChoiceReview.Unverified -> LocalHermesSemanticColors.current.warning
+                                            else -> scheme.onSurfaceVariant
+                                        },
+                                )
+                                val check = controls.checkChoice
+                                if (check != null && pendingReasoning?.review == ChoiceReview.Unverified) {
+                                    TextButton(
+                                        onClick = check,
+                                        modifier = Modifier.heightIn(min = HandTarget).testTag("reasoning-check-choice"),
+                                    ) { Text("核对") }
+                                }
+                            }
+                        }
                         for ((index, effort) in choices.withIndex()) {
                             val supported = effort in state.supportedReasoningEfforts
+                            val isPendingEffort = pendingReasoning?.effort == effort
                             FloatingChoice(
-                                text = if (supported) reasoningEffortLabel(effort) else "持久 · 不支持",
+                                text =
+                                    when {
+                                        !supported -> "持久 · 不支持"
+                                        isPendingEffort && pendingReasoning.review == ChoiceReview.Waiting ->
+                                            "${reasoningEffortLabel(effort)} · 待切换"
+                                        isPendingEffort && pendingReasoning.review == ChoiceReview.Unverified ->
+                                            "${reasoningEffortLabel(effort)} · 待核对"
+                                        else -> reasoningEffortLabel(effort)
+                                    },
                                 checked = state.reasoningEffort == effort,
                                 enabled = supported && controls.accepts(SessionMenu.Reasoning) && effort !in unavailableLevels,
                                 order = choices.lastIndex - index,
@@ -367,14 +559,41 @@ private fun ChoiceButton(
     description: String,
     enabled: Boolean,
     issue: ControlIssue? = null,
+    supporting: String? = null,
+    status: ChoiceButtonStatus? = null,
     onClick: () -> Unit,
 ) {
-    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    val scheme = MaterialTheme.colorScheme
+    val ink = scheme.onSurfaceVariant
+    val activeStatus = if (issue == null) status else null
+    val statusColor =
+        when (activeStatus?.tone) {
+            ChoiceStatusTone.Active -> scheme.primary
+            ChoiceStatusTone.Warning -> LocalHermesSemanticColors.current.warning
+            ChoiceStatusTone.Error -> scheme.error
+            ChoiceStatusTone.Neutral, null -> ink
+        }
+    val secondaryLine =
+        listOfNotNull(
+            supporting?.takeIf { it.isNotBlank() },
+            issue?.label ?: activeStatus?.label,
+        ).joinToString(" · ")
+    val fullDescription =
+        buildString {
+            append(description)
+            if (issue != null) {
+                append("，")
+                append(issue.reason)
+            } else if (activeStatus != null && activeStatus.description.isNotBlank()) {
+                append("，")
+                append(activeStatus.description)
+            }
+        }
     Row(
         Modifier
             .testTag(tag)
             .then(if (tag == "session-model") Modifier.fillMaxWidth() else Modifier.widthIn(min = HandTarget))
-            .semantics { contentDescription = if (issue == null) description else "$description，${issue.reason}" }
+            .semantics { contentDescription = fullDescription }
             .heightIn(min = HandTarget)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -390,14 +609,27 @@ private fun ChoiceButton(
                 maxLines = 1,
                 overflow = if (tag == "session-model") TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
             )
-            if (issue != null) {
-                Text(
-                    issue.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (secondaryLine.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (activeStatus != null) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                    }
+                    Text(
+                        secondaryLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeStatus != null) statusColor else ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
+                    )
+                }
             }
         }
         if (issue == null) AppIcon(name = AppIconName.ChevronDown, size = 13.dp, tint = ink)
@@ -405,10 +637,16 @@ private fun ChoiceButton(
 }
 
 @Composable
-private fun ModelSearch(field: TextFieldState, keyboardOwnerCurrent: () -> Boolean) {
+private fun ModelSearch(
+    field: TextFieldState,
+    keyboardOwnerCurrent: () -> Boolean,
+    scopeLabel: String? = null,
+) {
     val edits = remember(field) { KeyboardEditWitness(field) }
     val query = field.text
     val scheme = MaterialTheme.colorScheme
+    val placeholder = if (scopeLabel.isNullOrBlank()) "搜索模型或服务商" else "在${scopeLabel}中搜索"
+    val searchDescription = if (scopeLabel.isNullOrBlank()) "搜索模型或服务商" else "在${scopeLabel}中搜索模型或服务商"
     Row(
         Modifier
             .fillMaxWidth()
@@ -430,12 +668,12 @@ private fun ModelSearch(field: TextFieldState, keyboardOwnerCurrent: () -> Boole
                     .weight(1f)
                     .keepKeyboardOrder(edits, keyboardOwnerCurrent)
                     .testTag("model-search")
-                    .semantics { contentDescription = "搜索模型或服务商" },
+                    .semantics { contentDescription = searchDescription },
             decorator = { inner ->
                 Box(Modifier.fillMaxWidth().heightIn(min = HandTarget), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text(
-                            "搜索模型或服务商",
+                            placeholder,
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
@@ -459,6 +697,16 @@ private fun ModelSearch(field: TextFieldState, keyboardOwnerCurrent: () -> Boole
         }
     }
 }
+
+private data class ToggleAnchor(
+    val filtering: Boolean,
+    val slug: String,
+    val headerIndex: Int,
+    val headerOffset: Int,
+    val revealKey: String?,
+    val minRevealPx: Int,
+    val token: Int,
+)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -484,6 +732,12 @@ private fun ModelList(
     var favoritesOnly by remember(library) { mutableStateOf(false) }
     var collapsed by remember(library) { mutableStateOf(emptySet<String>()) }
     var foldedMatches by remember(term, favoritesOnly, recentOnly) { mutableStateOf(emptySet<String>()) }
+    val activeScopeLabel =
+        when {
+            favoritesOnly -> "收藏"
+            recentOnly -> "最近"
+            else -> null
+        }
     val filtering = term.isNotEmpty() || favoritesOnly || recentOnly
     val folded = if (!filtering) collapsed else foldedMatches
     val providers =
@@ -498,10 +752,26 @@ private fun ModelList(
                     authenticatedOnly = true,
                 )
             val visible =
-                if (recentOnly) entries.filter { it.favoriteKey in recent }.sortedBy { recent.indexOf(it.favoriteKey) }
-                else entries
+                if (recentOnly) {
+                    entries.filter { it.favoriteKey in recent }.sortedBy { recent.indexOf(it.favoriteKey) }
+                } else {
+                    entries
+                }
             visible.groupBy { it.providerSlug }.map { (slug, group) ->
                 DesensitizedModelProvider(slug, group.first().providerName, group.map { it.modelId })
+            }
+        }
+    val visibleModelCount = remember(providers) { providers.sumOf { it.models.size } }
+    val allTermMatches =
+        remember(controls.catalog, term, activeScopeLabel) {
+            if (term.isNotEmpty() && activeScopeLabel != null) {
+                sortAndFilterModelCatalog(
+                    controls.catalog ?: ModelCatalogSnapshot(emptyList()),
+                    term,
+                    authenticatedOnly = true,
+                ).size
+            } else {
+                0
             }
         }
     val scheme = MaterialTheme.colorScheme
@@ -513,18 +783,54 @@ private fun ModelList(
     var matchEnd by remember(term, favoritesOnly, recentOnly) { mutableStateOf(0.dp) }
     var lastDisclosure by remember { mutableStateOf<String?>(null) }
     var restoreSection by remember { mutableStateOf<String?>(null) }
+    var programmaticScroll by remember { mutableStateOf(false) }
+    var anchorToken by remember { mutableIntStateOf(0) }
+    var pendingAnchor by remember { mutableStateOf<ToggleAnchor?>(null) }
 
     // Keep the last disclosure until the user deliberately scrolls elsewhere.
     // The IME may have shrunk the list *before* the first query character arrives.
     LaunchedEffect(browse) {
         androidx.compose.runtime.snapshotFlow { browse.isScrollInProgress }.collect { scrolling ->
-            if (scrolling) lastDisclosure = null
+            if (scrolling && !programmaticScroll) lastDisclosure = null
         }
     }
 
+    // Apply toggle scroll anchors after the updated items and bottom padding have recomposed,
+    // so collapsing holds the header steady and expanding near the bottom always reveals its first model.
+    LaunchedEffect(pendingAnchor) {
+        val anchor = pendingAnchor ?: return@LaunchedEffect
+        if (anchor.filtering != filtering) {
+            pendingAnchor = null
+            return@LaunchedEffect
+        }
+        val targetList = if (!anchor.filtering) browse else matches
+        targetList.requestScrollToItem(anchor.headerIndex, -anchor.headerOffset)
+        if (anchor.revealKey != null) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (anchor.filtering == filtering) {
+                val info = targetList.layoutInfo
+                val header = info.visibleItemsInfo.firstOrNull { it.key == "provider/${anchor.slug}" }
+                val firstModel = info.visibleItemsInfo.firstOrNull { it.key == anchor.revealKey }
+                if (header != null && info.viewportSize.height > 0) {
+                    val overflow =
+                        if (firstModel != null) {
+                            (firstModel.offset + firstModel.size) - info.viewportSize.height
+                        } else {
+                            (header.offset + header.size + anchor.minRevealPx) - info.viewportSize.height
+                        }
+                    if (overflow > 0 && header.offset > 0) {
+                        val shifted = (header.offset - overflow).coerceAtLeast(0)
+                        targetList.requestScrollToItem(header.index, -shifted)
+                    }
+                }
+            }
+        }
+        pendingAnchor = null
+    }
+
     // A short last section cannot absorb a collapse through normal scrolling. Leave only
-    // the space needed to keep its header on the same line. At the beginning of a list
-    // (including a short filtered list), no scroll or extra space is needed.
+    // the space needed to keep its header on the same line. Expanding near the bottom edge
+    // shifts just enough to reveal the first model without moving headers that already have room.
     fun toggle(
         slug: String,
         hidden: Boolean,
@@ -533,42 +839,80 @@ private fun ModelList(
         val layout = list.layoutInfo
         val header = layout.visibleItemsInfo.firstOrNull { it.key == "provider/$slug" }
         val index = providers.indexOfFirst { it.slug == slug }
-        if (index >= 0 && header != null && list.canScrollBackward) {
+        val defaultPillPx = with(density) { (HandTarget + ModelRowGap * 2).roundToPx() }
+        val modelRowPx =
+            layout.visibleItemsInfo
+                .firstOrNull { (it.key as? String)?.startsWith("model/") == true }
+                ?.size
+                ?.coerceAtLeast(defaultPillPx)
+                ?: defaultPillPx
+        val firstModel = if (hidden && index >= 0) providers[index].models.firstOrNull() else null
+        val revealKey = firstModel?.let { "model/${slug.length}:$slug$it" }
+        val maxExpandOffset =
+            if (header != null) {
+                (layout.viewportSize.height - header.size - modelRowPx).coerceAtLeast(0)
+            } else {
+                0
+            }
+        val needsExpandReveal = hidden && header != null && firstModel != null && header.offset > maxExpandOffset
+        if (index >= 0 && header != null && (list.canScrollBackward || needsExpandReveal)) {
+            val targetOffset =
+                if (hidden) {
+                    header.offset.coerceIn(0, maxExpandOffset)
+                } else {
+                    header.offset.coerceAtLeast(0)
+                }
             val providersBelow = providers.lastIndex - index
             val itemsBelow = providers.drop(index).sumOf { if (it.slug in next) 0 else it.models.size }
             // A model has padding outside its 48dp touch area. Count each rounded pixel separately.
             val reserved =
-                with(density) {
-                    val tab = HandTarget.roundToPx()
-                    val pill = tab + 2 * ModelRowGap.roundToPx()
-                    (layout.viewportSize.height - header.offset - header.size - tab * providersBelow - pill * itemsBelow)
-                        .coerceAtLeast(0)
-                        .toDp()
+                if (list.canScrollBackward) {
+                    with(density) {
+                        val tab = header.size.coerceAtLeast(HandTarget.roundToPx())
+                        (layout.viewportSize.height - targetOffset - header.size - tab * providersBelow - modelRowPx * itemsBelow)
+                            .coerceAtLeast(0)
+                            .toDp()
+                    }
+                } else {
+                    0.dp
                 }
             if (!filtering) {
                 browseEnd = reserved
             } else {
                 matchEnd = reserved
             }
-            list.requestScrollToItem(header.index, -header.offset)
-        } else if (!filtering) {
-            browseEnd = 0.dp
+            anchorToken++
+            pendingAnchor =
+                ToggleAnchor(
+                    filtering = filtering,
+                    slug = slug,
+                    headerIndex = header.index,
+                    headerOffset = targetOffset,
+                    revealKey = revealKey,
+                    minRevealPx = modelRowPx,
+                    token = anchorToken,
+                )
         } else {
-            matchEnd = 0.dp
+            if (!filtering) browseEnd = 0.dp else matchEnd = 0.dp
+            pendingAnchor = null
         }
         if (!filtering) {
             lastDisclosure = slug
             collapsed = next
-        } else foldedMatches = next
+        } else {
+            foldedMatches = next
+        }
     }
     // Reopening anchors the current model once. Search and live catalog changes never reset browsing.
     var positioned by remember { mutableStateOf(false) }
     LaunchedEffect(term, favoritesOnly, recentOnly, sort) { if (filtering) matches.scrollToItem(0) }
     LaunchedEffect(providers, filtering) {
         if (filtering) {
-            val visible = browse.layoutInfo.visibleItemsInfo
-            val selectedKey = "provider/${state.provider}"
-            restoreSection = lastDisclosure ?: state.provider.takeIf { visible.any { it.key == selectedKey } }
+            if (restoreSection == null) {
+                val visible = browse.layoutInfo.visibleItemsInfo
+                val selectedKey = "provider/${state.provider}"
+                restoreSection = lastDisclosure ?: state.provider.takeIf { visible.any { it.key == selectedKey } }
+            }
             return@LaunchedEffect
         }
         val restore = restoreSection
@@ -583,13 +927,19 @@ private fun ModelList(
             val info = browse.layoutInfo
             val current = info.visibleItemsInfo.firstOrNull { it.key == "provider/$restore" }
             val room = with(density) { (HandTarget + ModelRowGap * 2).roundToPx() }
-            if (current == null || current.offset < 0 ||
+            if (current == null ||
+                current.offset < 0 ||
                 current.offset + current.size + room > info.viewportSize.height
             ) {
                 var index = 0
                 for (provider in providers) {
                     if (provider.slug == restore) {
-                        browse.scrollToItem(index)
+                        programmaticScroll = true
+                        try {
+                            browse.scrollToItem(index)
+                        } finally {
+                            programmaticScroll = false
+                        }
                         break
                     }
                     index += 1 + if (provider.slug in collapsed) 0 else provider.models.size
@@ -604,7 +954,12 @@ private fun ModelList(
                 if (provider.slug.equals(state.provider, true) && selected >= 0) {
                     // Include the actual group header when the active model is near its
                     // start. Otherwise stickyHeader can intercept the row just above it.
-                    browse.scrollToItem(if (selected <= 1) index else index + selected)
+                    programmaticScroll = true
+                    try {
+                        browse.scrollToItem(if (selected <= 1) index else index + selected)
+                    } finally {
+                        programmaticScroll = false
+                    }
                     break
                 }
                 index += 1 + provider.models.size
@@ -613,7 +968,7 @@ private fun ModelList(
     }
     Column(Modifier.width(width).padding(horizontal = 10.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { ModelSearch(search, keyboardOwnerCurrent) }
+            Box(Modifier.weight(1f)) { ModelSearch(search, keyboardOwnerCurrent, scopeLabel = activeScopeLabel) }
             controls.catalog?.let { PickerQuotaButton(it, controls.catalogWatch) }
         }
         val stale = state.modelIssue?.let { "上次读取的目录 · ${it.reason}" }
@@ -626,15 +981,57 @@ private fun ModelList(
                 }
             }
         }
+        val pendingModel = controls.pending?.takeIf { it.menu == SessionMenu.Models }
+        val executionNotice =
+            when {
+                controls.error != null || stale != null -> null
+                pendingModel != null -> pendingModel.hint
+                !controls.notice.isNullOrBlank() -> controls.notice
+                controls.compacting -> "正在整理上下文，暂不可切换模型"
+                controls.busy -> "任务执行中，结束后可切换模型"
+                else -> null
+            }
+        executionNotice?.let { noticeText ->
+            Row(
+                Modifier.fillMaxWidth().testTag("model-execution-notice"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    noticeText,
+                    Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color =
+                        when (pendingModel?.review) {
+                            ChoiceReview.Different -> scheme.error
+                            ChoiceReview.Unverified -> LocalHermesSemanticColors.current.warning
+                            else -> scheme.onSurfaceVariant
+                        },
+                )
+                val check = controls.checkChoice
+                if (check != null && pendingModel?.review == ChoiceReview.Unverified) {
+                    TextButton(
+                        onClick = check,
+                        modifier = Modifier.heightIn(min = HandTarget).testTag("model-check-choice"),
+                    ) { Text("核对") }
+                }
+            }
+        }
         androidx.compose.foundation.layout
             .Spacer(Modifier.height(5.dp))
-        if (term.isEmpty() && (library != null || controls.resetFirstTurn != null || !controls.firstTurn)) {
+        val hasToolbarControls =
+            library != null ||
+                recent.isNotEmpty() ||
+                activeScopeLabel != null ||
+                controls.resetFirstTurn != null ||
+                (controls.toggleFast != null && state.canToggleFast) ||
+                !controls.firstTurn
+        if (term.isEmpty() && hasToolbarControls) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (library != null) {
+                if (library != null || favoritesOnly) {
                     HermesFilterChip(
                         label = "收藏",
                         selected = favoritesOnly,
@@ -645,7 +1042,7 @@ private fun ModelList(
                         },
                     )
                 }
-                if (recent.isNotEmpty()) {
+                if (recent.isNotEmpty() || recentOnly) {
                     HermesFilterChip(
                         label = "最近",
                         selected = recentOnly,
@@ -680,21 +1077,85 @@ private fun ModelList(
                     color = scheme.onSurfaceVariant,
                 )
             }
+        } else if (term.isNotEmpty() && activeScopeLabel != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("model-active-filter"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.testTag("model-scope-active")) {
+                    HermesFilterChip(
+                        label = "仅看$activeScopeLabel",
+                        selected = true,
+                        onClick = {
+                            favoritesOnly = false
+                            recentOnly = false
+                        },
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        favoritesOnly = false
+                        recentOnly = false
+                    },
+                    modifier =
+                        Modifier
+                            .heightIn(min = HandTarget)
+                            .testTag("model-filter-clear")
+                            .semantics {
+                                contentDescription =
+                                    if (allTermMatches > visibleModelCount) {
+                                        "清除${activeScopeLabel}筛选，在全部模型中搜索，共 $allTermMatches 项"
+                                    } else {
+                                        "清除${activeScopeLabel}筛选，在全部模型中搜索"
+                                    }
+                            },
+                ) {
+                    Text(if (allTermMatches > visibleModelCount) "搜全部 ($allTermMatches)" else "搜全部")
+                }
+            }
         }
         if (providers.isEmpty() && controls.loading) {
             Box(Modifier.padding(14.dp)) { ResponseWaitingDots(LocalPalette.current, "读取模型") }
         } else if (providers.isEmpty()) {
-            Text(
-                when {
-                    term.isNotEmpty() -> "没有匹配的模型"
-                    favoritesOnly -> "暂无可用收藏。点模型旁的星标收藏。"
-                    controls.catalog?.let { it.uniqueRoutes().size != it.providers.size } == true -> "服务商 ID 缺失或重复。请核对服务商配置。"
-                    else -> "暂无可选模型"
-                },
-                modifier = Modifier.padding(14.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
-            )
+            Column(
+                Modifier.fillMaxWidth().padding(14.dp).testTag("model-empty-state"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    when {
+                        term.isNotEmpty() && activeScopeLabel != null && allTermMatches > 0 ->
+                            "${activeScopeLabel}中没有匹配的模型，全部模型中有 $allTermMatches 项"
+                        term.isNotEmpty() && activeScopeLabel != null ->
+                            "${activeScopeLabel}和全部模型中都没有匹配的模型"
+                        term.isNotEmpty() -> "没有匹配的模型"
+                        favoritesOnly -> "暂无可用收藏。点模型旁的星标收藏。"
+                        recentOnly -> "暂无可用最近模型。"
+                        controls.catalog?.let { it.uniqueRoutes().size != it.providers.size } == true -> "服务商 ID 缺失或重复。请核对服务商配置。"
+                        else -> "暂无可选模型"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+                if (activeScopeLabel != null) {
+                    val searchAll = term.isNotEmpty() && allTermMatches > 0
+                    TextButton(
+                        onClick = {
+                            favoritesOnly = false
+                            recentOnly = false
+                        },
+                        modifier =
+                            Modifier
+                                .heightIn(min = HandTarget)
+                                .testTag(if (searchAll) "model-empty-search-all" else "model-empty-clear-filter"),
+                    ) {
+                        Text(if (searchAll) "在全部模型中搜索（$allTermMatches）" else "清除筛选，查看全部")
+                    }
+                }
+            }
         } else {
             LazyColumn(
                 state = list,
@@ -757,6 +1218,7 @@ private fun ModelList(
                         items(provider.models, key = { "model/${slug.length}:$slug$it" }) { model ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 val routeKey = modelFavoriteKey(slug, model)
+                                val providerTalkBack = provider.name.ifBlank { slug }
                                 OptionPill(
                                     text = model,
                                     detail = labels[routeKey]?.takeUnless { controls.firstTurn },
@@ -764,8 +1226,11 @@ private fun ModelList(
                                     checked = state.model == model && slug.equals(state.provider, true),
                                     wide = true,
                                     enabled = controls.accepts(SessionMenu.Models) && (slug to model) !in unavailable,
-                                    modifier = Modifier.weight(1f).testTag("model-$slug/$model")
-                                        .semantics { contentDescription = "$slug / $model" },
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .testTag("model-$slug/$model")
+                                            .semantics { contentDescription = "$providerTalkBack / $model" },
                                 ) { onSelect(slug, model) }
                                 if (library != null) {
                                     ModelStar(slug, model, routeKey in favorites, true) { library.toggle(routeKey) }

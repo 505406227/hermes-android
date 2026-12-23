@@ -234,9 +234,15 @@ class RecoveryBoundaryTest {
                 val refused = NativeCheckpoint(attachments = listOf(image), reply = reply)
                 val newFile = image.copy(id = "next")
                 if (parallel) assertTrue(editor.saveComposer(ComposerQueue(), "后写的", listOf(newFile)))
-                val recovered = recoverUnsubmittedNativeTurn(
-                    refused, "one", "  第一条  ", editor.queue, editor.input, editor.draftAttachments,
-                )
+                val recovered =
+                    recoverUnsubmittedNativeTurn(
+                        refused,
+                        "one",
+                        "  第一条  ",
+                        editor.queue,
+                        editor.input,
+                        editor.draftAttachments,
+                    )
                 val returns = state.returnedDrafts
                 returns.stage(editor, "one", NewChatDraft(recovered.queue, recovered.draft, recovered.files), recovered.notice)
                 val before = fault.attempts
@@ -285,25 +291,40 @@ class RecoveryBoundaryTest {
         val fault = StorageFault()
         val disk = ComposerDraftStore(fault)
         val state = ChatState(disk)
-        val drafts = listOf(
-            PendingDraft("原问题", "one", 5L, "one", true, listOf(image), "alpha"),
-            PendingDraft("其他", "two", 4L, "two", true, emptyList(), "beta"),
-        )
-        fault.original.edit().putString(KEY_DRAFT, encodeDraftTable(drafts).toString()).commit()
+        val drafts =
+            listOf(
+                PendingDraft("原问题", "one", 5L, "one", true, listOf(image), "alpha"),
+                PendingDraft("其他", "two", 4L, "two", true, emptyList(), "beta"),
+            )
+        fault.original
+            .edit()
+            .putString(KEY_DRAFT, encodeDraftTable(drafts).toString())
+            .commit()
         val pending = state.restoreSubmission("one", "alpha")
         state.newChatFor("alpha").input = "后来单独写的"
         val other = state.newChatFor("beta")
         fault.writable = false
         assertFalse(
             state.returnUnsubmittedNewSession(
-                pending, "one", pending.queue, "建聊期间的输入", emptyList(), "已放回", fault,
+                pending,
+                "one",
+                pending.queue,
+                "建聊期间的输入",
+                emptyList(),
+                "已放回",
+                fault,
                 unsentTurn = QueuedPrompt("one", "原问题", listOf(image)),
             ),
         )
         assertTrue(state.current === other)
         val editor = state.newChatFor("alpha")
         assertEquals("后来单独写的", editor.input)
-        assertEquals(setOf("原问题", "建聊期间的输入"), editor.queue.entries.map { it.text }.toSet())
+        assertEquals(
+            setOf("原问题", "建聊期间的输入"),
+            editor.queue.entries
+                .map { it.text }
+                .toSet(),
+        )
         assertTrue(editor.queue.paused && editor.queue.entries.all { it.draftOnly })
         assertEquals(SessionIssue.DraftStore, editor.queueFeedback?.issue)
         assertFalse(state.returnedDrafts.commit(fault, disk) {})
@@ -316,7 +337,12 @@ class RecoveryBoundaryTest {
         val reopened = ChatState(ComposerDraftStore(fault)).newChatFor("alpha")
         assertEquals(editor.input, reopened.input)
         assertEquals(editor.queue, reopened.queue)
-        assertEquals(listOf(image), reopened.queue.entries.single { it.text == "原问题" }.attachments)
+        assertEquals(
+            listOf(image),
+            reopened.queue.entries
+                .single { it.text == "原问题" }
+                .attachments,
+        )
         state.dispose()
     }
 

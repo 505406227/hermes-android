@@ -17,15 +17,18 @@ class PaletteRoutingTest {
     private val sent = mutableListOf<CommandPaletteItem>()
     private val palette = CommandPaletteController(tracker, onDispatchTarget = { _, item -> sent.add(item) })
 
-    private fun row(profile: String, id: String) =
-        DirectorySession(profileSessionKey(profile, id), emptySet(), "相同的标题", 10, false)
+    private fun row(
+        profile: String,
+        id: String,
+    ) = DirectorySession(profileSessionKey(profile, id), emptySet(), "相同的标题", 10, false)
 
     @Test
     fun crossDirectorySessionsStayReachableOfflineAndAreQualifiedOnlyOnce() {
         val first = row("rose", "42")
         val second = row("dawn", "42")
-        val entries = (List(230) { row("rose", "recent-$it") } + first + second)
-            .map { checkNotNull(it.paletteSession("同名", null)) }
+        val entries =
+            (List(230) { row("rose", "recent-$it") } + first + second)
+                .map { checkNotNull(it.paletteSession("同名", null)) }
         palette.updateSnapshot(CommandPaletteDataSourceSnapshot(scope, connected = false, sessions = entries))
         palette.open("相同的标题", CommandPaletteCategory.SESSION)
         val hits = palette.currentHits().map { it.item }
@@ -55,37 +58,45 @@ class PaletteRoutingTest {
         PaletteHistory(TaskLocation.capture(owner, session, 1), session.historyEpoch, "记录", session.messages)
 
     @Test
-    fun oldLongMessagesAreRankedBeforeExcerptAndKeepPhysicalRowWithoutSearchHistory() = runBlocking {
-        val original = ChatMsg("assistant", listOf(Part.Text("x".repeat(4096) + "蓝色钟楼")))
-        val session = tracked(listOf(original) + List(140) { ChatMsg("user", listOf(Part.Text("新内容$it"))) })
-        val history = history(session)
-        val entries = history.messagesForSearch()
-        assertEquals(141, entries.size)
-        palette.updateSnapshot(CommandPaletteDataSourceSnapshot(scope, connected = false, messages = entries))
-        palette.open("蓝色钟楼")
-        val hit = palette.allDisplayHits().single { it.item.category == CommandPaletteCategory.MESSAGE }
-        val proof = hit.item.proof as PaletteProof.Message
-        assertEquals("physical", (hit.item.target as CommandPaletteTarget.JumpToMessage).sessionId)
-        assertSame(original, proof.row)
-        assertSame(original, session.locateHistoryMessage(proof.row)?.original)
-        assertTrue(hit.item.title.contains("蓝色钟楼"))
-        assertTrue(hit.item.title.length <= 140)
-        assertTrue(hit.titleHighlights.all { it.endExclusive <= hit.item.title.length })
-        assertTrue(palette.submit(hit.item) is CommandPaletteDispatchResult.Executed)
-        assertEquals(1, sent.size)
-        assertTrue(tracker.snapshot(scope.storageKey).isEmpty())
-        session.storedSessionId = "another"
-        assertFalse(history.location.identifies(session))
-        session.storedSessionId = "physical"
-        session.messages = emptyList()
-        assertNull(session.locateHistoryMessage(proof.row))
-    }
+    fun oldLongMessagesAreRankedBeforeExcerptAndKeepPhysicalRowWithoutSearchHistory() =
+        runBlocking {
+            val original = ChatMsg("assistant", listOf(Part.Text("x".repeat(4096) + "蓝色钟楼")))
+            val session = tracked(listOf(original) + List(140) { ChatMsg("user", listOf(Part.Text("新内容$it"))) })
+            val history = history(session)
+            val entries = history.messagesForSearch()
+            assertEquals(141, entries.size)
+            palette.updateSnapshot(CommandPaletteDataSourceSnapshot(scope, connected = false, messages = entries))
+            palette.open("蓝色钟楼")
+            val hit = palette.allDisplayHits().single { it.item.category == CommandPaletteCategory.MESSAGE }
+            val proof = hit.item.proof as PaletteProof.Message
+            assertEquals("physical", (hit.item.target as CommandPaletteTarget.JumpToMessage).sessionId)
+            assertSame(original, proof.row)
+            assertSame(original, session.locateHistoryMessage(proof.row)?.original)
+            assertTrue(hit.item.title.contains("蓝色钟楼"))
+            assertTrue(hit.item.title.length <= 140)
+            assertTrue(hit.titleHighlights.all { it.endExclusive <= hit.item.title.length })
+            assertTrue(palette.submit(hit.item) is CommandPaletteDispatchResult.Executed)
+            assertEquals(1, sent.size)
+            assertTrue(tracker.snapshot(scope.storageKey).isEmpty())
+            session.storedSessionId = "another"
+            assertFalse(history.location.identifies(session))
+            session.storedSessionId = "physical"
+            session.messages = emptyList()
+            assertNull(session.locateHistoryMessage(proof.row))
+        }
 
     @Test
     fun searchHonorsPublicBodyRedactionAndExcludesNonConversationEvents() {
         val original = ChatMsg("assistant", listOf(Part.Text("不能检索的内容")), structuredSearchText = "可见答案")
-        val session = tracked(listOf(original, original.copy(structuredSearchText = ""),
-            original.copy(role = "tool", structuredSearchText = null), original.copy(role = "system")))
+        val session =
+            tracked(
+                listOf(
+                    original,
+                    original.copy(structuredSearchText = ""),
+                    original.copy(role = "tool", structuredSearchText = null),
+                    original.copy(role = "system"),
+                ),
+            )
         val entries = history(session).messagesForSearch()
         assertEquals("可见答案", entries.single().snippet)
         assertSame(original, entries.single().proof?.row)
@@ -109,9 +120,12 @@ class PaletteRoutingTest {
     @Test
     fun oldResultCannotReuseASessionWithTheSameVisibleId() {
         val entry = row("rose", "42")
-        fun snapshot(row: DirectorySession) = CommandPaletteDataSourceSnapshot(
-            scope, sessions = listOf(checkNotNull(row.paletteSession(null, null))),
-        )
+
+        fun snapshot(row: DirectorySession) =
+            CommandPaletteDataSourceSnapshot(
+                scope,
+                sessions = listOf(checkNotNull(row.paletteSession(null, null))),
+            )
         palette.updateSnapshot(snapshot(entry))
         palette.open("相同的标题", CommandPaletteCategory.SESSION)
         val hit = palette.currentHits().single().item
@@ -192,10 +206,11 @@ class PaletteRoutingTest {
         val catalog = emptyList<CommandPaletteProviderEntry>().withLocalProviderCatalog()
         assertEquals(ProviderCatalog.entries.map { it.id }, catalog.map { it.slug })
         assertTrue(catalog.all { !it.configurationKnown })
-        val options = listOf(
-            catalog.first().copy(configurationKnown = true, authenticated = true),
-            CommandPaletteProviderEntry("custom:lab", catalog.first().name),
-        ).withLocalProviderCatalog()
+        val options =
+            listOf(
+                catalog.first().copy(configurationKnown = true, authenticated = true),
+                CommandPaletteProviderEntry("custom:lab", catalog.first().name),
+            ).withLocalProviderCatalog()
         assertEquals(1, options.count { it.slug == catalog.first().slug })
         assertTrue(options.single { it.slug == catalog.first().slug }.authenticated)
         assertTrue(options.any { it.slug == "custom:lab" })

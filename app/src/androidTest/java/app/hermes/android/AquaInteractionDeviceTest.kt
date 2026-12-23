@@ -74,7 +74,9 @@ class AquaInteractionDeviceTest {
         ui.setContent {
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
                 Box(
-                    Modifier.fillMaxSize().testTag("feed-row")
+                    Modifier
+                        .fillMaxSize()
+                        .testTag("feed-row")
                         .hermesSessionRowSwipe(
                             owner = "session",
                             revealed = expanded,
@@ -146,6 +148,7 @@ class AquaInteractionDeviceTest {
             }
         }
         val root = ui.onRoot(useUnmergedTree = true)
+
         // Measure displacements from the logical end, including in wide windows capped at 420 dp.
         fun TouchInjectionScope.endPoint(fraction: Float): Offset {
             val inset = motion.widthPx * fraction
@@ -203,7 +206,10 @@ class AquaInteractionDeviceTest {
                 },
             ) { true }
 
-        fun publish(profile: String, id: String): String {
+        fun publish(
+            profile: String,
+            id: String,
+        ): String {
             val result = TaskResult(ResultSource(ResultKind.Native, profile, id, "turn", "回复"), 123L, "答复", "完成")
             store.publish(result)
             return result.key
@@ -216,8 +222,8 @@ class AquaInteractionDeviceTest {
         secured.total = all
         ui.setContent {
             HermesTheme {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                    HomeNavigationBar(HomeTab.Management, {}, secured, rememberSlidingMotion(HomeTab.Management.ordinal))
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                    WorkspaceNavigationRail(HomeTab.Management, {}, secured, {})
                 }
             }
         }
@@ -232,7 +238,10 @@ class AquaInteractionDeviceTest {
 
         fun untouched() {
             ui.runOnIdle {
-                assertTrue(store.state.value.entries.all { it.unread })
+                assertTrue(
+                    store.state.value.entries
+                        .all { it.unread },
+                )
                 assertTrue(markers.marked("manual"))
                 assertTrue(!markers.hasRead("request"))
                 assertEquals(0, mastered)
@@ -262,7 +271,13 @@ class AquaInteractionDeviceTest {
             }
         badge.performTouchInput { up() }
         ui.runOnIdle {
-            assertEquals(setOf(first, newer), store.state.value.entries.filter { it.unread }.map { it.key }.toSet())
+            assertEquals(
+                setOf(first, newer),
+                store.state.value.entries
+                    .filter { it.unread }
+                    .map { it.key }
+                    .toSet(),
+            )
             assertTrue(markers.marked("manual"))
             assertTrue(!markers.hasRead("request"))
             assertEquals(1, mastered)
@@ -290,7 +305,11 @@ class AquaInteractionDeviceTest {
             store.retainProfiles(setOf("a", "b"))
             assertTrue(!stale.finish(snapshot))
             assertTrue(markers.marked("manual") && !markers.hasRead("notice"))
-            assertTrue(store.state.value.entries.single().unread)
+            assertTrue(
+                store.state.value.entries
+                    .single()
+                    .unread,
+            )
             assertEquals(0, mastered)
             assertTrue(secured.mark(snapshot))
             assertEquals(1, mastered)
@@ -314,8 +333,8 @@ class AquaInteractionDeviceTest {
         var active by mutableStateOf(HomeTab.Management)
         ui.setContent {
             HermesTheme {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                    HomeNavigationBar(active, { active = it }, reads, rememberSlidingMotion(active.ordinal))
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                    WorkspaceNavigationRail(active, { active = it }, reads, {})
                 }
             }
         }

@@ -262,6 +262,7 @@ class ReportExportsTest {
             MockWebServer().use { server ->
                 server.start(InetAddress.getLoopbackAddress(), 0)
                 val prefs = ChatReadingPositionStoreTest.InMemoryReadingPrefs()
+
                 fun open() = LibraryArtifactIndex(prefs, "fixture")
                 val index = open()
                 val worker = open()
@@ -271,16 +272,22 @@ class ReportExportsTest {
                     worker.retainProfiles(setOf("lily"))
                     worker.verifiedProfiles(setOf("rose", "lily"))
                 }
+
                 fun register(): SafeLibraryArtifact {
                     val entry = item.copy(indexOwner = requireNotNull(index.sourceOwner(item.profile)))
                     assertTrue(index.recordDeliveries(listOf(entry)))
                     return entry
                 }
-                suspend fun read(exports: ReportExports, entry: SafeLibraryArtifact): ReportPreview {
+
+                suspend fun read(
+                    exports: ReportExports,
+                    entry: SafeLibraryArtifact,
+                ): ReportPreview {
                     server.file()
                     server.enqueue(json(formats))
                     return exports.preview(entry) { true }
                 }
+
                 fun output() {
                     server.file()
                     server.enqueue(json(result().toString()))

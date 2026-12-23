@@ -25,26 +25,27 @@ import app.hermes.android.designsystem.tabular
 import java.util.Locale
 
 /** Only measurements emitted by this task. Missing usage is not a zero-cost claim. */
-internal fun AgentActivity.measurements(): List<String> = buildList {
-    val part = task
-    if (part != null && part.taskCount > 0 && part.taskIndex in 0 until part.taskCount) {
-        add("委派任务 ${part.taskIndex + 1}/${part.taskCount}")
+internal fun AgentActivity.measurements(): List<String> =
+    buildList {
+        val part = task
+        if (part != null && part.taskCount > 0 && part.taskIndex in 0 until part.taskCount) {
+            add("委派任务 ${part.taskIndex + 1}/${part.taskCount}")
+        }
+        (part?.model ?: roster?.model)?.takeIf(String::isNotBlank)?.let { add("模型 " + sanitizeFreeTextHostPaths(it)) }
+        roster?.worktreeBranch?.takeIf(String::isNotBlank)?.let { add("工作分支 " + sanitizeWorktreeBranch(it)) }
+        val duration = part?.durationSeconds?.takeIf { it.isFinite() && it > 0 } ?: roster?.elapsedMs?.takeIf { it > 0 }?.div(1000.0)
+        if (duration != null) add("耗时 " + String.format(Locale.US, "%.1f", duration) + " 秒")
+        if (part == null) return@buildList
+        if (part.currentTool.isNotBlank()) add((if (active) "当前工具 " else "最近工具 ") + sanitizeFreeTextHostPaths(part.currentTool))
+        if (part.toolCount > 0) add("工具调用 ${part.toolCount} 次")
+        if (part.apiCalls > 0) add("模型调用 ${part.apiCalls} 次")
+        if (part.inputTokens > 0) add("输入 ${part.inputTokens} token")
+        if (part.outputTokens > 0) add("输出 ${part.outputTokens} token")
+        if (part.reasoningTokens > 0) add("思考 ${part.reasoningTokens} token")
+        if (part.costUsd.isFinite() && part.costUsd > 0) {
+            add("费用 " + String.format(Locale.US, "%.4f", part.costUsd) + " 美元")
+        }
     }
-    (part?.model ?: roster?.model)?.takeIf(String::isNotBlank)?.let { add("模型 " + sanitizeFreeTextHostPaths(it)) }
-    roster?.worktreeBranch?.takeIf(String::isNotBlank)?.let { add("工作分支 " + sanitizeWorktreeBranch(it)) }
-    val duration = part?.durationSeconds?.takeIf { it.isFinite() && it > 0 } ?: roster?.elapsedMs?.takeIf { it > 0 }?.div(1000.0)
-    if (duration != null) add("耗时 " + String.format(Locale.US, "%.1f", duration) + " 秒")
-    if (part == null) return@buildList
-    if (part.currentTool.isNotBlank()) add((if (active) "当前工具 " else "最近工具 ") + sanitizeFreeTextHostPaths(part.currentTool))
-    if (part.toolCount > 0) add("工具调用 ${part.toolCount} 次")
-    if (part.apiCalls > 0) add("模型调用 ${part.apiCalls} 次")
-    if (part.inputTokens > 0) add("输入 ${part.inputTokens} token")
-    if (part.outputTokens > 0) add("输出 ${part.outputTokens} token")
-    if (part.reasoningTokens > 0) add("思考 ${part.reasoningTokens} token")
-    if (part.costUsd.isFinite() && part.costUsd > 0) {
-        add("费用 " + String.format(Locale.US, "%.4f", part.costUsd) + " 美元")
-    }
-}
 
 @Composable
 internal fun SubagentExecutionDetails(activity: AgentActivity) {
@@ -60,10 +61,15 @@ internal fun SubagentExecutionDetails(activity: AgentActivity) {
     if (record.reasoning.isNotBlank()) {
         val setting = LocalTranscriptDisplay.current
         var open by remember(activity.id, setting.revision) { mutableStateOf<Boolean?>(null) }
-        val segment = Part.Reasoning(
-            0, sanitizeFreeTextHostPaths(record.reasoning), 0L, done = true,
-            userExpanded = open, displayRevision = setting.revision,
-        )
+        val segment =
+            Part.Reasoning(
+                0,
+                sanitizeFreeTextHostPaths(record.reasoning),
+                0L,
+                done = true,
+                userExpanded = open,
+                displayRevision = setting.revision,
+            )
         ReasoningBlock(LocalPalette.current, listOf(segment), onToggle = { open = !setting.expanded(segment) })
     }
     val read = record.filesRead.mapNotNull(::sanitizeApprovalPath).distinct()
@@ -72,7 +78,10 @@ internal fun SubagentExecutionDetails(activity: AgentActivity) {
     var expanded by remember(activity.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("subagent-files")
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("subagent-files")
                 .clickable(role = Role.Button, onClickLabel = if (expanded) "收起文件清单" else "展开文件清单") {
                     expanded = !expanded
                 }.padding(vertical = 6.dp),

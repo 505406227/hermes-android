@@ -1,11 +1,28 @@
 package app.hermes.android
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,5 +105,184 @@ class SessionApprovalDeviceTest {
         ui.onNodeWithText(more).performClick()
         ui.onNodeWithText("本会话允许").performClick()
         ui.runOnIdle { assertEquals(listOf("once", "session"), choices) }
+    }
+
+    @Test fun permanentExpansionShowsFullLongCommandTailAndContextAndRespectsCancel() {
+        val sharedPrefix =
+            "python3 scripts/sync_records.py --workspace=release-pipeline --batch-size=50 --format=json --retry-limit=3 --region=ap-east-1 "
+        val tail = "--mode=destructive-purge-tail-omega"
+        val choices = mutableListOf<String>()
+        val prompt =
+            Part.Approval(
+                requestId = "perm-1",
+                command = sharedPrefix + tail,
+                description = "清理构建缓存",
+                choices = listOf("deny", "once", "always"),
+                allowPermanent = true,
+                toolName = "terminal",
+                risk = "high",
+            )
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(
+                    LocalApprovalReviewContext provides
+                        ApprovalReviewContext(
+                            botName = "运维助手",
+                            botProfile = "ops",
+                            sessionLabel = "发布核对",
+                            sessionId = "sess-7",
+                        ),
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        ApprovalCard(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            allowPermanent = true,
+                        ) { choices.add(it) }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("运维助手", substring = true).assertExists()
+        ui.onNodeWithText("发布核对", substring = true).assertExists()
+        ui.onNodeWithText(APPROVAL_UNSPECIFIED, substring = true).assertExists()
+        ui.onNodeWithText(tail, substring = true).assertExists()
+
+        ui.onNodeWithText("始终允许…").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-always").assertExists()
+        ui.onNodeWithText(tail, substring = true).assertExists()
+        ui.onNodeWithText("运维助手", substring = true).assertExists()
+        ui.onNodeWithText("发布核对", substring = true).assertExists()
+        ui.onNodeWithText("取消").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-always").assertDoesNotExist()
+        ui.runOnIdle { assertTrue(choices.isEmpty()) }
+
+        ui.onNodeWithText("始终允许…").performScrollTo().performClick()
+        ui.onNodeWithText("确认始终允许").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("always"), choices) }
+    }
+
+    @Test fun missingActionCardBlocksExpansionShowsUnspecifiedAndAllowsDeny() {
+        val choices = mutableListOf<String>()
+        val prompt =
+            Part.Approval(
+                requestId = "blank-1",
+                command = "   ",
+                description = "",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+            )
+        ui.setContent {
+            HermesTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ApprovalCard(
+                        p = LocalPalette.current,
+                        part = prompt,
+                        busy = false,
+                        available = true,
+                        allowSession = true,
+                        allowPermanent = true,
+                    ) { choices.add(it) }
+                }
+            }
+        }
+        ui.onAllNodesWithText("本会话允许同类操作…").assertCountEquals(0)
+        ui.onAllNodesWithText("始终允许…").assertCountEquals(0)
+        ui.onNodeWithText("操作内容：$APPROVAL_UNSPECIFIED").assertExists()
+        ui.onNodeWithText("拒绝").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("deny"), choices) }
+    }
+
+    @Test fun narrow320dpLargeFontApprovalCardScrollsAndKeepsAllControlsUsable() {
+        val choices = mutableListOf<String>()
+        val secret = "sk-live-1234567890abcdef123456"
+        val tail = "--tail-320dp-check"
+        val prompt =
+            Part.Approval(
+                requestId = "narrow-1",
+                command =
+                    "curl -sS https://api.example.com/v1/export --format=jsonl --chunk=64 --retry=2 " +
+                        "API_KEY=$secret --keep-safe-flag=true $tail",
+                description = "检查导出参数",
+                choices = listOf("deny", "once", "session", "always"),
+                allowPermanent = true,
+                kind = "access",
+                path = "docs/daily-notes.md",
+                access = "read_write",
+                risk = "high",
+                toolName = "read_file",
+            )
+        ui.setContent {
+            HermesTheme {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(LocalDensity.current.density, 1.6f),
+                    LocalApprovalReviewContext provides
+                        ApprovalReviewContext(
+                            botName = "日常助手",
+                            botProfile = "daily",
+                            sessionLabel = "窄屏测试",
+                            sessionId = "sess-320",
+                        ),
+                ) {
+                    Column(Modifier.width(320.dp).height(420.dp).verticalScroll(rememberScrollState())) {
+                        ApprovalCard(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            allowSession = true,
+                            allowPermanent = true,
+                        ) { choices.add(it) }
+                    }
+                }
+            }
+        }
+        ui.onAllNodesWithText(secret, substring = true).assertCountEquals(0)
+        ui.onNodeWithText("[REDACTED]", substring = true).assertExists()
+        ui.onNodeWithText(tail, substring = true).assertExists()
+        ui.onNodeWithText("拒绝").performScrollTo().assertIsEnabled()
+        ui.onNodeWithText("允许一次").performScrollTo().assertIsEnabled()
+
+        ui.onNodeWithText("本会话允许同类操作…").performScrollTo().performClick()
+        ui.onNodeWithTag("approval-confirm-session").assertExists()
+        ui.onNodeWithText(tail, substring = true).assertExists()
+        ui.onNodeWithText("本会话允许").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("session"), choices) }
+    }
+
+    @Test fun expiredApprovalStopsActionsAndCancelsOpenConfirmationWithoutAutoSubmit() {
+        val choices = mutableListOf<String>()
+        val prompt =
+            Part.Approval(
+                requestId = "exp-1",
+                command = "git status",
+                description = "",
+                choices = listOf("deny", "once", "session"),
+                expiresAt = System.currentTimeMillis() + 500L,
+            )
+        ui.setContent {
+            HermesTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ApprovalCard(
+                        p = LocalPalette.current,
+                        part = prompt,
+                        busy = false,
+                        available = true,
+                        allowSession = true,
+                    ) { choices.add(it) }
+                }
+            }
+        }
+        ui.onNodeWithText("本会话允许同类操作…").performScrollTo().performClick()
+        ui.onNodeWithText("本会话允许").assertExists()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("审批已超时", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("本会话允许").assertDoesNotExist()
+        ui.onNodeWithText("拒绝").assertIsNotEnabled()
+        ui.onNodeWithText("允许一次").assertIsNotEnabled()
+        ui.runOnIdle { assertFalse(choices.isNotEmpty()) }
     }
 }

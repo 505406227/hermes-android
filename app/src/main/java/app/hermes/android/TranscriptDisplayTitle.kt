@@ -73,7 +73,11 @@ internal fun TranscriptDisplayTitle(
 }
 
 @Composable
-internal fun ConversationRecipient(instance: String, botLabel: String?, modifier: Modifier = Modifier) {
+internal fun ConversationRecipient(
+    instance: String,
+    botLabel: String?,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val secondary = ensureMinimumContrast(colors.onSurfaceVariant, colors.surface)

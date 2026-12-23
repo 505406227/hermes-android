@@ -24,8 +24,16 @@ class ServerQueueTest {
         JSONObject()
             .put("ref", JSONObject().put("session_id", "s").put("profile_id", "rose"))
             .put("authority_epoch", 7)
-            .put("sequence", if (id == "active") 1 else if (id == "new") 32 else 9)
-            .put("admission_id", id)
+            .put(
+                "sequence",
+                if (id == "active") {
+                    1
+                } else if (id == "new") {
+                    32
+                } else {
+                    9
+                },
+            ).put("admission_id", id)
             .put("input_id", "input-$id")
             .put("text", "plain-$id")
             .put("status", "queued")
@@ -108,8 +116,17 @@ class ServerQueueTest {
         assertFalse(queue.accepts(change.copy(edit = edit.copy(source = "another"))))
         assertFalse(change.acknowledged(row("q")))
         assertFalse(change.acknowledged(row("new").put("sequence", 9).put("input_id", edit.submissionId)))
-        assertFalse(change.acknowledged(row("new").put("ref", JSONObject()
-            .put("session_id", "s").put("profile_id", "other")).put("input_id", edit.submissionId)))
+        assertFalse(
+            change.acknowledged(
+                row("new")
+                    .put(
+                        "ref",
+                        JSONObject()
+                            .put("session_id", "s")
+                            .put("profile_id", "other"),
+                    ).put("input_id", edit.submissionId),
+            ),
+        )
         assertFalse(change.acknowledged(row("new")))
         assertTrue(change.acknowledged(row("new").put("input_id", edit.submissionId)))
         assertFalse(
@@ -149,12 +166,20 @@ class ServerQueueTest {
     @Test fun nestedContradictionsRejectQueueReadsAndAllActions() {
         val queue = requireNotNull(attach(row("q", "steer")).serverQueue())
         val change = QueueChange("s", "epoch", queue.rows.last(), queue.running, null)
+
         fun base() = row("q").put("status", "started").put("execution_generation", 3)
         assertTrue(change.acknowledged(base()))
         for ((field, wrong) in listOf(
-            "success" to false, "accepted" to false, "ok" to false, "execution_generation" to 4,
-            "admission_id" to "other", "input_id" to "other", "authority_epoch" to 10,
-            "status" to "queued", "outcome" to "failed", "replay_epoch" to "other",
+            "success" to false,
+            "accepted" to false,
+            "ok" to false,
+            "execution_generation" to 4,
+            "admission_id" to "other",
+            "input_id" to "other",
+            "authority_epoch" to 10,
+            "status" to "queued",
+            "outcome" to "failed",
+            "replay_epoch" to "other",
         )) {
             val invalid = base().also { it.getJSONObject("ref").put(field, wrong) }
             assertFalse(field, change.acknowledged(invalid))
@@ -169,9 +194,14 @@ class ServerQueueTest {
         val queue = requireNotNull(attach(row("q")).serverQueue()).copy(held = true)
         val decision = QueueDecision(queue)
         val released = queue.copy(held = false)
-        val handle = JSONObject().put("ref", JSONObject().put("session_id", "s").put("profile_id", "rose"))
-            .put("instance_id", "origin").put("authority_epoch", 7).put("revision", 4)
-            .put("execution_generation", 3).put("execution_state", "running")
+        val handle =
+            JSONObject()
+                .put("ref", JSONObject().put("session_id", "s").put("profile_id", "rose"))
+                .put("instance_id", "origin")
+                .put("authority_epoch", 7)
+                .put("revision", 4)
+                .put("execution_generation", 3)
+                .put("execution_state", "running")
         assertEquals("prompt.resume_queue", decision.method)
         assertEquals(1, decision.params().length())
         assertTrue(decision.accepts(queue))
@@ -179,12 +209,22 @@ class ServerQueueTest {
         assertFalse(decision.accepts(queue.copy(authorityEpoch = 8)))
         assertFalse(decision.accepts(queue.copy(rows = queue.rows.dropLast(1))))
         assertFalse(decision.accepts(queue.copy(hiddenUnknown = true)))
-        listOf(null, queue, released.copy(supportsHold = false), released.copy(authorityEpoch = 9),
-            released.copy(epoch = "new"), released.copy(hiddenUnknown = true)).forEach { fresh ->
+        listOf(
+            null,
+            queue,
+            released.copy(supportsHold = false),
+            released.copy(authorityEpoch = 9),
+            released.copy(epoch = "new"),
+            released.copy(hiddenUnknown = true),
+        ).forEach { fresh ->
             assertTrue(decision.receipt(handle, fresh) is TaskReceipt.Unconfirmed)
         }
-        listOf(JSONObject(), JSONObject().put("queue_held", false), JSONObject(handle.toString()).put("queue_held", true),
-            JSONObject(handle.toString()).put("ok", false), JSONObject(handle.toString()).put("authority_epoch", 2),
+        listOf(
+            JSONObject(),
+            JSONObject().put("queue_held", false),
+            JSONObject(handle.toString()).put("queue_held", true),
+            JSONObject(handle.toString()).put("ok", false),
+            JSONObject(handle.toString()).put("authority_epoch", 2),
             JSONObject(handle.toString()).put("ref", JSONObject().put("session_id", "s").put("profile_id", "other")),
         ).forEach { assertTrue(decision.receipt(it, released) is TaskReceipt.Unconfirmed) }
         assertTrue(decision.receipt(handle, released) is TaskReceipt.Completed)
@@ -199,8 +239,12 @@ class ServerQueueTest {
         assertEquals(2, decision.params().length())
         assertTrue(decision.accepts(queue))
         val revoked = row("q").put("status", "terminal").put("outcome", "cancelled")
-        listOf(JSONObject(), row("q"), JSONObject(revoked.toString()).put("admission_id", "x"),
-            JSONObject(revoked.toString()).put("sequence", 10), JSONObject(revoked.toString()).put("input_id", "another"),
+        listOf(
+            JSONObject(),
+            row("q"),
+            JSONObject(revoked.toString()).put("admission_id", "x"),
+            JSONObject(revoked.toString()).put("sequence", 10),
+            JSONObject(revoked.toString()).put("input_id", "another"),
             JSONObject(revoked.toString()).put("ref", JSONObject().put("session_id", "elsewhere").put("profile_id", "rose")),
             JSONObject(revoked.toString()).put("ref", JSONObject().put("session_id", "s").put("profile_id", "another")),
         ).forEach { assertTrue(decision.receipt(it, updated) is TaskReceipt.Unconfirmed) }

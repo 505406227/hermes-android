@@ -3,7 +3,6 @@ package app.hermes.android
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,21 +17,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 private val ownGroupBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
@@ -116,7 +111,20 @@ internal fun GroupEventRow(
             }
         }
     } else {
-        GroupReplyBubble(p, member, author, avatar, event.seq, onMention, onMemberApproval, decisionLabel, onDecision, onFollowUp, topic, onOpenTopic) {
+        GroupReplyBubble(
+            p,
+            member,
+            author,
+            avatar,
+            event.seq,
+            onMention,
+            onMemberApproval,
+            decisionLabel,
+            onDecision,
+            onFollowUp,
+            topic,
+            onOpenTopic,
+        ) {
             val reply =
                 remember(event.text, event.memberReply, onWorkgroupProposal != null) {
                     if (onWorkgroupProposal == null) null else event.workgroupReply()
@@ -125,13 +133,20 @@ internal fun GroupEventRow(
             val visible = if (onRevealed == null) body.length else groupReplyLength(event.id, body, onRevealed)
             val complete = visible == body.length
             val fresh = remember(event.id) { onRevealed != null }
-            val preview = PreviewMessage(
-                "room:${room?.key}:${event.id}", fresh = fresh && latest, latest = latest, typing = LocalGroupTyping.current,
-            )
+            val preview =
+                PreviewMessage(
+                    "room:${room?.key}:${event.id}",
+                    fresh = fresh && latest,
+                    latest = latest,
+                    typing = LocalGroupTyping.current,
+                )
             CompositionLocalProvider(LocalPreviewMessage provides preview) {
                 ReadableMessage(body) {
                     AssistantMessageBody(
-                        p, body, visibleCharacters = visible, animateReveal = !complete,
+                        p,
+                        body,
+                        visibleCharacters = visible,
+                        animateReveal = !complete,
                         calendarActions = event.memberReply && !event.excerptOnly && !event.notice,
                     )
                 }
@@ -167,8 +182,11 @@ private fun GroupEventFiles(
     val typography = MaterialTheme.typography
     for (file in event.files) {
         val fits = file.size in 1L..MAX_COMPOSER_ATTACHMENT_BYTES.toLong()
-        val original = !event.excerptOnly && event.id.isNotBlank() && file.id.isNotBlank() &&
-            event.files.singleOrNull { it.id == file.id } == file
+        val original =
+            !event.excerptOnly &&
+                event.id.isNotBlank() &&
+                file.id.isNotBlank() &&
+                event.files.singleOrNull { it.id == file.id } == file
         val keep: (() -> Unit)? = if (onKeep != null && fits && original) ({ onKeep(event, file) }) else null
         val hasActions = keep != null || onShare != null
         val canDownload = download != null && fits && original
@@ -211,9 +229,12 @@ private fun GroupEventFiles(
     }
 }
 
-
 @Composable
-private fun groupReplyLength(id: String, body: String, onRevealed: () -> Unit): Int {
+private fun groupReplyLength(
+    id: String,
+    body: String,
+    onRevealed: () -> Unit,
+): Int {
     var source by remember(id) { mutableStateOf(body) }
     var shown by remember(id) { mutableIntStateOf(0) }
     val visible = body.reconciledReplyEnd(source, shown)

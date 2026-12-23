@@ -45,14 +45,14 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -705,8 +705,13 @@ internal fun ChatScreen(
         fun current() = requestedSource === request && allowHistory && request.belongsTo(session)
 
         fun loaded() =
-            (request.reply == null && request.original == null && !request.expectQuestion &&
-                request.rowId != null && currentCachedMatch?.serverId == request.rowId) ||
+            (
+                request.reply == null &&
+                    request.original == null &&
+                    !request.expectQuestion &&
+                    request.rowId != null &&
+                    currentCachedMatch?.serverId == request.rowId
+            ) ||
                 request.hasCandidate(session)
         if (!current()) {
             clearSourceRequest(request)
@@ -724,7 +729,10 @@ internal fun ChatScreen(
         val followed = following.value
         following.value = false
         pendingJump = false
-        while (current() && !loaded() && !session.noMore && request.original == null &&
+        while (current() &&
+            !loaded() &&
+            !session.noMore &&
+            request.original == null &&
             (request.rowId == null || session.messages.none { it.serverId == request.rowId })
         ) {
             if (session.historyRetrying || session.loadingMore || session.directoryOpening) {
@@ -782,12 +790,13 @@ internal fun ChatScreen(
                 previous?.let(reading::restore)?.let { before ->
                     scrollState.dispatchRawDelta((before.coerceIn(0, scrollState.maxValue) - scrollState.value).toFloat())
                 }
-                session.queueNotice = when {
-                    request.reply != null -> "无法核实原消息，仍可查看引用内容"
-                    request.returnTo != null -> "原位置已变化。请重新选择提问。"
-                    session.historyError != null -> "无法加载原消息。检查连接后重试。"
-                    else -> "消息已变化。请重新搜索。"
-                }
+                session.queueNotice =
+                    when {
+                        request.reply != null -> "无法核实原消息，仍可查看引用内容"
+                        request.returnTo != null -> "原位置已变化。请重新选择提问。"
+                        session.historyError != null -> "无法加载原消息。检查连接后重试。"
+                        else -> "消息已变化。请重新搜索。"
+                    }
             }
         }
         clearSourceRequest(request)
@@ -866,8 +875,14 @@ internal fun ChatScreen(
     }
     val replySelection =
         remember(
-            session, session.botProfile, session.sessionId, session.historySessionId,
-            session.accessRevision, session.historyEpoch, allowHistory, session.previewUnavailable,
+            session,
+            session.botProfile,
+            session.sessionId,
+            session.historySessionId,
+            session.accessRevision,
+            session.historyEpoch,
+            allowHistory,
+            session.previewUnavailable,
         ) { ReplySelection() }
     val canReply =
         canSend &&
@@ -1042,9 +1057,14 @@ internal fun ChatScreen(
                 sessionChoices?.menu == null &&
                 sessionChoices?.confirmation == null
         var placed by remember(session, session.accessRevision, session.historySessionId) { mutableStateOf(false) }
-        val conversationDisplayed = canShowFeedback && allowHistory && placed &&
-            !session.previewUnavailable && !session.stale && !session.showingPreview &&
-            (groupTimeline != null || timeline.isNotEmpty() || live != null)
+        val conversationDisplayed =
+            canShowFeedback &&
+                allowHistory &&
+                placed &&
+                !session.previewUnavailable &&
+                !session.stale &&
+                !session.showingPreview &&
+                (groupTimeline != null || timeline.isNotEmpty() || live != null)
         onConversationDisplayed?.invoke(conversationDisplayed)
         val readerVisible = conversationDisplayed && groupTimeline == null
         if (readerVisible) ResultReading(resultInbox, unreadResults, reading, scrollState, session)
@@ -1244,7 +1264,11 @@ internal fun ChatScreen(
                                     timeline = timeline,
                                     readingPosition = sourceToReveal?.returnTo ?: session.readingPosition,
                                     revealLocal = sourceToReveal?.original?.takeIf { it.serverId == null }?.let(session::displayedOriginal),
-                                    revealRowId = sourceToReveal?.takeIf { it.belongsTo(session) }?.let { it.resolvedRow(session) ?: it.rowId },
+                                    revealRowId =
+                                        sourceToReveal?.takeIf { it.belongsTo(session) }?.let {
+                                            it.resolvedRow(session)
+                                                ?: it.rowId
+                                        },
                                     reopenedReplyRowId = (end as? ReopenedTranscriptEnd.Reply)?.rowId,
                                     scrollState = scrollState,
                                     following = following.value,
@@ -1343,8 +1367,12 @@ internal fun ChatScreen(
                                                 val context = androidx.compose.ui.platform.LocalContext.current
                                                 val time = java.util.Date(sentAt ?: m.sentAt)
                                                 Text(
-                                                    android.text.format.DateFormat.getDateFormat(context).format(time) + "  " +
-                                                        android.text.format.DateFormat.getTimeFormat(context).format(time),
+                                                    android.text.format.DateFormat
+                                                        .getDateFormat(context)
+                                                        .format(time) + "  " +
+                                                        android.text.format.DateFormat
+                                                            .getTimeFormat(context)
+                                                            .format(time),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -1379,11 +1407,16 @@ internal fun ChatScreen(
                                                         canEditResend ||
                                                             m.attachmentIds.isEmpty() &&
                                                             m.attachmentNames.isEmpty() &&
-                                                            !m.hasHiddenOriginalAttachments && m.replyTo == null
+                                                            !m.hasHiddenOriginalAttachments &&
+                                                            m.replyTo == null
                                                     )
                                             val rowId = m.serverId
-                                            val inHistory = row.historyIndex != null && m !== visibleCachedMatch &&
-                                                locationSharingRoom == null && m.completedReply && m.nativeFailure == null
+                                            val inHistory =
+                                                row.historyIndex != null &&
+                                                    m !== visibleCachedMatch &&
+                                                    locationSharingRoom == null &&
+                                                    m.completedReply &&
+                                                    m.nativeFailure == null
                                             val messageActions = sharing?.takeIf { inHistory }
                                             val rowReactions = rowId?.let(reactionsByRowId::get).orEmpty()
                                             val rowPendingReaction = rowId?.let(pendingReactionByRowId::get)
@@ -1413,31 +1446,34 @@ internal fun ChatScreen(
                                                 onTapMessage = { if (currentDock.open) currentDock.close() },
                                                 messageAttachments = messageAttachments,
                                                 onKeep = if (rowId != null && rowId > 0L) messageActions?.keep else null,
-                                                onShare = messageActions?.open?.let { open ->
-                                                    {
-                                                        if (messageActions.allowed() && session.displayedOriginal(m) != null) {
-                                                            open(ShareAnchor.Message(row.readingRow()))
-                                                        } else {
-                                                            session.queueNotice = "消息已变化。请重新选择。"
+                                                onShare =
+                                                    messageActions?.open?.let { open ->
+                                                        {
+                                                            if (messageActions.allowed() && session.displayedOriginal(m) != null) {
+                                                                open(ShareAnchor.Message(row.readingRow()))
+                                                            } else {
+                                                                session.queueNotice = "消息已变化。请重新选择。"
+                                                            }
                                                         }
-                                                    }
-                                                },
-                                                onQuoteMessage = if (inHistory && canReply && rowId != null) {
-                                                    { excerpt ->
-                                                        replySelection.touched = m
-                                                        if (!replySelection.propose(session, excerpt)) {
-                                                            session.queueNotice = "未能核对原文。请重新选择。"
+                                                    },
+                                                onQuoteMessage =
+                                                    if (inHistory && canReply && rowId != null) {
+                                                        { excerpt ->
+                                                            replySelection.touched = m
+                                                            if (!replySelection.propose(session, excerpt)) {
+                                                                session.queueNotice = "未能核对原文。请重新选择。"
+                                                            }
                                                         }
-                                                    }
-                                                } else {
-                                                    null
-                                                },
+                                                    } else {
+                                                        null
+                                                    },
                                                 toolFullOutputs = toolFullOutputs,
                                                 onLoadToolFullOutput = onLoadToolFullOutput,
                                                 externalPreviews = linkPreviews?.states.orEmpty(),
-                                                onRequestExternalPreview = linkPreviews?.let { links ->
-                                                    { ref -> links.request(ref) { session.displayedOriginal(m) != null } }
-                                                },
+                                                onRequestExternalPreview =
+                                                    linkPreviews?.let { links ->
+                                                        { ref -> links.request(ref) { session.displayedOriginal(m) != null } }
+                                                    },
                                                 onEditResendRequest =
                                                     if (canEditThisUser) {
                                                         {
@@ -1456,10 +1492,17 @@ internal fun ChatScreen(
                                                         null
                                                     },
                                                 onForkQuestion =
-                                                    if (onBranchWithDraft != null && m.isTimelineQuestion() &&
-                                                        m.serverId != null && live == null && canBeginRewrite && !session.showingPreview &&
-                                                        session.forkPreview.isEmpty() && locationSharingRoom == null &&
-                                                        m !== visibleCachedMatch && row.historyIndex != null && forkingRow == null
+                                                    if (onBranchWithDraft != null &&
+                                                        m.isTimelineQuestion() &&
+                                                        m.serverId != null &&
+                                                        live == null &&
+                                                        canBeginRewrite &&
+                                                        !session.showingPreview &&
+                                                        session.forkPreview.isEmpty() &&
+                                                        locationSharingRoom == null &&
+                                                        m !== visibleCachedMatch &&
+                                                        row.historyIndex != null &&
+                                                        forkingRow == null
                                                     ) {
                                                         { onBranch(m) }
                                                     } else {
@@ -1492,31 +1535,38 @@ internal fun ChatScreen(
                                                 onBranch = if (branchable) ({ onBranch(m) }) else null,
                                                 forkBusy = forking,
                                                 onOpenBranches = if (minimal) null else onOpenBranches,
-                                                onRegenerate = if (showRegenerate && !regenerateBusy && inHistory) {
-                                                    {
-                                                        val draft = ComposerCommandDraft(session, commandAllowed)
-                                                        val review = ComposerRetry(draft)
-                                                        val problem = review.issue()
-                                                        when {
-                                                            draft.input.isNotEmpty() || draft.files.isNotEmpty() ->
-                                                                session.queueNotice = "请先保存当前草稿，再重新生成。"
-                                                            problem != null -> session.queueNotice = problem
-                                                            review.answer != m || review.asNew || review.recovery != null ->
-                                                                session.queueNotice = "对话已变化。请重新核对回答。"
-                                                            else -> pendingRetry = review
+                                                onRegenerate =
+                                                    if (showRegenerate && !regenerateBusy && inHistory) {
+                                                        {
+                                                            val draft = ComposerCommandDraft(session, commandAllowed)
+                                                            val review = ComposerRetry(draft)
+                                                            val problem = review.issue()
+                                                            when {
+                                                                draft.input.isNotEmpty() || draft.files.isNotEmpty() ->
+                                                                    session.queueNotice = "请先保存当前草稿，再重新生成。"
+                                                                problem != null -> session.queueNotice = problem
+                                                                review.answer != m || review.asNew || review.recovery != null ->
+                                                                    session.queueNotice = "对话已变化。请重新核对回答。"
+                                                                else -> pendingRetry = review
+                                                            }
                                                         }
-                                                    }
-                                                } else {
-                                                    null
-                                                },
+                                                    } else {
+                                                        null
+                                                    },
                                                 reactions = rowReactions,
                                                 pendingReaction = rowPendingReaction,
                                                 allowReactions =
                                                     canReactToMessage(
                                                         rowId,
-                                                        !minimal && allowReactions && onToggleReaction != null && inHistory &&
-                                                            !session.showingPreview && !session.previewUnavailable &&
-                                                            !session.stale && !m.partialUserInput && forkPreview.isEmpty(),
+                                                        !minimal &&
+                                                            allowReactions &&
+                                                            onToggleReaction != null &&
+                                                            inHistory &&
+                                                            !session.showingPreview &&
+                                                            !session.previewUnavailable &&
+                                                            !session.stale &&
+                                                            !m.partialUserInput &&
+                                                            forkPreview.isEmpty(),
                                                     ),
                                                 onToggleReaction =
                                                     if (!minimal && rowId != null && onToggleReaction != null) {
@@ -1574,9 +1624,10 @@ internal fun ChatScreen(
                                         toolFullOutputs = toolFullOutputs,
                                         onLoadToolFullOutput = onLoadToolFullOutput,
                                         externalPreviews = linkPreviews?.states.orEmpty(),
-                                        onRequestExternalPreview = linkPreviews?.let { links ->
-                                            { ref -> links.request(ref) { session.live === live } }
-                                        },
+                                        onRequestExternalPreview =
+                                            linkPreviews?.let { links ->
+                                                { ref -> links.request(ref) { session.live === live } }
+                                            },
                                     )
                                 }
                             }
@@ -1753,28 +1804,32 @@ internal fun ChatScreen(
                 session.queueNotice = issue ?: "会话状态已变化。请重新选择。"
                 return@handle
             }
+
             fun unavailable() {
                 session.queueNotice = "当前会话暂不支持这项操作。原稿已保留。"
             }
             keyboard?.hide()
             when (request.id) {
-                SlashCommandId.Handoff -> if (onConfirmHandoff != null && onLoadHandoff != null && !handoffBusy) {
-                    pendingHandoff = request
-                } else {
-                    unavailable()
-                }
-                SlashCommandId.Undo -> if (!request.spec.command.startsWith(request.draft.input.trim(), ignoreCase = true)) {
-                    session.queueNotice = "请先保存当前草稿，再撤销。"
-                } else if (onUndoLastTurn != null && request.draft.sameHistory()) {
-                    pendingUndo = request
-                } else {
-                    session.queueNotice = "请先刷新对话，核对要撤销的问答。"
-                }
-                SlashCommandId.Rewind -> if (rewindCandidates.isNotEmpty() && onEditResend != null && request.draft.sameHistory()) {
-                    pendingRewind = request
-                } else {
-                    session.queueNotice = "没有可回退的问题。请先刷新对话。"
-                }
+                SlashCommandId.Handoff ->
+                    if (onConfirmHandoff != null && onLoadHandoff != null && !handoffBusy) {
+                        pendingHandoff = request
+                    } else {
+                        unavailable()
+                    }
+                SlashCommandId.Undo ->
+                    if (!request.spec.command.startsWith(request.draft.input.trim(), ignoreCase = true)) {
+                        session.queueNotice = "请先保存当前草稿，再撤销。"
+                    } else if (onUndoLastTurn != null && request.draft.sameHistory()) {
+                        pendingUndo = request
+                    } else {
+                        session.queueNotice = "请先刷新对话，核对要撤销的问答。"
+                    }
+                SlashCommandId.Rewind ->
+                    if (rewindCandidates.isNotEmpty() && onEditResend != null && request.draft.sameHistory()) {
+                        pendingRewind = request
+                    } else {
+                        session.queueNotice = "没有可回退的问题。请先刷新对话。"
+                    }
                 SlashCommandId.Retry -> {
                     val review = ComposerRetry(request.draft)
                     val reason = review.issue()
@@ -1785,17 +1840,19 @@ internal fun ChatScreen(
                     }
                 }
                 SlashCommandId.Context -> if (openContextSheet == null) unavailable() else request.open(openContextSheet)
-                SlashCommandId.Model -> when {
-                    sessionChoices != null && sessionChoices.canShow(SessionMenu.Models) ->
-                        request.open { sessionChoices.open(SessionMenu.Models) }
-                    onOpenModelParameters != null -> request.open(onOpenModelParameters)
-                    else -> unavailable()
-                }
-                SlashCommandId.Reasoning -> if (sessionChoices != null && sessionChoices.canShow(SessionMenu.Reasoning)) {
-                    request.open { sessionChoices.open(SessionMenu.Reasoning) }
-                } else {
-                    unavailable()
-                }
+                SlashCommandId.Model ->
+                    when {
+                        sessionChoices != null && sessionChoices.canShow(SessionMenu.Models) ->
+                            request.open { sessionChoices.open(SessionMenu.Models) }
+                        onOpenModelParameters != null -> request.open(onOpenModelParameters)
+                        else -> unavailable()
+                    }
+                SlashCommandId.Reasoning ->
+                    if (sessionChoices != null && sessionChoices.canShow(SessionMenu.Reasoning)) {
+                        request.open { sessionChoices.open(SessionMenu.Reasoning) }
+                    } else {
+                        unavailable()
+                    }
                 SlashCommandId.Status -> request.open { statusDialog = true }
                 SlashCommandId.Timestamps -> {
                     val show = nextMessageTimeDisplay(showMessageTime, request.argument)
@@ -1812,8 +1869,12 @@ internal fun ChatScreen(
                 SlashCommandId.Branch -> {
                     val last = session.messages.lastOrNull()
                     when {
-                        request.draft.sameHistory() && !session.directoryLegacy && live == null &&
-                            last != null && (last.serverId ?: 0L) > 0L && forkingRow == null -> request.open { onBranch(last) }
+                        request.draft.sameHistory() &&
+                            !session.directoryLegacy &&
+                            live == null &&
+                            last != null &&
+                            (last.serverId ?: 0L) > 0L &&
+                            forkingRow == null -> request.open { onBranch(last) }
                         onOpenBranches != null -> request.open(onOpenBranches)
                         else -> unavailable()
                     }
@@ -2447,8 +2508,14 @@ private fun MinimalMessageContainer(
                     }
 
                     TranscriptItemActions(
-                        m, retainText(speakableBody), onShare, quoteMessage(speakableBody),
-                        onRegenerate, onOpenBranches, myReaction = myReaction, onReact = react,
+                        m,
+                        retainText(speakableBody),
+                        onShare,
+                        quoteMessage(speakableBody),
+                        onRegenerate,
+                        onOpenBranches,
+                        myReaction = myReaction,
+                        onReact = react,
                     )
                     Marks()
 
@@ -2669,9 +2736,10 @@ private fun LiveItem(
                             )
                         }
                     }
-                    NativeRecoveryAction.BeforeAdmission -> if (!hasRecoveryActions) {
-                        ErrorRetryRow(p, notice, onRetry, actionLabel = "重试原消息")
-                    }
+                    NativeRecoveryAction.BeforeAdmission ->
+                        if (!hasRecoveryActions) {
+                            ErrorRetryRow(p, notice, onRetry, actionLabel = "重试原消息")
+                        }
                     NativeRecoveryAction.Reconnect -> ErrorRetryRow(p, notice, onRetry, actionLabel = "核对结果")
                     null -> NoteLine(notice)
                 }

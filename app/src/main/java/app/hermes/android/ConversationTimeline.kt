@@ -204,7 +204,12 @@ internal class ConversationTimelineBookmarkStore(
         scope: TimelineBookmarkScope,
         ids: Set<String>,
     ): Boolean {
-        val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        val clean =
+            ids
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .sorted()
         val value =
             if (clean.isEmpty()) {
                 null
@@ -495,18 +500,20 @@ internal fun timelineDateGroups(
 internal fun SessionState.activeQuestion(nodes: List<ConversationTimelineNode>): Int {
     val position = readingPosition ?: return nodes.lastIndex.coerceAtLeast(0)
     val rows = displayHistory
-    val first = position.candidates.firstNotNullOfOrNull { candidate ->
-        val row = candidate.row
-        rows.indexOfFirst { message ->
-            message.role == row.role &&
-                when {
-                    row.server != null -> message.serverId == row.server
-                    row.local != null -> message === row.local
-                    !row.admission.isNullOrBlank() -> message.nativeAdmissionId == row.admission
-                    else -> row.time > 0 && message.sentAt == row.time
-                }
-        }.takeIf { it >= 0 }
-    }
+    val first =
+        position.candidates.firstNotNullOfOrNull { candidate ->
+            val row = candidate.row
+            rows
+                .indexOfFirst { message ->
+                    message.role == row.role &&
+                        when {
+                            row.server != null -> message.serverId == row.server
+                            row.local != null -> message === row.local
+                            !row.admission.isNullOrBlank() -> message.nativeAdmissionId == row.admission
+                            else -> row.time > 0 && message.sentAt == row.time
+                        }
+                }.takeIf { it >= 0 }
+        }
     return activeTimelineNodeIndex(nodes, emptySet(), first)
 }
 
@@ -603,7 +610,6 @@ internal class ConversationTimelineNavigator {
         return TimelineLocation(session.key, null, returnTo = previous, followLatest = previous == null).boundTo(session)
     }
 
-
     fun planJump(
         sessionKey: String,
         node: ConversationTimelineNode,
@@ -680,8 +686,11 @@ internal fun parseRemoteTimelinePage(
     expectedProfile: String?,
 ): RemoteTimelinePage {
     val returnedSid = (json.opt("session_id") as? String)?.trim().orEmpty()
-    if (returnedSid != expectedSessionId || json.has("ok") && json.opt("ok") != true ||
-        json.has("error") && !json.isNull("error")
+    if (returnedSid != expectedSessionId ||
+        json.has("ok") &&
+        json.opt("ok") != true ||
+        json.has("error") &&
+        !json.isNull("error")
     ) {
         throw ApiException("返回的时间轴与当前会话不一致", 502)
     }
@@ -721,10 +730,14 @@ internal fun parseRemoteTimelinePage(
             is Long -> rawTotal.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
             else -> null
         }
-    if (hasMore && (nextCursor == null || entries.isEmpty()) ||
+    if (hasMore &&
+        (nextCursor == null || entries.isEmpty()) ||
         entries.size != rows.length() ||
-        pagination.has("returned") && pagination.nativeInteger("returned") != entries.size.toLong()
-    ) throw ApiException("时间轴数据不完整。请重试。", 502)
+        pagination.has("returned") &&
+        pagination.nativeInteger("returned") != entries.size.toLong()
+    ) {
+        throw ApiException("时间轴数据不完整。请重试。", 502)
+    }
     return RemoteTimelinePage(
         sessionId = returnedSid,
         profile = returnedProfile ?: expectedProfile,
@@ -880,7 +893,9 @@ internal class ConversationTimelineClient(
                                         val pagination = parsed.optJSONObject("pagination")
                                         if (pagination?.has("after_row_id") == true &&
                                             pagination.nativeInteger("after_row_id") != (cursor ?: 0L)
-                                        ) throw ApiException("时间轴位置已变化。请重新打开。", 502)
+                                        ) {
+                                            throw ApiException("时间轴位置已变化。请重新打开。", 502)
+                                        }
                                         parseRemoteTimelinePage(parsed, cleanSid, cleanProfile)
                                     }
                                 }.recoverCatching { error ->

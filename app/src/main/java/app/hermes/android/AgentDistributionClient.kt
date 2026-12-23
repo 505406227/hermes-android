@@ -7,11 +7,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.MultipartBody
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -433,8 +433,12 @@ internal object AgentExportScrubber {
                         val out = JSONObject()
                         for (key in keys) {
                             val item = node.opt(key)
-                            if (item is String && sensitiveProfileField(key) && item.isNotBlank() &&
-                                item != "***" && !item.startsWith("$") && !item.startsWith("<")
+                            if (item is String &&
+                                sensitiveProfileField(key) &&
+                                item.isNotBlank() &&
+                                item != "***" &&
+                                !item.startsWith("$") &&
+                                !item.startsWith("<")
                             ) {
                                 count++
                                 out.put(key, "***")
@@ -708,8 +712,9 @@ internal object TarGzCodec {
         var position = 0
         var path: String? = null
         while (position < bytes.size) {
-            val space = (position until minOf(position + 8, bytes.size)).firstOrNull { bytes[it] == ' '.code.toByte() }
-                ?: throw IOException("Invalid metadata length")
+            val space =
+                (position until minOf(position + 8, bytes.size)).firstOrNull { bytes[it] == ' '.code.toByte() }
+                    ?: throw IOException("Invalid metadata length")
             val length = bytes.decodeToString(position, space).toIntOrNull() ?: throw IOException("Invalid metadata length")
             val end = position + length
             if (end <= space + 2 || end > bytes.size || bytes[end - 1] != '\n'.code.toByte()) throw IOException("Invalid metadata length")
@@ -729,7 +734,12 @@ internal object TarGzCodec {
 }
 
 internal fun parseSemverTriple(version: String): Triple<Int, Int, Int>? {
-    val clean = version.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+    val clean =
+        version
+            .trim()
+            .removePrefix("v")
+            .substringBefore('-')
+            .substringBefore('+')
     if (clean.isEmpty()) return null
     val parts = clean.split('.')
     if (parts.isEmpty() || parts.size > 3) return null
@@ -790,6 +800,7 @@ internal fun checkHermesVersionRequirement(
 /** Parses upstream `distribution.yaml` (`hermes_cli/profile_distribution.py::DistributionManifest`). */
 internal fun renderDistributionYaml(manifest: DistributionManifest): String {
     manifest.validateMobileManifest()
+
     fun quote(value: String): String {
         val needsQuote =
             value.isEmpty() ||
@@ -929,7 +940,10 @@ internal fun scrubProfileArchive(
         if (TarGzCodec.isRegularFile(entry.typeFlag) && AgentExportScrubber.shouldScrubFile(relPath)) {
             val decoded =
                 try {
-                    Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(entry.bytes)).toString()
+                    Charsets.UTF_8
+                        .newDecoder()
+                        .decode(ByteBuffer.wrap(entry.bytes))
+                        .toString()
                 } catch (_: CharacterCodingException) {
                     null
                 }
@@ -993,7 +1007,8 @@ internal fun inspectTarGzForImport(
             continue
         }
         val normalized = normalizeTarPath(entry.path)
-        if (normalized == null || !normalizedPaths.add(normalized.lowercase()) ||
+        if (normalized == null ||
+            !normalizedPaths.add(normalized.lowercase()) ||
             (!TarGzCodec.isRegularFile(entry.typeFlag) && !TarGzCodec.isDirectory(entry.typeFlag)) ||
             (TarGzCodec.isDirectory(entry.typeFlag) && entry.bytes.isNotEmpty())
         ) {
@@ -1174,9 +1189,13 @@ internal fun inspectDistributionYamlForImport(
 }
 
 internal fun normalizeTarPath(raw: String): String? {
-    if (raw.length !in 1..4096 || raw.count { it == '/' } > 64 ||
-        raw.any { it.isISOControl() || it.category == CharCategory.FORMAT } || '\\' in raw
-    ) return null
+    if (raw.length !in 1..4096 ||
+        raw.count { it == '/' } > 64 ||
+        raw.any { it.isISOControl() || it.category == CharCategory.FORMAT } ||
+        '\\' in raw
+    ) {
+        return null
+    }
     val trimmed = raw.trimEnd('/')
     if (trimmed.isEmpty() || trimmed.startsWith('/') || trimmed != trimmed.trim()) return null
     if (Regex("^[A-Za-z]:").containsMatchIn(trimmed)) return null
@@ -1195,7 +1214,10 @@ internal fun normalizeTarPath(raw: String): String? {
 }
 
 internal fun interface AgentRosterReader {
-    suspend fun read(fetch: suspend () -> AgentProfileListSnapshot, verify: () -> Unit): AgentProfileListSnapshot
+    suspend fun read(
+        fetch: suspend () -> AgentProfileListSnapshot,
+        verify: () -> Unit,
+    ): AgentProfileListSnapshot
 }
 
 /**
@@ -1270,15 +1292,17 @@ internal class AgentDistributionClient(
         val url = requireNotNull(origin.resolve("/api/profiles"))
         // The account must see an authoritative removal even if this page lost its
         // own grant while waiting. The reader rechecks the caller before returning.
-        val json = executeJson(url, method = "GET", roster = true) as? JSONObject
-            ?: throw ApiException("Agent 列表格式无效", 502)
+        val json =
+            executeJson(url, method = "GET", roster = true) as? JSONObject
+                ?: throw ApiException("Agent 列表格式无效", 502)
         val rows = json.optJSONArray("profiles") ?: throw ApiException("无法核对 Bot 列表", 502)
         val profiles =
             buildList {
                 for (i in 0 until rows.length()) {
                     val row = rows.optJSONObject(i) ?: throw ApiException("无法核对 Bot 列表", 502)
-                    val name = (row.opt("name") as? String)?.takeIf(nativeProfileName::matches)
-                        ?: throw ApiException("无法核对 Bot 身份", 502)
+                    val name =
+                        (row.opt("name") as? String)?.takeIf(nativeProfileName::matches)
+                            ?: throw ApiException("无法核对 Bot 身份", 502)
                     val uiMeta = row.optJSONObject("ui_meta")
                     val botsMeta = uiMeta?.optJSONObject("hermes-bots")?.toString()
                     val displayName = (row.opt("display_name") as? String).orEmpty()
@@ -1343,8 +1367,11 @@ internal class AgentDistributionClient(
         val cleanName = requireProfileName(name)
         val cleanNew = newName.trim()
         if (cleanNew.isEmpty()) throw ApiException("请输入新的名称", 400)
-        if (cleanName != "default" && (!nativeProfileName.matches(cleanNew.lowercase()) ||
-                cleanNew.lowercase() in setOf("default", "all", "current", cleanName))
+        if (cleanName != "default" &&
+            (
+                !nativeProfileName.matches(cleanNew.lowercase()) ||
+                    cleanNew.lowercase() in setOf("default", "all", "current", cleanName)
+            )
         ) {
             throw ApiException("新 ID 需为 1-64 位小写字母、数字、连字符或下划线，以字母或数字开头", 400)
         }
@@ -1356,20 +1383,28 @@ internal class AgentDistributionClient(
                 submission = submission,
             ) as? JSONObject ?: throw ApiException("重命名回执无效", 502)
         val expected = if (cleanName == "default") "default" else cleanNew.lowercase()
-        if (json.opt("ok") != true || json.opt("name") != expected ||
-            cleanName == "default" && json.opt("display_name") != cleanNew
-        ) throw ApiException("重命名结果未确认", 502, maybeAccepted = true)
+        if (json.opt("ok") != true ||
+            json.opt("name") != expected ||
+            cleanName == "default" &&
+            json.opt("display_name") != cleanNew
+        ) {
+            throw ApiException("重命名结果未确认", 502, maybeAccepted = true)
+        }
         return ProfileRenameResult(
             name = expected,
             displayName = (json.opt("display_name") as? String)?.takeIf(String::isNotBlank),
         )
     }
 
-    suspend fun deleteProfile(name: String, submission: BotIdentitySubmission? = null): ProfileDeleteResult {
+    suspend fun deleteProfile(
+        name: String,
+        submission: BotIdentitySubmission? = null,
+    ): ProfileDeleteResult {
         val clean = requireProfileName(name)
         if (clean == "default") throw ApiException("默认 Agent（default）不可删除", 400)
-        val json = executeJson(profileUrl(clean), method = "DELETE", submission = submission) as? JSONObject
-            ?: throw ApiException("删除回执无效", 502)
+        val json =
+            executeJson(profileUrl(clean), method = "DELETE", submission = submission) as? JSONObject
+                ?: throw ApiException("删除回执无效", 502)
         if (json.opt("ok") != true) throw ApiException("删除结果未确认", 502, maybeAccepted = true)
         return ProfileDeleteResult(
             ok = true,
@@ -1474,8 +1509,9 @@ internal class AgentDistributionClient(
             }
             body.put("extra_files", extras)
         }
-        val json = executeJson(profileUrl(name, "export"), method = "POST", body = body) as? JSONObject
-            ?: throw ApiException("导出回执格式无效", 502)
+        val json =
+            executeJson(profileUrl(name, "export"), method = "POST", body = body) as? JSONObject
+                ?: throw ApiException("导出回执格式无效", 502)
         if (json.opt("ok") != true) throw ApiException("导出 Agent 失败", 502)
         return (json.opt("archive") as? String)?.takeIf(String::isNotBlank) ?: throw ApiException("导出结果缺少归档路径", 502)
     }
@@ -1506,9 +1542,10 @@ internal class AgentDistributionClient(
             body.put("extra_files", extrasObj)
         }
         val rawBytes = executeBinary(profileUrl(name, "export", "download"), body)
-        val result = withContext(Dispatchers.Default) {
-            scrubProfileArchive(rawBytes, selection, extraRootFiles = requestExtras, fallbackRootName = name)
-        }
+        val result =
+            withContext(Dispatchers.Default) {
+                scrubProfileArchive(rawBytes, selection, extraRootFiles = requestExtras, fallbackRootName = name)
+            }
         checkOwner()
         return result
     }
@@ -1555,13 +1592,24 @@ internal class AgentDistributionClient(
         return (response?.opt("version") as? String)?.takeIf { parseSemverTriple(it) != null }.orEmpty()
     }
 
-    suspend fun readAgentFile(profile: String, path: String): ByteArray {
+    suspend fun readAgentFile(
+        profile: String,
+        path: String,
+    ): ByteArray {
         val clean = path.trim()
-        if (clean.isBlank() || clean.any(Char::isISOControl) || clean.length > 4096 ||
+        if (clean.isBlank() ||
+            clean.any(Char::isISOControl) ||
+            clean.length > 4096 ||
             !(clean.endsWith(".tar.gz", true) || clean.endsWith(".tgz", true) || clean.endsWith(".yaml", true))
-        ) throw AgentArchiveProblem("请输入可访问的 .tar.gz 或 YAML 文件路径。")
-        val url = requireNotNull(origin.resolve("/api/fs/download")).newBuilder()
-            .addQueryParameter("profile", requireProfileName(profile)).addQueryParameter("path", clean).build()
+        ) {
+            throw AgentArchiveProblem("请输入可访问的 .tar.gz 或 YAML 文件路径。")
+        }
+        val url =
+            requireNotNull(origin.resolve("/api/fs/download"))
+                .newBuilder()
+                .addQueryParameter("profile", requireProfileName(profile))
+                .addQueryParameter("path", clean)
+                .build()
         return executeBinary(url, null)
     }
 
@@ -1578,21 +1626,32 @@ internal class AgentDistributionClient(
         checkOwner()
         if (!plan.ready || profile != plan.profile || !nativeProfileName.matches(name)) throw AgentArchiveProblem("请重新检查归档。")
         val fresh = listProfiles()
-        if (fresh.profiles.none { it.name == profile } || fresh.profiles.any { it.name == name } ||
+        if (fresh.profiles.none { it.name == profile } ||
+            fresh.profiles.any { it.name == name } ||
             fresh.unfinishedDeletes.any { it.name == name }
-        ) throw AgentArchiveProblem("此名称不可用或来源 Bot 已变化。请刷新列表并更换名称。")
+        ) {
+            throw AgentArchiveProblem("此名称不可用或来源 Bot 已变化。请刷新列表并更换名称。")
+        }
         val spec = preview.manifest?.hermesRequires.orEmpty()
         if (spec.isNotEmpty() && !checkHermesVersionRequirement(spec, hermesVersion()).compatible) {
             throw AgentArchiveProblem("当前 Hermes 版本与清单要求不符。请重新检查。")
         }
         val contents = plan.consume(profile, personal, actions)
         val fileName = "bot-$name.tar.gz"
-        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("file", fileName, OneShotRequestBody(contents, "application/gzip".toMediaType())).build()
-        val url = requireNotNull(origin.resolve("/api/chat/file-upload")).newBuilder()
-            .addQueryParameter("profile", requireProfileName(profile)).build()
-        val uploaded = executeJson(url, "POST", multipart = body) as? JSONObject
-            ?: throw AgentArchiveProblem("未能确认上传。请检查服务器上的文件。")
+        val body =
+            MultipartBody
+                .Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, OneShotRequestBody(contents, "application/gzip".toMediaType()))
+                .build()
+        val url =
+            requireNotNull(origin.resolve("/api/chat/file-upload"))
+                .newBuilder()
+                .addQueryParameter("profile", requireProfileName(profile))
+                .build()
+        val uploaded =
+            executeJson(url, "POST", multipart = body) as? JSONObject
+                ?: throw AgentArchiveProblem("未能确认上传。请检查服务器上的文件。")
         val path = acceptedAgentUpload(uploaded, profile, fileName, contents.size)
         checkOwner()
         onUploaded()
@@ -1645,15 +1704,17 @@ internal class AgentDistributionClient(
     ): PostImportVerification {
         val clean = requireProfileName(name)
         val issues = mutableListOf<String>()
-        suspend fun <T> optionalRead(block: suspend () -> T): T? = try {
-            block()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            checkOwner()
-            if (failure is ApiException && failure.httpCode in setOf(401, 403)) throw failure
-            null
-        }
+
+        suspend fun <T> optionalRead(block: suspend () -> T): T? =
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                checkOwner()
+                if (failure is ApiException && failure.httpCode in setOf(401, 403)) throw failure
+                null
+            }
         val listed = optionalRead { listProfiles() }
         val entry = listed?.profiles?.firstOrNull { it.name == clean }
         val profilePresent = entry != null
@@ -1710,12 +1771,13 @@ internal class AgentDistributionClient(
         roster: Boolean = false,
     ): Any {
         val write = method != "GET"
-        val requestBody = multipart ?:
-            if (write && (body != null || method in setOf("POST", "PUT", "PATCH"))) {
-                OneShotRequestBody((body?.toString() ?: "{}").encodeToByteArray(), "application/json".toMediaType())
-            } else {
-                null
-            }
+        val requestBody =
+            multipart
+                ?: if (write && (body != null || method in setOf("POST", "PUT", "PATCH"))) {
+                    OneShotRequestBody((body?.toString() ?: "{}").encodeToByteArray(), "application/json".toMediaType())
+                } else {
+                    null
+                }
         val request =
             Request
                 .Builder()
@@ -1726,77 +1788,91 @@ internal class AgentDistributionClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite))
                 .build()
         checkOwner()
-        val reply = suspendCancellableCoroutine<Any> { cont ->
-            val transport = if (submission == null) http else http.newBuilder()
-                .addNetworkInterceptor { chain ->
-                    // Downstream of the native send guards. A second guard failure
-                    // cannot undo a previous attempt on this same call.
-                    submission.reachedNetwork = true
-                    chain.proceed(chain.request())
-                }.build()
-            val call = transport.newCall(request)
-            cont.invokeOnCancellation { call.cancel() }
-            submission?.outcome = BotIdentityOutcome.Awaiting
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            if (submission != null && !submission.reachedNetwork) {
-                                submission.outcome = BotIdentityOutcome.NotSent
-                            }
-                            cont.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        cont.resumeWith(Result.failure(ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)))
+        val reply =
+            suspendCancellableCoroutine<Any> { cont ->
+                val transport =
+                    if (submission == null) {
+                        http
+                    } else {
+                        http
+                            .newBuilder()
+                            .addNetworkInterceptor { chain ->
+                                // Downstream of the native send guards. A second guard failure
+                                // cannot undo a previous attempt on this same call.
+                                submission.reachedNetwork = true
+                                chain.proceed(chain.request())
+                            }.build()
                     }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { res ->
-                                    if (!res.isSuccessful) {
-                                        if (submission != null && method == "PATCH" && res.code == 400) {
-                                            val error = runCatching {
-                                                val bytes = res.peekBody(2049L).bytes()
-                                                require(bytes.size <= 2048)
-                                                StrictJsonReader(bytes.decodeToString(throwOnInvalidSequence = true)).read() as? JSONObject
-                                            }.getOrNull()
-                                            val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
-                                            if (detail != null && submission.refusedMove(detail)) {
-                                                submission.outcome = BotIdentityOutcome.Rejected
-                                            }
-                                        }
-                                        throw ApiException(
-                                            httpMessage(res.code),
-                                            httpCode = res.code,
-                                            retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
-                                            maybeAccepted = submission?.outcome == BotIdentityOutcome.Awaiting ||
-                                                write && (res.code == 408 || (res.code in 500..599 && res.code != 501)),
-                                        )
-                                    }
-                                    val source = res.body.source()
-                                    if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES || source.request(MAX_PROFILE_HTTP_BYTES + 1)) {
-                                        throw ApiException("服务器返回数据超出大小限制", 503, retryable = true)
-                                    }
-                                    val raw =
-                                        Charsets.UTF_8
-                                            .newDecoder()
-                                            .decode(ByteBuffer.wrap(source.readByteArray()))
-                                            .toString()
-                                    if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
+                val call = transport.newCall(request)
+                cont.invokeOnCancellation { call.cancel() }
+                submission?.outcome = BotIdentityOutcome.Awaiting
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (e is NativeWriteGuardAbortedException) {
+                                if (submission != null && !submission.reachedNetwork) {
+                                    submission.outcome = BotIdentityOutcome.NotSent
                                 }
+                                cont.resumeWith(Result.failure(e.originalCause))
+                                return
                             }
-                        cont.resumeWith(result)
-                    }
-                },
-            )
-        }
+                            cont.resumeWith(Result.failure(ApiException("网络或服务暂不可用", retryable = true, maybeAccepted = write)))
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            val result =
+                                runCatching {
+                                    response.use { res ->
+                                        if (!res.isSuccessful) {
+                                            if (submission != null && method == "PATCH" && res.code == 400) {
+                                                val error =
+                                                    runCatching {
+                                                        val bytes = res.peekBody(2049L).bytes()
+                                                        require(bytes.size <= 2048)
+                                                        StrictJsonReader(
+                                                            bytes.decodeToString(throwOnInvalidSequence = true),
+                                                        ).read() as? JSONObject
+                                                    }.getOrNull()
+                                                val detail = error?.takeIf { it.length() == 1 }?.opt("detail") as? String
+                                                if (detail != null && submission.refusedMove(detail)) {
+                                                    submission.outcome = BotIdentityOutcome.Rejected
+                                                }
+                                            }
+                                            throw ApiException(
+                                                httpMessage(res.code),
+                                                httpCode = res.code,
+                                                retryable = res.code == 429 || (res.code in 500..599 && res.code != 501),
+                                                maybeAccepted =
+                                                    submission?.outcome == BotIdentityOutcome.Awaiting ||
+                                                        write &&
+                                                        (res.code == 408 || (res.code in 500..599 && res.code != 501)),
+                                            )
+                                        }
+                                        val source = res.body.source()
+                                        if (res.body.contentLength() > MAX_PROFILE_HTTP_BYTES ||
+                                            source.request(MAX_PROFILE_HTTP_BYTES + 1)
+                                        ) {
+                                            throw ApiException("服务器返回数据超出大小限制", 503, retryable = true)
+                                        }
+                                        val raw =
+                                            Charsets.UTF_8
+                                                .newDecoder()
+                                                .decode(ByteBuffer.wrap(source.readByteArray()))
+                                                .toString()
+                                        if (raw.isBlank()) JSONObject() else StrictJsonReader(raw).read()
+                                    }
+                                }
+                            cont.resumeWith(result)
+                        }
+                    },
+                )
+            }
         if (!roster) checkOwner()
         return reply
     }
@@ -1816,46 +1892,47 @@ internal class AgentDistributionClient(
                 .tag(NativeWriteGuard::class.java, NativeWriteGuard(beforeWrite))
                 .build()
         checkOwner()
-        val bytes = suspendCancellableCoroutine<ByteArray> { cont ->
-            val call = http.newCall(request)
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(
-                        call: Call,
-                        e: IOException,
-                    ) {
-                        if (e is NativeWriteGuardAbortedException) {
-                            cont.resumeWith(Result.failure(e.originalCause))
-                            return
-                        }
-                        cont.resumeWith(Result.failure(ApiException("下载导出归档失败，请稍后重试", retryable = true)))
-                    }
-
-                    override fun onResponse(
-                        call: Call,
-                        response: Response,
-                    ) {
-                        val result =
-                            runCatching {
-                                response.use { res ->
-                                    if (!res.isSuccessful) {
-                                        throw ApiException(httpMessage(res.code), httpCode = res.code)
-                                    }
-                                    val source = res.body.source()
-                                    if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
-                                        source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
-                                    ) {
-                                        throw ApiException("导出归档超过 32 MiB 限制", 413)
-                                    }
-                                    source.readByteArray()
-                                }
+        val bytes =
+            suspendCancellableCoroutine<ByteArray> { cont ->
+                val call = http.newCall(request)
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (e is NativeWriteGuardAbortedException) {
+                                cont.resumeWith(Result.failure(e.originalCause))
+                                return
                             }
-                        cont.resumeWith(result)
-                    }
-                },
-            )
-        }
+                            cont.resumeWith(Result.failure(ApiException("下载导出归档失败，请稍后重试", retryable = true)))
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            val result =
+                                runCatching {
+                                    response.use { res ->
+                                        if (!res.isSuccessful) {
+                                            throw ApiException(httpMessage(res.code), httpCode = res.code)
+                                        }
+                                        val source = res.body.source()
+                                        if (res.body.contentLength() > MAX_ARCHIVE_DOWNLOAD_BYTES ||
+                                            source.request(MAX_ARCHIVE_DOWNLOAD_BYTES + 1)
+                                        ) {
+                                            throw ApiException("导出归档超过 32 MiB 限制", 413)
+                                        }
+                                        source.readByteArray()
+                                    }
+                                }
+                            cont.resumeWith(result)
+                        }
+                    },
+                )
+            }
         checkOwner()
         return bytes
     }

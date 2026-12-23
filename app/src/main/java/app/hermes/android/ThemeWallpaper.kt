@@ -36,12 +36,28 @@ internal fun wallCrop(
     val w = (scale * targetWidth).roundToInt().coerceIn(1, width)
     val h = (scale * targetHeight).roundToInt().coerceIn(1, height)
     return WallCrop(
-        ((width - w) * style.wallpaperFocusLeftPercent / 100.0).roundToInt(),
-        (
-            (height - h) * style.wallpaperFocusTopPercent /
-                100.0
-        ).roundToInt(),
+        ((width - w) * style.wallpaperFocusLeftPercent / 100.0).roundToInt().coerceIn(0, width - w),
+        ((height - h) * style.wallpaperFocusTopPercent / 100.0).roundToInt().coerceIn(0, height - h),
         w,
         h,
     )
 }
+
+/**
+ * Switches wallpaper mode without discarding photo tuning parameters or a remembered photo digest.
+ * Returns `null` only when [target] is [HermesWallpaperKind.Photo] and no valid photo digest exists yet.
+ */
+internal fun switchWallpaperKind(
+    current: HermesThemePackSpec,
+    target: HermesWallpaperKind,
+    rememberedPhotoSha256: String?,
+): HermesThemePackSpec? =
+    when (target) {
+        HermesWallpaperKind.Photo -> {
+            val digest = rememberedPhotoSha256?.takeIf(wallKey::matches) ?: current.wallpaperSha256?.takeIf(wallKey::matches)
+            digest?.let { current.copy(wallpaperKind = HermesWallpaperKind.Photo, wallpaperSha256 = it) }
+        }
+        HermesWallpaperKind.Plain,
+        HermesWallpaperKind.Mist,
+        -> current.copy(wallpaperKind = target, wallpaperSha256 = null)
+    }

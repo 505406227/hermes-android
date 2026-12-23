@@ -1,25 +1,16 @@
 package app.hermes.android
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -28,31 +19,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesBubbleShapeStyle
 import app.hermes.android.designsystem.HermesDarkBase
 import app.hermes.android.designsystem.HermesDensity
-import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesFontFamilyMode
-import app.hermes.android.designsystem.HermesPeekHorizontalRow
-import app.hermes.android.designsystem.HermesTheme
 import app.hermes.android.designsystem.HermesThemeMode
 import app.hermes.android.designsystem.HermesThemePack
 import app.hermes.android.designsystem.HermesThemePackSpec
-import app.hermes.android.designsystem.HermesWallpaperArea
-import app.hermes.android.designsystem.HermesWallpaperKind
-import app.hermes.android.designsystem.ensureMinimumContrast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -82,108 +66,274 @@ internal fun AppearanceSlider(
     )
 }
 
+private data class AppearanceUndo(
+    val previousConfig: HermesThemePackSpec,
+    val removedEntry: InstalledThemeEntry? = null,
+)
+
 @Composable
 internal fun ProfileSettingsAppearance(
     onBack: () -> Unit,
     preferences: HermesThemePreferences? = LocalHermesThemePreferences.current,
+    themeLibrary: ThemeLibrary? = LocalThemeLibrary.current,
+    transfer: RouteFocus.ThemeTransfer? = null,
+    onCopyText: ((String) -> Unit)? = null,
+    marketplaceClient: VsCodeMarketplaceClient = VsCodeMarketplaceClient.shared,
 ) {
     val ambientAppearance = LocalHermesAppearance.current
     var fallbackConfig by remember(ambientAppearance) { mutableStateOf(ambientAppearance) }
     val activeConfig = preferences?.config ?: fallbackConfig
-    var undo by retain { mutableStateOf<HermesThemePackSpec?>(null) }
+    var undo by retain { mutableStateOf<AppearanceUndo?>(null) }
     var feedback by remember { mutableStateOf("") }
-    val themeId = remember(activeConfig) { phoneTextDigest(activeConfig.toString()) }
-    var editor by rememberSaveable { mutableStateOf<String?>(null) }
+    var showWallpaperEditor by rememberSaveable { mutableStateOf(false) }
+    var wallpaperOriginal by retain { mutableStateOf<HermesThemePackSpec?>(null) }
+    var importing by remember { mutableStateOf<HermesThemePackSpec?>(null) }
+    var importPreview by remember { mutableStateOf<ThemeImport?>(null) }
     val app = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val publicServices = rememberPublicServices()
     val favorite = preferences?.favorite
-    val library = LocalThemeLibrary.current
-    val installed =
-        library
-            ?.installed
+    val installedEntries =
+        themeLibrary
+            ?.installedEntries
             ?.collectAsState()
             ?.value
             .orEmpty()
+    val installed = remember(installedEntries) { installedEntries.map { it.spec } }
     val keep =
-        setOfNotNull(activeConfig.wallpaperSha256, favorite?.wallpaperSha256, undo?.wallpaperSha256) +
-            installed.mapNotNull { it.wallpaperSha256 }
+        setOfNotNull(
+            activeConfig.wallpaperSha256,
+            favorite?.wallpaperSha256,
+            undo?.previousConfig?.wallpaperSha256,
+            undo?.removedEntry?.spec?.wallpaperSha256,
+        ) + installed.mapNotNull { it.wallpaperSha256 }
     LaunchedEffect(keep, app) {
         // Leave the current editing session's unsaved choices alone.
         withContext(Dispatchers.IO) { app.wallpaperImages().prune(keep, System.currentTimeMillis() - 24L * 3600 * 1000) }
     }
 
+    fun currentConfig(): HermesThemePackSpec = preferences?.config ?: fallbackConfig
+
     fun applyTheme(
         next: HermesThemePackSpec,
-        allowUndo: Boolean = false,
+        allowUndo: Boolean = true,
         install: Boolean = false,
     ): Boolean {
-        if (next == activeConfig && !install) return true
+        val previous = currentConfig()
+        if (next == previous && !install) return true
         if (preferences == null) {
             fallbackConfig = next
         } else {
-            val saved = if (install && library != null) library.install(listOf(next)) else preferences.useAppearance(next)
+            val saved = if (install && themeLibrary != null) themeLibrary.install(listOf(next)) else preferences.useAppearance(next)
             if (!saved) {
                 feedback = "未能保存更改，已保留之前的外观"
                 return false
             }
         }
-        undo = activeConfig.takeIf { allowUndo && next != it }
+        undo = if (allowUndo && currentConfig() != previous) AppearanceUndo(previous) else null
         feedback = ""
         return true
     }
 
-    ProfileSettingsLayout("外观与主题", onBack) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            SettingsSectionHeader("主题预设", Modifier.weight(1f))
-            ThemeTransferMenu(activeConfig, onApply = { applyTheme(it, allowUndo = true, install = true) })
+    fun installImport(candidate: ThemeImport): Boolean {
+        val entries = candidate.toInstalledEntries()
+        if (entries.isEmpty()) return false
+        val previous = currentConfig()
+        val saved =
+            if (preferences == null) {
+                fallbackConfig = entries.first().applyTo(previous)
+                true
+            } else if (themeLibrary != null) {
+                themeLibrary.installEntries(entries)
+            } else {
+                preferences.useAppearance(entries.first().applyTo(previous))
+            }
+        if (!saved) {
+            feedback = "未能安装主题，已保留当前外观"
+            return false
         }
-        val base = HermesThemePackSpec()
-        HermesPeekHorizontalRow(itemSpacing = 10.dp, contentPadding = PaddingValues(end = 16.dp)) {
-            ThemeThumbnail("默认", base, activeConfig == base) { applyTheme(base) }
-            if (favorite != null) {
-                ThemeThumbnail("我的主题", favorite, activeConfig == favorite && activeConfig != base) {
-                    applyTheme(favorite, true)
+        undo = if (currentConfig() != previous) AppearanceUndo(previous) else null
+        feedback = "已导入并应用主题：${entries.first().spec.displayName}"
+        return true
+    }
+
+    fun installPacks(packs: List<HermesThemePackSpec>): Boolean {
+        if (packs.isEmpty()) return false
+        return installImport(
+            ThemeImport(
+                snapshot = currentConfig(),
+                packs = packs,
+                pending = null,
+                imageMissing = false,
+                scope = ThemeApplyScope.FullPack,
+                origin = ThemeOrigin(ThemeOriginKind.LocalPack),
+            ),
+        )
+    }
+
+    val hasActivityResultRegistry = LocalActivityResultRegistryOwner.current != null
+    val importLauncher =
+        if (hasActivityResultRegistry) {
+            rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                val snapshot = importing
+                if (uri == null || snapshot == null) {
+                    importing = null
+                    return@rememberLauncherForActivityResult
+                }
+                scope.launch {
+                    try {
+                        val candidate =
+                            withContext(Dispatchers.IO) {
+                                require(uri.scheme == "content")
+                                val (fileName, bytes) = readDocumentBytesBounded(app, uri, VSIX_MAX_ARCHIVE_BYTES)
+                                app.prepareThemeImport(parseLocalThemeImport(fileName, bytes), snapshot)
+                            }
+                        if (currentConfig() == snapshot) {
+                            importPreview = candidate
+                        } else {
+                            feedback = "当前外观已变化，请重新导入"
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        val unsupported = HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE
+                        feedback = if (error.message == unsupported) unsupported else "无法导入主题，请检查文件格式及壁纸内容"
+                    } finally {
+                        importing = null
+                    }
                 }
             }
+        } else {
+            null
         }
-        AppearanceChatPreview(activeConfig)
-        ThemeModeControls(activeConfig) { applyTheme(it) }
-        SettingsControlSection("主题色") {
-            HermesPeekHorizontalRow(contentPadding = PaddingValues(end = 12.dp)) {
-                for (pack in HermesThemePack.entries) {
-                    FilterChip(
-                        selected = activeConfig.isBuiltin(pack),
-                        onClick = { applyTheme(activeConfig.withThemePack(pack)) },
-                        label = { Text(pack.label) },
-                    )
-                }
+
+    val startImportFile: () -> Unit = {
+        if (importing == null && importPreview == null) {
+            importing = currentConfig()
+            val launcher = importLauncher
+            if (launcher == null) {
+                importing = null
+                feedback = "当前设备无法打开系统文件选择器"
+            } else {
+                safeLaunchActivityContract(
+                    onLaunch = { launcher.launch(arrayOf("*/*")) },
+                    onUnavailable = {
+                        importing = null
+                        feedback = "当前设备无法打开系统文件选择器"
+                    },
+                )
             }
-        }
-        ThemeReadingControls(activeConfig) { applyTheme(it) }
-        ProfileSettingsRow("背景壁纸", activeConfig.wallpaperKind.label, onClick = { editor = themeId })
-        if (preferences != null) {
-            ProfileSettingsRow("保存为我的主题", enabled = favorite != activeConfig, showChevron = false) {
-                feedback = if (preferences.saveFavorite()) "" else "未能保存主题，请重试"
-            }
-        }
-        if (feedback.isNotBlank()) Text(feedback, color = MaterialTheme.colorScheme.error)
-        ProfileSettingsRow("恢复默认外观", showChevron = false) { applyTheme(HermesThemePackSpec(), true) }
-        undo?.let { previous ->
-            TextButton(onClick = { applyTheme(previous) }) { Text("撤销外观更改") }
         }
     }
-    if (editor == themeId) {
-        val original = activeConfig
+
+    val copyManifest: (HermesThemePackSpec) -> Unit = { spec ->
+        val json = spec.toManifestJson().toString(2)
+        if (onCopyText != null) {
+            onCopyText(json)
+            feedback = "已复制主题配置（不含图片）"
+        } else {
+            val copied =
+                runCatching {
+                    val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching false
+                    manager.setPrimaryClip(ClipData.newPlainText("Hermes theme", json))
+                    true
+                }.getOrDefault(false)
+            feedback = if (copied) "已复制主题配置（不含图片）" else "未能复制主题配置"
+        }
+    }
+
+    ThemeGalleryScreen(
+        activePack = activeConfig,
+        installedPacks = installed,
+        installedEntries = installedEntries,
+        onApplyPack = { pack -> applyTheme(pack, allowUndo = true) },
+        onSelectEntry = { entry -> applyTheme(entry.applyTo(currentConfig()), allowUndo = true) },
+        onInstallPacks = { packs -> installPacks(packs) },
+        onInstallPacksResult = ::installPacks,
+        onInstallImport = ::installImport,
+        onRemoveInstalled = { id ->
+            val removed = installedEntries.firstOrNull { it.key == id }
+            val previous = currentConfig()
+            val wasActive = previous.installedKey == id
+            if (themeLibrary?.removeInstalled(id) == true) {
+                undo = AppearanceUndo(previous, removed)
+                val name = removed?.spec?.displayName ?: "主题"
+                feedback =
+                    if (wasActive) {
+                        "已移除「$name」，配色已切回「窗光」，可点撤销恢复"
+                    } else {
+                        "已移除「$name」，可点撤销恢复"
+                    }
+            } else {
+                feedback = "未能移除主题"
+            }
+        },
+        onBack = onBack,
+        onExportThemePack = copyManifest,
+        onImportThemePackFile = startImportFile,
+        marketplaceClient = remember(marketplaceClient, publicServices) { marketplaceClient.withServices(publicServices) },
+        transfer = transfer,
+        favoritePack = favorite,
+        canUndo = undo != null,
+        feedback = feedback,
+        onUndo = {
+            val pending = undo ?: return@ThemeGalleryScreen
+            val removed = pending.removedEntry
+            if (removed != null && themeLibrary != null) {
+                if (themeLibrary.restoreInstalled(removed, activeConfig = pending.previousConfig)) {
+                    undo = null
+                    feedback = "已恢复「${removed.spec.displayName}」"
+                } else {
+                    feedback = "未能恢复已移除的主题"
+                }
+            } else if (applyTheme(pending.previousConfig, allowUndo = false)) {
+                feedback = "已撤销上次外观更改"
+            }
+        },
+        onSaveFavorite =
+            if (preferences != null) {
+                {
+                    feedback = if (preferences.saveFavorite()) "已保存为我的主题" else "未能保存主题，请重试"
+                }
+            } else {
+                null
+            },
+        onResetDefault = { applyTheme(HermesThemePackSpec(), allowUndo = true) },
+        onOpenWallpaper = {
+            wallpaperOriginal = currentConfig()
+            showWallpaperEditor = true
+        },
+        onFeedback = { feedback = it },
+        services = publicServices,
+    )
+
+    if (showWallpaperEditor) {
+        val original = wallpaperOriginal ?: activeConfig.also { wallpaperOriginal = it }
         WallpaperEditor(
-            original,
-            onDismiss = { editor = null },
+            original = original,
+            onDismiss = {
+                showWallpaperEditor = false
+                wallpaperOriginal = null
+            },
             onApply = { draft ->
-                if (original == activeConfig && applyTheme(draft, true)) {
-                    editor = null
+                if (original == currentConfig() && applyTheme(draft, allowUndo = true)) {
+                    showWallpaperEditor = false
+                    wallpaperOriginal = null
                     true
                 } else {
                     false
                 }
             },
+        )
+    }
+
+    importPreview?.let { candidate ->
+        ThemeImportDialog(
+            candidate = candidate,
+            active = activeConfig,
+            onApply = { it.snapshot == currentConfig() && installImport(it) },
+            onDismiss = { importPreview = null },
+            onNotice = { feedback = it },
         )
     }
 }
@@ -196,6 +346,7 @@ internal fun ThemeModeControls(
     spec: HermesThemePackSpec,
     apply: (HermesThemePackSpec) -> Unit,
 ) {
+    val effectiveDark = spec.themeMode.resolveDark(isSystemInDarkTheme())
     SettingsControlSection("明暗模式") {
         SettingsChoiceLine(HermesThemeMode.entries, spec.themeMode, { it.label }) {
             apply(spec.copy(themeMode = it))
@@ -205,6 +356,13 @@ internal fun ThemeModeControls(
         SettingsChoiceLine(HermesDarkBase.entries, spec.darkBase, { it.label }) {
             apply(spec.copy(darkBase = it))
         }
+        if (!effectiveDark) {
+            Text(
+                text = "当前为浅色画面，切换至深色或系统深色时生效",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -212,19 +370,25 @@ internal fun ThemeModeControls(
 internal fun ThemeReadingControls(
     spec: HermesThemePackSpec,
     apply: (HermesThemePackSpec) -> Unit,
+    includeReadingSize: Boolean = true,
+    includeFontFamily: Boolean = true,
 ) {
     SettingsControlSection("内容密度") {
         SettingsChoiceLine(HermesDensity.entries, spec.density, { it.label }) {
             apply(spec.copy(density = it))
         }
     }
-    SettingsControlSection("字体") {
-        SettingsChoiceLine(HermesFontFamilyMode.entries, spec.fontFamilyMode, { it.label }) {
-            apply(spec.copy(fontFamilyMode = it))
+    if (includeFontFamily) {
+        SettingsControlSection("字体") {
+            SettingsChoiceLine(HermesFontFamilyMode.entries, spec.fontFamilyMode, { it.label }) {
+                apply(spec.copy(fontFamilyMode = it))
+            }
         }
     }
-    SettingsControlSection("消息字号") {
-        ReadingSizePicker(spec.readingSize) { apply(spec.copy(readingSize = it)) }
+    if (includeReadingSize) {
+        SettingsControlSection("消息字号") {
+            ReadingSizePicker(spec.readingSize) { apply(spec.copy(readingSize = it)) }
+        }
     }
     SettingsControlSection("气泡形状") {
         SettingsChoiceLine(HermesBubbleShapeStyle.entries, spec.bubbleShapeStyle, { it.label }) {
@@ -241,146 +405,4 @@ internal fun ThemeReadingControls(
         checked = spec.reduceMotion,
         onCheckedChange = { apply(spec.copy(reduceMotion = it)) },
     )
-}
-
-@Composable
-private fun ThemeThumbnail(
-    name: String,
-    appearance: HermesThemePackSpec,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val edge = if (selected) scheme.primary else scheme.outlineVariant
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier
-            .width(108.dp)
-            .clip(shape)
-            .selectable(selected, role = Role.RadioButton, onClick = onClick)
-            .border(
-                if (selected) 2.dp else 1.dp,
-                edge,
-                shape,
-            ).padding(7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        HermesTheme(appearance) {
-            val palette = MaterialTheme.colorScheme
-            val shade =
-                if (appearance.wallpaperKind ==
-                    HermesWallpaperKind.Photo
-                ) {
-                    Modifier
-                } else {
-                    Modifier.readingWallpaper(HermesWallpaperArea.Chat, preview = true)
-                }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.surfaceContainer)
-                    .then(shade)
-                    .padding(7.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(Modifier.align(Alignment.End).size(40.dp, 11.dp).background(palette.primary, RoundedCornerShape(7.dp)))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    AppIcon(
-                        if (appearance.wallpaperKind ==
-                            HermesWallpaperKind.Photo
-                        ) {
-                            AppIconName.Photo
-                        } else {
-                            AppIconName.Robot
-                        },
-                        size = 17.dp,
-                        tint = palette.primary,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.size(43.dp, 4.dp).background(palette.onSurfaceVariant.copy(alpha = .65f), RoundedCornerShape(3.dp)))
-                        Box(Modifier.size(28.dp, 4.dp).background(palette.onSurfaceVariant.copy(alpha = .4f), RoundedCornerShape(3.dp)))
-                    }
-                }
-            }
-        }
-        Text(name, style = MaterialTheme.typography.labelLarge, color = if (selected) scheme.primary else scheme.onSurface)
-    }
-}
-
-@Composable
-internal fun AppearanceChatPreview(
-    appearance: HermesThemePackSpec,
-    pending: PendingWallpaper? = null,
-    modifier: Modifier = Modifier,
-    title: String = "聊天外观预览",
-    codeSample: ThemeColorTokens? = null,
-) {
-    HermesTheme(appearance) {
-        val scheme = MaterialTheme.colorScheme
-        val spacing = HermesDesign.dimens.spacing
-        Surface(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = scheme.surfaceContainerLow) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .readingWallpaper(
-                        HermesWallpaperArea.Chat,
-                        preview = true,
-                        pending = pending,
-                    ).padding(spacing.cardPadding),
-                verticalArrangement = Arrangement.spacedBy(spacing.sm),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        title,
-                        Modifier.weight(1f),
-                        color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    AppIcon(AppIconName.Attach, size = 18.dp, tint = scheme.onSurfaceVariant)
-                    AppIcon(AppIconName.Mic, size = 18.dp, tint = scheme.onSurfaceVariant)
-                }
-                ReadingDensity {
-                    Surface(
-                        modifier = Modifier.align(Alignment.End),
-                        shape = userMessageShape(),
-                        color = scheme.primaryContainer,
-                    ) {
-                        Text(
-                            "周末想去江边走走。",
-                            Modifier.padding(horizontal = spacing.bubbleHorizontal, vertical = spacing.bubbleVertical),
-                            color = scheme.onPrimaryContainer,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                    Text(
-                        "从老码头出发，沿江往西走半小时，刚好能赶上日落。回程可以穿过公园，顺路去街角的面包店。",
-                        modifier = Modifier.assistantReadingSurface(),
-                        color = scheme.onSurface,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-                if (codeSample != null) {
-                    Text(
-                        "val theme = retintTheme(base, accent)",
-                        color = ensureMinimumContrast(codeSample.syntaxKeyword.toComposeColor(), codeSample.bgCode.toComposeColor()),
-                        style = HermesDesign.textStyles.codeBlock,
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .background(codeSample.bgCode.toComposeColor(), RoundedCornerShape(HermesDesign.dimens.radii.codeBlock))
-                                .padding(spacing.sm),
-                    )
-                    HermesTonalBadge(text = "已同步", tone = HermesBadgeTone.Success)
-                } else {
-                    ResponseWaitingDots(LocalPalette.current)
-                }
-            }
-        }
-    }
 }

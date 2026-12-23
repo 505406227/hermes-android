@@ -25,12 +25,18 @@ internal fun mediaReference(value: String): String {
 
 /** Parse candidates only. No DNS, preview, playback, cookie or server call until the user presses play. */
 internal fun transcriptMedia(markdown: String): List<TranscriptMediaItem> =
-    RichEmbedUrlClassifier.extractFromMarkdown(markdown, maxItems = 8, knownProvidersOnly = false)
+    RichEmbedUrlClassifier
+        .extractFromMarkdown(markdown, maxItems = 8, knownProvidersOnly = false)
         .mapNotNull { descriptor ->
             if (descriptor.provider != RichEmbedProvider.GENERIC_WEB) return@mapNotNull null
             val url = RichEmbedUrlClassifier.isSafePublicHttpsUrl(descriptor.canonicalUrl) ?: return@mapNotNull null
             val mime =
-                when (url.pathSegments.lastOrNull()?.substringAfterLast('.')?.lowercase()) {
+                when (
+                    url.pathSegments
+                        .lastOrNull()
+                        ?.substringAfterLast('.')
+                        ?.lowercase()
+                ) {
                     "mp3" -> "audio/mpeg"
                     "m4a" -> "audio/mp4"
                     "wav" -> "audio/wav"
@@ -67,15 +73,16 @@ internal class TranscriptStream(
     private var endExclusive = -1L
     private var cursor = 0L
     private var validator: String? = null
+
     @Volatile var length = -1L
         private set
+
     @Volatile var issue: ServiceIssue? = null
         private set
 
     fun routeChanged(): Boolean = owner.epochFor(target) != epoch
 
-    private fun current() =
-        !closed.get() && owner.isCurrent(target) && owner.epochFor(target) == epoch && allowed()
+    private fun current() = !closed.get() && owner.isCurrent(target) && owner.epochFor(target) == epoch && allowed()
 
     private fun requireCurrent() {
         if (!current()) throw IOException("播放已停止")
@@ -85,12 +92,14 @@ internal class TranscriptStream(
         requireCurrent()
         response.getAndSet(null)?.close()
         endExclusive = -1L
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept-Encoding", "identity")
-            .header("Range", "bytes=$position-")
-            .apply { validator?.let { header("If-Range", it) } }
-            .build()
+        val request =
+            Request
+                .Builder()
+                .url(url)
+                .header("Accept-Encoding", "identity")
+                .header("Range", "bytes=$position-")
+                .apply { validator?.let { header("If-Range", it) } }
+                .build()
         val next = http.newCall(request)
         call.set(next)
         if (!current()) {
@@ -111,9 +120,15 @@ internal class TranscriptStream(
                     val start = fields?.get(1)?.toLongOrNull()
                     val end = fields?.get(2)?.toLongOrNull()
                     val total = fields?.get(3)?.toLongOrNull()
-                    if (start != position || end == null || total == null || end < position || end >= total ||
+                    if (start != position ||
+                        end == null ||
+                        total == null ||
+                        end < position ||
+                        end >= total ||
                         reply.body.contentLength().let { it >= 0L && it != end - position + 1L }
-                    ) throw IOException("媒体范围无效")
+                    ) {
+                        throw IOException("媒体范围无效")
+                    }
                     endExclusive = end + 1
                     total
                 }
@@ -123,9 +138,12 @@ internal class TranscriptStream(
                 }
             }
         val content = reply.body.contentType()
-        if (content != null && content.type !in setOf("audio", "video") &&
+        if (content != null &&
+            content.type !in setOf("audio", "video") &&
             !(content.type == "application" && content.subtype == "octet-stream")
-        ) throw IOException("无法识别媒体格式")
+        ) {
+            throw IOException("无法识别媒体格式")
+        }
         val tag = reply.header("ETag")?.takeIf { it.startsWith("\"") && it.length <= 256 }
         if ((length >= 0L && length != size) || (validator != null && validator != tag)) {
             throw IOException("媒体内容已变化")
@@ -152,7 +170,12 @@ internal class TranscriptStream(
     }
 
     @Synchronized
-    fun readAt(position: Long, data: ByteArray, offset: Int, size: Int): Int {
+    fun readAt(
+        position: Long,
+        data: ByteArray,
+        offset: Int,
+        size: Int,
+    ): Int {
         require(position >= 0L && size >= 0 && offset >= 0 && offset <= data.size - size)
         requireCurrent()
         if (size == 0) return 0
@@ -184,6 +207,13 @@ internal class TranscriptDataSource(
     private val stream: TranscriptStream,
 ) : MediaDataSource() {
     override fun getSize(): Long = stream.length
-    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int) = stream.readAt(position, buffer, offset, size)
+
+    override fun readAt(
+        position: Long,
+        buffer: ByteArray,
+        offset: Int,
+        size: Int,
+    ) = stream.readAt(position, buffer, offset, size)
+
     override fun close() = stream.close()
 }

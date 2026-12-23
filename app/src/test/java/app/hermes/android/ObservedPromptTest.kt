@@ -11,18 +11,20 @@ class ObservedPromptTest {
     private val checkpoint = NativeCheckpoint("a".repeat(32), 0L, "known", maybeAccepted = true)
     private val stream = NativeTurnStream(checkpoint).apply { bind("known", 3L) }
     private val turn = LiveTurn().apply { native = stream }
-    private val session = SessionState("local").apply {
-        botProfile = "default"
-        sessionId = "session-a"
-        observedNative = checkpoint
-        live = turn
-    }
+    private val session =
+        SessionState("local").apply {
+            botProfile = "default"
+            sessionId = "session-a"
+            observedNative = checkpoint
+            live = turn
+        }
 
-    private fun receipt() = JSONObject()
-        .put("ref", JSONObject().put("session_id", "session-a"))
-        .put("admission_id", "known")
-        .put("execution_generation", 3)
-        .put("status", "running")
+    private fun receipt() =
+        JSONObject()
+            .put("ref", JSONObject().put("session_id", "session-a"))
+            .put("admission_id", "known")
+            .put("execution_generation", 3)
+            .put("status", "running")
 
     @Test
     fun readingProgressNeverTakesOverAndCompletionUsesOnlyTheExactResult() {
@@ -33,10 +35,17 @@ class ObservedPromptTest {
         assertNull(stream.connection)
         assertTrue(PromptTakeover.eligible(session, turn))
         assertTrue(turn.parts.isEmpty())
-        val finished = receipt().put("status", "terminal").put("outcome", "completed")
-            .put("result", JSONObject().put("final_response", "已完成").put(
-                "persisted_turn", JSONObject().put("user_row_id", 8).put("final_assistant_row_id", 9),
-            ))
+        val finished =
+            receipt()
+                .put("status", "terminal")
+                .put("outcome", "completed")
+                .put(
+                    "result",
+                    JSONObject().put("final_response", "已完成").put(
+                        "persisted_turn",
+                        JSONObject().put("user_row_id", 8).put("final_assistant_row_id", 9),
+                    ),
+                )
         val result = requireNotNull(session.applyObservedReceipt(turn, finished))
         assertEquals(9L, result.assistantRowId)
         assertEquals("completed", result.status)

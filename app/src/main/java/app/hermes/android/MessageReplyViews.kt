@@ -42,10 +42,17 @@ internal class ReplySelection {
         if (session.messages.singleOrNull { it.serverId == reply.rowId } != message) return false
         val profile = session.botProfile ?: return false
         val id = session.sessionId ?: return false
-        proposal = ReplyProposal(
-            DraftReply(profile, id, reply), selected, session.queue.draftReply,
-            session, session.historySessionId, session.historyEpoch, session.accessRevision, message,
-        )
+        proposal =
+            ReplyProposal(
+                DraftReply(profile, id, reply),
+                selected,
+                session.queue.draftReply,
+                session,
+                session.historySessionId,
+                session.historyEpoch,
+                session.accessRevision,
+                message,
+            )
         return true
     }
 }
@@ -61,10 +68,16 @@ internal data class ReplyProposal(
     private val original: ChatMsg,
 ) {
     fun validFor(session: SessionState): Boolean =
-        target === session && session.historySessionId == physical && session.historyEpoch == history &&
-            session.accessRevision == revision && !session.stale &&
-            draft.matches(session.botProfile, session.sessionId) && !session.directoryViewOnly &&
-            !session.showingPreview && !session.previewUnavailable && session.hostedRoomKey == null &&
+        target === session &&
+            session.historySessionId == physical &&
+            session.historyEpoch == history &&
+            session.accessRevision == revision &&
+            !session.stale &&
+            draft.matches(session.botProfile, session.sessionId) &&
+            !session.directoryViewOnly &&
+            !session.showingPreview &&
+            !session.previewUnavailable &&
+            session.hostedRoomKey == null &&
             session.queue.draftReply == previous &&
             session.messages.singleOrNull { it.serverId == draft.message.rowId } == original
 }

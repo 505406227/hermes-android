@@ -269,19 +269,23 @@ internal class Wave2WorkspaceController(
         private set
     var kanbanSnapshot by mutableStateOf(KanbanBoardSnapshot())
         private set
-    val usage = AnalyticsReads(
-        scope, WorkspaceReadStores(appContext, accountKey)::forProfile,
-        { owner -> analyticsOwner(owner.profile, owner.auth) == owner }, analytics::fetchAnalytics,
-    )
-    private val serverReads = ServerDiscoveryReads(
-        scope = scope,
-        home = api.origin.toString(),
-        authorized = ::isCurrentAuth,
-        nativeGeneration = { api.nativeGateway.authenticationGeneration },
-        readHealth = { api.services.checks.status(it, probeTransport) },
-        readCloud = cloudDiscovery::fetchCloudMachines,
-        services = { api.services },
-    )
+    val usage =
+        AnalyticsReads(
+            scope,
+            WorkspaceReadStores(appContext, accountKey)::forProfile,
+            { owner -> analyticsOwner(owner.profile, owner.auth) == owner },
+            analytics::fetchAnalytics,
+        )
+    private val serverReads =
+        ServerDiscoveryReads(
+            scope = scope,
+            home = api.origin.toString(),
+            authorized = ::isCurrentAuth,
+            nativeGeneration = { api.nativeGateway.authenticationGeneration },
+            readHealth = { api.services.checks.status(it, probeTransport) },
+            readCloud = cloudDiscovery::fetchCloudMachines,
+            services = { api.services },
+        )
     val cloudSnapshot get() = serverReads.cloud
     val cloudDiscoveryChecked get() = serverReads.cloudChecked
     val libraryArtifacts by derivedStateOf {
@@ -381,13 +385,18 @@ internal class Wave2WorkspaceController(
             routinesSupport = routinesSupport,
             isSessionAuthority = isSessionAuthority && allowedProfile != null,
             analyticsAvailable = analyticsOk,
-            foreignImportSupported = allowedProfile != null &&
-                sprint.capabilityCache.support(
-                    GatewayCapabilityKey(
-                        dashboardOrigin = api.origin.toString(), accountKey = accountKey, authGeneration = gatewayAuthGen,
-                        canonicalProfile = allowedProfile, connectionGeneration = connGen, methodOrEndpoint = "session.foreign.list",
-                    ),
-                ) != CapabilitySupport.UNSUPPORTED,
+            foreignImportSupported =
+                allowedProfile != null &&
+                    sprint.capabilityCache.support(
+                        GatewayCapabilityKey(
+                            dashboardOrigin = api.origin.toString(),
+                            accountKey = accountKey,
+                            authGeneration = gatewayAuthGen,
+                            canonicalProfile = allowedProfile,
+                            connectionGeneration = connGen,
+                            methodOrEndpoint = "session.foreign.list",
+                        ),
+                    ) != CapabilitySupport.UNSUPPORTED,
             subagentAvailable = subagentAvailable,
         )
     }
@@ -986,8 +995,12 @@ internal class Wave2WorkspaceController(
     // Read-Only Analytics & GitHub PR / Linear Proxy Previews
     // ------------------------------------------------------------------------
 
-    fun analyticsOwner(profile: String?, authGen: Int): AnalyticsOwner? =
-        profile?.takeIf { isCurrentAuth(authGen) && isProfileAllowed(it) }
+    fun analyticsOwner(
+        profile: String?,
+        authGen: Int,
+    ): AnalyticsOwner? =
+        profile
+            ?.takeIf { isCurrentAuth(authGen) && isProfileAllowed(it) }
             ?.let { name -> directoryGrant(name)?.let { AnalyticsOwner(name, authGen, it) } }
 
     // ------------------------------------------------------------------------
@@ -1018,8 +1031,12 @@ internal class Wave2WorkspaceController(
     ) {
         val credentials = dashboard.credentialRevision
         if (server.isCleartextHttp) return
-        fun valid() = server in dashboard.servers && dashboard.account?.api === api &&
-            server.origin != api.origin && credentials == dashboard.credentialRevision
+
+        fun valid() =
+            server in dashboard.servers &&
+                dashboard.account?.api === api &&
+                server.origin != api.origin &&
+                credentials == dashboard.credentialRevision
         serverReads.login(server, authGen, force, ::valid) {
             val signedIn = withContext(Dispatchers.IO) { dashboard.savedServerCredentialUserId(server) != null }
             if (signedIn || !valid()) emptyList() else dashboard.fetchAuthProviders(server)
@@ -1184,17 +1201,30 @@ internal class Wave2WorkspaceController(
     ): List<String> {
         val capturedEpoch = boundaryEpoch
         val grant = sprint.captureProfileEpoch(profile)
-        fun valid() = isCurrent(authGen, capturedEpoch) && isProfileAllowed(profile) &&
-            sprint.captureProfileEpoch(profile) == grant && session.botProfile == profile && allowed()
+
+        fun valid() =
+            isCurrent(authGen, capturedEpoch) &&
+                isProfileAllowed(profile) &&
+                sprint.captureProfileEpoch(profile) == grant &&
+                session.botProfile == profile &&
+                allowed()
         if (!valid()) return emptyList()
         handoffErrorBySession.remove(session.key)
         return try {
             val targets = api.scheduledTasks(profile).deliveryTargets()
-            if (!valid()) emptyList() else targets
-                .filter { it.homeTargetSet }
-                .map { it.id.substringBefore(':').trim().lowercase() }
-                .filter { it.isNotEmpty() && it != "local" && it != "room" }
-                .distinct()
+            if (!valid()) {
+                emptyList()
+            } else {
+                targets
+                    .filter { it.homeTargetSet }
+                    .map {
+                        it.id
+                            .substringBefore(':')
+                            .trim()
+                            .lowercase()
+                    }.filter { it.isNotEmpty() && it != "local" && it != "room" }
+                    .distinct()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -1223,12 +1253,20 @@ internal class Wave2WorkspaceController(
         handoffErrorBySession.remove(session.key)
         val profileEpoch = sprint.captureProfileEpoch(profile)
         val sessionEpoch = sprint.captureSessionEpoch(session.key)
+
         fun verifyTransfer() {
-            if (!isCurrent(authGen, capturedEpoch) || !allowed() || session.live?.finished == false ||
-                session.runJob?.isActive == true || session.botProfile != profile || platform !in configured ||
-                !isProfileAllowed(profile) || sprint.captureProfileEpoch(profile) != profileEpoch ||
+            if (!isCurrent(authGen, capturedEpoch) ||
+                !allowed() ||
+                session.live?.finished == false ||
+                session.runJob?.isActive == true ||
+                session.botProfile != profile ||
+                platform !in configured ||
+                !isProfileAllowed(profile) ||
+                sprint.captureProfileEpoch(profile) != profileEpoch ||
                 !sprint.isSessionEpochCurrent(session.key, sessionEpoch)
-            ) throw CancellationException("会话或平台已变化")
+            ) {
+                throw CancellationException("会话或平台已变化")
+            }
         }
         scope.launch {
             try {
@@ -1255,13 +1293,19 @@ internal class Wave2WorkspaceController(
                                 if (session.sessionId != handle.attached.sessionId ||
                                     handle.connection.profile != profile ||
                                     handle.connection.subscription?.sessionId != session.sessionId
-                                ) throw CancellationException("接收会话已变化")
+                                ) {
+                                    throw CancellationException("接收会话已变化")
+                                }
                             },
                         )
                     }
-                if (!isCurrent(authGen, capturedEpoch) || !isProfileAllowed(profile) ||
-                    sprint.captureProfileEpoch(profile) != profileEpoch || !sprint.isSessionEpochCurrent(session.key, sessionEpoch)
-                ) return@launch
+                if (!isCurrent(authGen, capturedEpoch) ||
+                    !isProfileAllowed(profile) ||
+                    sprint.captureProfileEpoch(profile) != profileEpoch ||
+                    !sprint.isSessionEpochCurrent(session.key, sessionEpoch)
+                ) {
+                    return@launch
+                }
                 when (outcome) {
                     is SessionMutationOutcome.Applied -> onSuccess()
                     is SessionMutationOutcome.Rejected -> handoffErrorBySession[session.key] = outcome.reason
@@ -1294,7 +1338,9 @@ internal class Wave2WorkspaceController(
     fun visibleReactions(session: SessionState): Map<Long, List<MessageReactionItem>> =
         if (reactionOwners[session.key]?.belongsTo(session) == true && !session.showingPreview) {
             reactionsBySession[session.key].orEmpty()
-        } else emptyMap()
+        } else {
+            emptyMap()
+        }
 
     fun seedReactionsFromHistory(session: SessionState) {
         val sessionKey = session.key
@@ -1351,23 +1397,40 @@ internal class Wave2WorkspaceController(
         val route = services.epochFor(service)
         val key = session.key to rowId
         val ticket = Any()
-        if (rowId <= 0L || key in reactionRequests ||
+        if (rowId <= 0L ||
+            key in reactionRequests ||
             (emoji != null && !isValidMessageReactionEmoji(emoji)) ||
             (emoji == null && expected.none { it.author == "user" })
-        ) return
+        ) {
+            return
+        }
         val original = session.messages.singleOrNull { it.serverId == rowId } ?: return
+
         fun current() =
-            isCurrent(authGen, capturedEpoch) && owner.belongsTo(session) && owner.hasCandidate(session) &&
-                !session.directoryViewOnly && !session.showingPreview && !session.stale && session.hostedRoomKey == null &&
-                profile == session.botProfile && isProfileAllowed(profile) && directoryGrant(profile) == grant &&
+            isCurrent(authGen, capturedEpoch) &&
+                owner.belongsTo(session) &&
+                owner.hasCandidate(session) &&
+                !session.directoryViewOnly &&
+                !session.showingPreview &&
+                !session.stale &&
+                session.hostedRoomKey == null &&
+                profile == session.botProfile &&
+                isProfileAllowed(profile) &&
+                directoryGrant(profile) == grant &&
                 sprint.isSessionAllowed(authGen, profile, profileEpoch, session.key, sessionEpoch) &&
-                !sprint.isDirectoryDenied(profile) && !sprint.isPhysicalSessionDenied(profile, history) &&
+                !sprint.isDirectoryDenied(profile) &&
+                !sprint.isPhysicalSessionDenied(profile, history) &&
                 !sprint.isPhysicalSessionDenied(profile, canonical) &&
                 session.messages.singleOrNull { it.serverId == rowId } == original &&
                 reactionOwners[session.key]?.belongsTo(session) == true
-        fun canUpdate() = current() && reactionRequests[key] === ticket &&
-            visibleReactions(session)[rowId].orEmpty() == expected &&
-            api.services === services && services.epochFor(service) == route
+
+        fun canUpdate() =
+            current() &&
+                reactionRequests[key] === ticket &&
+                visibleReactions(session)[rowId].orEmpty() == expected &&
+                api.services === services &&
+                services.epochFor(service) == route
+
         fun guard() {
             if (!stillReading() || !canUpdate()) throw ApiException("消息已变化，请重新核对。", 412)
         }
@@ -1391,7 +1454,9 @@ internal class Wave2WorkspaceController(
                         guard()
                         if (!handle.attached.matches(canonical, setOf(canonical, history)) ||
                             handle.attached.storedSessionId != history
-                        ) throw ApiException("会话已变化，请刷新对话。", 412)
+                        ) {
+                            throw ApiException("会话已变化，请刷新对话。", 412)
+                        }
                         sprint.sessionControl.reactToMessage(
                             connection = handle.connection,
                             profile = profile,
@@ -1410,17 +1475,24 @@ internal class Wave2WorkspaceController(
                             session.queueNotice = "回应已变化，请核对。"
                         }
                     }
-                    else -> if (stillReading()) {
-                        session.queueNotice =
-                            if (outcome == SessionMutationOutcome.Unavailable) "当前服务不支持回应。"
-                            else "无法确认回应，请刷新对话。"
-                    }
+                    else ->
+                        if (stillReading()) {
+                            session.queueNotice =
+                                if (outcome == SessionMutationOutcome.Unavailable) {
+                                    "当前服务不支持回应。"
+                                } else {
+                                    "无法确认回应，请刷新对话。"
+                                }
+                        }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (canUpdate() && error is ApiException && error.httpCode == 401) onUnauthorized(authGen)
-                else if (canUpdate() && stillReading()) session.queueNotice = "未能核实回应，请检查权限和连接。"
+                if (canUpdate() && error is ApiException && error.httpCode == 401) {
+                    onUnauthorized(authGen)
+                } else if (canUpdate() && stillReading()) {
+                    session.queueNotice = "未能核实回应，请检查权限和连接。"
+                }
             } finally {
                 if (reactionRequests[key] === ticket) {
                     reactionRequests.remove(key)
@@ -1434,12 +1506,18 @@ internal class Wave2WorkspaceController(
     // Session Maintenance: Empty Sessions, Foreign Import, Auto-Archive
     // ------------------------------------------------------------------------
 
-    fun removeDeletedSessionArtifacts(profile: String, ids: Set<String>) {
+    fun removeDeletedSessionArtifacts(
+        profile: String,
+        ids: Set<String>,
+    ) {
         libraryIndex.removeSessions(profile, ids)
         refreshLibraryArtifacts()
     }
 
-    fun cleanupTarget(profile: String?, authGen: Int): EmptySessionTarget? {
+    fun cleanupTarget(
+        profile: String?,
+        authGen: Int,
+    ): EmptySessionTarget? {
         if (profile == null || !isCurrentAuth(authGen) || !isProfileAllowed(profile)) return null
         val grant = directoryGrant(profile) ?: return null
         val directory = api.services
@@ -1457,8 +1535,12 @@ internal class Wave2WorkspaceController(
         val directory = api.services
         val countRoute = directory.rest("/api/sessions/empty/count", profile = target.profile)
         val removeRoute = directory.rest("/api/sessions/empty", method = "DELETE", profile = target.profile)
-        fun current() = api.services === directory && isCurrent(target.authGen, captured) &&
-            target == cleanupTarget(target.profile, target.authGen)
+
+        fun current() =
+            api.services === directory &&
+                isCurrent(target.authGen, captured) &&
+                target == cleanupTarget(target.profile, target.authGen)
+
         fun checkAccess() {
             if (directory.epochFor(countRoute) != target.route) throw ApiException("连接已变化。请重新统计。", 412)
             if (!current()) throw ApiException("当前 Bot 不可用", 403)
@@ -1516,8 +1598,18 @@ internal class Wave2WorkspaceController(
         onVerifiedTools: (List<Part.Tool>) -> Unit = {},
     ) {
         if (!isProfileAllowed(profile) || sessionId.isBlank() || messages.isEmpty()) return
+        if (sessionId.sessionProfile()?.let { it != profile } == true) return
         val owner = libraryIndex.sourceOwner(profile) ?: return
-        val committed = messages.filter { it.role == "assistant" && it.completedReply && it.serverId != null && it.nativeFailure == null }
+        val rawId = sessionId.rawSessionId()
+        val history = profileSessionKey(profile, rawId)
+        val committed =
+            messages.filter {
+                it.role == "assistant" &&
+                    it.completedReply &&
+                    it.serverId != null &&
+                    it.nativeFailure == null &&
+                    it.matchesArtifactSource(history, owner)
+            }
         if (committed.isEmpty()) return
         val mapped =
             committed.map { msg ->
@@ -1528,11 +1620,12 @@ internal class Wave2WorkspaceController(
                     serverId = msg.serverId,
                     orderedParts = msg.parts,
                     reactions = msg.reactions,
+                    sourceOwner = msg.sourceOwner,
+                    sourceHistory = msg.sourceHistory,
                 )
             }
         val generation = currentAuthGeneration()
         val epoch = boundaryEpoch
-        val rawId = sessionId.rawSessionId()
         val retained = sprint.captureDeliveryAccess(profile, rawId)
         val grant = directoryGrant(profile)
         val route = captureFileRoute()
@@ -1548,7 +1641,13 @@ internal class Wave2WorkspaceController(
                         deliveryTimes = committed.filter { it.sentAt > 0 }.associate { requireNotNull(it.serverId) to it.sentAt },
                     )
                 }
-            if (!isCurrent(generation, epoch) || !isProfileAllowed(profile) || !retained() || directoryGrant(profile) != grant) return@launch
+            if (!isCurrent(generation, epoch) ||
+                !isProfileAllowed(profile) ||
+                !retained() ||
+                directoryGrant(profile) != grant
+            ) {
+                return@launch
+            }
             if (libraryIndex.sourceOwner(profile) != owner) return@launch
             libraryIndex.recordDeliveries(deliveries)
             if (grant == null || !route()) return@launch
@@ -1557,7 +1656,9 @@ internal class Wave2WorkspaceController(
                 if (!isCurrent(generation, epoch) ||
                     !isProfileAllowed(profile) ||
                     directoryGrant(profile) != grant ||
-                    libraryIndex.sourceOwner(profile) != owner || !retained() || !route()
+                    libraryIndex.sourceOwner(profile) != owner ||
+                    !retained() ||
+                    !route()
                 ) {
                     throw ApiException("文件来源已不可访问", 403)
                 }
@@ -1570,10 +1671,21 @@ internal class Wave2WorkspaceController(
                 ::verify,
                 latest = {
                     api.services.requireRead(api.services.rest("/api/sessions/$rawId/messages", profile = profile))
-                    val page = api.getSessionMessagesOutcome(
-                        rawId, profile, limit = 100, toolPreviewChars = 10_000, inlineImages = false, beforeSend = ::verify,
-                    )
-                    if (page is SessionMessagesOutcome.Success) mapHistory(page.messages) else emptyList()
+                    val page =
+                        api.getSessionMessagesOutcome(
+                            rawId,
+                            profile,
+                            limit = 100,
+                            toolPreviewChars = 10_000,
+                            inlineImages = false,
+                            beforeSend = ::verify,
+                        )
+                    verify()
+                    if (page is SessionMessagesOutcome.Success) {
+                        mapHistory(page.messages.verifiedTranscript(owner, history))
+                    } else {
+                        emptyList()
+                    }
                 },
                 expand = { row ->
                     api.services.requireRead(api.services.rest("/api/sessions/$rawId/messages/$row", profile = profile))

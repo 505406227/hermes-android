@@ -23,41 +23,55 @@ internal class ComposerRetry(
     private val admission = native?.admissionId
     val recovery = native?.recoveryAction
     val question = if (turn != null) native?.userMessage else findLastRewindableUserMessage(session.messages)
-    val answer = session.messages.lastOrNull { it.role == "assistant" }
-        ?.takeIf { turn == null && question != null && findPrecedingUserForRegenerate(session.messages, it) === question }
+    val answer =
+        session.messages
+            .lastOrNull { it.role == "assistant" }
+            ?.takeIf { turn == null && question != null && findPrecedingUserForRegenerate(session.messages, it) === question }
     val asNew = turn == null && draft.files.isNotEmpty()
 
-    fun issue(): String? = when {
-        !draft.current() -> "任务或草稿已变化。请重新选择。"
-        turn != null && (turn.finished || native == null || native !== turn.native || admission != native.admissionId ||
-            recovery == null || recovery != native.recoveryAction || native.held != null) ->
-            "请先核对当前任务。"
-        turn != null && draft.files.isNotEmpty() -> "重试使用原消息的附件。请先移除草稿中的附件。"
-        draft.queue.hasSources -> "重试使用原问题。请先移除草稿中的引用。"
-        turn != null -> null
-        !draft.sameHistory() || question == null -> "请先刷新对话，核对最后一个问题。"
-        draft.queue.entries.isNotEmpty() || draft.queue.steering != null -> "请先处理排队消息和插话。"
-        asNew && (question.plainText.isBlank() || !session.canSubmitInDirectory()) -> "请先核对原问题或新建消息。"
-        asNew && question.replyTo != null -> "原问题包含回复。请从原问题选择编辑，核对引用和附件。"
-        else -> null
-    }
-
-    val action: String get() = when (recovery) {
-        NativeRecoveryAction.Reconnect -> "核对结果"
-        NativeRecoveryAction.BeforeAdmission, NativeRecoveryAction.RetryMessage -> "重试原消息"
-        null -> if (asNew) "作为新消息发送" else "重新生成"
-    }
-
-    val effect: String get() = when (recovery) {
-        NativeRecoveryAction.Reconnect -> "重新连接并查询本轮结果。不会重发原消息或改写记录。"
-        NativeRecoveryAction.BeforeAdmission -> "再次提交原消息。保留已有记录。模型和工具可能产生费用。"
-        NativeRecoveryAction.RetryMessage -> "Hermes 可能已收到原消息。再次提交可能重复执行工具或扣费。已有记录会保留。"
-        null -> if (asNew) {
-            "保留已有记录。将上次问题的文字与当前草稿的附件一起发送，不附原文件。可能产生费用。"
-        } else {
-            "回退到上次提问前，重新发送原问题和原附件。之后的记录将被替换。工具可能重复执行，模型和工具可能产生费用。"
+    fun issue(): String? =
+        when {
+            !draft.current() -> "任务或草稿已变化。请重新选择。"
+            turn != null &&
+                (
+                    turn.finished ||
+                        native == null ||
+                        native !== turn.native ||
+                        admission != native.admissionId ||
+                        recovery == null ||
+                        recovery != native.recoveryAction ||
+                        native.held != null
+                ) ->
+                "请先核对当前任务。"
+            turn != null && draft.files.isNotEmpty() -> "重试使用原消息的附件。请先移除草稿中的附件。"
+            draft.queue.hasSources -> "重试使用原问题。请先移除草稿中的引用。"
+            turn != null -> null
+            !draft.sameHistory() || question == null -> "请先刷新对话，核对最后一个问题。"
+            draft.queue.entries.isNotEmpty() || draft.queue.steering != null -> "请先处理排队消息和插话。"
+            asNew && (question.plainText.isBlank() || !session.canSubmitInDirectory()) -> "请先核对原问题或新建消息。"
+            asNew && question.replyTo != null -> "原问题包含回复。请从原问题选择编辑，核对引用和附件。"
+            else -> null
         }
-    }
+
+    val action: String get() =
+        when (recovery) {
+            NativeRecoveryAction.Reconnect -> "核对结果"
+            NativeRecoveryAction.BeforeAdmission, NativeRecoveryAction.RetryMessage -> "重试原消息"
+            null -> if (asNew) "作为新消息发送" else "重新生成"
+        }
+
+    val effect: String get() =
+        when (recovery) {
+            NativeRecoveryAction.Reconnect -> "重新连接并查询本轮结果。不会重发原消息或改写记录。"
+            NativeRecoveryAction.BeforeAdmission -> "再次提交原消息。保留已有记录。模型和工具可能产生费用。"
+            NativeRecoveryAction.RetryMessage -> "Hermes 可能已收到原消息。再次提交可能重复执行工具或扣费。已有记录会保留。"
+            null ->
+                if (asNew) {
+                    "保留已有记录。将上次问题的文字与当前草稿的附件一起发送，不附原文件。可能产生费用。"
+                } else {
+                    "回退到上次提问前，重新发送原问题和原附件。之后的记录将被替换。工具可能重复执行，模型和工具可能产生费用。"
+                }
+        }
 }
 
 @Composable
@@ -94,15 +108,16 @@ internal fun ComposerStatusDialog(
     dismiss: () -> Unit,
 ) {
     val turn = session.live
-    val phase = when {
-        turn == null || turn.finished -> "没有正在执行的任务"
-        turn.hasOpenApproval -> "等待审批"
-        turn.hasOpenClarification -> "等待答复"
-        turn.native?.recoveryAction != null -> "待核对执行结果"
-        turn.native?.inputQueued == true -> "等待执行"
-        turn.native?.stopping == true -> "正在停止"
-        else -> "本轮尚未结束"
-    }
+    val phase =
+        when {
+            turn == null || turn.finished -> "没有正在执行的任务"
+            turn.hasOpenApproval -> "等待审批"
+            turn.hasOpenClarification -> "等待答复"
+            turn.native?.recoveryAction != null -> "待核对执行结果"
+            turn.native?.inputQueued == true -> "等待执行"
+            turn.native?.stopping == true -> "正在停止"
+            else -> "本轮尚未结束"
+        }
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("会话状态") },

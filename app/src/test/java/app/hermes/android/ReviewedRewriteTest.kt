@@ -9,26 +9,28 @@ import org.junit.Test
 class ReviewedRewriteTest {
     private val file = ComposerAttachment("one", "note.txt", "text/plain", 12)
     private val reply = DraftReply("alpha", "physical", MessageReply("assistant", "source", 2L, null))
-    private val prompt = ChatMsg(
-        "user",
-        listOf(Part.Text("   keep indent\n")),
-        serverId = 3L,
-        messageUid = "msg-3",
-        replyTo = reply.message,
-        attachmentNames = listOf("note.txt"),
-        attachmentIds = listOf("one"),
-    )
+    private val prompt =
+        ChatMsg(
+            "user",
+            listOf(Part.Text("   keep indent\n")),
+            serverId = 3L,
+            messageUid = "msg-3",
+            replyTo = reply.message,
+            attachmentNames = listOf("note.txt"),
+            attachmentIds = listOf("one"),
+        )
     private val answer = ChatMsg("assistant", listOf(Part.Text("result")), serverId = 4L)
     private val store = ComposerDraftStore(OfflineComposerFixture().getSharedPreferences("drafts", 0))
     private val version = TranscriptFingerprint(profileSessionKey("alpha", "physical"), 12, 4)
 
-    private fun session() = SessionState("local").apply {
-        botProfile = "alpha"
-        sessionId = "physical"
-        bindDraft(store, "physical")
-        messages = listOf(prompt, answer)
-        appliedHistory = version
-    }
+    private fun session() =
+        SessionState("local").apply {
+            botProfile = "alpha"
+            sessionId = "physical"
+            bindDraft(store, "physical")
+            messages = listOf(prompt, answer)
+            appliedHistory = version
+        }
 
     @Test
     fun undoDraftSurvivesProcessRecreationIncludingWhitespaceFileAndStructuredReply() {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -21,16 +22,21 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.tabular
+import kotlinx.coroutines.launch
 
 internal val ScheduledTask.scheduleEnabled: Boolean get() = enabled && !paused && !terminal
 
@@ -98,26 +105,103 @@ internal fun ScheduledBotHeading(label: String) {
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal fun formatCronDeliverLabel(
+    deliver: String?,
+    rooms: List<CronRoomDeliveryOption> = emptyList(),
+): String {
+    val clean = normalizeCronDeliverSelection(deliver)
+    if (isLocalCronDeliver(clean)) return "仅保存到服务器"
+    val target = clean.orEmpty()
+    if (target.startsWith("room:", ignoreCase = true)) {
+        val matched = rooms.firstOrNull { it.wireTarget == target }
+        if (matched != null) return "群聊 · ${matched.roomName}（${matched.hostProfile}）"
+        val host = target.substringAfter('@', missingDelimiterValue = "")
+        return if (host.isNotBlank()) "托管群聊（归属 $host）" else "托管群聊"
+    }
+    return target
+}
+
+private enum class ScheduledListFilter(
+    val label: String,
+) {
+    ALL("全部"),
+    ACTIVE("已启用"),
+    PAUSED("已暂停"),
+    OTHER("异常/结束"),
+}
+
+private fun ScheduledTask.matchesFilter(filter: ScheduledListFilter): Boolean =
+    when (filter) {
+        ScheduledListFilter.ALL -> true
+        ScheduledListFilter.ACTIVE -> scheduleEnabled || isRunning
+        ScheduledListFilter.PAUSED -> paused || (!enabled && !terminal && !isRunning)
+        ScheduledListFilter.OTHER -> terminal || state == "failed" || state == "error"
+    }
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ScheduledTaskList(
     rows: List<ScheduledTaskRowItem>,
     loaded: Boolean,
     onOpen: (ScheduledTask, String?) -> Unit,
     modifier: Modifier = Modifier,
+    hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
 ) {
     val scheme = MaterialTheme.colorScheme
+    var filterName by rememberSaveable { mutableStateOf(ScheduledListFilter.ALL.name) }
+    val filter = ScheduledListFilter.valueOf(filterName)
+    val pausedCount = rows.count { it.task.matchesFilter(ScheduledListFilter.PAUSED) }
+    val activeCount = rows.count { it.task.matchesFilter(ScheduledListFilter.ACTIVE) }
+    val otherCount = rows.count { it.task.matchesFilter(ScheduledListFilter.OTHER) }
+    val showFilters = rows.isNotEmpty() && listOf(activeCount, pausedCount, otherCount).count { it > 0 } > 1
+    val visibleRows = remember(rows, filter) { rows.filter { it.task.matchesFilter(filter) } }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
     ) {
-        if (rows.isEmpty() && loaded) {
-            item(key = "empty") {
-                WorkbenchEmpty("还没有定时任务", schedule = true, modifier = Modifier.fillParentMaxSize())
+        if (showFilters) {
+            item(key = "filters") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HermesFilterChip("全部 (${rows.size})", filter == ScheduledListFilter.ALL, enabled = true, onClick = {
+                        filterName =
+                            ScheduledListFilter.ALL.name
+                    })
+                    if (activeCount > 0) {
+                        HermesFilterChip("已启用 ($activeCount)", filter == ScheduledListFilter.ACTIVE, enabled = true, onClick = {
+                            filterName =
+                                ScheduledListFilter.ACTIVE.name
+                        })
+                    }
+                    if (pausedCount > 0) {
+                        HermesFilterChip("已暂停 ($pausedCount)", filter == ScheduledListFilter.PAUSED, enabled = true, onClick = {
+                            filterName =
+                                ScheduledListFilter.PAUSED.name
+                        })
+                    }
+                    if (otherCount > 0) {
+                        HermesFilterChip("异常/结束 ($otherCount)", filter == ScheduledListFilter.OTHER, enabled = true, onClick = {
+                            filterName =
+                                ScheduledListFilter.OTHER.name
+                        })
+                    }
+                }
             }
         }
-        for ((ownerProfile, group) in rows.groupBy { it.ownerProfile }) {
+        if (visibleRows.isEmpty() && loaded) {
+            item(key = "empty") {
+                WorkbenchEmpty(
+                    if (rows.isEmpty()) "还没有定时任务" else "此分类下暂无计划",
+                    schedule = true,
+                    modifier = Modifier.fillParentMaxSize(),
+                )
+            }
+        }
+        for ((ownerProfile, group) in visibleRows.groupBy { it.ownerProfile }) {
             if (ownerProfile != null) {
                 item(key = "bot:$ownerProfile") {
                     ScheduledBotHeading(group.first().ownerLabel?.takeIf(String::isNotBlank) ?: ownerProfile)
@@ -133,16 +217,16 @@ internal fun ScheduledTaskList(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = job.name,
-                            modifier = Modifier.weight(1f),
                             color = scheme.onSurface,
                             style = MaterialTheme.typography.titleMediumEmphasized,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                         HermesTonalBadge(
@@ -161,6 +245,23 @@ internal fun ScheduledTaskList(
                             text = "下次 ${taskTimestamp(job.next)}",
                             color = scheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall.tabular(),
+                        )
+                    }
+                    if (!isLocalCronDeliver(job.deliver)) {
+                        Text(
+                            text = "投递 ${formatCronDeliverLabel(job.deliver, hostedGroupTargets)}",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    val issue = job.lastError.ifBlank { job.deliveryError }
+                    if (issue.isNotBlank()) {
+                        Text(
+                            text = "最近异常：$issue",
+                            color = scheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -189,14 +290,31 @@ internal fun ScheduledTaskDetail(
     pausedClient: ScheduledTaskClient? = null,
     onEnablePaused: ((CronActivationReview) -> Unit)? = null,
     onUnauthorized: () -> Unit = {},
+    hostedGroupTargets: List<CronRoomDeliveryOption> = emptyList(),
+    pendingAction: PendingScheduledAction? = null,
+    onRefreshPendingAction: (() -> Unit)? = null,
+    onAcknowledgePendingAction: (() -> Unit)? = null,
+    history: ScheduledHistoryRead? = null,
+    historyLoading: Boolean = false,
+    historyError: String = "",
+    onRefreshHistory: (() -> Unit)? = null,
+    onLoadRunReply: (suspend (ScheduledRun) -> Result<String?>)? = null,
+    onInquireRun: ((ScheduledRun) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var confirmRun by remember(job.id) { mutableStateOf(false) }
     var confirmResume by remember(job, ownerBotProfile, enabled, allowItemWrites) { mutableStateOf(false) }
     var confirmDelete by remember(job.id) { mutableStateOf(false) }
     var confirmCancel by remember(job.id) { mutableStateOf(false) }
+    val expandedReplies = remember(job.id, ownerBotProfile) { mutableStateMapOf<String, String>() }
+    val loadingReplies = remember(job.id, ownerBotProfile) { mutableStateMapOf<String, Boolean>() }
+    val replyErrors = remember(job.id, ownerBotProfile) { mutableStateMapOf<String, String>() }
     val resolvedOwnerLabel = ownerBotLabel?.takeIf(String::isNotBlank) ?: ownerBotProfile
+    val deliverLabel = formatCronDeliverLabel(job.deliver, hostedGroupTargets)
+    val writeLockedByPending = pendingAction != null
+    val effectiveWriteEnabled = enabled && !writeLockedByPending
 
     Column(
         Modifier
@@ -216,6 +334,7 @@ internal fun ScheduledTaskDetail(
                     onClick = onBackToList,
                     style = HermesButtonStyle.Text,
                     leadingIcon = AppIconName.Back,
+                    maxLines = 3,
                 )
             }
         }
@@ -238,14 +357,13 @@ internal fun ScheduledTaskDetail(
                     fontSize = 12.sp,
                 )
             }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = job.name,
-                    modifier = Modifier.weight(1f),
                     color = scheme.onSurface,
                     style = MaterialTheme.typography.headlineSmallEmphasized,
                 )
@@ -270,14 +388,14 @@ internal fun ScheduledTaskDetail(
                         ?.takeIf { it.isNotEmpty() }
                         ?.let { deliver ->
                             add(
-                                when {
-                                    isLocalCronDeliver(deliver) -> "仅保存到服务器"
-                                    deliver.startsWith("room:") -> "投递 托管群聊"
-                                    else -> "投递 $deliver"
+                                if (isLocalCronDeliver(deliver)) {
+                                    "仅保存到服务器"
+                                } else {
+                                    "投递 ${formatCronDeliverLabel(deliver, hostedGroupTargets)}"
                                 },
                             )
                         }
-                    job.failureDeliver?.takeIf(String::isNotBlank)?.let { add("失败投递 $it") }
+                    job.failureDeliver?.takeIf(String::isNotBlank)?.let { add("失败投递 ${formatCronDeliverLabel(it, hostedGroupTargets)}") }
                     job.jitterSeconds?.takeIf { it > 0 }?.let { add("抖动 ${it}s") }
                     job.reasoningEffort?.takeIf(String::isNotBlank)?.let { add("思考 ${reasoningEffortLabel(it)}") }
                     if (job.noAgent) add("纯脚本模式")
@@ -316,6 +434,15 @@ internal fun ScheduledTaskDetail(
             }
         }
 
+        if (pendingAction != null && onRefreshPendingAction != null && onAcknowledgePendingAction != null) {
+            PendingActionReconciliationCard(
+                action = pendingAction,
+                refreshing = !enabled,
+                onRefresh = onRefreshPendingAction,
+                onAcknowledge = onAcknowledgePendingAction,
+            )
+        }
+
         if (allowItemWrites && (!job.terminal || job.canResumeError)) {
             Column(
                 modifier =
@@ -326,13 +453,19 @@ internal fun ScheduledTaskDetail(
             ) {
                 ProfileSettingSwitch(
                     title = "启用定时任务",
+                    supporting =
+                        when {
+                            job.paused -> "当前已暂停，不会按计划执行；开启后将恢复周期调度"
+                            !job.scheduleEnabled -> "当前未启用，开启后将按计划执行"
+                            else -> "按计划自动执行，关闭后将暂停调度"
+                        },
                     checked = job.scheduleEnabled,
                     onCheckedChange = { requested ->
                         if (requested != job.scheduleEnabled) {
                             if (requested) confirmResume = true else onAction(TaskAction.PAUSE)
                         }
                     },
-                    enabled = enabled,
+                    enabled = effectiveWriteEnabled,
                 )
             }
         }
@@ -365,23 +498,33 @@ internal fun ScheduledTaskDetail(
                         text = "取消本次运行",
                         onClick = { confirmCancel = true },
                         style = HermesButtonStyle.Danger,
-                        enabled = enabled,
+                        enabled = effectiveWriteEnabled,
                         leadingIcon = AppIconName.Stop,
+                        maxLines = 3,
                     )
                 }
                 HermesButton(
                     text = "编辑",
                     onClick = onEdit,
                     style = HermesButtonStyle.Tonal,
-                    enabled = enabled,
+                    enabled = effectiveWriteEnabled,
                     leadingIcon = AppIconName.Edit,
+                    maxLines = 3,
                 )
                 if (!job.terminal) {
+                    val triggerLabel =
+                        when {
+                            waiting -> "等待执行"
+                            job.scheduleEnabled -> "立即执行"
+                            else -> "启用并立即执行"
+                        }
                     HermesButton(
-                        text = if (waiting) "等待执行" else "立即执行",
+                        text = triggerLabel,
                         onClick = { if (job.scheduleEnabled) onAction(TaskAction.TRIGGER) else confirmRun = true },
                         style = HermesButtonStyle.Primary,
-                        enabled = enabled && !waiting,
+                        enabled = effectiveWriteEnabled && !waiting && !job.isRunning,
+                        maxLines = 3,
+                        modifier = Modifier.testTag("scheduled-trigger-button"),
                     )
                 }
                 if (onDelete != null) {
@@ -389,22 +532,201 @@ internal fun ScheduledTaskDetail(
                         text = "删除任务",
                         onClick = { confirmDelete = true },
                         style = HermesButtonStyle.Danger,
-                        enabled = enabled,
+                        enabled = effectiveWriteEnabled,
                         leadingIcon = AppIconName.Trash,
+                        maxLines = 3,
                     )
                 }
             }
         }
 
         val last = listOf(taskTimestamp(job.last), taskResultStatus(job.lastStatus)).filter(String::isNotBlank)
-        if (last.isNotEmpty()) {
+        if (last.isNotEmpty() || job.lastError.isNotBlank() || job.deliveryError.isNotBlank()) {
             SettingsSectionHeader("最近一次执行")
-            Text(
-                text = last.joinToString(" · "),
+            Column(
                 modifier = Modifier.fillMaxWidth().hermesSegmentedCard(index = 0, count = 1).padding(16.dp),
-                color = scheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium.tabular(),
-            )
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (last.isNotEmpty()) {
+                    Text(
+                        text = last.joinToString(" · "),
+                        color = scheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                    )
+                }
+                if (job.lastError.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = "执行错误：${job.lastError}",
+                            color = scheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                if (job.deliveryError.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = "投递错误：${job.deliveryError}",
+                            color = scheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (history != null || historyLoading || historyError.isNotBlank()) {
+            val displayRuns = remember(history, ownerBotProfile) { history?.displayRuns(ownerBotProfile).orEmpty() }
+            val withheld = history?.withheld == true || history?.rows?.any { it.profile != ownerBotProfile } == true
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SettingsSectionHeader(if (displayRuns.isNotEmpty()) "运行历史（${displayRuns.size}）" else "运行历史")
+                if (onRefreshHistory != null) {
+                    TextButton(
+                        onClick = onRefreshHistory,
+                        enabled = !historyLoading,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(if (historyLoading) "读取中…" else "刷新记录") }
+                }
+            }
+            when {
+                historyError.isNotBlank() ->
+                    SettingsNoticeCard(text = historyError, tone = HermesBadgeTone.Danger)
+                historyLoading && displayRuns.isEmpty() ->
+                    SettingsNoticeCard(text = "正在读取运行历史…", tone = HermesBadgeTone.Neutral)
+                displayRuns.isEmpty() && withheld ->
+                    SettingsNoticeCard(text = "无法核实记录所属的 Bot，已隐藏。", tone = HermesBadgeTone.Neutral)
+                displayRuns.isEmpty() && history?.rows == null ->
+                    SettingsNoticeCard(text = "服务端暂未提供运行历史", tone = HermesBadgeTone.Neutral)
+                displayRuns.isEmpty() ->
+                    SettingsNoticeCard(text = "暂无运行历史记录", tone = HermesBadgeTone.Neutral)
+                else -> {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+                        modifier = Modifier.testTag("scheduled-run-history"),
+                    ) {
+                        displayRuns.forEachIndexed { index, run ->
+                            val (statusLabel, statusTone) = timelineDocumentRunLabel(run)
+                            val runReplyText = expandedReplies[run.key]
+                            val runReplyLoading = loadingReplies[run.key] == true
+                            val runReplyError = replyErrors[run.key]
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .hermesSegmentedCard(index = index, count = displayRuns.size)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    HermesTonalBadge(text = statusLabel, tone = statusTone, tabular = false)
+                                    if (run.started.isNotBlank()) {
+                                        Text(
+                                            text = taskTimestamp(run.started),
+                                            color = scheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                        )
+                                    }
+                                }
+                                if (run.title.isNotBlank()) {
+                                    Text(
+                                        text = run.title,
+                                        color = scheme.onSurface,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                                if (run.preview.isNotBlank() && run.preview != run.title) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = run.preview,
+                                            color = scheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                                if (!run.document && run.profile == ownerBotProfile) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (onLoadRunReply != null) {
+                                            TextButton(
+                                                onClick = {
+                                                    if (runReplyText != null) {
+                                                        expandedReplies.remove(run.key)
+                                                        replyErrors.remove(run.key)
+                                                    } else if (!runReplyLoading) {
+                                                        loadingReplies[run.key] = true
+                                                        replyErrors.remove(run.key)
+                                                        scope.launch {
+                                                            try {
+                                                                val res = onLoadRunReply(run)
+                                                                res.fold(
+                                                                    onSuccess = { body ->
+                                                                        expandedReplies[run.key] = body?.ifBlank { null } ?: "本次执行未生成助手正文。"
+                                                                    },
+                                                                    onFailure = { err ->
+                                                                        replyErrors[run.key] =
+                                                                            err.message?.takeIf(String::isNotBlank) ?: "无法读取执行输出，请稍后重试"
+                                                                    },
+                                                                )
+                                                            } finally {
+                                                                loadingReplies.remove(run.key)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !runReplyLoading,
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                            ) {
+                                                Text(
+                                                    when {
+                                                        runReplyLoading -> "读取中…"
+                                                        runReplyText != null -> "收起输出"
+                                                        else -> "查看输出"
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        if (!run.active && run.confirmedSession && onInquireRun != null) {
+                                            TextButton(
+                                                onClick = { onInquireRun(run) },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                            ) { Text("到会话问询") }
+                                        }
+                                    }
+                                }
+                                if (!runReplyError.isNullOrBlank()) {
+                                    Text(text = runReplyError, color = scheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (!runReplyText.isNullOrBlank()) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = runReplyText,
+                                            color = scheme.onSurface,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (withheld) {
+                        Text(
+                            text = "部分记录无法核实所属 Bot，已隐藏。",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
         }
 
         val notepadText = job.notepad?.trim().orEmpty()
@@ -432,10 +754,10 @@ internal fun ScheduledTaskDetail(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             val badgeText =
                                 incident.status.ifBlank { if (incident.resolvedAt.isNotBlank()) "已恢复" else "异常" }
@@ -479,58 +801,110 @@ internal fun ScheduledTaskDetail(
         }
     }
 
-    if (confirmRun && allowItemWrites && !job.terminal) {
+    if (confirmRun && allowItemWrites && !job.terminal && !writeLockedByPending) {
+        val isRecurring = job.schedule.kind != "once"
         AlertDialog(
             onDismissRequest = { confirmRun = false },
             containerColor = scheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
-            title = { Text("执行并恢复此任务？", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-            text = { Text("将启用「${job.name}」并立即执行一次。") },
-            confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            title = {
+                Text(
+                    if (isRecurring) "永久启用并立即执行？" else "启用并立即执行？",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    HermesButton(
-                        text = "取消",
-                        onClick = { confirmRun = false },
-                        style = HermesButtonStyle.Tonal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = "执行并恢复",
-                        onClick = {
-                            confirmRun = false
-                            onAction(TaskAction.TRIGGER)
+                    Text(
+                        if (isRecurring) {
+                            "当前 Hermes 服务端不支持对暂停计划单独试跑一次。确认后将永久恢复「${job.name}」的后续周期调度，并立即执行一次；若任务已在运行，服务端将拒绝重复触发。"
+                        } else {
+                            "确认后将启用「${job.name}」并立即执行一次。"
                         },
-                        style = HermesButtonStyle.Primary,
-                        modifier = Modifier.weight(1f),
                     )
+                    Text(
+                        "执行 Bot：$resolvedOwnerLabel（$ownerBotProfile）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "执行计划：${job.schedule.label(timezone = job.timezone)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text("投递目标：$deliverLabel", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    val contentSummary = job.prompt.ifBlank { job.script.orEmpty() }.take(240)
+                    if (contentSummary.isNotBlank()) {
+                        Text(contentSummary, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
+            },
+            dismissButton = {
+                HermesButton(
+                    text = "取消",
+                    onClick = { confirmRun = false },
+                    style = HermesButtonStyle.Tonal,
+                    maxLines = 3,
+                )
+            },
+            confirmButton = {
+                HermesButton(
+                    text = "启用并立即执行",
+                    onClick = {
+                        confirmRun = false
+                        onAction(TaskAction.TRIGGER)
+                    },
+                    style = HermesButtonStyle.Primary,
+                    maxLines = 3,
+                    modifier = Modifier.testTag("scheduled-confirm-run-button"),
+                )
             },
         )
     }
 
-    if (confirmResume && allowItemWrites && enabled && !job.scheduleEnabled) {
+    if (confirmResume && allowItemWrites && effectiveWriteEnabled && !job.scheduleEnabled) {
         AlertDialog(
             onDismissRequest = { confirmResume = false },
             title = { Text("启用定时任务？") },
             text = {
-                Text("$resolvedOwnerLabel 将按计划执行「${job.name}」。\n${job.schedule.label(timezone = job.timezone)}\n${job.prompt.take(240)}")
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("$resolvedOwnerLabel 将按计划执行「${job.name}」。")
+                    Text(
+                        "执行计划：${job.schedule.label(timezone = job.timezone)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Text("投递目标：$deliverLabel", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    val contentSummary = job.prompt.ifBlank { job.script.orEmpty() }.take(240)
+                    if (contentSummary.isNotBlank()) {
+                        Text(contentSummary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             },
             dismissButton = {
-                HermesButton(text = "取消", style = HermesButtonStyle.Tonal, onClick = { confirmResume = false })
+                HermesButton(text = "取消", style = HermesButtonStyle.Tonal, maxLines = 3, onClick = { confirmResume = false })
             },
             confirmButton = {
-                HermesButton(text = "确认启用", onClick = {
-                    confirmResume = false
-                    onAction(TaskAction.RESUME)
-                })
+                HermesButton(
+                    text = "确认启用",
+                    maxLines = 3,
+                    onClick = {
+                        confirmResume = false
+                        onAction(TaskAction.RESUME)
+                    },
+                )
             },
         )
     }
 
-    if (confirmDelete && allowItemWrites && onDelete != null) {
+    if (confirmDelete && allowItemWrites && onDelete != null && !writeLockedByPending) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             containerColor = scheme.surfaceContainerHigh,
@@ -542,33 +916,30 @@ internal fun ScheduledTaskDetail(
                     color = scheme.onSurfaceVariant,
                 )
             },
+            dismissButton = {
+                HermesButton(
+                    text = "取消",
+                    onClick = { confirmDelete = false },
+                    style = HermesButtonStyle.Tonal,
+                    maxLines = 3,
+                )
+            },
             confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "取消",
-                        onClick = { confirmDelete = false },
-                        style = HermesButtonStyle.Tonal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = "确认删除",
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            confirmDelete = false
-                            onDelete(job)
-                        },
-                        style = HermesButtonStyle.Danger,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                HermesButton(
+                    text = "确认删除",
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        confirmDelete = false
+                        onDelete(job)
+                    },
+                    style = HermesButtonStyle.Danger,
+                    maxLines = 3,
+                )
             },
         )
     }
 
-    if (confirmCancel && canCancelRun && onCancelRun != null) {
+    if (confirmCancel && canCancelRun && onCancelRun != null && !writeLockedByPending) {
         AlertDialog(
             onDismissRequest = { confirmCancel = false },
             containerColor = scheme.surfaceContainerHigh,
@@ -580,28 +951,25 @@ internal fun ScheduledTaskDetail(
                     color = scheme.onSurfaceVariant,
                 )
             },
+            dismissButton = {
+                HermesButton(
+                    text = "继续运行",
+                    onClick = { confirmCancel = false },
+                    style = HermesButtonStyle.Tonal,
+                    maxLines = 3,
+                )
+            },
             confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "继续运行",
-                        onClick = { confirmCancel = false },
-                        style = HermesButtonStyle.Tonal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = "确认取消",
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            confirmCancel = false
-                            onCancelRun(job)
-                        },
-                        style = HermesButtonStyle.Danger,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                HermesButton(
+                    text = "确认取消",
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        confirmCancel = false
+                        onCancelRun(job)
+                    },
+                    style = HermesButtonStyle.Danger,
+                    maxLines = 3,
+                )
             },
         )
     }

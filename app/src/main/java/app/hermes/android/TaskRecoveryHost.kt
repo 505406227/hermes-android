@@ -6,21 +6,21 @@ import android.widget.Toast
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.Modifier
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -54,30 +54,34 @@ internal fun ScheduledRecoveryHost(
             val valid = ticket?.eligible(access) == true && network.epoch == access.routeEpoch
             if (ticket == null || !valid) {
                 LaunchedEffect(task) {
-                    val reason = when {
-                        ticket == null -> RetryInvalidationReason.PROCESS_RESTARTED
-                        access.resolve(ticket.target) == null -> RetryInvalidationReason.PERMISSION_OR_GRANT_REVOKED
-                        !ticket.sameNetwork(access) -> RetryInvalidationReason.NETWORK_CHANGED
-                        !ticket.unchangedInput() -> RetryInvalidationReason.SUPERSEDED_BY_NEW_USER_INPUT
-                        else -> RetryInvalidationReason.ALREADY_APPLIED_SIDE_EFFECTS
-                    }
+                    val reason =
+                        when {
+                            ticket == null -> RetryInvalidationReason.PROCESS_RESTARTED
+                            access.resolve(ticket.target) == null -> RetryInvalidationReason.PERMISSION_OR_GRANT_REVOKED
+                            !ticket.sameNetwork(access) -> RetryInvalidationReason.NETWORK_CHANGED
+                            !ticket.unchangedInput() -> RetryInvalidationReason.SUPERSEDED_BY_NEW_USER_INPUT
+                            else -> RetryInvalidationReason.ALREADY_APPLIED_SIDE_EFFECTS
+                        }
                     scheduler.invalidate(task, reason)
                 }
             } else {
-                suspend fun wake(): Boolean = withContext(Dispatchers.Main.immediate) {
-                    val nowValid = controller.recoveries.ticket(task) === ticket && ticket.eligible(access)
-                    val outcomes = triggerDueParityRetries(
-                        controller, ticket.context(revoked = !nowValid),
-                        isTurnRunning = { !ticket.sameOperation(it) || !ticket.eligible(access) },
-                        executeRetry = { claimed ->
-                            check(controller.recoveries.ticket(claimed) === ticket && ticket.eligible(access))
-                            latestSubmit(ticket, claimed).getOrThrow()
-                        },
-                        onExecutedOnce = { controller.recoveries.dismiss(ticket) },
-                        taskId = task.taskId,
-                    )
-                    outcomes.singleOrNull() is RetryExecutionOutcome.ExecutedOnce
-                }
+                suspend fun wake(): Boolean =
+                    withContext(Dispatchers.Main.immediate) {
+                        val nowValid = controller.recoveries.ticket(task) === ticket && ticket.eligible(access)
+                        val outcomes =
+                            triggerDueParityRetries(
+                                controller,
+                                ticket.context(revoked = !nowValid),
+                                isTurnRunning = { !ticket.sameOperation(it) || !ticket.eligible(access) },
+                                executeRetry = { claimed ->
+                                    check(controller.recoveries.ticket(claimed) === ticket && ticket.eligible(access))
+                                    latestSubmit(ticket, claimed).getOrThrow()
+                                },
+                                onExecutedOnce = { controller.recoveries.dismiss(ticket) },
+                                taskId = task.taskId,
+                            )
+                        outcomes.singleOrNull() is RetryExecutionOutcome.ExecutedOnce
+                    }
 
                 DisposableEffect(ticket) {
                     val unregister = RetryAfterBackgroundRuntime.register(task) { wake() }
@@ -117,7 +121,9 @@ internal fun ErrorRecoveryHost(
     val tasks by controller.scheduler.tasks.collectAsState()
     val armed = tasks.lastOrNull(ticket::sameOperation)
     var chooseConnection by remember(ticket) { mutableStateOf(false) }
+
     fun feedback(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
     fun canAct() = stillVisible() && ticket.visible(access)
 
     fun arm() {
@@ -172,8 +178,19 @@ internal fun ErrorRecoveryHost(
                     feedback("原任务已变化。请先核对记录。")
                 } else {
                     dispatchParityErrorRecoveryAction(
-                        action, armed, ::dismiss, onRetryInPlace, ::arm, ::cancel, onRestoreDraft,
-                        onInspectPartialResults, onCompactContext, onOpenRoute, onReconnectServer, { chooseConnection = true }, onNewChat,
+                        action,
+                        armed,
+                        ::dismiss,
+                        onRetryInPlace,
+                        ::arm,
+                        ::cancel,
+                        onRestoreDraft,
+                        onInspectPartialResults,
+                        onCompactContext,
+                        onOpenRoute,
+                        onReconnectServer,
+                        { chooseConnection = true },
+                        onNewChat,
                         onSessionModel = { onSessionModel()?.let(::feedback) },
                         onOpenStorage = {
                             runCatching { context.startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.HermesThemePack
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
 import app.hermes.android.designsystem.hermesEnter
 import kotlinx.coroutines.delay
 import java.time.ZoneId
@@ -339,12 +340,14 @@ internal fun AssistantFencedCode(
         }
     }
     val copied = copiedTick > 0
+    val headerInk = remember(p.ink2, syntaxColors.background) { ensureMinimumContrast(p.ink2, syntaxColors.background, 4.5) }
+    val copiedInk = remember(actionAccent, syntaxColors.background) { ensureMinimumContrast(actionAccent, syntaxColors.background, 4.5) }
     val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(scheme.surfaceContainerLow, shape)
+            .background(syntaxColors.background, shape)
             .semantics { contentDescription = "代码块" },
     ) {
         Row(
@@ -356,7 +359,7 @@ internal fun AssistantFencedCode(
         ) {
             Text(
                 text = language.ifEmpty { "代码" },
-                color = p.ink2,
+                color = headerInk,
                 fontSize = 10.sp,
                 lineHeight = 14.sp,
                 fontWeight = FontWeight.Medium,
@@ -365,7 +368,7 @@ internal fun AssistantFencedCode(
                 icon = AppIconName.Copy,
                 contentDescription = "复制代码",
                 compact = true,
-                tint = if (copied) actionAccent else p.ink2,
+                tint = if (copied) copiedInk else headerInk,
                 modifier =
                     Modifier.semantics {
                         if (copied) stateDescription = "已复制"

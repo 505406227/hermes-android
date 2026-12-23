@@ -58,7 +58,9 @@ internal suspend fun ResultInboxStore.checkReplyStorage(
             item.storageIssue != null &&
             session.botProfile == profile &&
             item.source.kind == ResultKind.Native &&
-            session.sessionId == sid && session.historySessionId == transcript && session.historyEpoch == history &&
+            session.sessionId == sid &&
+            session.historySessionId == transcript &&
+            session.historyEpoch == history &&
             (item.source.storedId == transcript || item.source.storedId == sid) &&
             !session.previewUnavailable &&
             session.accessRevision == access &&

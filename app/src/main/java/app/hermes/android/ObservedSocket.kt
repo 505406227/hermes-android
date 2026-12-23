@@ -30,7 +30,10 @@ internal fun OkHttpClient.openObservedSocket(
         exposed.get()?.let { return it }
         val wrapper =
             object : WebSocket by wire {
-                override fun close(code: Int, reason: String?): Boolean {
+                override fun close(
+                    code: Int,
+                    reason: String?,
+                ): Boolean {
                     stopped.set(true)
                     return wire.close(code, reason)
                 }
@@ -71,32 +74,53 @@ internal fun OkHttpClient.openObservedSocket(
 
     val callbacks =
         object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
+            override fun onOpen(
+                webSocket: WebSocket,
+                response: Response,
+            ) {
                 if (!accept(webSocket)) return
                 opened.set(true)
                 attempt.success()
                 listener.onOpen(tracked(webSocket), response)
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
+            override fun onMessage(
+                webSocket: WebSocket,
+                text: String,
+            ) {
                 if (accept(webSocket)) listener.onMessage(tracked(webSocket), text)
             }
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            override fun onMessage(
+                webSocket: WebSocket,
+                bytes: ByteString,
+            ) {
                 if (accept(webSocket)) listener.onMessage(tracked(webSocket), bytes)
             }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            override fun onClosing(
+                webSocket: WebSocket,
+                code: Int,
+                reason: String,
+            ) {
                 recordClose(code)
                 listener.onClosing(tracked(webSocket), code, reason)
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            override fun onClosed(
+                webSocket: WebSocket,
+                code: Int,
+                reason: String,
+            ) {
                 recordClose(code)
                 listener.onClosed(tracked(webSocket), code, reason)
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            override fun onFailure(
+                webSocket: WebSocket,
+                t: Throwable,
+                response: Response?,
+            ) {
                 if (stopped.compareAndSet(false, true)) attempt.socketFailed(t, response, opened.get())
                 listener.onFailure(tracked(webSocket), t, response)
             }

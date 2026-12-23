@@ -89,9 +89,15 @@ internal class ServerDeliveryClient(
         val epoch = service?.routeEpoch
         return DeliveryLease {
             if (!current() || !allowed()) return@DeliveryLease false
-            if (service != null && (services?.invoke() !== service ||
-                    service.instancePath != ServicePath.LOOPBACK && service.routeEpoch != epoch)
-            ) throw ApiException(FILE_ROUTE_CHANGED)
+            if (service != null &&
+                (
+                    services?.invoke() !== service ||
+                        service.instancePath != ServicePath.LOOPBACK &&
+                        service.routeEpoch != epoch
+                )
+            ) {
+                throw ApiException(FILE_ROUTE_CHANGED)
+            }
             if (!currentReceipt(item)) throw ApiException("同一路径已有较新的文件，请回原会话核对最新消息")
             true
         }.also { it.verify() }
@@ -380,9 +386,13 @@ internal class ServerDeliveryClient(
 
     /** Reuse the receipt established by a successful attachment preview or save.
      * An editor can never acquire a new attachment pin by reading a workspace file. */
-    suspend fun editorDigest(item: SafeLibraryArtifact, current: DeliveryPermission): String = withContext(Dispatchers.IO) {
-        versions.pinnedSource(item, lease(item, current))
-    }
+    suspend fun editorDigest(
+        item: SafeLibraryArtifact,
+        current: DeliveryPermission,
+    ): String =
+        withContext(Dispatchers.IO) {
+            versions.pinnedSource(item, lease(item, current))
+        }
 
     private suspend fun verifyVersion(
         item: SafeLibraryArtifact,
@@ -417,17 +427,23 @@ internal class ServerDeliveryClient(
                     maxItems = 4096,
                     skipKeys = skipKeys,
                 ).read() as JSONObject
-            require(!result.has("error") && (!result.has("success") || result.opt("success") == true) &&
-                (!result.has("ok") || result.opt("ok") == true))
+            require(
+                !result.has("error") &&
+                    (!result.has("success") || result.opt("success") == true) &&
+                    (!result.has("ok") || result.opt("ok") == true),
+            )
             if (result.has("profile")) require(result.opt("profile") == url.queryParameter("profile"))
             if (result.has("session_id") && body == null) require(result.opt("session_id") == url.queryParameter("session_id"))
             if (result.has("ref")) {
                 val ref = requireNotNull(result.optJSONObject("ref"))
-                require(!ref.has("ref") && !ref.has("error") &&
-                    (!ref.has("ok") || ref.opt("ok") == true) &&
-                    (!ref.has("profile") || ref.opt("profile") == url.queryParameter("profile")) &&
-                    (!ref.has("session_id") || ref.opt("session_id") == url.queryParameter("session_id")) &&
-                    (!ref.has("path") || ref.opt("path") == url.queryParameter("path")))
+                require(
+                    !ref.has("ref") &&
+                        !ref.has("error") &&
+                        (!ref.has("ok") || ref.opt("ok") == true) &&
+                        (!ref.has("profile") || ref.opt("profile") == url.queryParameter("profile")) &&
+                        (!ref.has("session_id") || ref.opt("session_id") == url.queryParameter("session_id")) &&
+                        (!ref.has("path") || ref.opt("path") == url.queryParameter("path")),
+                )
             }
             result
         }
@@ -525,16 +541,18 @@ internal class ServerDeliveryClient(
         return result
     }
 
-    private fun readFailure(writing: Boolean, error: IOException? = null) =
-        if (writing) {
-            ApiException(
-                UNKNOWN,
-                maybeAccepted = true,
-            )
-        } else {
-            val reason = error?.let { transportIssue(it) }?.let(::connectionProblem) ?: "无法完整读取文件，请检查连接后重试"
-            ApiException(reason, retryable = true)
-        }
+    private fun readFailure(
+        writing: Boolean,
+        error: IOException? = null,
+    ) = if (writing) {
+        ApiException(
+            UNKNOWN,
+            maybeAccepted = true,
+        )
+    } else {
+        val reason = error?.let { transportIssue(it) }?.let(::connectionProblem) ?: "无法完整读取文件，请检查连接后重试"
+        ApiException(reason, retryable = true)
+    }
 
     private fun responseError(
         code: Int,

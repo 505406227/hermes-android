@@ -19,12 +19,15 @@ class ProjectIntroductionTest {
         val services = ServiceAvailability(routes = MutableStateFlow(NetworkEnvironment(kind = RouteKind.WIFI)))
         try {
             val target = OfficialHermesPlay.target
-            fun response(code: Int) = Response.Builder()
-                .request(OfficialHermesPlay.request())
-                .message("test")
-                .protocol(Protocol.HTTP_1_1)
-                .code(code)
-                .build()
+
+            fun response(code: Int) =
+                Response
+                    .Builder()
+                    .request(OfficialHermesPlay.request())
+                    .message("test")
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .build()
             for (code in listOf(405, 501)) {
                 OfficialHermesPlay.record(response(code), services.begin(target))
                 assertEquals(ServiceStatus.UNKNOWN, services.state(target).status)
@@ -40,35 +43,37 @@ class ProjectIntroductionTest {
     }
 
     @Test
-    fun retryHasOneReaderNoQueuedDuplicatesAndNoReplayAfterCancellation() = runTest {
-        val starts = mutableListOf<Boolean>()
-        val cancelled = mutableListOf<Boolean>()
-        val reads = OfficialPlayReads { manual ->
-            starts += manual
-            try {
-                awaitCancellation()
-            } finally {
-                cancelled += manual
-            }
+    fun retryHasOneReaderNoQueuedDuplicatesAndNoReplayAfterCancellation() =
+        runTest {
+            val starts = mutableListOf<Boolean>()
+            val cancelled = mutableListOf<Boolean>()
+            val reads =
+                OfficialPlayReads { manual ->
+                    starts += manual
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelled += manual
+                    }
+                }
+            reads.retry()
+            val first = launch { reads.observe() }
+            testScheduler.runCurrent()
+            assertEquals(listOf(false), starts)
+            reads.retry()
+            reads.retry()
+            testScheduler.runCurrent()
+            assertTrue(reads.checking)
+            assertEquals(listOf(false, true), starts)
+            first.cancelAndJoin()
+            assertEquals(listOf(false, true), cancelled.sorted())
+            assertFalse(reads.checking)
+            reads.retry()
+            val second = launch { reads.observe() }
+            testScheduler.runCurrent()
+            assertEquals(listOf(false, true, false), starts)
+            second.cancelAndJoin()
         }
-        reads.retry()
-        val first = launch { reads.observe() }
-        testScheduler.runCurrent()
-        assertEquals(listOf(false), starts)
-        reads.retry()
-        reads.retry()
-        testScheduler.runCurrent()
-        assertTrue(reads.checking)
-        assertEquals(listOf(false, true), starts)
-        first.cancelAndJoin()
-        assertEquals(listOf(false, true), cancelled.sorted())
-        assertFalse(reads.checking)
-        reads.retry()
-        val second = launch { reads.observe() }
-        testScheduler.runCurrent()
-        assertEquals(listOf(false, true, false), starts)
-        second.cancelAndJoin()
-    }
 
     @Test
     fun leavingForPlayOrReadingAboutNeverCompletesSetup() {

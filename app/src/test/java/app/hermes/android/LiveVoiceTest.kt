@@ -896,4 +896,50 @@ class LiveVoiceTest {
                 }
             }
         }
+
+    @Test
+    fun gptLiveGrantWithoutWebRtcTransportNeverSilentlyDowngradesToChained() =
+        runBlocking {
+            val http = OkHttpClient.Builder().build()
+            MockWebServer().use { server ->
+                server.start()
+                val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val session =
+                    LiveVoiceMediaSession(
+                        context = null,
+                        origin = server.url("/"),
+                        authenticatedClient = http,
+                        captureFactory = { error("must not open mic when GPT-Live WebRTC transport is absent") },
+                        playbackFactory = { error("must not open playback") },
+                        audioRouterFactory = { error("must not acquire audio focus") },
+                    )
+                try {
+                    val gptGrant =
+                        LiveVoiceSessionGrant(
+                            liveSessionId = "rtc-1",
+                            mode = LiveVoiceChatMode.GPT_LIVE,
+                            resolvedEngine = LiveVoiceChatMode.GPT_LIVE,
+                            sdpAnswer = "v=0\r\nm=audio 9 RTP/SAVPF 111\r\n",
+                            transportType = "webrtc",
+                        )
+                    session.start(gptGrant, profile = "rose", scope = ioScope)
+                    withTimeout(5_000L) {
+                        while (session.state.value.phase != LiveVoiceCallPhase.ERROR) {
+                            delay(20L)
+                        }
+                    }
+                    assertEquals(0, server.requestCount)
+                    assertTrue(
+                        session.state.value.lastError
+                            .orEmpty()
+                            .contains("WebRTC"),
+                    )
+                } finally {
+                    session.close()
+                    ioScope.cancel()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
 }

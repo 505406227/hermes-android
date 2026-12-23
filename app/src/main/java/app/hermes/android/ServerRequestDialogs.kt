@@ -1,26 +1,16 @@
 package app.hermes.android
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -28,28 +18,32 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesDesign
+import kotlinx.coroutines.delay
 
 /**
- * Mounts reactive dialogs for all server-initiated WebSocket prompts routed by [router].
- * Automatically binds [router] to [ServerRequestBridge] and toggles `uiAttached` so background
- * or detached sockets fail fast with JSON-RPC error `4404` instead of hanging 120-300s.
+ * Mounts reactive prompts for all server-initiated WebSocket requests routed by [router].
+ * Automatically binds [router] to [ServerRequestBridge], prunes expired requests on deadline,
+ * surfaces delivery failures without retrying on reconnect, and renders non-essential tips
+ * without stealing focus.
  */
 @Composable
 internal fun ServerRequestDialogHost(
     router: ServerRequestRouter,
     activeAccountIdentity: String?,
+    authorizedProfiles: Set<String>? = null,
 ) {
     val cleanAccount = activeAccountIdentity?.trim()?.takeIf(String::isNotEmpty)
+    DisposableEffect(router, cleanAccount, authorizedProfiles) {
+        router.replaceAuthorizedProfiles(cleanAccount, authorizedProfiles)
+        onDispose {}
+    }
     DisposableEffect(router, cleanAccount) {
         if (cleanAccount != null) {
             router.setUiAttached(true)
@@ -64,20 +58,54 @@ internal fun ServerRequestDialogHost(
         }
     }
     val pending by router.pendingRequests.collectAsState()
+    val deliveryNotice by router.deliveryNotice.collectAsState()
     val visible =
-        remember(pending, cleanAccount) {
+        remember(pending, cleanAccount, authorizedProfiles) {
             if (cleanAccount == null) {
                 emptyList()
             } else {
-                pending.filter { it.accountIdentity == cleanAccount }
+                pending.filter {
+                    it.accountIdentity == cleanAccount && (authorizedProfiles == null || it.profile in authorizedProfiles)
+                }
             }
         }
-    val current = visible.priorityPrompt() ?: return
-    key(current.accountIdentity, current.profile, current.connectionGeneration, current.requestIdKey, current.receivedAtMs) {
-        ServerRequestPromptDialog(
-            prompt = current,
-            queueCount = visible.size,
-            onReply = { reply -> router.respond(current, reply) },
+    LaunchedEffect(router, visible) {
+        while (true) {
+            val nextDeadline = visible.mapNotNull { it.expiresAtMs }.minOrNull() ?: break
+            val waitMs = nextDeadline - router.nowMs()
+            if (waitMs > 0L) {
+                delay(waitMs)
+            }
+            if (router.pruneExpired() > 0) break
+            val remaining = nextDeadline - router.nowMs()
+            if (remaining > 0L) delay(remaining.coerceAtMost(1_000L)) else break
+        }
+    }
+    val activeNotice =
+        remember(deliveryNotice, cleanAccount, authorizedProfiles) {
+            deliveryNotice?.takeIf {
+                cleanAccount != null &&
+                    it.accountIdentity == cleanAccount &&
+                    (authorizedProfiles == null || it.profile in authorizedProfiles)
+            }
+        }
+    val current = visible.priorityPrompt()
+    if (current != null && (activeNotice == null || !current.isNonEssential())) {
+        key(current.accountIdentity, current.profile, current.connectionGeneration, current.requestIdKey, current.receivedAtMs) {
+            ServerRequestPromptDialog(
+                prompt = current,
+                queueCount = visible.size,
+                onReply = { reply -> router.respondDetailed(current, reply) },
+            )
+        }
+    } else if (activeNotice != null) {
+        ServerRequestNonFocusableBanner(
+            title = if (activeNotice.outcome == ServerRequestRespondOutcome.SEND_FAILED) "答复未送达" else "答复未提交",
+            body = activeNotice.message,
+            tone = HermesBadgeTone.Danger,
+            dismissLabel = "知道了",
+            onDismiss = { router.dismissDeliveryNotice(activeNotice.id) },
+            tag = "server-request-delivery-notice",
         )
     }
 }
@@ -88,15 +116,17 @@ internal fun List<ServerRequestPrompt>.priorityPrompt(): ServerRequestPrompt? =
             it !is ServerRequestPrompt.Tour &&
             it !is ServerRequestPrompt.ThemePick &&
             it !is ServerRequestPrompt.TipShow
-    } ?: firstOrNull()
+    } ?: firstOrNull { it !is ServerRequestPrompt.TipShow } ?: firstOrNull()
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SetupRequest(
     prompt: ServerRequestPrompt.SetupBeat,
-    queueTag: String,
+    queueCount: Int,
     onReply: (ServerRequestReply) -> Unit,
 ) {
+    val colors = HermesDesign.colors
+    val typography = HermesDesign.typography
     var selected by remember(prompt) { mutableStateOf(emptySet<String>()) }
     var name by remember(prompt) { mutableStateOf("") }
     var mode by remember(prompt) { mutableStateOf<String?>(null) }
@@ -104,426 +134,571 @@ private fun SetupRequest(
     val multiple = prompt.beat == "connectors" || prompt.beat == "plugins"
     val response = prompt.answer(selected, name, mode, none)
     val skip = { onReply(ServerRequestReply.closeSetupCard()) }
-    AlertDialog(
+
+    ServerRequestDialogSurface(
+        title = "Hermes 设置 · ${prompt.profile}",
+        icon = AppIconName.Settings,
+        queueCount = queueCount,
+        testTag = "server-request-setup-beat",
         onDismissRequest = skip,
-        title = { Text("Hermes 设置 · ${prompt.profile}$queueTag") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        actions = {
+            ServerRequestActionBar(
+                primaryLabel = if (prompt.beat == "name") "发送称呼" else "提交选择",
+                primaryEnabled = response != null,
+                onPrimary = { response?.let(onReply) },
+                secondaryLabel = "跳过",
+                onSecondary = skip,
+            )
+        },
+    ) {
+        prompt.sessionId?.let { Text("会话 $it", style = typography.bodySmall, color = colors.onSurfaceVariant) }
+        Text(text = prompt.question, style = typography.bodyMedium, color = colors.onSurface)
+        if (prompt.beat == "name") {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text("发送给 Agent 的称呼") },
+                modifier = Modifier.fillMaxWidth().testTag("setup-name-input"),
+            )
+            prompt.suggestedName?.let { suggestion ->
+                Text(
+                    text = "建议称呼：$suggestion",
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                TextButton(onClick = { name = suggestion }) { Text("使用建议称呼") }
+            }
+        }
+        if (prompt.beat == "theme" || prompt.beat == "layout") {
+            Text(
+                text = "这项偏好将发送给 Agent。手机外观保持不变。",
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (multiple) {
+            Text(
+                text = if (prompt.beat == "connectors") "只报告已连接的服务。不会发起授权。" else "只报告已安装的插件。不会安装插件。",
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (prompt.options.isNotEmpty() || multiple) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(prompt.question)
-                if (prompt.beat == "name") {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        label = { Text("发送给 Agent 的称呼") },
-                        modifier = Modifier.fillMaxWidth(),
+                prompt.options.forEach { option ->
+                    HermesFilterChip(
+                        label = option.label,
+                        selected = option.id in selected,
+                        onClick = {
+                            none = false
+                            selected =
+                                when {
+                                    option.id in selected -> selected - option.id
+                                    multiple -> selected + option.id
+                                    else -> setOf(option.id)
+                                }
+                        },
                     )
-                    prompt.suggestedName?.let { suggestion ->
-                        TextButton(onClick = { name = suggestion }) { Text("使用建议称呼") }
-                    }
-                }
-                if (prompt.beat == "theme" || prompt.beat == "layout") {
-                    Text("这项偏好将发送给 Agent。手机外观保持不变。")
                 }
                 if (multiple) {
-                    Text(if (prompt.beat == "connectors") "只报告已连接的服务。不会发起授权。" else "只报告已安装的插件。不会安装插件。")
-                }
-                if (prompt.options.isNotEmpty() || multiple) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        prompt.options.forEach { option ->
-                            HermesFilterChip(
-                                label = option.label,
-                                selected = option.id in selected,
-                                onClick = {
-                                    none = false
-                                    selected =
-                                        when {
-                                            option.id in selected -> selected - option.id
-                                            multiple -> selected + option.id
-                                            else -> setOf(option.id)
-                                        }
-                                },
-                            )
-                        }
-                        if (multiple) {
-                            HermesFilterChip(
-                                label = if (prompt.beat == "plugins") "都未安装" else "都未连接",
-                                selected = none,
-                                onClick = {
-                                    selected = emptySet()
-                                    none = !none
-                                },
-                            )
-                        }
-                    }
-                } else if (prompt.beat != "name") {
-                    Text("没有可选项。可以跳过这一步。")
-                }
-                if (prompt.beat == "theme") {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        desktopModes.forEach { choice ->
-                            HermesFilterChip(
-                                label = choice.label,
-                                selected = mode == choice.id,
-                                onClick = { mode = choice.id.takeUnless { it == mode } },
-                            )
-                        }
-                    }
+                    HermesFilterChip(
+                        label = if (prompt.beat == "plugins") "都未安装" else "都未连接",
+                        selected = none,
+                        onClick = {
+                            selected = emptySet()
+                            none = !none
+                        },
+                    )
                 }
             }
-        },
-        dismissButton = { TextButton(onClick = skip) { Text("跳过") } },
-        confirmButton = {
-            TextButton(enabled = response != null, onClick = { response?.let(onReply) }) {
-                Text(if (prompt.beat == "name") "发送称呼" else "提交选择")
+        } else if (prompt.beat != "name") {
+            Text(
+                text = "没有可选项。可以跳过这一步。",
+                style = typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        if (prompt.beat == "theme") {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                desktopModes.forEach { choice ->
+                    HermesFilterChip(
+                        label = choice.label,
+                        selected = mode == choice.id,
+                        onClick = { mode = choice.id.takeUnless { it == mode } },
+                    )
+                }
             }
-        },
-    )
+        }
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ServerRequestPromptDialog(
     prompt: ServerRequestPrompt,
     queueCount: Int = 1,
     onReply: (ServerRequestReply) -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val queueTag = if (queueCount > 1) "（还有 ${queueCount - 1} 项等待处理）" else ""
+    val colors = HermesDesign.colors
+    val typography = HermesDesign.typography
 
     when (prompt) {
         is ServerRequestPrompt.Sudo -> {
             var secret by remember(prompt.requestIdKey) { mutableStateOf("") }
             var showSecret by remember(prompt.requestIdKey) { mutableStateOf(false) }
-            val title = if (prompt.isDisplayInstall) "Bot 虚拟桌面安装授权" else "管理员密码验证（sudo）"
-            AlertDialog(
-                onDismissRequest = {
-                    secret = ""
-                    onReply(ServerRequestReply.cancelledValue())
-                },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("$title$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Bot：${prompt.profile}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        if (prompt.command.isNotBlank()) {
-                            Text(
-                                text = prompt.command,
-                                style = HermesCodeTextStyle,
-                                color = scheme.onSurface,
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(scheme.surfaceContainerLowest)
-                                        .padding(10.dp),
-                            )
-                        }
-                        OutlinedTextField(
-                            value = secret,
-                            onValueChange = { secret = it },
-                            singleLine = true,
-                            label = { Text("sudo 密码") },
-                            visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            trailingIcon = {
-                                TextButton(onClick = { showSecret = !showSecret }) {
-                                    Text(if (showSecret) "隐藏" else "显示", fontSize = 12.sp)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+            DisposableEffect(prompt.requestIdKey) {
+                onDispose { secret = "" }
+            }
+            val cancel = {
+                secret = ""
+                onReply(ServerRequestReply.cancelledValue())
+            }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
+                        prompt.profileKey?.let { add(ServerRequestReviewFact("安装目标", it)) }
                     }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            secret = ""
-                            onReply(ServerRequestReply.cancelledValue())
-                        },
-                    ) { Text("取消") }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = secret.isNotEmpty(),
-                        onClick = {
+                }
+            ServerRequestDialogSurface(
+                title = if (prompt.isDisplayInstall) "Bot 虚拟桌面安装授权" else "管理员密码验证（sudo）",
+                icon = if (prompt.isDisplayInstall) AppIconName.Shield else AppIconName.Terminal,
+                riskBadge = "高风险" to HermesBadgeTone.Danger,
+                queueCount = queueCount,
+                testTag = "server-request-sudo",
+                sensitive = true,
+                onDismissRequest = cancel,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = "授权执行",
+                        primaryEnabled = secret.isNotEmpty(),
+                        primaryStyle = HermesButtonStyle.Danger,
+                        onPrimary = {
                             val submitted = secret
                             secret = ""
                             onReply(ServerRequestReply.value(submitted))
                         },
-                    ) { Text("授权执行") }
+                        secondaryLabel = "取消",
+                        onSecondary = cancel,
+                        primaryTestTag = "sudo-submit",
+                        secondaryTestTag = "sudo-cancel",
+                    )
                 },
-            )
+            ) {
+                ServerRequestFactList(facts)
+                ServerRequestCodePreview(
+                    label = if (prompt.isDisplayInstall) "安装说明" else "执行命令",
+                    text = prompt.command,
+                    emptyWarning =
+                        if (prompt.isDisplayInstall) {
+                            "安装 Bot 虚拟桌面组件需要管理员密码。"
+                        } else {
+                            "服务端未提供具体命令，请核对来源后再输入密码。"
+                        },
+                )
+                OutlinedTextField(
+                    value = secret,
+                    onValueChange = { secret = it },
+                    singleLine = true,
+                    label = { Text("sudo 密码") },
+                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    trailingIcon = {
+                        TextButton(onClick = { showSecret = !showSecret }) {
+                            Text(if (showSecret) "隐藏" else "显示", style = typography.labelMedium)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-sudo-input"),
+                )
+                Text(
+                    text = "密码仅发送给本次请求，不保存到本地或日志。",
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
         }
         is ServerRequestPrompt.Secret -> {
             var value by remember(prompt.requestIdKey) { mutableStateOf("") }
             var visible by remember(prompt.requestIdKey) { mutableStateOf(false) }
-            AlertDialog(
-                onDismissRequest = {
-                    value = ""
-                    onReply(ServerRequestReply.cancelledValue())
-                },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("输入机密凭据$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("${prompt.envVar} · Bot ${prompt.profile}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        if (prompt.promptText.isNotBlank()) Text(prompt.promptText, color = scheme.onSurface)
-                        if (prompt.description.isNotBlank()) Text(prompt.description, color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = value,
-                            onValueChange = { value = it },
-                            singleLine = true,
-                            label = { Text(prompt.envVar) },
-                            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            trailingIcon = {
-                                TextButton(onClick = { visible = !visible }) {
-                                    Text(if (visible) "隐藏" else "显示", fontSize = 12.sp)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+            DisposableEffect(prompt.requestIdKey) {
+                onDispose { value = "" }
+            }
+            val skip = {
+                value = ""
+                onReply(ServerRequestReply.cancelledValue())
+            }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("环境变量", prompt.envVar, monospace = true))
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
+                        addAll(prompt.details)
                     }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            value = ""
-                            onReply(ServerRequestReply.cancelledValue())
-                        },
-                    ) { Text("跳过") }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = value.isNotEmpty(),
-                        onClick = {
+                }
+            ServerRequestDialogSurface(
+                title = "输入机密凭据",
+                icon = AppIconName.Shield,
+                queueCount = queueCount,
+                testTag = "server-request-secret",
+                sensitive = true,
+                onDismissRequest = skip,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = "提交",
+                        primaryEnabled = value.isNotEmpty(),
+                        onPrimary = {
                             val submitted = value
                             value = ""
                             onReply(ServerRequestReply.value(submitted))
                         },
-                    ) { Text("提交") }
+                        secondaryLabel = "跳过",
+                        onSecondary = skip,
+                        primaryTestTag = "secret-submit",
+                        secondaryTestTag = "secret-skip",
+                    )
                 },
-            )
+            ) {
+                ServerRequestFactList(facts)
+                if (prompt.promptText.isNotBlank()) {
+                    Text(text = prompt.promptText, style = typography.bodyMedium, color = colors.onSurface)
+                }
+                if (prompt.description.isNotBlank()) {
+                    Text(text = prompt.description, style = typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    singleLine = true,
+                    label = { Text(prompt.envVar) },
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    trailingIcon = {
+                        TextButton(onClick = { visible = !visible }) {
+                            Text(if (visible) "隐藏" else "显示", style = typography.labelMedium)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-secret-input"),
+                )
+            }
         }
         is ServerRequestPrompt.VaultUnlock -> {
             var passphrase by remember(prompt.requestIdKey) { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = {
-                    passphrase = ""
-                    onReply(ServerRequestReply.cancelledValue())
-                },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("解锁保管库$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            "需要解锁「${prompt.displayName}」（${prompt.backend}）以供本次会话使用。",
-                            color = scheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = passphrase,
-                            onValueChange = { passphrase = it },
-                            singleLine = true,
-                            label = { Text("主密码") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+            var showPassphrase by remember(prompt.requestIdKey) { mutableStateOf(false) }
+            DisposableEffect(prompt.requestIdKey) {
+                onDispose { passphrase = "" }
+            }
+            val cancel = {
+                passphrase = ""
+                onReply(ServerRequestReply.cancelledValue())
+            }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("保管库", prompt.displayName))
+                        add(ServerRequestReviewFact("后端", prompt.backend, monospace = true))
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
                     }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            passphrase = ""
-                            onReply(ServerRequestReply.cancelledValue())
-                        },
-                    ) { Text("取消") }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = passphrase.isNotEmpty(),
-                        onClick = {
+                }
+            ServerRequestDialogSurface(
+                title = "解锁保管库",
+                icon = AppIconName.Shield,
+                riskBadge = "高风险" to HermesBadgeTone.Warning,
+                queueCount = queueCount,
+                testTag = "server-request-vault-unlock",
+                sensitive = true,
+                onDismissRequest = cancel,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = "解锁",
+                        primaryEnabled = passphrase.isNotEmpty(),
+                        onPrimary = {
                             val submitted = passphrase
                             passphrase = ""
                             onReply(ServerRequestReply.value(submitted))
                         },
-                    ) { Text("解锁") }
+                        secondaryLabel = "取消",
+                        onSecondary = cancel,
+                    )
                 },
-            )
+            ) {
+                ServerRequestFactList(facts)
+                Text(
+                    text = "解锁后仅用于本次会话。",
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    singleLine = true,
+                    label = { Text("主密码") },
+                    visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    trailingIcon = {
+                        TextButton(onClick = { showPassphrase = !showPassphrase }) {
+                            Text(if (showPassphrase) "隐藏" else "显示", style = typography.labelMedium)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-unlock-input"),
+                )
+            }
         }
         is ServerRequestPrompt.VaultSaveLogin -> {
             var identifier by remember(prompt.requestIdKey) { mutableStateOf("") }
             var password by remember(prompt.requestIdKey) { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = {
+            var showPassword by remember(prompt.requestIdKey) { mutableStateOf(false) }
+            DisposableEffect(prompt.requestIdKey) {
+                onDispose {
                     identifier = ""
                     password = ""
-                    onReply(ServerRequestReply.cancelledValue())
-                },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("保存登录信息到保管库$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("站点：${prompt.site}（${prompt.origin}）", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        OutlinedTextField(
-                            value = identifier,
-                            onValueChange = { identifier = it },
-                            singleLine = true,
-                            label = { Text("账号 / 邮箱") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            singleLine = true,
-                            label = { Text("密码") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                }
+            }
+            val cancel = {
+                identifier = ""
+                password = ""
+                onReply(ServerRequestReply.cancelledValue())
+            }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("站点", prompt.site))
+                        add(ServerRequestReviewFact("来源", prompt.origin, monospace = true))
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
                     }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            identifier = ""
-                            password = ""
-                            onReply(ServerRequestReply.cancelledValue())
-                        },
-                    ) { Text("不保存") }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = identifier.isNotBlank() && password.isNotEmpty(),
-                        onClick = {
+                }
+            ServerRequestDialogSurface(
+                title = "保存登录信息到保管库",
+                icon = AppIconName.Shield,
+                riskBadge = "高风险" to HermesBadgeTone.Warning,
+                queueCount = queueCount,
+                testTag = "server-request-vault-save",
+                sensitive = true,
+                onDismissRequest = cancel,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = "保存到保管库",
+                        primaryEnabled = identifier.isNotBlank() && password.isNotEmpty(),
+                        onPrimary = {
                             val id = identifier.trim()
                             val pw = password
                             identifier = ""
                             password = ""
                             onReply(ServerRequestReply.saveLogin(id, pw))
                         },
-                    ) { Text("保存到保管库") }
+                        secondaryLabel = "不保存",
+                        onSecondary = cancel,
+                    )
                 },
-            )
+            ) {
+                ServerRequestFactList(facts)
+                OutlinedTextField(
+                    value = identifier,
+                    onValueChange = { identifier = it },
+                    singleLine = true,
+                    label = { Text("账号 / 邮箱") },
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-id-input"),
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    label = { Text("密码") },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    trailingIcon = {
+                        TextButton(onClick = { showPassword = !showPassword }) {
+                            Text(if (showPassword) "隐藏" else "显示", style = typography.labelMedium)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-pw-input"),
+                )
+            }
         }
         is ServerRequestPrompt.VaultCode -> {
             var code by remember(prompt.requestIdKey) { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = {
-                    code = ""
-                    onReply(ServerRequestReply.cancelledValue())
-                },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("输入一次性验证码$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        prompt.site?.let { Text("站点：$it", color = scheme.onSurfaceVariant, fontSize = 12.sp) }
-                        prompt.hint?.let { Text(it, color = scheme.onSurface) }
-                        OutlinedTextField(
-                            value = code,
-                            onValueChange = { code = it },
-                            singleLine = true,
-                            label = { Text("验证码 / 2FA") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+            DisposableEffect(prompt.requestIdKey) {
+                onDispose { code = "" }
+            }
+            val cancel = {
+                code = ""
+                onReply(ServerRequestReply.cancelledValue())
+            }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("站点", prompt.site ?: "未提供站点"))
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
                     }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            code = ""
-                            onReply(ServerRequestReply.cancelledValue())
-                        },
-                    ) { Text("取消") }
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = code.isNotBlank(),
-                        onClick = {
+                }
+            ServerRequestDialogSurface(
+                title = "输入一次性验证码",
+                icon = AppIconName.Shield,
+                queueCount = queueCount,
+                testTag = "server-request-vault-code",
+                sensitive = true,
+                onDismissRequest = cancel,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = "提交",
+                        primaryEnabled = code.isNotBlank(),
+                        onPrimary = {
                             val submitted = code.trim()
                             code = ""
                             onReply(ServerRequestReply.value(submitted))
                         },
-                    ) { Text("提交") }
+                        secondaryLabel = "取消",
+                        onSecondary = cancel,
+                    )
                 },
-            )
+            ) {
+                ServerRequestFactList(facts)
+                prompt.hint?.let { Text(text = it, style = typography.bodyMedium, color = colors.onSurface) }
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    singleLine = true,
+                    label = { Text("验证码 / 2FA") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth().testTag("server-request-vault-code-input"),
+                )
+            }
         }
         is ServerRequestPrompt.ConnectionRequest -> {
             var denialReason by remember(prompt) { mutableStateOf("") }
+            var showReasonInput by remember(prompt) { mutableStateOf(false) }
+            var confirmingAllow by remember(prompt) { mutableStateOf(false) }
             val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
-            AlertDialog(
-                onDismissRequest = { onReply(ServerRequestReply.connectionDecision(approved = false)) },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("外部连接授权请求$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(
-                        Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("${prompt.connectorName}（${prompt.provider}）", fontWeight = FontWeight.Medium)
-                        Text(prompt.reason, color = scheme.onSurfaceVariant)
-                        if (prompt.scopes.isNotEmpty()) {
-                            Text("请求权限：${prompt.scopes.joinToString("、")}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
+            val cancel = { onReply(ServerRequestReply.connectionDecision(approved = false)) }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("目标服务", prompt.connectorName))
+                        if (prompt.connectorId != prompt.connectorName) {
+                            add(ServerRequestReviewFact("服务标识", prompt.connectorId, monospace = true))
                         }
-                        DenialReasonInput(denialReason, denialIssue) { denialReason = it }
+                        if (prompt.provider.isNotBlank() && prompt.provider != prompt.connectorName) {
+                            add(ServerRequestReviewFact("提供方", prompt.provider))
+                        }
+                        prompt.targetUrl?.let { add(ServerRequestReviewFact("目标地址", it, monospace = true)) }
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
                     }
-                },
-                dismissButton = {
-                    TextButton(
-                        enabled = denialIssue == null,
-                        onClick = { onReply(ServerRequestReply.connectionDecision(approved = false, reason = denialReason)) },
-                    ) { Text("拒绝") }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = { onReply(ServerRequestReply.connectionDecision(approved = true)) },
-                    ) { Text("允许连接") }
-                },
-            )
-        }
-        is ServerRequestPrompt.SetupBeat -> SetupRequest(prompt, queueTag, onReply)
-        is ServerRequestPrompt.ThemePick -> {
-            var preference by remember(prompt) { mutableStateOf("") }
-            val cancel = { onReply(ServerRequestReply.desktopPreference(null)) }
-            AlertDialog(
+                }
+            ServerRequestDialogSurface(
+                title = "外部连接授权请求",
+                icon = AppIconName.Shield,
+                riskBadge = "高风险授权" to HermesBadgeTone.Danger,
+                queueCount = queueCount,
+                testTag = "server-request-connection",
                 onDismissRequest = cancel,
-                title = { Text("桌面端外观 · ${prompt.profile}$queueTag") },
-                text = {
-                    Column(
-                        Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("将偏好发给 Agent。请在桌面端查看结果，手机外观保持不变。")
-                        OutlinedTextField(
-                            value = preference,
-                            onValueChange = { preference = it },
-                            singleLine = true,
-                            label = { Text(if (prompt.picker == "accent") "偏好的强调色" else "偏好的桌面布局") },
-                            modifier = Modifier.fillMaxWidth().testTag("desktop-preference-input"),
+                actions = {
+                    if (confirmingAllow) {
+                        ServerRequestActionBar(
+                            primaryLabel = "确认允许连接",
+                            primaryEnabled = true,
+                            primaryStyle = HermesButtonStyle.Danger,
+                            onPrimary = { onReply(ServerRequestReply.connectionDecision(approved = true)) },
+                            secondaryLabel = "拒绝",
+                            onSecondary = cancel,
+                            tertiaryLabel = "返回检查",
+                            onTertiary = { confirmingAllow = false },
+                            primaryTestTag = "connection-confirm-allow",
+                            secondaryTestTag = "connection-deny",
+                            tertiaryTestTag = "connection-back",
+                        )
+                    } else {
+                        ServerRequestActionBar(
+                            primaryLabel = "允许连接",
+                            primaryEnabled = true,
+                            primaryStyle = HermesButtonStyle.Primary,
+                            onPrimary = { confirmingAllow = true },
+                            secondaryLabel = "拒绝",
+                            secondaryEnabled = denialIssue == null,
+                            onSecondary = {
+                                onReply(ServerRequestReply.connectionDecision(approved = false, reason = denialReason))
+                            },
+                            tertiaryLabel = "取消",
+                            tertiaryEnabled = true,
+                            onTertiary = cancel,
+                            primaryTestTag = "connection-allow",
+                            secondaryTestTag = "connection-deny",
+                            tertiaryTestTag = "connection-cancel",
                         )
                     }
                 },
-                dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
-                confirmButton = {
-                    TextButton(
-                        enabled = preference.isNotBlank(),
-                        onClick = { onReply(ServerRequestReply.desktopPreference(preference)) },
-                    ) { Text("转达偏好") }
+            ) {
+                ServerRequestFactList(facts)
+                if (prompt.reason.isNotBlank()) {
+                    Text(text = prompt.reason, style = typography.bodyMedium, color = colors.onSurface)
+                }
+                ServerRequestScopeList(
+                    title = "请求权限范围",
+                    scopes = prompt.scopes,
+                    emptyWarning = "服务端未声明具体权限范围，请核对后再决定。",
+                    tagPrefix = "connection-scope",
+                )
+                if (confirmingAllow) {
+                    val scopeSummary =
+                        if (prompt.scopes.isNotEmpty()) {
+                            "以上全部 ${prompt.scopes.size} 项权限"
+                        } else {
+                            "未列明的连接权限"
+                        }
+                    ServerRequestHighRiskBanner("高风险确认：将向 ${prompt.connectorName} 授予$scopeSummary。")
+                } else if (showReasonInput) {
+                    DenialReasonInput(denialReason, denialIssue) { denialReason = it }
+                } else {
+                    TextButton(onClick = { showReasonInput = true }) {
+                        Text("附带拒绝原因…", style = typography.labelMedium)
+                    }
+                }
+            }
+        }
+        is ServerRequestPrompt.SetupBeat -> SetupRequest(prompt, queueCount, onReply)
+        is ServerRequestPrompt.ThemePick -> {
+            var preference by remember(prompt) { mutableStateOf("") }
+            val cancel = { onReply(ServerRequestReply.desktopPreference(null)) }
+            ServerRequestDialogSurface(
+                title = "桌面端外观 · ${prompt.profile}",
+                icon = AppIconName.Settings,
+                queueCount = queueCount,
+                testTag = "server-request-theme-pick",
+                onDismissRequest = cancel,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = "转达偏好",
+                        primaryEnabled = preference.isNotBlank(),
+                        onPrimary = { onReply(ServerRequestReply.desktopPreference(preference)) },
+                        secondaryLabel = "取消",
+                        onSecondary = cancel,
+                    )
                 },
-            )
+            ) {
+                Text(
+                    text = "将偏好发给 Agent。请在桌面端查看结果，手机外观保持不变。",
+                    style = typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = preference,
+                    onValueChange = { preference = it },
+                    singleLine = true,
+                    label = { Text(if (prompt.picker == "accent") "偏好的强调色" else "偏好的桌面布局") },
+                    modifier = Modifier.fillMaxWidth().testTag("desktop-preference-input"),
+                )
+            }
         }
         is ServerRequestPrompt.Tour -> {
             var index by remember(prompt.requestIdKey) {
@@ -531,82 +706,138 @@ internal fun ServerRequestPromptDialog(
             }
             val currentStep = prompt.steps.getOrNull(index)
             val isLast = prompt.steps.isEmpty() || index >= prompt.steps.lastIndex
-            AlertDialog(
-                onDismissRequest = { onReply(prompt.readingResult(read = false)) },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = {
-                    val stepHeader = if (prompt.steps.size > 1) " (${index + 1}/${prompt.steps.size})" else ""
-                    Text("${currentStep?.title ?: prompt.title}$stepHeader$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            val skip = { onReply(prompt.readingResult(read = false)) }
+            val stepHeader = if (prompt.steps.size > 1) " (${index + 1}/${prompt.steps.size})" else ""
+
+            ServerRequestDialogSurface(
+                title = "${currentStep?.title ?: prompt.title}$stepHeader",
+                icon = AppIconName.Help,
+                queueCount = queueCount,
+                testTag = "server-request-tour",
+                onDismissRequest = skip,
+                actions = {
+                    ServerRequestActionBar(
+                        primaryLabel = if (isLast) "已阅读" else "下一步",
+                        primaryEnabled = true,
+                        onPrimary = {
+                            if (isLast) {
+                                onReply(prompt.readingResult(read = true))
+                            } else {
+                                index++
+                            }
+                        },
+                        secondaryLabel = if (index > 0) "上一步" else "跳过",
+                        onSecondary = if (index > 0) ({ index -= 1 }) else skip,
+                        tertiaryLabel = if (index > 0) "跳过" else null,
+                        onTertiary = if (index > 0) skip else null,
+                    )
                 },
-                text = {
-                    Column(
-                        Modifier.heightIn(max = 360.dp).verticalScroll(key(index) { rememberScrollState() }),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (prompt.hasDesktopTarget) Text("手机只显示说明。请在桌面端查看对应控件。")
-                        Text(currentStep?.text?.ifBlank { prompt.text } ?: prompt.text, color = scheme.onSurfaceVariant)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { onReply(prompt.readingResult(read = false)) }) { Text("跳过") }
-                },
-                confirmButton = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (index > 0) {
-                            TextButton(onClick = { index-- }) { Text("上一步") }
-                        }
-                        TextButton(
-                            onClick = {
-                                if (isLast) {
-                                    onReply(prompt.readingResult(read = true))
-                                } else {
-                                    index++
-                                }
-                            },
-                        ) { Text(if (isLast) "已阅读" else "下一步") }
-                    }
-                },
-            )
+            ) {
+                if (prompt.hasDesktopTarget) {
+                    Text(
+                        text = "手机只显示说明。请在桌面端查看对应控件。",
+                        style = typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = currentStep?.text?.ifBlank { prompt.text } ?: prompt.text,
+                    style = typography.bodyMedium,
+                    color = colors.onSurface,
+                )
+            }
         }
         is ServerRequestPrompt.TipShow -> {
-            AlertDialog(
-                onDismissRequest = { onReply(ServerRequestReply.value("dismissed")) },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("${prompt.title}$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = { Text(prompt.body, color = scheme.onSurfaceVariant) },
-                dismissButton =
-                    prompt.actionLabel?.let { label ->
-                        { TextButton(onClick = { onReply(ServerRequestReply.value("action")) }) { Text(label) } }
-                    },
-                confirmButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.value("dismissed")) }) { Text(prompt.dismissLabel) }
-                },
+            ServerRequestNonFocusableBanner(
+                title = prompt.title,
+                body = listOfNotNull(prompt.profile, prompt.sessionId, prompt.body.takeIf(String::isNotBlank)).joinToString(" · "),
+                tone = HermesBadgeTone.Neutral,
+                actionLabel = prompt.actionLabel,
+                onAction = prompt.actionLabel?.let { { onReply(ServerRequestReply.value("action")) } },
+                dismissLabel = prompt.dismissLabel,
+                onDismiss = { onReply(ServerRequestReply.value("dismissed")) },
+                tag = "server-request-tip-banner",
             )
         }
         is ServerRequestPrompt.VoiceLiveGrant -> {
-            AlertDialog(
-                onDismissRequest = { onReply(ServerRequestReply.voiceLiveGrant(granted = false)) },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
-                title = { Text("实时语音会话授权$queueTag", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(prompt.reason, color = scheme.onSurface)
-                        Text("模式：${prompt.engine}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        if (prompt.capabilities.isNotEmpty()) {
-                            Text("能力：${prompt.capabilities.joinToString("、")}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                        }
+            var confirmingAllow by remember(prompt) { mutableStateOf(false) }
+            val deny = { onReply(ServerRequestReply.voiceLiveGrant(granted = false)) }
+            val facts =
+                remember(prompt) {
+                    buildList {
+                        add(ServerRequestReviewFact("Bot", prompt.profile))
+                        prompt.sessionId?.let { add(ServerRequestReviewFact("会话", it, monospace = true)) }
+                        add(ServerRequestReviewFact("语音引擎", prompt.engine.ifBlank { "未声明" }))
+                        addAll(prompt.details)
+                    }
+                }
+            ServerRequestDialogSurface(
+                title = "实时语音会话授权",
+                icon = AppIconName.Mic,
+                riskBadge = "高风险授权" to HermesBadgeTone.Danger,
+                queueCount = queueCount,
+                testTag = "server-request-voice-grant",
+                onDismissRequest = deny,
+                actions = {
+                    if (confirmingAllow) {
+                        ServerRequestActionBar(
+                            primaryLabel = "确认允许语音",
+                            primaryEnabled = true,
+                            primaryStyle = HermesButtonStyle.Danger,
+                            onPrimary = { onReply(ServerRequestReply.voiceLiveGrant(granted = true)) },
+                            secondaryLabel = "拒绝",
+                            onSecondary = deny,
+                            tertiaryLabel = "返回检查",
+                            onTertiary = { confirmingAllow = false },
+                            primaryTestTag = "voice-confirm-allow",
+                            secondaryTestTag = "voice-deny",
+                            tertiaryTestTag = "voice-back",
+                        )
+                    } else {
+                        ServerRequestActionBar(
+                            primaryLabel = "允许语音",
+                            primaryEnabled = true,
+                            primaryStyle = HermesButtonStyle.Primary,
+                            onPrimary = { confirmingAllow = true },
+                            secondaryLabel = "拒绝",
+                            onSecondary = deny,
+                            tertiaryLabel = "取消",
+                            onTertiary = deny,
+                            primaryTestTag = "voice-allow",
+                            secondaryTestTag = "voice-deny",
+                            tertiaryTestTag = "voice-cancel",
+                        )
                     }
                 },
-                dismissButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.voiceLiveGrant(granted = false)) }) { Text("拒绝") }
-                },
-                confirmButton = {
-                    TextButton(onClick = { onReply(ServerRequestReply.voiceLiveGrant(granted = true)) }) { Text("允许") }
-                },
-            )
+            ) {
+                ServerRequestFactList(facts)
+                Text(
+                    text = prompt.reason.ifBlank { "Hermes 请求开启实时语音会话。" },
+                    style = typography.bodyMedium,
+                    color = colors.onSurface,
+                )
+                if (prompt.scopes.isNotEmpty() || prompt.capabilities.isEmpty()) {
+                    ServerRequestScopeList(
+                        title = "语音权限范围",
+                        scopes = prompt.scopes,
+                        emptyWarning = "服务端未声明具体语音权限范围，请核对后再决定。",
+                        tagPrefix = "voice-scope",
+                    )
+                }
+                if (prompt.capabilities.isNotEmpty()) {
+                    ServerRequestScopeList(
+                        title = "请求能力",
+                        scopes = prompt.capabilities,
+                        emptyWarning = "",
+                        tagPrefix = "voice-capability",
+                    )
+                }
+                if (confirmingAllow) {
+                    val total = prompt.scopes.size + prompt.capabilities.size
+                    val detail = if (total > 0) "并授予以上 $total 项权限与能力" else "（服务端未列明权限范围）"
+                    ServerRequestHighRiskBanner("高风险确认：将开启实时语音会话$detail。")
+                }
+            }
         }
     }
 }

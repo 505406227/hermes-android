@@ -198,12 +198,18 @@ internal class MobileGrantStore(
             nowWallMs - ts <= REVOKED_REQUEST_TOMBSTONE_TTL_MS
         }
 
-    fun upsert(grant: MobileCapabilityGrant, expectedGeneration: Long? = null): MobileCapabilityGrant {
+    fun upsert(
+        grant: MobileCapabilityGrant,
+        expectedGeneration: Long? = null,
+    ): MobileCapabilityGrant {
         val saved =
             synchronized(lock) {
                 val record = loadRecord(grant.subject)
-                check(!record.retired && grant.subject.storageKey() !in runtime.blocked &&
-                    (expectedGeneration == null || record.subjectGeneration == expectedGeneration)) {
+                check(
+                    !record.retired &&
+                        grant.subject.storageKey() !in runtime.blocked &&
+                        (expectedGeneration == null || record.subjectGeneration == expectedGeneration),
+                ) {
                     "原授权已失效，请重新配对"
                 }
                 val existing = record.grants.firstOrNull { it.grantId == grant.grantId }
@@ -407,36 +413,44 @@ internal class MobileGrantStore(
     }
 
     /** Enumerate subjects only from matching namespaces. Device ids can survive process death or key rotation. */
-    internal fun registeredSubjects(): Set<MobileGrantSubject> = synchronized(lock) {
-        buildSet {
-            storage.namespaces().forEach { key ->
-                val record = decodeRecord(storage.read(key))
-                if (!record.retired) {
-                    record.grants.forEach { grant ->
-                        if (!grant.isRevoked && grant.subject.storageKey() == key) add(grant.subject)
+    internal fun registeredSubjects(): Set<MobileGrantSubject> =
+        synchronized(lock) {
+            buildSet {
+                storage.namespaces().forEach { key ->
+                    val record = decodeRecord(storage.read(key))
+                    if (!record.retired) {
+                        record.grants.forEach { grant ->
+                            if (!grant.isRevoked && grant.subject.storageKey() == key) add(grant.subject)
+                        }
                     }
                 }
+                runtime.active.values.forEach { add(it.subject) }
             }
-            runtime.active.values.forEach { add(it.subject) }
         }
-    }
 
-    internal fun isRetired(subject: MobileGrantSubject): Boolean = synchronized(lock) {
-        subject.storageKey() in runtime.blocked || loadRecord(subject).retired
-    }
+    internal fun isRetired(subject: MobileGrantSubject): Boolean =
+        synchronized(lock) {
+            subject.storageKey() in runtime.blocked || loadRecord(subject).retired
+        }
 
     /** Registration may clear a local retirement only after an explicit, verified empty registration. */
-    internal fun pairedEmpty(subject: MobileGrantSubject, originalGeneration: Long) {
+    internal fun pairedEmpty(
+        subject: MobileGrantSubject,
+        originalGeneration: Long,
+    ) {
         synchronized(lock) {
             val record = loadRecord(subject)
             check(record.subjectGeneration == originalGeneration && subject.storageKey() !in runtime.blocked)
             if (!record.retired) return
             check(record.grants.none { !it.isRevoked })
-            saveRecord(subject, record.copy(
-                retired = false,
-                subjectGeneration = originalGeneration + 1,
-                grants = emptyList(),
-            ))
+            saveRecord(
+                subject,
+                record.copy(
+                    retired = false,
+                    subjectGeneration = originalGeneration + 1,
+                    grants = emptyList(),
+                ),
+            )
             synchronized(runtime.ledgerLock) {
                 runtime.ledgerEntries.removeAll { it.subject.matches(subject) }
                 runtime.ledger.value = runtime.ledgerEntries.toList().reversed()
@@ -445,7 +459,10 @@ internal class MobileGrantStore(
         notifyChanged(subject)
     }
 
-    internal fun retire(subject: MobileGrantSubject, nowWallMs: Long = clockWallMs()) {
+    internal fun retire(
+        subject: MobileGrantSubject,
+        nowWallMs: Long = clockWallMs(),
+    ) {
         val key = subject.storageKey()
         try {
             synchronized(lock) {
@@ -453,12 +470,18 @@ internal class MobileGrantStore(
                 val record = loadRecord(subject)
                 // Even a second retirement must invalidate an in-flight empty pairing receipt.
                 val generation = record.subjectGeneration + 1
-                saveRecord(subject, record.copy(
-                    retired = true, subjectGeneration = generation, migratedFromV1 = true,
-                    grants = record.grants.map {
-                        if (it.isRevoked) it else it.copy(revokedAtWallMs = nowWallMs, revocationGeneration = generation)
-                    },
-                ))
+                saveRecord(
+                    subject,
+                    record.copy(
+                        retired = true,
+                        subjectGeneration = generation,
+                        migratedFromV1 = true,
+                        grants =
+                            record.grants.map {
+                                if (it.isRevoked) it else it.copy(revokedAtWallMs = nowWallMs, revocationGeneration = generation)
+                            },
+                    ),
+                )
                 runtime.blocked.remove(key)
             }
         } finally {

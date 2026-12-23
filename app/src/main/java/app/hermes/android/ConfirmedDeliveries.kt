@@ -11,6 +11,7 @@ internal data class DeliveryLookup(
     val tool: String,
     val call: String,
     val expand: Boolean,
+    val sourceOwner: String,
 )
 
 internal fun Part.Tool.deliveryLookup(
@@ -18,6 +19,7 @@ internal fun Part.Tool.deliveryLookup(
     session: String,
     message: ChatMsg,
 ): DeliveryLookup? {
+    if (session.sessionProfile()?.let { it != profile } == true) return null
     val answer = message.serverId ?: return null
     if (answer <= 0L ||
         message.role != "assistant" ||
@@ -38,7 +40,10 @@ internal fun Part.Tool.deliveryLookup(
     } else if (message.nativeAdmissionId.isNullOrBlank()) {
         return null
     }
-    return DeliveryLookup(profile, session, answer, name, callId, serverMessageId != null)
+    val original = message.sourceOwner.orEmpty()
+    val history = profileSessionKey(profile, session.rawSessionId())
+    if (!message.matchesArtifactSource(history, original) || !matchesArtifactSource(history, original)) return null
+    return DeliveryLookup(profile, session, answer, name, callId, serverMessageId != null, original)
 }
 
 /** Only one actual flat tool result in the same completed turn can supply a file. */
@@ -53,6 +58,8 @@ internal fun DeliveryLookup.confirmedResult(rows: List<ChatMsg>): ServerDelivery
                 rows[it].interjectionLabel == null
         }
             ?: return null
+    val history = profileSessionKey(profile, session.rawSessionId())
+    if ((start..end).any { !rows[it].matchesArtifactSource(history, sourceOwner) }) return null
     val candidate =
         rows.subList(start + 1, end).singleOrNull {
             (it.parts.singleOrNull() as? Part.Tool)?.callId == call
@@ -75,7 +82,7 @@ internal class ConfirmedDeliveries(
     private val active = mutableMapOf<DeliveryLookup, String>()
 
     fun get(key: DeliveryLookup): SafeLibraryArtifact? =
-        resolved[key]?.takeIf { owner == null || owner.invoke(key.profile) == it.indexOwner }
+        resolved[key]?.takeIf { key.sourceOwner == it.indexOwner && (owner == null || owner.invoke(key.profile) == it.indexOwner) }
 
     fun clear() {
         active.clear()
@@ -94,8 +101,10 @@ internal class ConfirmedDeliveries(
         onVerifiedTools: (List<Part.Tool>) -> Unit = {},
     ) {
         val source = if (owner == null) "" else owner.invoke(profile) ?: return
+        val history = profileSessionKey(profile, session.rawSessionId())
         val pending = linkedMapOf<DeliveryLookup, Long>()
         for (message in messages.asReversed()) {
+            if (!message.matchesArtifactSource(history, source)) continue
             for (part in message.parts) {
                 if (part !is Part.Tool) continue
                 val key = part.deliveryLookup(profile, session, message) ?: continue
@@ -119,7 +128,12 @@ internal class ConfirmedDeliveries(
                     if (key.expand) {
                         val actual =
                             (expand(key.answer) as? ExpandedMessageResult.Loaded)?.message ?: continue
-                        if (actual.serverId != key.answer ||
+                        verify()
+                        if (actual.sourceOwner != null &&
+                            actual.sourceOwner != source ||
+                            actual.sourceHistory != null &&
+                            actual.sourceHistory != history ||
+                            actual.serverId != key.answer ||
                             actual.toolName != key.tool ||
                             (actual.toolCallId ?: "msg:${actual.serverId}") != key.call
                         ) {
@@ -127,28 +141,30 @@ internal class ConfirmedDeliveries(
                         }
                         val part =
                             messages
-                                .singleOrNull { it.serverId == key.answer }
+                                .singleOrNull { it.serverId == key.answer && it.matchesArtifactSource(history, source) }
                                 ?.parts
-                                ?.singleOrNull() as? Part.Tool
-                        val proof =
-                            part
-                                ?.takeIf {
-                                    it.serverMessageId == key.answer && it.name == key.tool && it.callId == key.call
-                                }?.writeProof
-                        origin = part?.copy(result = actual.content, truncated = false)
-                        ServerDelivery.from(actual.copy(writeProof = proof))
+                                ?.filterIsInstance<Part.Tool>()
+                                ?.singleOrNull { it.callId == key.call } ?: continue
+                        if (part.serverMessageId != key.answer || part.name != key.tool) continue
+                        origin = part.copy(result = actual.content, truncated = false)
+                        ServerDelivery.from(actual.copy(writeProof = part.writeProof))
                     } else {
                         key.confirmedResult(rows)?.also { result ->
-                            origin = rows.singleOrNull { it.serverId == result.row }
-                                ?.parts?.filterIsInstance<Part.Tool>()?.singleOrNull { it.callId == key.call }
+                            origin =
+                                rows
+                                    .singleOrNull { it.serverId == result.row }
+                                    ?.parts
+                                    ?.filterIsInstance<Part.Tool>()
+                                    ?.singleOrNull { it.callId == key.call }
                         }
                     }
                 val timestamp = time.takeIf { it > 0L } ?: System.currentTimeMillis()
                 file?.artifact(profile, session, title, timestamp)?.let { delivery ->
                     found[key] = delivery.copy(indexOwner = source)
-                    origin?.takeIf {
-                        it.serverMessageId == delivery.messageId && it.name == key.tool && it.callId == key.call
-                    }?.let(origins::add)
+                    origin
+                        ?.takeIf {
+                            it.serverMessageId == delivery.messageId && it.name == key.tool && it.callId == key.call
+                        }?.let(origins::add)
                 }
             }
             verify()
@@ -163,7 +179,7 @@ internal class ConfirmedDeliveries(
             }
             add(found.values.toList())
             verify()
-            if (origins.isNotEmpty()) onVerifiedTools(origins)
+            if (origins.isNotEmpty() && (owner == null || owner.invoke(profile) == source)) onVerifiedTools(origins)
         } catch (stop: CancellationException) {
             throw stop
         } catch (_: ApiException) {

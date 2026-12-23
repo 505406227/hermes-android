@@ -1,9 +1,15 @@
 package app.hermes.android
 
 /** No transport handles or message text leave memory. IDs of search results are not authority. */
-internal class HistorySearchRequest(val query: String, val search: SessionQueryScope? = null)
+internal class HistorySearchRequest(
+    val query: String,
+    val search: SessionQueryScope? = null,
+)
 
-internal class DirectedProject(val owner: TaskOwner, val listing: ProjectListing)
+internal class DirectedProject(
+    val owner: TaskOwner,
+    val listing: ProjectListing,
+)
 
 internal data class PaletteAudience(
     val login: Int,
@@ -21,8 +27,10 @@ internal data class PaletteHistory(
 ) {
     fun resolve(access: TaskAccess): SessionState? =
         access.resolve(location)?.takeIf {
-            it.historyEpoch == epoch && it.historySessionId == location.historySessionId &&
-                it.hostedRoomKey == null && !it.placeholderSid
+            it.historyEpoch == epoch &&
+                it.historySessionId == location.historySessionId &&
+                it.hostedRoomKey == null &&
+                !it.placeholderSid
         }
 }
 
@@ -34,16 +42,34 @@ internal sealed interface PaletteProof {
         val history: PaletteHistory?,
         override val permission: DeliveryPermission? = null,
     ) : PaletteProof
-    data class Message(val history: PaletteHistory, val row: ChatMsg) : PaletteProof
-    data class Group(val room: HostedGroupRoom) : PaletteProof
-    data class Project(val listing: ProjectListing) : PaletteProof
-    data class Artifact(val item: SafeLibraryArtifact, override val permission: DeliveryPermission? = null) : PaletteProof
+
+    data class Message(
+        val history: PaletteHistory,
+        val row: ChatMsg,
+    ) : PaletteProof
+
+    data class Group(
+        val room: HostedGroupRoom,
+    ) : PaletteProof
+
+    data class Project(
+        val listing: ProjectListing,
+    ) : PaletteProof
+
+    data class Artifact(
+        val item: SafeLibraryArtifact,
+        override val permission: DeliveryPermission? = null,
+    ) : PaletteProof
+
     data class Tracked(
         val item: TrackedArtifact,
         val openFile: Boolean = false,
         override val permission: DeliveryPermission? = null,
     ) : PaletteProof
-    data class Schedule(val task: ScheduledTask) : PaletteProof
+
+    data class Schedule(
+        val task: ScheduledTask,
+    ) : PaletteProof
 }
 
 internal fun DirectorySession.paletteSession(
@@ -91,18 +117,21 @@ internal fun PaletteHistory.messagesForSearch(): List<CommandPaletteMessageEntry
 /** Include the local catalog while disconnected. Absence from a model snapshot says
  * nothing about credentials or reachability for an uncached provider. */
 internal fun List<CommandPaletteProviderEntry>.withLocalProviderCatalog(): List<CommandPaletteProviderEntry> {
-    fun terms(entry: ProviderCatalogEntry) =
-        entry.aliases + entry.regions.flatMap { listOf(it.id, it.label) }
+    fun terms(entry: ProviderCatalogEntry) = entry.aliases + entry.regions.flatMap { listOf(it.id, it.label) }
     val canonical = ProviderCatalog.entries.associateBy { it.id }
     val resolved = map { provider -> provider to (canonical[provider.slug] ?: ProviderCatalog.byId(provider.slug)) }
     val included = resolved.mapNotNullTo(mutableSetOf()) { it.second?.id }
     return resolved.map { (item, catalog) ->
         if (catalog == null) item else item.copy(searchTerms = listOf(catalog.id, catalog.displayName) + terms(catalog))
-    } + ProviderCatalog.entries.filterNot { it.id in included }.map {
-        CommandPaletteProviderEntry(
-            slug = it.id, name = it.displayName, configurationKnown = false, searchTerms = terms(it),
-        )
-    }
+    } +
+        ProviderCatalog.entries.filterNot { it.id in included }.map {
+            CommandPaletteProviderEntry(
+                slug = it.id,
+                name = it.displayName,
+                configurationKnown = false,
+                searchTerms = terms(it),
+            )
+        }
 }
 
 internal fun List<CustomEndpointEntry>.requestedEndpoint(slug: String): CustomEndpointEntry? {
@@ -121,10 +150,11 @@ internal fun CommandPaletteSearchHit.displayExcerpt(): CommandPaletteSearchHit {
     val text = (if (from == 0) "" else "…") + item.title.substring(from, to) + (if (to < item.title.length) "…" else "")
     return copy(
         item = item.copy(title = text),
-        titleHighlights = titleHighlights.mapNotNull { span ->
-            val a = span.start.coerceAtLeast(from)
-            val b = span.endExclusive.coerceAtMost(to)
-            if (a >= b) null else CommandPaletteMatchSpan(a - from + offset, b - from + offset)
-        },
+        titleHighlights =
+            titleHighlights.mapNotNull { span ->
+                val a = span.start.coerceAtLeast(from)
+                val b = span.endExclusive.coerceAtMost(to)
+                if (a >= b) null else CommandPaletteMatchSpan(a - from + offset, b - from + offset)
+            },
     )
 }

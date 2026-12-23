@@ -14,15 +14,24 @@ internal data class DetachedPrompt(
     val submission: String,
     val checkpoint: NativeCheckpoint,
 ) {
-    private val source = NativeAttachment(session, session, JSONObject().apply {
-        if (checkpoint.epoch.isNotBlank()) put("replay_epoch", checkpoint.epoch)
-    })
+    private val source =
+        NativeAttachment(
+            session,
+            session,
+            JSONObject().apply {
+                if (checkpoint.epoch.isNotBlank()) put("replay_epoch", checkpoint.epoch)
+            },
+        )
 
     fun replayParams(): JSONObject {
-        if (submission.isBlank() || !checkpoint.hasSubmissionRisk || checkpoint.plainDesktop ||
+        if (submission.isBlank() ||
+            !checkpoint.hasSubmissionRisk ||
+            checkpoint.plainDesktop ||
             checkpoint.firstSequence < 0L ||
             !checkpoint.epoch.matches(Regex("[a-f0-9]{32}"))
-        ) throw NativeTurnUnconfirmed()
+        ) {
+            throw NativeTurnUnconfirmed()
+        }
         return JSONObject()
             .put("session_id", session)
             .put("replay_epoch", checkpoint.epoch)
@@ -31,24 +40,38 @@ internal data class DetachedPrompt(
 
     /** Never associate by time, question text, display title or the currently active admission. */
     fun findAdmission(page: JSONObject): String? {
-        if (submission.isBlank() || !checkpoint.hasSubmissionRisk || checkpoint.plainDesktop ||
+        if (submission.isBlank() ||
+            !checkpoint.hasSubmissionRisk ||
+            checkpoint.plainDesktop ||
             page.requireReplayIdentity(profile, session) != checkpoint.epoch ||
             !page.matchesReplayEpoch(checkpoint.epoch) ||
-            page.optBoolean("snapshot_required") || page.optBoolean("truncated")
-        ) return null
+            page.optBoolean("snapshot_required") ||
+            page.optBoolean("truncated")
+        ) {
+            return null
+        }
         val events = page.optJSONArray("events") ?: return null
         var found: String? = null
         for (index in 0 until events.length()) {
             val raw = events.optJSONObject(index) ?: return null
             val event = NativeEvent.read(raw)
-            if (event.sessionId != session || event.epoch != checkpoint.epoch || event.seq <= checkpoint.firstSequence ||
+            if (event.sessionId != session ||
+                event.epoch != checkpoint.epoch ||
+                event.seq <= checkpoint.firstSequence ||
                 event.type != "session.info"
-            ) continue
-            if (raw.nativeInteger("seq") != event.seq || !raw.matchesActionOwner(profile, session) ||
-                !raw.actionSignalsAgree() || !raw.matchesReplayEpoch(checkpoint.epoch) ||
-                !event.payload.matchesActionOwner(profile, session) || !event.payload.actionSignalsAgree() ||
+            ) {
+                continue
+            }
+            if (raw.nativeInteger("seq") != event.seq ||
+                !raw.matchesActionOwner(profile, session) ||
+                !raw.actionSignalsAgree() ||
+                !raw.matchesReplayEpoch(checkpoint.epoch) ||
+                !event.payload.matchesActionOwner(profile, session) ||
+                !event.payload.actionSignalsAgree() ||
                 !event.payload.matchesReplayEpoch(checkpoint.epoch)
-            ) return null
+            ) {
+                return null
+            }
             val pending = event.payload.optJSONArray("pending") ?: continue
             var matched = false
             for (slot in 0 until pending.length()) {
@@ -71,9 +94,10 @@ internal data class DetachedPrompt(
         if (!checkpoint.hasSubmissionRisk || checkpoint.plainDesktop || submission.isBlank() || session.isBlank()) {
             throw NativeTurnUnconfirmed()
         }
-        val admission = checkpoint.admissionId.ifBlank {
-            findAdmission(events(replayParams())) ?: throw NativeTurnUnconfirmed()
-        }
+        val admission =
+            checkpoint.admissionId.ifBlank {
+                findAdmission(events(replayParams())) ?: throw NativeTurnUnconfirmed()
+            }
         val row = receipt(admission)
         if (row.opt("admission_id") != admission || !source.acceptsPromptEnvelope(row, profile, submission)) {
             throw NativeTurnUnconfirmed()
@@ -82,23 +106,30 @@ internal data class DetachedPrompt(
         if (row.has("execution_generation") && !row.isNull("execution_generation") && generation == null) {
             throw NativeTurnUnconfirmed()
         }
-        val status = when (row.opt("status")) {
-            "queued" -> DetachedPhase.Queued
-            "admitted", "accepted" -> DetachedPhase.Accepted
-            "started", "running" -> DetachedPhase.Running
-            "terminal" -> {
-                if (nativeOutcome(row.clean("outcome")) == null ||
-                    row.has("result") && !row.isNull("result") && row.optJSONObject("result") == null
-                ) throw NativeTurnUnconfirmed()
-                DetachedPhase.Terminal
+        val status =
+            when (row.opt("status")) {
+                "queued" -> DetachedPhase.Queued
+                "admitted", "accepted" -> DetachedPhase.Accepted
+                "started", "running" -> DetachedPhase.Running
+                "terminal" -> {
+                    if (nativeOutcome(row.clean("outcome")) == null ||
+                        row.has("result") &&
+                        !row.isNull("result") &&
+                        row.optJSONObject("result") == null
+                    ) {
+                        throw NativeTurnUnconfirmed()
+                    }
+                    DetachedPhase.Terminal
+                }
+                else -> throw NativeTurnUnconfirmed()
             }
-            else -> throw NativeTurnUnconfirmed()
-        }
         return DetachedReceipt(this, admission, generation, status, row)
     }
 }
 
-internal enum class DetachedPhase(val notice: String) {
+internal enum class DetachedPhase(
+    val notice: String,
+) {
     Queued("消息已排队。可核对进度。"),
     Accepted("Hermes 已接收。可核对进度。"),
     Running("任务正在执行。接管会话可查看过程和处理请求。"),
@@ -112,12 +143,24 @@ internal data class DetachedReceipt(
     val phase: DetachedPhase,
     private val row: JSONObject,
 ) {
-    fun applyTo(turn: LiveTurn, stream: NativeTurnStream): NativeCompletion? {
-        if (turn.native !== stream || turn.finished || turn.createKey != origin.submission ||
-            origin.checkpoint.admissionId.isBlank() && stream.epoch != origin.checkpoint.epoch ||
-            stream.connection != null || stream.admissionId.isNotBlank() && stream.admissionId != admission ||
-            stream.generation != null && row.has("execution_generation") && stream.generation != generation
-        ) throw NativeTurnUnconfirmed()
+    fun applyTo(
+        turn: LiveTurn,
+        stream: NativeTurnStream,
+    ): NativeCompletion? {
+        if (turn.native !== stream ||
+            turn.finished ||
+            turn.createKey != origin.submission ||
+            origin.checkpoint.admissionId.isBlank() &&
+            stream.epoch != origin.checkpoint.epoch ||
+            stream.connection != null ||
+            stream.admissionId.isNotBlank() &&
+            stream.admissionId != admission ||
+            stream.generation != null &&
+            row.has("execution_generation") &&
+            stream.generation != generation
+        ) {
+            throw NativeTurnUnconfirmed()
+        }
         stream.bind(admission, generation, phase == DetachedPhase.Queued)
         stream.ordinaryPhonePreview = null
         if (phase != DetachedPhase.Terminal) {
@@ -143,9 +186,15 @@ internal fun SessionState.reviewDetachedPrompt(
 ) {
     val stream = turn.native ?: return
     val checkpoint = nativePending ?: return
-    if (turn.finished || live !== turn || runJob?.isActive == true || stream.connection != null ||
-        !checkpoint.hasSubmissionRisk || checkpoint.plainDesktop
-    ) return
+    if (turn.finished ||
+        live !== turn ||
+        runJob?.isActive == true ||
+        stream.connection != null ||
+        !checkpoint.hasSubmissionRisk ||
+        checkpoint.plainDesktop
+    ) {
+        return
+    }
     pausePendingQueue("待发消息已暂停。核对本轮后可继续。")
     val pending = if (checkpoint.admissionId.isBlank()) "还不能确认消息是否送达。" else "已受理，结果待核对。"
     stream.notice = pending
@@ -156,50 +205,59 @@ internal fun SessionState.reviewDetachedPrompt(
     val submission = location.submission
     if (submission.isBlank() || submission != turn.createKey || stream.admissionId != checkpoint.admissionId) return
     val saved = DetachedPrompt(location.owner.profile, sid, submission, checkpoint)
+
     fun current() =
-        access.routeEpoch == route && access.actionable(location) === this && !turn.finished &&
-            nativePending === checkpoint && stream.connection == null
+        access.routeEpoch == route &&
+            access.actionable(location) === this &&
+            !turn.finished &&
+            nativePending === checkpoint &&
+            stream.connection == null
 
     if (!current()) return
-    val job = scope.launch(start = CoroutineStart.LAZY) {
-        if (!current()) return@launch
-        stream.recoveryAction = null
-        stream.notice = "正在核对结果…"
-        try {
-            val reply = controller.inspectDetachedPrompt(saved, manual, ::current)
+    val job =
+        scope.launch(start = CoroutineStart.LAZY) {
             if (!current()) return@launch
-            val completion = reply.applyTo(turn, stream)
-            val confirmed = checkpoint.copy(
-                admissionId = reply.admission,
-                maybeAccepted = true,
-                inputQueued = stream.inputQueued,
-            )
-            nativePending = confirmed
-            firstPhoneInput = firstPhoneInput?.afterCheckpoint(submission, confirmed)
-            if (completion != null) {
-                finish(completion)
-            } else if (!persist()) {
-                feedback.report(SessionIssue.DraftStore, "未能保存核对结果。请检查手机存储。", "send")
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (!current()) return@launch
-            if (failure is ApiException && failure.httpCode == 401) {
-                unauthorized(location.owner.login)
-            } else {
-                stream.notice = pending + "请检查连接或查看原会话。"
-                stream.recoveryAction = NativeRecoveryAction.Reconnect
-            }
-        } finally {
-            if (live === turn && !turn.finished && stream.connection == null &&
-                nativePending === checkpoint && stream.recoveryAction == null
-            ) {
-                stream.notice = pending
-                stream.recoveryAction = NativeRecoveryAction.Reconnect
+            stream.recoveryAction = null
+            stream.notice = "正在核对结果…"
+            try {
+                val reply = controller.inspectDetachedPrompt(saved, manual, ::current)
+                if (!current()) return@launch
+                val completion = reply.applyTo(turn, stream)
+                val confirmed =
+                    checkpoint.copy(
+                        admissionId = reply.admission,
+                        maybeAccepted = true,
+                        inputQueued = stream.inputQueued,
+                    )
+                nativePending = confirmed
+                firstPhoneInput = firstPhoneInput?.afterCheckpoint(submission, confirmed)
+                if (completion != null) {
+                    finish(completion)
+                } else if (!persist()) {
+                    feedback.report(SessionIssue.DraftStore, "未能保存核对结果。请检查手机存储。", "send")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!current()) return@launch
+                if (failure is ApiException && failure.httpCode == 401) {
+                    unauthorized(location.owner.login)
+                } else {
+                    stream.notice = pending + "请检查连接或查看原会话。"
+                    stream.recoveryAction = NativeRecoveryAction.Reconnect
+                }
+            } finally {
+                if (live === turn &&
+                    !turn.finished &&
+                    stream.connection == null &&
+                    nativePending === checkpoint &&
+                    stream.recoveryAction == null
+                ) {
+                    stream.notice = pending
+                    stream.recoveryAction = NativeRecoveryAction.Reconnect
+                }
             }
         }
-    }
     runJob = job
     job.invokeOnCompletion { if (runJob === job) runJob = null }
     job.start()

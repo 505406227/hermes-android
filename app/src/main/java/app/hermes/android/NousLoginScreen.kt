@@ -115,10 +115,11 @@ internal fun restorableServerAddress(input: String): String {
     return if (parsed is DashboardServerInput.Valid) input else ""
 }
 
-private val serverAddressSaver = Saver<String, String>(
-    save = { restorableServerAddress(it) },
-    restore = { restorableServerAddress(it) },
-)
+private val serverAddressSaver =
+    Saver<String, String>(
+        save = { restorableServerAddress(it) },
+        restore = { restorableServerAddress(it) },
+    )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -138,6 +139,7 @@ internal fun NousLoginScreen(
     questions: SharedContentInbox? = null,
     confirmPrivateServer: ((DashboardServer) -> Unit)? = null,
     signInWithPassword: (suspend (DashboardServer, provider: String, username: String, password: CharArray) -> String?)? = null,
+    links: ProjectLinks = rememberProjectLinks(),
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
@@ -309,21 +311,34 @@ internal fun NousLoginScreen(
             .systemBarsPadding()
             .displayCutoutPadding()
     if (about && !pending) {
-        Box(page) { AboutHermes(onBack = { about = false }, signedIn = false) }
+        Box(page) { AboutHermes(onBack = { about = false }, signedIn = false, links = links) }
         return
     }
     Box(page.imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 584.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier
+                .widthIn(max = 584.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.Top,
         ) {
-            ConnectionHeader(false, !pending, onDevice?.let { open ->
-                {
+            ConnectionHeader(
+                local = false,
+                enabled = !pending,
+                onAbout = {
+                    passwordVisible = false
                     focus.clearFocus()
-                    open()
-                }
-            })
+                    about = true
+                },
+                switch =
+                    onDevice?.let { open ->
+                        {
+                            focus.clearFocus()
+                            open()
+                        }
+                    },
+            )
             Spacer(Modifier.height(14.dp))
             when {
                 loginSite == null -> Unit
@@ -397,8 +412,11 @@ internal fun NousLoginScreen(
                         TextButton(
                             onClick = {
                                 try {
-                                    if (confirmPrivateServer != null) confirmPrivateServer(suggestion)
-                                    else DashboardServerStore(context).add(suggestion, confirmPrivateHttp = true)
+                                    if (confirmPrivateServer != null) {
+                                        confirmPrivateServer(suggestion)
+                                    } else {
+                                        DashboardServerStore(context).add(suggestion, confirmPrivateHttp = true)
+                                    }
                                 } catch (_: Exception) {
                                     error = "无法保存服务器。请重试。"
                                     return@TextButton
@@ -510,7 +528,9 @@ internal fun NousLoginScreen(
                 SettingsNoticeCard(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, tone = HermesBadgeTone.Danger)
             }
             Spacer(Modifier.height(10.dp))
-            if (loginSite != null && (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous))) {
+            if (loginSite != null &&
+                (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous))
+            ) {
                 Button(
                     onClick = { retry++ },
                     enabled = retryHint == null,
@@ -596,11 +616,6 @@ internal fun NousLoginScreen(
             }
             if (!pending) {
                 FirstQuestion(questions)
-                TextButton(onClick = {
-                    passwordVisible = false
-                    focus.clearFocus()
-                    about = true
-                }, modifier = Modifier.fillMaxWidth()) { AboutClientLabel() }
             }
         }
     }

@@ -10,8 +10,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import java.util.WeakHashMap
 import kotlinx.coroutines.delay
+import java.util.WeakHashMap
 
 /** Multiple account forms can overlap briefly during an animated transition. */
 private class SecureUsers(

@@ -71,10 +71,24 @@ internal fun FloatingChoice(
                 scaleX = .94f + .06f * t
                 scaleY = scaleX
             }.widthIn(min = 116.dp)
-            .then(if (checked) Modifier.foldedAccent(CircleShape) else Modifier.glassSurface(CircleShape, 5.dp))
-            .clip(CircleShape)
+            .then(
+                if (checked) {
+                    Modifier.matteTonalSurface(
+                        shape = CircleShape,
+                        containerColor = scheme.primary,
+                        elevation = 2.dp,
+                        borderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    )
+                } else {
+                    Modifier.matteTonalSurface(
+                        shape = CircleShape,
+                        containerColor = scheme.surfaceContainerHigh,
+                        elevation = 2.dp,
+                    )
+                },
+            ).clip(CircleShape)
             .selectable(checked, enabled = enabled, role = Role.RadioButton, onClick = select)
-            .heightIn(min = HandTarget)
+            .heightIn(min = 40.dp)
             .padding(horizontal = 15.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),

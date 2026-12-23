@@ -355,4 +355,135 @@ class MobileRemindersExecutorTest {
         assertTrue(readerStore.deleteItem(created.getString("id")))
         assertNull(FileMobileRemindersStore(file).findItem(created.getString("id")))
     }
+
+    @Test
+    fun enforcesAllowedListScopeReadOnlyListsAndAllowRecurringBoundaries() {
+        val now = Instant.parse("2026-05-01T08:00:00Z")
+        val store =
+            InMemoryMobileRemindersStore(
+                initialLists =
+                    listOf(
+                        MobileReminderList("default", "Personal", writable = true, isDefault = true),
+                        MobileReminderList("work", "Work", writable = true),
+                        MobileReminderList("team", "Team", writable = true),
+                        MobileReminderList("ro", "Secret ReadOnly List", writable = false),
+                    ),
+                initialItems =
+                    listOf(
+                        MobileReminderItem(
+                            id = "ro-item",
+                            listId = "ro",
+                            title = "Read-only entry",
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                    ),
+            )
+        val executor = MobileRemindersExecutor(store, clock = { now }, zoneProvider = { shanghai })
+        val workItem =
+            executor.executeWireCreate(
+                JSONObject().put("title", "Work task").put("list_id", "work"),
+                allowedListIds = setOf("work"),
+            )
+        val personalItem =
+            executor.executeWireCreate(JSONObject().put("title", "Personal task"))
+
+        // 1. Scoped list omits unshared lists and items; requesting an unshared list_id fails closed.
+        val scopedList = executor.executeWireList(JSONObject(), allowedListIds = setOf("work"))
+        assertEquals(1, scopedList.getInt("total"))
+        assertEquals(1, scopedList.getJSONArray("lists").length())
+        assertEquals("work", scopedList.getJSONArray("lists").getJSONObject(0).getString("id"))
+        try {
+            executor.executeWireList(
+                JSONObject().put("list_ids", JSONArray(listOf("default"))),
+                allowedListIds = setOf("work"),
+            )
+            fail("Expected out-of-scope list_ids rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            executor.executeWireList(JSONObject(), allowedListIds = emptySet())
+            fail("Expected empty allowedListIds rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+
+        // 2. Omitting list when multiple non-default writable lists are allowed fails closed (never guesses).
+        try {
+            executor.executeWireCreate(
+                JSONObject().put("title", "Ambiguous target"),
+                allowedListIds = setOf("work", "team"),
+            )
+            fail("Expected ambiguous reminder list rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+
+        // 3. Complete/update/delete reject items outside allowedListIds AND items in read-only lists (without leaking list name).
+        try {
+            executor.executeWireComplete(
+                JSONObject().put("id", personalItem.getString("id")),
+                allowedListIds = setOf("work"),
+            )
+            fail("Expected out-of-scope complete rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            executor.executeWireUpdate(
+                JSONObject().put("id", workItem.getString("id")).put("list_id", "default"),
+                allowedListIds = setOf("work"),
+            )
+            fail("Expected moving to unshared list rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        for (roOp in listOf<() -> Unit>(
+            { executor.executeWireComplete(JSONObject().put("id", "ro-item")) },
+            { executor.executeWireUpdate(JSONObject().put("id", "ro-item").put("title", "Edited")) },
+            { executor.deleteReminder("ro-item") },
+        )) {
+            try {
+                roOp()
+                fail("Expected read-only list rejection")
+            } catch (error: IllegalArgumentException) {
+                assertFalse(error.message.orEmpty().contains("Secret ReadOnly List"))
+            }
+        }
+
+        // 4. allowRecurring=false blocks recurring creation/update and prevents auto-spawning on complete.
+        val recurringObj =
+            JSONObject()
+                .put("frequency", "weekly")
+                .put("interval", 1)
+                .put("weekdays", JSONArray(listOf("monday")))
+        try {
+            executor.executeWireCreate(
+                JSONObject().put("title", "Blocked recurring").put("recurrence", recurringObj),
+                allowRecurring = false,
+            )
+            fail("Expected recurring create rejection when allowRecurring=false")
+        } catch (_: IllegalArgumentException) {
+        }
+        val createdRec =
+            executor.executeWireCreate(
+                JSONObject().put("title", "Allowed recurring").put("recurrence", recurringObj),
+                allowRecurring = true,
+            )
+        val completedWithoutSpawn =
+            executor.executeWireComplete(
+                JSONObject().put("id", createdRec.getString("id")),
+                allowRecurring = false,
+            )
+        assertTrue(completedWithoutSpawn.getBoolean("completed"))
+        assertFalse(completedWithoutSpawn.has("next_occurrence"))
+
+        // 5. Strict JSON typing rejects non-string list_ids and non-object recurrence.
+        try {
+            executor.executeWireList(JSONObject().put("list_ids", JSONArray(listOf(123))))
+            fail("Expected non-string list_ids rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            executor.executeWireCreate(JSONObject().put("title", "Bad rec").put("recurrence", "weekly"))
+            fail("Expected non-object recurrence rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
 }

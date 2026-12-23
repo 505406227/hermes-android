@@ -1,13 +1,19 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 
 // Android's existing outbound approval limit counts Unicode code points, not UTF-16 code units.
 private const val REASON_LIMIT = 500
+internal const val DEFAULT_DENIAL_REASON_HINT = "可选。拒绝时会附带提交，是否采纳由服务端决定。"
 
 internal fun String.denialReasonIssue(): String? =
     when {
@@ -25,15 +31,28 @@ internal fun String?.checkedDenialReason(): String? =
 internal fun DenialReasonInput(
     value: String,
     issue: String?,
+    enabled: Boolean = true,
+    supportingHint: String = DEFAULT_DENIAL_REASON_HINT,
     onValueChange: (String) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         maxLines = 3,
         label = { Text("拒绝原因（可选）") },
         isError = issue != null,
-        supportingText = { Text(issue ?: "拒绝时会将原因发给服务器。") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions =
+            KeyboardActions(
+                onDone = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                },
+            ),
+        supportingText = { Text(issue ?: supportingHint) },
     )
 }

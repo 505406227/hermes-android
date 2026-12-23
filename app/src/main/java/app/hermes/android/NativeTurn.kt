@@ -129,7 +129,9 @@ internal data class NativeCompletion(
     val providerInterruption: String? = null,
 )
 
-internal enum class ReplyStorageIssue(val notice: String) {
+internal enum class ReplyStorageIssue(
+    val notice: String,
+) {
     Unsaved("回复未写入会话历史，请先复制保存。检查 Hermes 存储后再继续。"),
     DiskFull("Hermes 存储空间已满，回复未写入历史。请先复制保存，清理空间后再继续。"),
     Settlement("回复已保存。Hermes 存储空间已满，任务结束状态待补记，无需重发。"),
@@ -379,11 +381,15 @@ internal fun NativeAttachment.acceptsPromptEnvelope(
     if (!row.actionSignalsAgree() || !row.matchesActionOwner(profile, sessionId)) return false
     val ref = row.optJSONObject("ref")
     if (contract == NativeChatContract.SessionAuthority && ref?.opt("session_id") != sessionId) return false
-    if (ref != null && (ref.has("ref") ||
-            listOf("admission_id", "status", "outcome", "execution_generation", "authority_epoch", "sequence")
-                .any { ref.has(it) && (!row.has(it) || ref.opt(it) != row.opt(it)) }
+    if (ref != null &&
+        (
+            ref.has("ref") ||
+                listOf("admission_id", "status", "outcome", "execution_generation", "authority_epoch", "sequence")
+                    .any { ref.has(it) && (!row.has(it) || ref.opt(it) != row.opt(it)) }
         )
-    ) return false
+    ) {
+        return false
+    }
     // An authority can report its home path as an opaque profile_id. Compare it only with
     // authenticated witnesses for this session. Never display, persist or infer a name from it.
     val info = snapshot.optJSONObject("info")
@@ -400,9 +406,10 @@ internal fun NativeAttachment.acceptsPromptEnvelope(
             witness = value
         }
     }
-    return submission.isBlank() || listOfNotNull(row, ref).all {
-        it.matchesExpectedSubmissionId("input_id", submission) && it.matchesExpectedSubmissionId("submission_id", submission)
-    }
+    return submission.isBlank() ||
+        listOfNotNull(row, ref).all {
+            it.matchesExpectedSubmissionId("input_id", submission) && it.matchesExpectedSubmissionId("submission_id", submission)
+        }
 }
 
 internal fun retryableNativeFailure(error: Exception): Boolean =
@@ -423,7 +430,10 @@ internal class NativeTurnStream(
     private var hiddenRows by mutableStateOf<Set<Long>>(emptySet())
     val hiddenInputRow: Long? get() = (confirmedInputRow ?: projectedRowId)?.takeIf { it in hiddenRows }
 
-    fun rememberHiddenRows(evicted: Set<Long>, messages: List<ChatMsg>) {
+    fun rememberHiddenRows(
+        evicted: Set<Long>,
+        messages: List<ChatMsg>,
+    ) {
         if (evicted.isEmpty() && hiddenRows.isEmpty()) return
         val retained = (hiddenRows + evicted).toMutableSet()
         for (row in messages) {
@@ -458,14 +468,14 @@ internal class NativeTurnStream(
     val canControl: Boolean
         get() = held == null && connection?.let { it.contract == NativeChatContract.PlainDesktop || generation != null } == true
 
-    fun canAnswer(prompt: Part): Boolean =
-        if (held == null) canControl else prompt is Part.Clarify && prompt.restored && connection != null
+    fun canAnswer(prompt: Part): Boolean = if (held == null) canControl else prompt is Part.Clarify && prompt.restored && connection != null
 
     fun reviewHeldTurn(): Boolean {
         if (held == null || connection == null) return false
         checkReceipt.trySend(true)
         return true
     }
+
     var stopping by mutableStateOf(false)
     var stopCheckedOn by mutableStateOf<NativeGatewayConnection?>(null)
 
@@ -592,17 +602,23 @@ internal class NativeTurnStream(
         fun sessionParams(): JSONObject = JSONObject().put("session_id", attached.sessionId)
 
         val receiptEpoch = attached.snapshot.nativeText("replay_epoch").ifBlank { checkpoint.epoch }
+
         suspend fun getReceipt(includeResult: Boolean = false): JSONObject =
-            connection.call(
-                "prompt.receipt",
-                sessionParams().put("admission_id", admissionId).apply { if (includeResult) put("include_result", true) },
-            ).also { receipt ->
-                if (!receipt.matchesReplayEpoch(receiptEpoch) ||
-                    !attached.acceptsPromptEnvelope(receipt, connection.profile, submissionId) ||
-                    receipt.clean("admission_id") != admissionId ||
-                    generation != null && receipt.has("execution_generation") && receipt.executionGeneration() != generation
-                ) throw NativeTurnUnconfirmed()
-            }
+            connection
+                .call(
+                    "prompt.receipt",
+                    sessionParams().put("admission_id", admissionId).apply { if (includeResult) put("include_result", true) },
+                ).also { receipt ->
+                    if (!receipt.matchesReplayEpoch(receiptEpoch) ||
+                        !attached.acceptsPromptEnvelope(receipt, connection.profile, submissionId) ||
+                        receipt.clean("admission_id") != admissionId ||
+                        generation != null &&
+                        receipt.has("execution_generation") &&
+                        receipt.executionGeneration() != generation
+                    ) {
+                        throw NativeTurnUnconfirmed()
+                    }
+                }
         // Replay may stream before the RPC response. The reader buffers live events until we have
         // the matching admission and have applied the replay cursor.
         var submitCheckpoint = checkpoint
@@ -716,11 +732,12 @@ internal class NativeTurnStream(
         val target = (ref?.opt("session_id") as? String)?.trim().orEmpty()
         val receiptStatus = (receipt.opt("status") as? String)?.trim()?.lowercase().orEmpty()
         val receiptAdmissionId = (receipt.opt("admission_id") as? String)?.trim().orEmpty()
-        val pendingHold = if (receiptStatus == "unknown" && (recovery || checkpoint.maybeAccepted)) {
-            attached.heldTurn(receiptAdmissionId, receipt.executionGeneration())
-        } else {
-            null
-        }
+        val pendingHold =
+            if (receiptStatus == "unknown" && (recovery || checkpoint.maybeAccepted)) {
+                attached.heldTurn(receiptAdmissionId, receipt.executionGeneration())
+            } else {
+                null
+            }
         if (target.isEmpty() ||
             target != attached.sessionId ||
             !receipt.matchesReplayEpoch(receiptEpoch) ||
@@ -778,21 +795,28 @@ internal class NativeTurnStream(
                 val confirmed = getReceipt(includeResult = true)
                 onReceipt(confirmed)
                 if (receiptHint != null) {
-                    receiptHint = when {
-                        confirmed.hasReceiptError() || confirmed.clean("admission_id") != admissionId ||
-                            confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
-                            confirmed.has("execution_generation") && confirmed.executionGeneration() != generation ->
-                            "进度暂未确认。请稍后核对。"
-                        confirmed.clean("status") == "queued" -> "消息仍在排队。"
-                        confirmed.clean("status") == "started" -> "Hermes 已开始执行。还没有最终结果。"
-                        else -> "还没有最终结果。"
-                    }
+                    receiptHint =
+                        when {
+                            confirmed.hasReceiptError() ||
+                                confirmed.clean("admission_id") != admissionId ||
+                                confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
+                                confirmed.has("execution_generation") &&
+                                confirmed.executionGeneration() != generation ->
+                                "进度暂未确认。请稍后核对。"
+                            confirmed.clean("status") == "queued" -> "消息仍在排队。"
+                            confirmed.clean("status") == "started" -> "Hermes 已开始执行。还没有最终结果。"
+                            else -> "还没有最终结果。"
+                        }
                 }
                 if (pendingHold != null) {
-                    if (confirmed.hasReceiptError() || confirmed.clean("admission_id") != admissionId ||
+                    if (confirmed.hasReceiptError() ||
+                        confirmed.clean("admission_id") != admissionId ||
                         confirmed.optJSONObject("ref")?.clean("session_id") != attached.sessionId ||
-                        confirmed.has("execution_generation") && confirmed.executionGeneration() != pendingHold.generation
-                    ) throw NativeTurnUnconfirmed()
+                        confirmed.has("execution_generation") &&
+                        confirmed.executionGeneration() != pendingHold.generation
+                    ) {
+                        throw NativeTurnUnconfirmed()
+                    }
                     if (confirmed.clean("status") in setOf("started", "queued")) throw NativeReconnectNeeded()
                 }
                 if (confirmed.clean("status") == "terminal" &&
@@ -913,7 +937,13 @@ internal class NativeTurnStream(
         check(admissionId.isNotBlank() && epoch.isNotBlank())
         val checkpoint = NativeCheckpoint(epoch, sequence, admissionId, maybeAccepted = true)
         return read(
-            connection, attached, turn, "", "", true, checkpoint,
+            connection,
+            attached,
+            turn,
+            "",
+            "",
+            true,
+            checkpoint,
             onSubagentEvent = onSubagentEvent,
             onLive = onLive,
             onReceipt = onReceipt,
@@ -1062,7 +1092,14 @@ internal class NativeTurnStream(
                 val result = payload.nativeToolResult()
                 val name = payload.clean("name")
                 val failed = nativeToolFailed(name, payload.opt("result"), payload.opt("is_error") as? Boolean)
-                turn.toolCompleted(payload.clean("tool_id"), name, payload.optDouble("duration_s", 0.0), failed, result, payload.toolDevice())
+                turn.toolCompleted(
+                    payload.clean("tool_id"),
+                    name,
+                    payload.optDouble("duration_s", 0.0),
+                    failed,
+                    result,
+                    payload.toolDevice(),
+                )
                 if (projectedRowId == null) onInputEvidence?.invoke()
                 if (event.nativeSubagentDispatch().isNotEmpty()) onSubagentEvent(event)
             }
@@ -1213,9 +1250,10 @@ internal class NativeTurnStream(
         val owner = snapshot.clean("replay_epoch")
         val cursor = snapshot.nativeInteger("last_sequence")
         if (owner.isNotBlank() && cursor != null && cursor >= 0L) promptSnapshot = owner to cursor
-        val prompts = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter {
-            it.executionGeneration() == execution && (held == null || it.opt("kind") == "clarify" && it.opt("restored") == true)
-        }
+        val prompts =
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter {
+                it.executionGeneration() == execution && (held == null || it.opt("kind") == "clarify" && it.opt("restored") == true)
+            }
         val questions = prompts.filter { it.opt("kind") == "clarify" }.associateWith(::nativeSingleClarification)
         val openQuestions = questions.values.mapNotNullTo(mutableSetOf()) { it?.requestId }
         val approvals = prompts.filter { it.opt("kind") == "approval" }.associateWith(::nativeApproval)
@@ -1259,9 +1297,12 @@ internal class NativeTurnStream(
         val storage = payload.replyStorageIssue(answerId)
         val error = payload.nativeText("error").ifBlank { payload.nativeText("failure_reason") }
         val failed = status == "failed"
-        val providerInterruption = if (status in setOf("failed", "interrupted", "cancelled")) {
-            listOf(error, wireText).firstOrNull(::providerWaitInterrupted)
-        } else null
+        val providerInterruption =
+            if (status in setOf("failed", "interrupted", "cancelled")) {
+                listOf(error, wireText).firstOrNull(::providerWaitInterrupted)
+            } else {
+                null
+            }
         val notice =
             if (providerInterruption != null) {
                 PROVIDER_WAIT_INTERRUPTED
@@ -1275,7 +1316,9 @@ internal class NativeTurnStream(
                 PROVIDER_WAIT_INTERRUPTED
             } else if (status in setOf("interrupted", "cancelled") && transcriptNotice(wireText) != null) {
                 transcriptNotice(wireText).orEmpty()
-            } else if (failed && (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))) {
+            } else if (failed &&
+                (wireText == error || storage == null && (wireText.startsWith("⚠") || transcriptNotice(wireText) != null))
+            ) {
                 notice.orEmpty()
             } else {
                 wireText
@@ -1342,11 +1385,16 @@ internal class NativeTurnStream(
         receipt: JSONObject,
         expectedEpoch: String = epoch,
     ): NativeCompletion {
-        if (admissionId.isBlank() || !receipt.actionSignalsAgree() || !receipt.matchesReplayEpoch(expectedEpoch) ||
-            receipt.has("session_id") && receipt.opt("session_id") != sessionId ||
+        if (admissionId.isBlank() ||
+            !receipt.actionSignalsAgree() ||
+            !receipt.matchesReplayEpoch(expectedEpoch) ||
+            receipt.has("session_id") &&
+            receipt.opt("session_id") != sessionId ||
             receipt.clean("admission_id") != admissionId ||
             receipt.clean("status") != "terminal" ||
-            generation != null && receipt.has("execution_generation") && receipt.executionGeneration() != generation ||
+            generation != null &&
+            receipt.has("execution_generation") &&
+            receipt.executionGeneration() != generation ||
             receipt.optJSONObject("ref")?.clean("session_id") != sessionId
         ) {
             throw NativeTurnUnconfirmed()
@@ -1356,8 +1404,14 @@ internal class NativeTurnStream(
             JSONObject()
                 .put("outcome", receipt.clean("outcome"))
                 .put("text", result.nativeText("final_response"))
-                .put("reasoning", result.nativeText("last_reasoning").ifBlank { result.nativeText("reasoning_content") }.ifBlank { result.nativeText("reasoning") })
-                .put("unsaved", result.opt("unsaved"))
+                .put(
+                    "reasoning",
+                    result
+                        .nativeText("last_reasoning")
+                        .ifBlank {
+                            result.nativeText("reasoning_content")
+                        }.ifBlank { result.nativeText("reasoning") },
+                ).put("unsaved", result.opt("unsaved"))
                 .put("storage_warning", result.opt("storage_warning"))
                 .put("failure_reason", result.opt("failure_reason"))
                 .put("error_surface", result.optJSONObject("error_surface"))

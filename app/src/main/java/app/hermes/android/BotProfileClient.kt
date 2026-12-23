@@ -110,7 +110,11 @@ internal class BotProfileClient private constructor(
             if (!allowed()) throw BotProfileProblem(CHANGED_ROUTE_OWNER)
         }
 
-    private suspend fun call(profile: String, method: String, params: JSONObject): JSONObject {
+    private suspend fun call(
+        profile: String,
+        method: String,
+        params: JSONObject,
+    ): JSONObject {
         checkOwner()
         val result = execute(profile, method, params, checkOwner)
         checkOwner()
@@ -254,7 +258,11 @@ internal class BotProfileClient private constructor(
     }
 
     /** The mobile picker produces a still PNG. Never send source paths, EXIF data, or local slideshow choices. */
-    suspend fun replaceAvatar(profile: String, previous: ByteArray?, next: ByteArray?) {
+    suspend fun replaceAvatar(
+        profile: String,
+        previous: ByteArray?,
+        next: ByteArray?,
+    ) {
         if (!avatar(profile).contentEquals(previous)) throw BotProfileProblem("服务器头像已更改，请重新核对")
         if (previous.contentEquals(next)) return
         val payload = JSONObject().put("name", profile).put("asset", "avatar")
@@ -262,13 +270,23 @@ internal class BotProfileClient private constructor(
             payload.put("clear", true)
         } else {
             if (next.size !in 1..BOT_AVATAR_MAX_BYTES) throw BotProfileProblem("静态头像最大为 2 MB")
-            payload.put("data", java.util.Base64.getEncoder().encodeToString(next))
+            payload.put(
+                "data",
+                java.util.Base64
+                    .getEncoder()
+                    .encodeToString(next),
+            )
         }
         if (!allowsBotAvatarEdit(payload)) throw BotProfileProblem("无法读取静态头像")
         val receipt = call(profile, "profiles.set_asset", payload)
         val size = receipt.opt("size")
-        if (receipt.opt("ok") != true || receipt.opt("asset") != "avatar" ||
-            size !is Int || size != (next?.size ?: 0) || !avatar(profile).contentEquals(next)
-        ) throw BotProfileProblem("无法确认服务器头像，请刷新后核对")
+        if (receipt.opt("ok") != true ||
+            receipt.opt("asset") != "avatar" ||
+            size !is Int ||
+            size != (next?.size ?: 0) ||
+            !avatar(profile).contentEquals(next)
+        ) {
+            throw BotProfileProblem("无法确认服务器头像，请刷新后核对")
+        }
     }
 }

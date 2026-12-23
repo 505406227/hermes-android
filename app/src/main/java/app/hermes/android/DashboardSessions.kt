@@ -24,8 +24,10 @@ internal class DashboardAccount(
     userId: String,
 ) {
     val reminderOwner = ResultReminderOwner(storage.key, api.origin.toString(), userId)
+
     // In-memory handoff only. The new account must independently revalidate access.
     var taskDestination: TaskDestination? = null
+    var startupHandoff: PhoneStartupHandoff? = null
 
     init {
         api.nativeGateway.bindStorage(storage)
@@ -40,9 +42,27 @@ internal class DashboardAccount(
 
     fun lockViews() {
         taskDestination = null
+        startupHandoff = null
         val attached = views.toList()
         views.clear()
         attached.forEach { it() }
+    }
+}
+
+/** The first roster can revoke a cached Bot even if the following active-profile request never returns. */
+internal suspend fun readPhoneStartupDirectory(
+    gateway: NativeGateway,
+    storage: AccountStorageScope,
+    onRoster: (Set<String>) -> Unit,
+): NativeProfileDirectory {
+    gateway.bindStorage(storage)
+    val stopObserving = gateway.observeRestrictions(onRoster)
+    return try {
+        val directory = gateway.profileDirectory()
+        if (directory.defaultProfile !in directory.profiles) throw GatewayIssue("directory")
+        directory
+    } finally {
+        stopObserving()
     }
 }
 
@@ -68,6 +88,28 @@ internal class DashboardSessions(
         private set
     internal var resumeHome: String? = null
         private set
+    internal var phoneStartupBots by mutableStateOf<Set<String>?>(null)
+        private set
+    private var pendingPhoneStartupHandoff: PhoneStartupHandoff? = null
+
+    internal fun updatePhoneStartupHandoff(handoff: PhoneStartupHandoff?) {
+        pendingPhoneStartupHandoff =
+            if (account == null &&
+                phoneSheet &&
+                handoff != null &&
+                handoff.home == resumeHome &&
+                phoneStartupBots?.contains(handoff.bot) != false
+            ) {
+                handoff
+            } else {
+                null
+            }
+    }
+
+    internal fun clearPhoneStartupHandoff() {
+        pendingPhoneStartupHandoff = null
+    }
+
     val migration = LocalDataMigration(context)
     var servers by mutableStateOf(store.servers)
         private set
@@ -112,6 +154,8 @@ internal class DashboardSessions(
                 putBoolean("setup_local", local)
             }
         }
+        pendingPhoneStartupHandoff = null
+        phoneStartupBots = null
         resumeHome = null
         lostPhone = false
         phoneSheet = local
@@ -138,21 +182,54 @@ internal class DashboardSessions(
     suspend fun enterPhone(
         access: PhoneAccess,
         source: DashboardAccount?,
+        finishEditing: suspend () -> Unit = {},
     ) {
         check(phoneSheet && source === account && switching == null)
         val target = Api(context, access)
         try {
             val identity = checkNotNull(target.identity)
-            val directory = target.nativeGateway.profileDirectory()
-            if (directory.defaultProfile !in directory.profiles) throw GatewayIssue("directory")
             val storage = AccountStorageScope.forAccount(phoneOrigin, identity)
+
+            fun stillOpening() = phoneSheet && source === account && switching == null && access.binding.alive
+            val directory =
+                readPhoneStartupDirectory(target.nativeGateway, storage) { allowed ->
+                    if (source == null && stillOpening() && resumeHome == identity.userId) {
+                        phoneStartupBots = allowed
+                        if (pendingPhoneStartupHandoff?.bot !in allowed) clearPhoneStartupHandoff()
+                    }
+                }
             currentCoroutineContext().ensureActive()
-            if (!phoneSheet || source !== account || switching != null || !access.binding.alive) throw GatewayIssue("changed")
+            if (!stillOpening()) throw GatewayIssue("changed")
+            // Persist verified ownership off the UI thread. The live directory remains authoritative.
+            withContext(Dispatchers.IO) {
+                runCatching { BotProfileCache(context, storage.key).saveDirectory(directory) }
+            }
+            currentCoroutineContext().ensureActive()
+            if (!stillOpening()) throw GatewayIssue("changed")
+            // Keep the active IME and composing text in place until the user finishes the edit.
+            if (source == null && pendingPhoneStartupHandoff?.editing == true) {
+                finishEditing()
+                currentCoroutineContext().ensureActive()
+                if (!stillOpening()) throw GatewayIssue("changed")
+            }
+            val handoff =
+                pendingPhoneStartupHandoff?.takeIf {
+                    source == null &&
+                        it.home == identity.userId &&
+                        it.accountKey == storage.key &&
+                        it.bot in directory.profiles
+                }
+            pendingPhoneStartupHandoff = null
+            phoneStartupBots = null
             release()
             store.deselect()
             selected = null
             api = target
-            enter(DashboardAccount(target, storage, identity.userId))
+            val next =
+                DashboardAccount(target, storage, identity.userId).apply {
+                    startupHandoff = handoff
+                }
+            enter(next)
             phonePrefs.edit { putString("active", identity.userId) }
             access.binding.onLost = {
                 if (api === target) {
@@ -221,9 +298,15 @@ internal class DashboardSessions(
             candidate = target
             val identity = target.identity ?: return "请先登录目标服务器。"
             if (destination != null &&
-                (!stillCurrent() || destination.owner.server != server.originKey ||
-                    !destination.owner.matches(target, credentialRevision) || destination.sessionId.isBlank())
-            ) return SWITCH_CANCELLED
+                (
+                    !stillCurrent() ||
+                        destination.owner.server != server.originKey ||
+                        !destination.owner.matches(target, credentialRevision) ||
+                        destination.sessionId.isBlank()
+                )
+            ) {
+                return SWITCH_CANCELLED
+            }
             val verified = target.capabilities.accountInfo()
             currentCoroutineContext().ensureActive()
             if (!stillCurrent()) return SWITCH_CANCELLED
@@ -233,9 +316,12 @@ internal class DashboardSessions(
             val storage = migration.open(server.origin, identity, target.upgradeOwner)
             val next = DashboardAccount(target, storage, identity.userId)
             if (destination != null) {
-                if (destination.owner.account != storage.key || destination.owner.profile !in target.nativeGateway.profileDirectory().profiles ||
+                if (destination.owner.account != storage.key ||
+                    destination.owner.profile !in target.nativeGateway.profileDirectory().profiles ||
                     !destination.owner.matches(target, credentialRevision)
-                ) return "原 Bot 或账号权限已变化。请重新选择。"
+                ) {
+                    return "原 Bot 或账号权限已变化。请重新选择。"
+                }
                 next.taskDestination = destination
             }
             val offer = shouldOffer(storage)
@@ -313,8 +399,7 @@ internal class DashboardSessions(
     }
 
     // Public discovery must never borrow or invalidate another request's rotating native session.
-    suspend fun fetchAuthProviders(server: DashboardServer): List<DashboardAuthProviderOption> =
-        loginRequests.discover(server)
+    suspend fun fetchAuthProviders(server: DashboardServer): List<DashboardAuthProviderOption> = loginRequests.discover(server)
 
     suspend fun signInWithPassword(
         server: DashboardServer,
@@ -335,9 +420,10 @@ internal class DashboardSessions(
         }
         if (!target.hasSession()) {
             try {
-                loginRequests.signIn(server) { report ->
-                    target.signInWithPassword(provider, username, password, report)
-                }?.let { return it }
+                loginRequests
+                    .signIn(server) { report ->
+                        target.signInWithPassword(provider, username, password, report)
+                    }?.let { return it }
             } finally {
                 password.fill('\u0000')
             }
@@ -628,12 +714,18 @@ internal class DashboardSessions(
         }
     }
 
-    private fun clearLoginAndPhoneAccess(target: Api, owner: String?) {
+    private fun clearLoginAndPhoneAccess(
+        target: Api,
+        owner: String?,
+    ) {
         // A site can have other offline accounts. Never widen one sign-out to every user there.
         try {
             if (owner != null) {
                 try {
-                    context.retireMobileProfiles(MobileProfileExit(target.origin.toString(), owner) { true })
+                    context.retireMobileProfiles(
+                        MobileProfileExit(target.origin.toString(), owner) { true },
+                        retainedProfiles = emptyList(),
+                    )
                 } finally {
                     PhoneFolders(context).retainProfiles(owner, emptyList())
                 }
@@ -644,6 +736,8 @@ internal class DashboardSessions(
     }
 
     private fun suspendAccount() {
+        pendingPhoneStartupHandoff = null
+        phoneStartupBots = null
         if (account?.api?.phone != null) phonePrefs.edit { remove("active") }
         switchSequence++
         switching = null

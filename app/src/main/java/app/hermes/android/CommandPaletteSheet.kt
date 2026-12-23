@@ -1,16 +1,11 @@
 package app.hermes.android
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +62,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 internal sealed interface CommandPaletteDispatchResult {
     data class Executed(
@@ -123,8 +122,11 @@ internal class CommandPaletteController(
 
     /** A stable search ID is not a stable authorization, object or confirmation. */
     private fun CommandPaletteItem.stillTargetsSession(current: CommandPaletteItem): Boolean =
-        target == current.target && scope == current.scope && proof == current.proof &&
-            safety == current.safety && confirmationMessage == current.confirmationMessage
+        target == current.target &&
+            scope == current.scope &&
+            proof == current.proof &&
+            safety == current.safety &&
+            confirmationMessage == current.confirmationMessage
 
     fun reject(message: String) {
         visible = true
@@ -140,9 +142,10 @@ internal class CommandPaletteController(
 
     fun updateSnapshot(snapshot: CommandPaletteDataSourceSnapshot) {
         if (snapshot == currentSnapshot && indexedItems.isNotEmpty()) return
-        val scopeChanged = currentSnapshot.scope.storageKey != snapshot.scope.storageKey ||
-            currentSnapshot.scope.audience?.login != snapshot.scope.audience?.login ||
-            currentSnapshot.scope.audience?.authentication != snapshot.scope.audience?.authentication
+        val scopeChanged =
+            currentSnapshot.scope.storageKey != snapshot.scope.storageKey ||
+                currentSnapshot.scope.audience?.login != snapshot.scope.audience?.login ||
+                currentSnapshot.scope.audience?.authentication != snapshot.scope.audience?.authentication
         if (scopeChanged && currentSnapshot.scope.accountId.isNotBlank()) {
             query = ""
             selectedCategory = null
@@ -226,7 +229,8 @@ internal class CommandPaletteController(
         val text = query
         val owner = currentSnapshot.scope.storageKey
         return withContext(Dispatchers.Default) {
-            engine.search(index, text, owner, limit = Int.MAX_VALUE, nowMs = nowProvider(), checkActive = { ensureActive() })
+            engine
+                .search(index, text, owner, limit = Int.MAX_VALUE, nowMs = nowProvider(), checkActive = { ensureActive() })
                 .map { it.displayExcerpt() }
         }
     }
@@ -249,9 +253,12 @@ internal class CommandPaletteController(
         if (item.isAvailable) {
             val current = indexedItems.singleOrNull { it.id == item.id }
             if (current == null || !current.isAvailable || !item.stillTargetsSession(current)) {
-                val reason = current?.unavailableReason ?: if (item.target is CommandPaletteTarget.RunActiveRunAction) {
-                    "任务已变化。请重新选择。"
-                } else "内容或权限已变化。请重新选择。"
+                val reason =
+                    current?.unavailableReason ?: if (item.target is CommandPaletteTarget.RunActiveRunAction) {
+                        "任务已变化。请重新选择。"
+                    } else {
+                        "内容或权限已变化。请重新选择。"
+                    }
                 blockedNotice = reason
                 return CommandPaletteDispatchResult.BlockedUnavailable(item, reason)
             }
@@ -379,9 +386,10 @@ internal fun CommandPaletteSheet(
     LaunchedEffect(controller, query, revision) {
         ranked = controller.allDisplayHits()
     }
-    val hits = remember(ranked, category) {
-        ranked.orEmpty().filter { category == null || it.item.category == category }
-    }
+    val hits =
+        remember(ranked, category) {
+            ranked.orEmpty().filter { category == null || it.item.category == category }
+        }
     val categoryCounts = remember(ranked) { ranked.orEmpty().groupingBy { it.item.category }.eachCount() }
     LaunchedEffect(ranked, category) {
         if (category != null && !ranked.isNullOrEmpty() && category !in categoryCounts) controller.selectCategory(null)
@@ -393,15 +401,19 @@ internal fun CommandPaletteSheet(
             results.scrollToItem(index, offset)
         }
     }
-    val groups = remember(hits, query, category) {
-        groupCommandPaletteHits(hits, query.isBlank() && category == null)
-    }
+    val groups =
+        remember(hits, query, category) {
+            groupCommandPaletteHits(hits, query.isBlank() && category == null)
+        }
 
     fun submitVisible(item: CommandPaletteItem) {
         // An IME action or a final touch event can arrive between a state
         // update and recomposition. Never dispatch a row for an old query.
-        if (controller.visible && controller.pendingConfirmation == null &&
-            controller.revision == revision && controller.query == query && controller.selectedCategory == category
+        if (controller.visible &&
+            controller.pendingConfirmation == null &&
+            controller.revision == revision &&
+            controller.query == query &&
+            controller.selectedCategory == category
         ) {
             controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
             controller.submit(item)
@@ -427,8 +439,13 @@ internal fun CommandPaletteSheet(
                     query = query,
                     onQueryChange = controller::onQueryChange,
                     onSubmitFirst = {
-                        if (query.isNotBlank()) groups.asSequence().flatMap { it.hits.asSequence() }
-                            .firstOrNull { it.item.isAvailable }?.let { submitVisible(it.item) }
+                        if (query.isNotBlank()) {
+                            groups
+                                .asSequence()
+                                .flatMap { it.hits.asSequence() }
+                                .firstOrNull { it.item.isAvailable }
+                                ?.let { submitVisible(it.item) }
+                        }
                     },
                     focusRequester = focusRequester,
                     resultCount = if (dense) null else ranked?.let { hits.size },
@@ -474,34 +491,50 @@ internal fun CommandPaletteSheet(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (scrollFilters) item("filters") {
-                            CommandPaletteCategoryStrip(
-                                selected = controller.selectedCategory,
-                                counts = categoryCounts,
-                                onSelect = controller::selectCategory,
-                            )
+                        if (scrollFilters) {
+                            item("filters") {
+                                CommandPaletteCategoryStrip(
+                                    selected = controller.selectedCategory,
+                                    counts = categoryCounts,
+                                    onSelect = controller::selectCategory,
+                                )
+                            }
                         }
-                        if (notice != null && scrollFilters) item("notice") {
-                            SettingsNoticeCard(text = notice, tone = HermesBadgeTone.Warning)
+                        if (notice != null && scrollFilters) {
+                            item("notice") {
+                                SettingsNoticeCard(text = notice, tone = HermesBadgeTone.Warning)
+                            }
                         }
-                        if (scopeLabel != null) item("scope") {
-                            Text(scopeLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (scopeLabel != null) {
+                            item("scope") {
+                                Text(
+                                    scopeLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        if (onSearchHistory != null && query.isNotBlank()) item("all-history") {
-                            TextButton(
-                                onClick = {
-                                    if (controller.visible && controller.pendingConfirmation == null &&
-                                        query == controller.query && revision == controller.revision &&
-                                        category == controller.selectedCategory
-                                    ) {
-                                        controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
-                                        if (onSearchHistory(query)) controller.close()
-                                    }
-                                },
-                            ) { Text("查本机和当前实例中的对话") }
+                        if (onSearchHistory != null && query.isNotBlank()) {
+                            item("all-history") {
+                                TextButton(
+                                    onClick = {
+                                        if (controller.visible &&
+                                            controller.pendingConfirmation == null &&
+                                            query == controller.query &&
+                                            revision == controller.revision &&
+                                            category == controller.selectedCategory
+                                        ) {
+                                            controller.position = results.firstVisibleItemIndex to results.firstVisibleItemScrollOffset
+                                            if (onSearchHistory(query)) controller.close()
+                                        }
+                                    },
+                                ) { Text("查本机和当前实例中的对话") }
+                            }
                         }
-                        if (onRefresh != null && query.isBlank()) item("refresh") {
-                            TextButton(onClick = onRefresh) { Text("刷新项目、计划和扩展") }
+                        if (onRefresh != null && query.isBlank()) {
+                            item("refresh") {
+                                TextButton(onClick = onRefresh) { Text("刷新项目、计划和扩展") }
+                            }
                         }
                         if (ranked == null) {
                             item(key = "searching") { ResponseWaitingDots(LocalPalette.current, "正在搜索") }
@@ -696,12 +729,13 @@ private fun CommandPaletteHitRow(
         }
     val titleColor = if (item.isAvailable) scheme.onSurface else scheme.onSurfaceVariant
     val subtitleColor = scheme.onSurfaceVariant
-    val badge = when {
-        !item.isAvailable -> "不可用" to HermesBadgeTone.Neutral
-        item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED -> "需确认" to HermesBadgeTone.Warning
-        item.badge != null -> item.badge to HermesBadgeTone.Primary
-        else -> null
-    }
+    val badge =
+        when {
+            !item.isAvailable -> "不可用" to HermesBadgeTone.Neutral
+            item.safety == CommandPaletteExecutionSafety.CONFIRM_REQUIRED -> "需确认" to HermesBadgeTone.Warning
+            item.badge != null -> item.badge to HermesBadgeTone.Primary
+            else -> null
+        }
 
     val titleAnnotated =
         remember(item.title, hit.titleHighlights, scheme.primary) {
@@ -771,11 +805,12 @@ private fun CommandPaletteHitRow(
                 color = titleColor,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                maxLines = when {
-                    item.category == CommandPaletteCategory.MESSAGE -> 4
-                    dense -> 3
-                    else -> 2
-                },
+                maxLines =
+                    when {
+                        item.category == CommandPaletteCategory.MESSAGE -> 4
+                        dense -> 3
+                        else -> 2
+                    },
                 overflow = TextOverflow.Ellipsis,
             )
             val displaySubtitle =
@@ -785,20 +820,29 @@ private fun CommandPaletteHitRow(
                     text = displaySubtitle,
                     color = subtitleColor,
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = if (!item.isAvailable) Int.MAX_VALUE else if (dense) 3 else 2,
+                    maxLines =
+                        if (!item.isAvailable) {
+                            Int.MAX_VALUE
+                        } else if (dense) {
+                            3
+                        } else {
+                            2
+                        },
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (dense && badge != null) HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
         }
-        if (!dense) when {
-            badge != null -> HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
-            else ->
-                AppIcon(
-                    name = AppIconName.ChevronRight,
-                    size = 16.dp,
-                    tint = scheme.onSurfaceVariant,
-                )
+        if (!dense) {
+            when {
+                badge != null -> HermesTonalBadge(text = badge.first, tone = badge.second, tabular = false)
+                else ->
+                    AppIcon(
+                        name = AppIconName.ChevronRight,
+                        size = 16.dp,
+                        tint = scheme.onSurfaceVariant,
+                    )
+            }
         }
     }
 }

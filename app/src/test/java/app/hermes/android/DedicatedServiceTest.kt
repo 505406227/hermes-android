@@ -68,12 +68,13 @@ class DedicatedServiceTest {
             MockWebServer().use { server ->
                 val consent = RichEmbedConsentStore()
                 val client = RichEmbedMetadataClient(consent, allowLoopbackForTest = true, services = owner)
-                val link = RichUrlEmbedDescriptor(
-                    RichEmbedProvider.VIMEO,
-                    "https://vimeo.com/123",
-                    "vimeo.com",
-                    oEmbedEndpoint = server.url("/fixture").toString(),
-                )
+                val link =
+                    RichUrlEmbedDescriptor(
+                        RichEmbedProvider.VIMEO,
+                        "https://vimeo.com/123",
+                        "vimeo.com",
+                        oEmbedEndpoint = server.url("/fixture").toString(),
+                    )
                 val first = PhoneProfileAccess()
                 val second = PhoneProfileAccess()
                 consent.allowPreview("account", link)
@@ -126,23 +127,38 @@ class DedicatedServiceTest {
         val callback = AtomicReference<WebSocket?>()
         val listener =
             object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
+                override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response,
+                ) {
                     callback.set(webSocket)
                     connected.countDown()
                 }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                ) {
                     done.countDown()
                 }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: Response?,
+                ) {
                     done.countDown()
                 }
             }
         MockWebServer().use { server ->
             val peer =
                 object : WebSocketListener() {
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    override fun onClosing(
+                        webSocket: WebSocket,
+                        code: Int,
+                        reason: String,
+                    ) {
                         webSocket.close(1000, null)
                     }
                 }
@@ -174,7 +190,11 @@ class DedicatedServiceTest {
         val done = CountDownLatch(1)
         val listener =
             object : WebSocketListener() {
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: Response?,
+                ) {
                     done.countDown()
                 }
             }

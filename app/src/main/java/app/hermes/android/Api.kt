@@ -325,7 +325,11 @@ class Api internal constructor(
     }
 
     internal fun historyEndpoint(sessionId: String): HttpUrl =
-        sessionsEndpoint.newBuilder().addPathSegment(sessionId).addPathSegment("messages").build()
+        sessionsEndpoint
+            .newBuilder()
+            .addPathSegment(sessionId)
+            .addPathSegment("messages")
+            .build()
 
     suspend fun getSessionMessagesOutcome(
         sessionId: String,
@@ -359,7 +363,14 @@ class Api internal constructor(
             val page =
                 withContext(Dispatchers.IO) {
                     val lookup: PhotoLookup = { row, album ->
-                        if (!inlineImages || account == null || account != identity) null else sentPhotos()?.lookup(profile, sessionId)?.invoke(row, album)
+                        if (!inlineImages ||
+                            account == null ||
+                            account != identity
+                        ) {
+                            null
+                        } else {
+                            sentPhotos()?.lookup(profile, sessionId)?.invoke(row, album)
+                        }
                     }
                     body.checkedHistoryPage(profile, sessionId, limit, offset, lookup)
                 }
@@ -651,7 +662,8 @@ internal fun JSONObject.checkedHistoryPage(
     val rows = optJSONArray("messages")
     if (nativeText("profile") != profile ||
         nativeText("session_id") != sessionId ||
-        !actionSignalsAgree() || !matchesActionOwner(profile, sessionId) ||
+        !actionSignalsAgree() ||
+        !matchesActionOwner(profile, sessionId) ||
         pagination?.nativeText("order") != "latest" ||
         pagination.pageInt("limit") != limit ||
         pagination.pageInt("offset") != offset ||
@@ -662,12 +674,13 @@ internal fun JSONObject.checkedHistoryPage(
     ) {
         throw ApiException("暂时无法读取历史消息", retryable = true)
     }
-    val hasMore = if (pagination.has("has_more")) {
-        pagination.opt("has_more") as? Boolean
-            ?: throw ApiException("历史分页状态无效。请刷新。", retryable = true)
-    } else {
-        rows.length() == limit
-    }
+    val hasMore =
+        if (pagination.has("has_more")) {
+            pagination.opt("has_more") as? Boolean
+                ?: throw ApiException("历史分页状态无效。请刷新。", retryable = true)
+        } else {
+            rows.length() == limit
+        }
     if (hasMore && rows.length() == 0) throw ApiException("历史分页内容缺失。请刷新。", retryable = true)
     return HistoryPage(readHistoryRows(rows, photos), hasMore)
 }
@@ -715,11 +728,19 @@ internal fun readHistoryRows(
             role == "developer"
         ) {
             // Preserve the physical row count for offset pagination without exposing model-only content.
-            val handoff = if (role == "user" && o.opt("display_kind") == "hidden" &&
-                o.opt("_compressed_summary") == true && o.isNull("display_content") &&
-                o.nativeInteger("active") == 1L && o.nativeInteger("compacted") == 0L &&
-                o.nativeInteger("id") == rowId
-            ) (o.opt("session_id") as? String)?.takeIf(String::isNotBlank) else null
+            val handoff =
+                if (role == "user" &&
+                    o.opt("display_kind") == "hidden" &&
+                    o.opt("_compressed_summary") == true &&
+                    o.isNull("display_content") &&
+                    o.nativeInteger("active") == 1L &&
+                    o.nativeInteger("compacted") == 0L &&
+                    o.nativeInteger("id") == rowId
+                ) {
+                    (o.opt("session_id") as? String)?.takeIf(String::isNotBlank)
+                } else {
+                    null
+                }
             out.add(SessionMessage(role = "hidden", content = "", serverId = rowId, hiddenHandoffSession = handoff))
             continue
         }
@@ -746,9 +767,12 @@ internal fun readHistoryRows(
         val projection = photoSteer?.text ?: display
         val visible = if (projection == null) o else JSONObject(o.toString()).put("content", projection)
         val notice = if (role == "assistant") transcriptNotice(messageContent(visible), kind, fromPreview) else null
-        val ordered = if (role == "assistant" && notice == null) {
-            orderedAssistantParts(visible.optJSONArray("content"), fromPreview)
-        } else emptyList()
+        val ordered =
+            if (role == "assistant" && notice == null) {
+                orderedAssistantParts(visible.optJSONArray("content"), fromPreview)
+            } else {
+                emptyList()
+            }
         val source = visible.opt("content")
         val album = photoSteer ?: if (role == "user" && source is String) nativeImageHistory(source) else null
         val omittedImages = role == "user" && display != null && (o.opt("content") as? String)?.let(::nativeImageHistory) != null
@@ -780,8 +804,9 @@ internal fun readHistoryRows(
             }
         // A flat assistant row that calls tools precedes the final answer. Keep its narration
         // in the process without giving it separate copy, read-aloud or branch actions.
-        val toolRequest = role == "assistant" &&
-            ((o.optJSONArray("tool_calls")?.length() ?: 0) > 0 || (fromPreview && o.opt("mo_interim") == true))
+        val toolRequest =
+            role == "assistant" &&
+                ((o.optJSONArray("tool_calls")?.length() ?: 0) > 0 || (fromPreview && o.opt("mo_interim") == true))
         val bodyParts =
             when {
                 !toolRequest || content.isBlank() -> ordered
@@ -810,9 +835,12 @@ internal fun readHistoryRows(
                     } else {
                         emptyMap()
                     },
-                toolDevice = if (role == "tool") {
-                    o.toolDevice(o.clean("tool_name").ifBlank { o.clean("name") }, fromPreview)
-                } else null,
+                toolDevice =
+                    if (role == "tool") {
+                        o.toolDevice(o.clean("tool_name").ifBlank { o.clean("name") }, fromPreview)
+                    } else {
+                        null
+                    },
                 toolCallId = o.str("tool_call_id").ifBlank { null },
                 toolFailed =
                     if (role == "tool") {

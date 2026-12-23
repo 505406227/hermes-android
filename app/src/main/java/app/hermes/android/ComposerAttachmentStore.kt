@@ -203,7 +203,12 @@ internal class ComposerAttachmentStore(
                 .take(160)
                 .ifBlank { "附件" }
         val type = mime.lowercase().takeIf(composerMime::matches) ?: "application/octet-stream"
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toByteString().hex()
+        val digest =
+            MessageDigest
+                .getInstance("SHA-256")
+                .digest(bytes)
+                .toByteString()
+                .hex()
         val item = ComposerAttachment(UUID.randomUUID().toString(), name, type, size, source, contentDigest = digest)
         synchronized(guard) {
             blobs.mkdirs()

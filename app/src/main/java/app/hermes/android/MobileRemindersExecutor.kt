@@ -19,6 +19,16 @@ internal const val REMINDERS_DEFAULT_LIMIT = 50
 internal const val REMINDERS_MAX_LIMIT = 100
 internal const val REMINDERS_MAX_OFFSET = 100_000
 
+internal data class ValidatedReminderCreate(
+    val title: String,
+    val due: Instant?,
+    val dueDate: LocalDate?,
+    val notes: String?,
+    val priority: ReminderPriority,
+    val recurrence: ReminderRecurrence?,
+    val targetList: MobileReminderList,
+)
+
 /**
  * Full Android app-backed Reminders executor implementing all `hermes-mobile-app-connector` v2.0.4
  * operations (`reminders.list`, `reminders.create`, `reminders.complete`, `reminders.update`) plus
@@ -31,8 +41,22 @@ internal class MobileRemindersExecutor(
     private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
 ) {
     /** Executes v2.0.4 `reminders.list` with full filter/query/pagination semantics. */
-    fun executeWireList(arguments: JSONObject): JSONObject {
-        val status = arguments.optString("status", "incomplete").trim().lowercase()
+    fun executeWireList(
+        arguments: JSONObject,
+        allowedListIds: Set<String>? = null,
+    ): JSONObject {
+        if (allowedListIds != null) {
+            require(allowedListIds.isNotEmpty()) { "No reminder lists are shared with this agent" }
+        }
+        val status =
+            if (!arguments.has("status") || arguments.isNull("status")) {
+                "incomplete"
+            } else {
+                val raw =
+                    arguments.opt("status") as? String
+                        ?: throw IllegalArgumentException("status is incomplete, completed or all")
+                raw.trim().lowercase()
+            }
         require(status in setOf("incomplete", "completed", "all")) {
             "status is incomplete, completed or all"
         }
@@ -70,14 +94,31 @@ internal class MobileRemindersExecutor(
                 !hasDueRange
             }
 
-        val listIdsFilter = parseListIdsFilter(arguments)
+        val requestedListIds = parseListIdsFilter(arguments)
+        val effectiveListIdsFilter =
+            when {
+                allowedListIds != null && requestedListIds != null -> {
+                    require(requestedListIds.all { it in allowedListIds }) {
+                        "One or more reminder lists are not shared with this agent"
+                    }
+                    requestedListIds
+                }
+                allowedListIds != null -> allowedListIds
+                else -> requestedListIds
+            }
         val query = parseOptionalText(arguments, "query", REMINDERS_MAX_QUERY_LENGTH, allowEmpty = false)
         val limit = parseBoundedInt(arguments, "limit", REMINDERS_DEFAULT_LIMIT, 1, REMINDERS_MAX_LIMIT)
         val offset = parseBoundedInt(arguments, "offset", 0, 0, REMINDERS_MAX_OFFSET)
 
         val zone = zoneProvider()
-        val lists = store.listLists()
-        val listTitles = lists.associate { it.id to it.title }
+        val allLists = store.listLists()
+        val visibleLists =
+            if (allowedListIds != null) {
+                allLists.filter { it.id in allowedListIds }
+            } else {
+                allLists
+            }
+        val listTitles = visibleLists.associate { it.id to it.title }
 
         val filtered =
             store
@@ -89,7 +130,7 @@ internal class MobileRemindersExecutor(
                         else -> true
                     }
                 }.filter { item ->
-                    if (listIdsFilter != null && item.listId !in listIdsFilter) return@filter false
+                    if (effectiveListIdsFilter != null && item.listId !in effectiveListIdsFilter) return@filter false
                     if (query != null) {
                         val matchTitle = item.title.contains(query, ignoreCase = true)
                         val matchNotes = item.notes?.contains(query, ignoreCase = true) == true
@@ -145,14 +186,17 @@ internal class MobileRemindersExecutor(
                 "reminders",
                 JSONArray(page.map { it.toWireJson(listTitles[it.listId] ?: "Reminders") }),
             )
-            put("lists", JSONArray(lists.map { it.toJson() }))
+            put("lists", JSONArray(visibleLists.map { it.toJson() }))
             put("total", total)
             if (nextOffset != null) put("next_offset", nextOffset) else put("next_offset", JSONObject.NULL)
         }
     }
 
-    /** Executes v2.0.4 `reminders.create` (plus optional extended `recurrence`). */
-    fun executeWireCreate(arguments: JSONObject): JSONObject {
+    fun preflightWireCreate(
+        arguments: JSONObject,
+        allowedListIds: Set<String>? = null,
+        allowRecurring: Boolean = true,
+    ): ValidatedReminderCreate {
         val title = requireNonBlankText(arguments, "title", REMINDERS_MAX_TITLE_LENGTH)
         val hasDue = arguments.has("due") && !arguments.isNull("due")
         val hasDueDate = arguments.has("due_date") && !arguments.isNull("due_date")
@@ -163,46 +207,106 @@ internal class MobileRemindersExecutor(
             "Give either list_id or list, not both"
         }
 
-        val due = if (hasDue) parseIsoInstantWithTimezone(arguments.getString("due"), "due") else null
-        val dueDate = if (hasDueDate) parseDateOnly(arguments.getString("due_date"), "due_date") else null
+        val due =
+            if (hasDue) {
+                val rawDue =
+                    arguments.opt("due") as? String
+                        ?: throw IllegalArgumentException("due is an ISO 8601 date and time with timezone")
+                parseIsoInstantWithTimezone(rawDue, "due")
+            } else {
+                null
+            }
+        val dueDate =
+            if (hasDueDate) {
+                val rawDueDate =
+                    arguments.opt("due_date") as? String
+                        ?: throw IllegalArgumentException("due_date is a date as YYYY-MM-DD")
+                parseDateOnly(rawDueDate, "due_date")
+            } else {
+                null
+            }
         val notes = parseOptionalText(arguments, "notes", REMINDERS_MAX_NOTES_LENGTH, allowEmpty = true)
         val priority =
             if (arguments.has("priority") && !arguments.isNull("priority")) {
-                ReminderPriority.fromWire(arguments.getString("priority"))
+                val rawPriority =
+                    arguments.opt("priority") as? String
+                        ?: throw IllegalArgumentException("priority is none, low, medium or high")
+                ReminderPriority.fromWire(rawPriority)
             } else {
                 ReminderPriority.NONE
             }
-        val recurrence = arguments.optJSONObject("recurrence")?.let { ReminderRecurrence.fromJson(it) }
+        val recurrence =
+            if (arguments.has("recurrence") && !arguments.isNull("recurrence")) {
+                val obj =
+                    arguments.opt("recurrence") as? JSONObject
+                        ?: throw IllegalArgumentException("recurrence must be an object")
+                require(allowRecurring) { "Recurring reminders are not permitted by current grant" }
+                ReminderRecurrence.fromJson(obj)
+            } else {
+                null
+            }
         val targetList =
             resolveWritableList(
                 listId = parseOptionalText(arguments, "list_id", 256, allowEmpty = false),
                 listTitle = parseOptionalText(arguments, "list", 300, allowEmpty = false),
+                allowedListIds = allowedListIds,
             )
+        return ValidatedReminderCreate(
+            title = title,
+            due = due,
+            dueDate = dueDate,
+            notes = notes?.takeIf { it.isNotEmpty() },
+            priority = priority,
+            recurrence = recurrence,
+            targetList = targetList,
+        )
+    }
+
+    /** Executes v2.0.4 `reminders.create` (plus optional extended `recurrence`). */
+    fun executeWireCreate(
+        arguments: JSONObject,
+        allowedListIds: Set<String>? = null,
+        allowRecurring: Boolean = true,
+    ): JSONObject {
+        val validated = preflightWireCreate(arguments, allowedListIds, allowRecurring)
         val now = clock()
         val item =
             MobileReminderItem(
                 id = UUID.randomUUID().toString(),
-                listId = targetList.id,
-                title = title,
-                notes = notes?.takeIf { it.isNotEmpty() },
-                priority = priority,
-                due = due,
-                dueDate = dueDate,
-                allDay = dueDate != null,
+                listId = validated.targetList.id,
+                title = validated.title,
+                notes = validated.notes,
+                priority = validated.priority,
+                due = validated.due,
+                dueDate = validated.dueDate,
+                allDay = validated.dueDate != null,
                 completed = false,
                 completedAt = null,
-                recurrence = recurrence,
+                recurrence = validated.recurrence,
                 createdAt = now,
                 updatedAt = now,
             )
         store.upsertItem(item)
-        return item.toWireJson(targetList.title).put("created", true)
+        return item.toWireJson(validated.targetList.title).put("created", true)
+    }
+
+    fun preflightWireComplete(
+        arguments: JSONObject,
+        allowedListIds: Set<String>? = null,
+    ): MobileReminderItem {
+        val id = requireNonBlankText(arguments, "id", 256)
+        val existing = requireNotNull(store.findItem(id)) { "Reminder not found: $id" }
+        requireAuthorizedWritableExistingList(existing.listId, allowedListIds)
+        return existing
     }
 
     /** Executes v2.0.4 `reminders.complete` (and advances recurring items skipping regional holidays). */
-    fun executeWireComplete(arguments: JSONObject): JSONObject {
-        val id = requireNonBlankText(arguments, "id", 256)
-        val existing = requireNotNull(store.findItem(id)) { "Reminder not found: $id" }
+    fun executeWireComplete(
+        arguments: JSONObject,
+        allowedListIds: Set<String>? = null,
+        allowRecurring: Boolean = true,
+    ): JSONObject {
+        val existing = preflightWireComplete(arguments, allowedListIds)
         val now = clock()
         val completedItem =
             existing.copy(
@@ -216,7 +320,7 @@ internal class MobileRemindersExecutor(
         val response = completedItem.toWireJson(listTitle)
 
         // When completing an incomplete recurring reminder, automatically schedule the next non-holiday occurrence.
-        if (!existing.completed && existing.recurrence != null) {
+        if (!existing.completed && existing.recurrence != null && allowRecurring) {
             val next = buildNextRecurringItem(existing, now)
             if (next != null) {
                 store.upsertItem(next)
@@ -227,7 +331,11 @@ internal class MobileRemindersExecutor(
     }
 
     /** Executes v2.0.4 `reminders.update` (partial field patch; never deletes). */
-    fun executeWireUpdate(arguments: JSONObject): JSONObject {
+    fun executeWireUpdate(
+        arguments: JSONObject,
+        allowedListIds: Set<String>? = null,
+        allowRecurring: Boolean = true,
+    ): JSONObject {
         val id = requireNonBlankText(arguments, "id", 256)
         val nonNullableKeys =
             setOf("title", "notes", "due", "due_date", "clear_due", "list_id", "list", "priority", "completed")
@@ -252,6 +360,7 @@ internal class MobileRemindersExecutor(
         }
 
         val existing = requireNotNull(store.findItem(id)) { "Reminder not found: $id" }
+        requireAuthorizedWritableExistingList(existing.listId, allowedListIds)
         val nextTitle =
             if (arguments.has("title")) {
                 requireNonBlankText(arguments, "title", REMINDERS_MAX_TITLE_LENGTH)
@@ -299,6 +408,7 @@ internal class MobileRemindersExecutor(
                 resolveWritableList(
                     listId = parseOptionalText(arguments, "list_id", 256, allowEmpty = false),
                     listTitle = parseOptionalText(arguments, "list", 300, allowEmpty = false),
+                    allowedListIds = allowedListIds,
                 )
             } else {
                 store.listLists().firstOrNull { it.id == existing.listId }
@@ -326,8 +436,9 @@ internal class MobileRemindersExecutor(
                 !arguments.has("recurrence") -> existing.recurrence
                 arguments.isNull("recurrence") -> null
                 else -> {
-                    val obj = arguments.optJSONObject("recurrence")
+                    val obj = arguments.opt("recurrence") as? JSONObject
                     requireNotNull(obj) { "recurrence must be an object or null" }
+                    require(allowRecurring) { "Recurring reminders are not permitted by current grant" }
                     ReminderRecurrence.fromJson(obj)
                 }
             }
@@ -351,8 +462,13 @@ internal class MobileRemindersExecutor(
     }
 
     /** Local CRUD extension: permanently deletes one reminder by ID. */
-    fun deleteReminder(id: String): Boolean {
+    fun deleteReminder(
+        id: String,
+        allowedListIds: Set<String>? = null,
+    ): Boolean {
         require(id.isNotBlank()) { "Reminder id is required" }
+        val existing = store.findItem(id) ?: return false
+        requireAuthorizedWritableExistingList(existing.listId, allowedListIds)
         return store.deleteItem(id)
     }
 
@@ -523,31 +639,67 @@ internal class MobileRemindersExecutor(
             ReminderRecurrenceFrequency.YEARLY -> from.plusYears(recurrence.interval.toLong())
         }
 
+    private fun requireAuthorizedWritableExistingList(
+        listId: String,
+        allowedListIds: Set<String>?,
+    ) {
+        if (allowedListIds != null) {
+            require(allowedListIds.isNotEmpty() && listId in allowedListIds) {
+                "Reminder belongs to a list that is not shared with this agent"
+            }
+        }
+        val list = store.listLists().firstOrNull { it.id == listId }
+        if (list != null) {
+            require(list.writable) { "Selected reminders list is read-only" }
+        }
+    }
+
     private fun resolveWritableList(
         listId: String?,
         listTitle: String?,
+        allowedListIds: Set<String>? = null,
     ): MobileReminderList {
+        if (allowedListIds != null) {
+            require(allowedListIds.isNotEmpty()) { "No reminder lists are shared with this agent" }
+        }
         val lists = store.listLists()
+        val scopedLists =
+            if (allowedListIds != null) {
+                lists.filter { it.id in allowedListIds }
+            } else {
+                lists
+            }
         val matched =
             when {
-                listId != null -> lists.firstOrNull { it.id == listId }
-                listTitle != null -> lists.firstOrNull { it.title.equals(listTitle, ignoreCase = true) }
-                else -> lists.firstOrNull { it.isDefault } ?: lists.firstOrNull { it.writable }
+                listId != null -> scopedLists.firstOrNull { it.id == listId }
+                listTitle != null -> scopedLists.firstOrNull { it.title.equals(listTitle, ignoreCase = true) }
+                else -> {
+                    val defaultWritable = scopedLists.firstOrNull { it.isDefault && it.writable }
+                    defaultWritable ?: scopedLists.filter { it.writable }.singleOrNull()
+                }
             }
-        requireNotNull(matched) { "Reminders list not found" }
-        require(matched.writable) { "Reminders list '${matched.title}' is read-only" }
+        requireNotNull(matched) {
+            if (listId == null && listTitle == null && scopedLists.count { it.writable } > 1) {
+                "Multiple writable reminder lists are shared; specify list_id or list"
+            } else {
+                "Reminders list not found or not shared with this agent"
+            }
+        }
+        require(matched.writable) { "Selected reminders list is read-only" }
         return matched
     }
 
-    private fun MobileReminderItem.effectiveDueInstant(zone: ZoneId): Instant? =
-        due ?: dueDate?.atStartOfDay(zone)?.toInstant()
+    private fun MobileReminderItem.effectiveDueInstant(zone: ZoneId): Instant? = due ?: dueDate?.atStartOfDay(zone)?.toInstant()
 
     private fun optionalIsoInstant(
         arguments: JSONObject,
         field: String,
     ): Instant? {
         if (!arguments.has(field) || arguments.isNull(field)) return null
-        return parseIsoInstantWithTimezone(arguments.getString(field), field)
+        val raw =
+            arguments.opt(field) as? String
+                ?: throw IllegalArgumentException("$field is an ISO 8601 date and time with timezone")
+        return parseIsoInstantWithTimezone(raw, field)
     }
 
     private fun parseDateOnly(
@@ -565,13 +717,17 @@ internal class MobileRemindersExecutor(
 
     private fun parseListIdsFilter(arguments: JSONObject): Set<String>? {
         if (!arguments.has("list_ids") || arguments.isNull("list_ids")) return null
-        val arr = arguments.getJSONArray("list_ids")
+        val arr =
+            arguments.opt("list_ids") as? JSONArray
+                ?: throw IllegalArgumentException("list_ids is a list of 1..50 list ids")
         require(arr.length() in 1..REMINDERS_MAX_LIST_IDS) {
             "list_ids is a list of 1..50 list ids"
         }
         return buildSet {
             for (i in 0 until arr.length()) {
-                val id = arr.getString(i)
+                val id =
+                    arr.opt(i) as? String
+                        ?: throw IllegalArgumentException("Invalid list_id in list_ids")
                 require(id.isNotEmpty() && id.length <= 256) { "Invalid list_id in list_ids" }
                 add(id)
             }

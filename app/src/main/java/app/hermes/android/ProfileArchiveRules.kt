@@ -1,12 +1,14 @@
 package app.hermes.android
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.io.ByteArrayOutputStream
 
 internal const val AGENT_STAGE_LIMIT = 16 * 1024 * 1024
 
-internal class AgentArchiveProblem(val notice: String) : IOException(notice)
+internal class AgentArchiveProblem(
+    val notice: String,
+) : IOException(notice)
 
 internal fun InputStream.readAgentArchive(): ByteArray {
     val output = ByteArrayOutputStream()
@@ -23,45 +25,104 @@ internal fun InputStream.readAgentArchive(): ByteArray {
 
 // Credential stores and approval records are never portable. Keep in sync with Hermes
 // profiles.profile_path_is_private, home_data_layout and profiles_initialization.is_consent_store.
-private val privateProfileNames = setOf(
-    "npmrc", ".npmrc", ".op.env", ".anthropic_oauth.json", ".copilot_jwt.json", "google_token.json",
-    "google_oauth.json", "google_oauth_pending.json", "google_client_secret.json", "google_chat_user_tokens",
-    "google_chat_user_client_secret.json", "google_chat_user_oauth_pending.json", "google_chat_user_token.json",
-    "google_chat_user_oauth_pending", "slack_tokens.json", "honcho.json", "mem0.json", "webhook_subscriptions.json",
-    "teams_pipeline_store.json", "mcp-tokens", "vault", "pairing", "backend_migration", "backend_migration.json",
-    "browser-profile", "browser_auth", "bot-desktop", "webapp", "browser-profiles", "browser_profiles",
-    "feishu_comment_pairing.json", "bws_cache.json", "bws_cache.enc.json", "op_cache.json", "photon-sidecar.json",
-    "node_token.json", "proxy", "proxy_token", "chrome-debug", "state-snapshots", "backups", "home",
-    "uploads", "id_rsa", "id_ed25519", ".ssh", ".gnupg", "credentials.json", "auth.json", ".env",
-)
-private val privateProfileTrees = listOf(
-    "whatsapp/session", "platforms/whatsapp/session", "matrix/store", "platforms/matrix/store", "weixin/accounts",
-)
+private val privateProfileNames =
+    setOf(
+        "npmrc",
+        ".npmrc",
+        ".op.env",
+        ".anthropic_oauth.json",
+        ".copilot_jwt.json",
+        "google_token.json",
+        "google_oauth.json",
+        "google_oauth_pending.json",
+        "google_client_secret.json",
+        "google_chat_user_tokens",
+        "google_chat_user_client_secret.json",
+        "google_chat_user_oauth_pending.json",
+        "google_chat_user_token.json",
+        "google_chat_user_oauth_pending",
+        "slack_tokens.json",
+        "honcho.json",
+        "mem0.json",
+        "webhook_subscriptions.json",
+        "teams_pipeline_store.json",
+        "mcp-tokens",
+        "vault",
+        "pairing",
+        "backend_migration",
+        "backend_migration.json",
+        "browser-profile",
+        "browser_auth",
+        "bot-desktop",
+        "webapp",
+        "browser-profiles",
+        "browser_profiles",
+        "feishu_comment_pairing.json",
+        "bws_cache.json",
+        "bws_cache.enc.json",
+        "op_cache.json",
+        "photon-sidecar.json",
+        "node_token.json",
+        "proxy",
+        "proxy_token",
+        "chrome-debug",
+        "state-snapshots",
+        "backups",
+        "home",
+        "uploads",
+        "id_rsa",
+        "id_ed25519",
+        ".ssh",
+        ".gnupg",
+        "credentials.json",
+        "auth.json",
+        ".env",
+    )
+private val privateProfileTrees =
+    listOf(
+        "whatsapp/session",
+        "platforms/whatsapp/session",
+        "matrix/store",
+        "platforms/matrix/store",
+        "weixin/accounts",
+    )
 
 internal fun privateProfilePath(parts: List<String>): Boolean {
     val names = parts.map { it.trimEnd(' ', '.').lowercase() }
     if (names.any { name ->
-            name in privateProfileNames || name.startsWith("auth.json.") ||
-                name.startsWith(".env.") && name !in setOf(".env.template", ".env.example") ||
-                name.startsWith(".proxy_token.") || name.startsWith("shell-hooks-allowlist.json") ||
-                name.startsWith("config.yaml.bak") || name.startsWith("config.yaml.corrupt.") ||
-                name.endsWith(".pem") || name.endsWith(".p12") || name.endsWith(".pfx") || name.endsWith(".jks")
+            name in privateProfileNames ||
+                name.startsWith("auth.json.") ||
+                name.startsWith(".env.") &&
+                name !in setOf(".env.template", ".env.example") ||
+                name.startsWith(".proxy_token.") ||
+                name.startsWith("shell-hooks-allowlist.json") ||
+                name.startsWith("config.yaml.bak") ||
+                name.startsWith("config.yaml.corrupt.") ||
+                name.endsWith(".pem") ||
+                name.endsWith(".p12") ||
+                name.endsWith(".pfx") ||
+                name.endsWith(".jks")
         }
-    ) return true
+    ) {
+        return true
+    }
     val path = names.joinToString("/")
     return privateProfileTrees.any { path == it || path.startsWith("$it/") }
 }
 
 private val envIdentifier = Regex("[a-zA-Z_][a-zA-Z_0-9]{0,127}")
-private val sensitiveEnv = Regex("(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?header)$", RegexOption.IGNORE_CASE)
+private val sensitiveEnv =
+    Regex("(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?header)$", RegexOption.IGNORE_CASE)
 
 internal fun sensitiveProfileField(name: String): Boolean = sensitiveEnv.containsMatchIn(name)
 
 internal fun DistributionManifest.validateMobileManifest() {
     require(nativeProfileName.matches(name.lowercase()) && version.isNotBlank())
-    require(listOf(name, version, description, author, hermesRequires, license, source, installedAt).all {
-        it.length <= 4096 && it.none(Char::isISOControl)
-    })
+    require(
+        listOf(name, version, description, author, hermesRequires, license, source, installedAt).all {
+            it.length <= 4096 && it.none(Char::isISOControl)
+        },
+    )
     require(envRequires.size <= 256 && envRequires.distinctBy { it.name }.size == envRequires.size)
     for (item in envRequires) {
         require(envIdentifier.matches(item.name) && item.description.none(Char::isISOControl))
@@ -88,6 +149,7 @@ internal fun parseDistributionYaml(yamlText: String): DistributionManifest {
     var listIndent = -1
     var listStarted = false
     val scalarNames = setOf("name", "version", "description", "hermes_requires", "author", "license", "source", "installed_at")
+
     fun scalar(raw: String): String {
         val text = raw.trim()
         if (text.isEmpty()) return ""
@@ -105,6 +167,7 @@ internal fun parseDistributionYaml(yamlText: String): DistributionManifest {
             }
         }
     }
+
     fun parseEntry(raw: String): Pair<String, String> {
         val at = raw.indexOf(':')
         require(at > 0 && (at == raw.lastIndex || raw[at + 1] == ' '))
@@ -162,9 +225,15 @@ internal fun parseDistributionYaml(yamlText: String): DistributionManifest {
         license = fields["license"].orEmpty(),
         source = fields["source"].orEmpty(),
         installedAt = fields["installed_at"].orEmpty(),
-        envRequires = vars.map {
-            DistributionEnvRequirement(it.getValue("name"), it["description"].orEmpty(), it["required"]?.lowercase() != "false", it["default"])
-        },
+        envRequires =
+            vars.map {
+                DistributionEnvRequirement(
+                    it.getValue("name"),
+                    it["description"].orEmpty(),
+                    it["required"]?.lowercase() != "false",
+                    it["default"],
+                )
+            },
         distributionOwned = paths.ifEmpty { DEFAULT_DISTRIBUTION_OWNED_PATHS },
     ).also { it.validateMobileManifest() }
 }

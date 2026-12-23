@@ -7,7 +7,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.Request
 
-internal enum class ModelPermission(val local: Boolean) {
+internal enum class ModelPermission(
+    val local: Boolean,
+) {
     Pending(false),
     Cached(true),
     Current(true),
@@ -20,8 +22,7 @@ internal class AdmittedModelCatalog(
     private val snapshot: ModelCatalogSnapshot,
     private val sameOwner: () -> Boolean,
 ) {
-    fun visible(issue: ControlIssue?): ModelCatalogSnapshot? =
-        snapshot.takeIf { issue != ControlIssue.Denied && sameOwner() }
+    fun visible(issue: ControlIssue?): ModelCatalogSnapshot? = snapshot.takeIf { issue != ControlIssue.Denied && sameOwner() }
 }
 
 private const val ACCESS_CHANGED = "登录或访问权限已变化。请重新打开。"
@@ -42,12 +43,15 @@ internal class ModelWorkspaceAccess(
 ) {
     private val owner = services.rest("/api/config", profile = profile)
     private var revoked by mutableStateOf(false)
+
     @Volatile private var disposed = false
 
     // A legacy directory entry or a visible avatar alone does not grant model access.
     // The receipt only covers this account's on-device choices. It never permits HTTP.
-    @Volatile private var approvedCache = profiles != null && grant != null &&
-        profiles.hasModelPreferenceReceipt(profile, grant)
+    @Volatile private var approvedCache =
+        profiles != null &&
+            grant != null &&
+            profiles.hasModelPreferenceReceipt(profile, grant)
 
     private fun sameOwner() = !disposed && !revoked && current() && services.isCurrent(owner)
 
@@ -57,8 +61,11 @@ internal class ModelWorkspaceAccess(
             if (profiles == null) return ModelPermission.Current
             if (profiles.loginExpired || profiles.directoryDenied) return ModelPermission.Revoked
             if (grant == null) {
-                return if (!profiles.directoryVerified && profiles.directory == null) ModelPermission.Pending
-                else ModelPermission.Revoked
+                return if (!profiles.directoryVerified && profiles.directory == null) {
+                    ModelPermission.Pending
+                } else {
+                    ModelPermission.Revoked
+                }
             }
             if (profiles.avatarGrant(profile) != grant) return ModelPermission.Revoked
             if (profiles.directoryVerified) {
@@ -118,7 +125,8 @@ internal class ModelWorkspaceAccess(
             verifyLocal()
             return result
         } catch (failure: ApiException) {
-            if (failure.httpCode in setOf(401, 403) && sameOwner() &&
+            if (failure.httpCode in setOf(401, 403) &&
+                sameOwner() &&
                 (profiles == null || profiles.avatarGrant(profile) == grant || profiles.loginExpired)
             ) {
                 revoked = true

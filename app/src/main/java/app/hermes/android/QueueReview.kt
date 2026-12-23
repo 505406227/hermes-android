@@ -54,44 +54,49 @@ internal class QueueReview(
         checked = false
     }
 
-    suspend fun submit(choice: QueueDecision): TaskReceipt = gate.run {
-        val before = snapshot
-        if (!writable || reading || before == null || !choice.accepts(before) ||
-            sprint.serverQueueResuming[key] == true
-        ) {
-            return@run TaskReceipt.Refused("队列或权限已变化。请刷新后核对。")
-        }
-        val release = choice.row == null
-        var submitted = false
-        var verified = false
-        checked = false
-        if (release) sprint.serverQueueResuming[key] = true
-        try {
-            val result = owner.dispatchDecision(choice, { current }, ::observe) {
-                submitted = true
-                checked = false
+    suspend fun submit(choice: QueueDecision): TaskReceipt =
+        gate.run {
+            val before = snapshot
+            if (!writable ||
+                reading ||
+                before == null ||
+                !choice.accepts(before) ||
+                sprint.serverQueueResuming[key] == true
+            ) {
+                return@run TaskReceipt.Refused("队列或权限已变化。请刷新后核对。")
             }
-            verified = result is TaskReceipt.Completed && current && checked
-            if (!verified) checked = false
-            result
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
+            val release = choice.row == null
+            var submitted = false
+            var verified = false
             checked = false
-            val message = owner.errorMessage(error, submitted)
-            if (submitted) TaskReceipt.Unconfirmed(message) else TaskReceipt.Refused(message)
-        } finally {
-            if (release && owner.retainsAccess()) {
-                sprint.serverQueueResuming.remove(key)
-                if (submitted && !verified) {
-                    // An uncertain release must not authorize local sends, even if a read raced the write.
-                    sprint.serverQueueHeld[key] = true
-                    sprint.serverQueueError[key] = "未确认服务器是否已恢复。请打开队列核对。"
-                } else if (verified) {
-                    sprint.serverQueueHeld[key] = false
-                    sprint.serverQueueError.remove(key)
+            if (release) sprint.serverQueueResuming[key] = true
+            try {
+                val result =
+                    owner.dispatchDecision(choice, { current }, ::observe) {
+                        submitted = true
+                        checked = false
+                    }
+                verified = result is TaskReceipt.Completed && current && checked
+                if (!verified) checked = false
+                result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                checked = false
+                val message = owner.errorMessage(error, submitted)
+                if (submitted) TaskReceipt.Unconfirmed(message) else TaskReceipt.Refused(message)
+            } finally {
+                if (release && owner.retainsAccess()) {
+                    sprint.serverQueueResuming.remove(key)
+                    if (submitted && !verified) {
+                        // An uncertain release must not authorize local sends, even if a read raced the write.
+                        sprint.serverQueueHeld[key] = true
+                        sprint.serverQueueError[key] = "未确认服务器是否已恢复。请打开队列核对。"
+                    } else if (verified) {
+                        sprint.serverQueueHeld[key] = false
+                        sprint.serverQueueError.remove(key)
+                    }
                 }
             }
         }
-    }
 }

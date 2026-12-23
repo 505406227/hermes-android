@@ -137,11 +137,13 @@ internal class WorkgroupDraftStore(
             val saved = current.lanes.single { it.request == lane.request && it.profile == lane.profile }
             check(!saved.unavailable && (expected == null || saved == expected)) { "评审记录已更新，请核对。" }
             check(saved.session == null || saved.session == lane.session) { "评审会话身份已变化" }
-            val updated = current.copy(
-                lanes = current.lanes.map {
-                    if (it == saved) lane.copy(submitted = saved.submitted || lane.submitted) else it
-                },
-            )
+            val updated =
+                current.copy(
+                    lanes =
+                        current.lanes.map {
+                            if (it == saved) lane.copy(submitted = saved.submitted || lane.submitted) else it
+                        },
+                )
             writeReviews(source, all.map { if (it.id == current.id) updated else it })
         }
     }

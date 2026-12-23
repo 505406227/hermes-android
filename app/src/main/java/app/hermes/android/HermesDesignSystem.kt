@@ -15,13 +15,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,7 +102,7 @@ internal fun HermesButton(
     maxLines: Int = 1,
     centerWrappedLabel: Boolean = false,
 ) {
-    val shape = if (maxLines == 1) CircleShape else RoundedCornerShape(20.dp)
+    val shape = if (maxLines == 1) CircleShape else RoundedCornerShape(16.dp)
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -131,54 +131,69 @@ internal fun HermesButton(
             HermesButtonStyle.Text -> if (destructive) semantic.danger else scheme.primary
         }
 
-    val horizontalPadding = if (style == HermesButtonStyle.Text || maxLines > 1) 10.dp else 18.dp
-    Row(
+    // 48dp accessible hit target wraps a sleek 40dp visual button per 01-foundations.md §4.2.
+    val horizontalPadding = if (style == HermesButtonStyle.Text || maxLines > 1) 10.dp else 16.dp
+    Box(
         modifier =
             modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }.widthIn(min = HandTarget)
-                .heightIn(min = HandTarget)
-                .clip(shape)
-                .background(containerColor, shape)
+                .defaultMinSize(minWidth = HandTarget, minHeight = HandTarget)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
                     role = Role.Button,
                     onClick = onClick,
-                ).padding(horizontal = horizontalPadding, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (style == HermesButtonStyle.Text) 4.dp else 6.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+                ).padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+        propagateMinConstraints = true,
     ) {
-        if (leadingIcon != null) {
-            AppIcon(
-                name = leadingIcon,
-                size = 17.dp,
-                tint = contentColor,
+        Row(
+            modifier =
+                Modifier
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    }.heightIn(min = 40.dp)
+                    .clip(shape)
+                    .background(containerColor, shape)
+                    .then(
+                        if (style == HermesButtonStyle.Tonal) {
+                            Modifier.border(1.dp, scheme.outlineVariant.copy(alpha = 0.45f), shape)
+                        } else {
+                            Modifier
+                        },
+                    ).padding(horizontal = horizontalPadding, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (style == HermesButtonStyle.Text) 4.dp else 6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leadingIcon != null) {
+                AppIcon(
+                    name = leadingIcon,
+                    size = 17.dp,
+                    tint = contentColor,
+                )
+            }
+            Text(
+                text = text,
+                color = contentColor,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = maxLines,
+                // Measure a stacked action at its natural width, capped by the space left after
+                // the icon. The paragraph and its bounds then agree, even at double text size.
+                modifier =
+                    when {
+                        centerWrappedLabel -> Modifier.width(IntrinsicSize.Max)
+                        maxLines > 1 -> Modifier.weight(1f, fill = false)
+                        else -> Modifier
+                    },
+                textAlign = if (centerWrappedLabel) TextAlign.Center else null,
+                softWrap = true,
+                overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = text,
-            color = contentColor,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = maxLines,
-            // Measure a stacked action at its natural width, capped by the space left after
-            // the icon. The paragraph and its bounds then agree, even at double text size.
-            modifier =
-                when {
-                    centerWrappedLabel -> Modifier.width(IntrinsicSize.Max)
-                    maxLines > 1 -> Modifier.weight(1f, fill = false)
-                    else -> Modifier
-                },
-            textAlign = if (centerWrappedLabel) TextAlign.Center else null,
-            softWrap = true,
-            overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -320,18 +335,11 @@ internal fun HermesFilterChip(
     )
     val textColor = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant
 
-    Row(
+    // 48dp accessible hit target wraps a sleek 32dp visual chip per 01-foundations.md §4.2.
+    Box(
         modifier =
             modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }.widthIn(min = HandTarget)
-                .heightIn(min = HandTarget)
-                .clip(CircleShape)
-                .background(bgColor, CircleShape)
-                .border(width = 1.dp, color = borderColor, shape = CircleShape)
+                .defaultMinSize(minWidth = HandTarget, minHeight = HandTarget)
                 .selectable(
                     selected = selected,
                     interactionSource = interactionSource,
@@ -339,29 +347,44 @@ internal fun HermesFilterChip(
                     enabled = enabled,
                     role = Role.Tab,
                     onClick = onClick,
-                ).padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+                ).padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        if (leadingContent != null) {
-            leadingContent()
-        }
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (count != null) {
+        Row(
+            modifier =
+                Modifier
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    }.heightIn(min = 32.dp)
+                    .clip(CircleShape)
+                    .background(bgColor, CircleShape)
+                    .border(width = 1.dp, color = borderColor, shape = CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (leadingContent != null) {
+                leadingContent()
+            }
             Text(
-                text = count.toString(),
-                color = textColor.copy(alpha = 0.8f),
-                style = MaterialTheme.typography.labelSmall.tabular(),
+                text = label,
+                color = textColor,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            if (count != null) {
+                Text(
+                    text = count.toString(),
+                    color = textColor.copy(alpha = 0.8f),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

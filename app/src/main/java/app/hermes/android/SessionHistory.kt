@@ -49,11 +49,16 @@ internal fun mapHistory(list: List<SessionMessage>): List<ChatMsg> {
 internal class HistoryToolRoutes {
     private val pending = mutableMapOf<String, ToolRoute>()
     private val writes = mutableMapOf<String, HistoryWriteProof>()
+    private var batchOwner: String? = null
+    private var batchHistory: String? = null
     val hasPending: Boolean get() = pending.isNotEmpty()
     var leading = true
         private set
 
-    fun consume(id: String?, name: String?): ToolRoute? {
+    fun consume(
+        id: String?,
+        name: String?,
+    ): ToolRoute? {
         val route = id?.let(pending::remove) ?: return null
         return route.takeIf { name.isNullOrBlank() || name == "工具" || name == it.wireName }
     }
@@ -70,6 +75,7 @@ internal class HistoryToolRoutes {
     fun accept(row: SessionMessage): SessionMessage {
         when {
             row.role == "tool" -> {
+                if (!leading && (row.sourceOwner != batchOwner || row.sourceHistory != batchHistory)) return row
                 val route = consume(row.toolCallId, row.toolName)
                 val proof = consumeWrite(row.toolCallId, row.toolName, row.serverId)
                 if (row.toolDevice == null) {
@@ -80,6 +86,8 @@ internal class HistoryToolRoutes {
             row.role == "user" && row.displayKind == "steer" -> Unit
             else -> {
                 leading = false
+                batchOwner = row.sourceOwner
+                batchHistory = row.sourceHistory
                 pending.clear()
                 writes.clear()
                 if (row.role == "assistant") {
@@ -93,12 +101,19 @@ internal class HistoryToolRoutes {
 }
 
 /** Resolve just this page boundary, ignoring overlapping rows. Never retain raw calls beyond this pass. */
-internal fun List<ChatMsg>.bindEarlierTools(older: List<SessionMessage>, anchor: Long?): List<ChatMsg> {
-    val first = firstOrNull { it.interjectionLabel == null }?.parts?.singleOrNull() as? Part.Tool
+internal fun List<ChatMsg>.bindEarlierTools(
+    older: List<SessionMessage>,
+    anchor: Long?,
+): List<ChatMsg> {
+    val firstRow = firstOrNull { it.interjectionLabel == null } ?: return this
+    val first = firstRow.parts.singleOrNull() as? Part.Tool
     if (first?.awaitsDevice != true) return this
+    val expectedOwner = firstRow.sourceOwner
+    val expectedHistory = firstRow.sourceHistory
     val routes = HistoryToolRoutes()
     for (row in older) {
         if (anchor != null && row.serverId != null && row.serverId >= anchor) break
+        if (row.role != "hidden" && (row.sourceOwner != expectedOwner || row.sourceHistory != expectedHistory)) return this
         routes.accept(row)
     }
     if (routes.leading) return this
@@ -106,7 +121,14 @@ internal fun List<ChatMsg>.bindEarlierTools(older: List<SessionMessage>, anchor:
     for ((index, message) in withIndex()) {
         if (message.interjectionLabel != null) continue
         val tool = message.parts.singleOrNull() as? Part.Tool ?: break
-        if (!tool.awaitsDevice) break
+        if (!tool.awaitsDevice ||
+            message.sourceOwner != expectedOwner ||
+            message.sourceHistory != expectedHistory ||
+            tool.sourceOwner != expectedOwner ||
+            tool.sourceHistory != expectedHistory
+        ) {
+            break
+        }
         val route = routes.consume(tool.callId, tool.name)?.takeIf { tool.device == null }
         val proof = routes.consumeWrite(tool.callId, tool.name, tool.serverMessageId)
         val resolved =
@@ -136,7 +158,15 @@ internal fun List<ChatMsg>.retainToolOrigins(previous: List<ChatMsg>): List<Chat
     for (old in previous) {
         val index = awaiting.remove(old.serverId ?: continue) ?: continue
         val source = old.parts.singleOrNull() as? Part.Tool ?: continue
-        val target = this[index].parts.single() as Part.Tool
+        val targetRow = this[index]
+        val target = targetRow.parts.single() as Part.Tool
+        if (old.sourceOwner != targetRow.sourceOwner ||
+            old.sourceHistory != targetRow.sourceHistory ||
+            source.sourceOwner != target.sourceOwner ||
+            source.sourceHistory != target.sourceHistory
+        ) {
+            continue
+        }
         if (source.callId != target.callId || (target.name != "工具" && source.name != target.name)) continue
         val route = ToolRoute.verified(source.name, source.device)
         val restored =
@@ -172,8 +202,11 @@ internal fun storedInterjection(content: String): String? {
     return text.substring(start.length, text.length - end.length).trim().takeIf(String::isNotEmpty)
 }
 
-private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg? {
-    m.delegationNoticeMessage()?.let { return it }
+private fun mapHistoryMessage(
+    m: SessionMessage,
+    awaitsDevice: Boolean,
+): ChatMsg? {
+    m.delegationNoticeMessage()?.let { return it.copy(sourceOwner = m.sourceOwner, sourceHistory = m.sourceHistory) }
     val text = m.content.trim()
     val sentAt = parseSentAt(m.timestamp)
     return when (m.role) {
@@ -202,6 +235,8 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     reactions = m.reactions,
                     replyTo = m.replyTo,
                     partialUserInput = m.truncated,
+                    sourceOwner = m.sourceOwner,
+                    sourceHistory = m.sourceHistory,
                 )
             }
         "assistant" -> {
@@ -228,6 +263,8 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                     completedReply = !m.truncated,
                     reactions = m.reactions,
                     messageUid = m.messageUid,
+                    sourceOwner = m.sourceOwner,
+                    sourceHistory = m.sourceHistory,
                 )
             }
         }
@@ -251,10 +288,14 @@ private fun mapHistoryMessage(m: SessionMessage, awaitsDevice: Boolean): ChatMsg
                         device = m.toolDevice,
                         awaitsDevice = awaitsDevice,
                         writeProof = m.writeProof,
+                        sourceOwner = m.sourceOwner,
+                        sourceHistory = m.sourceHistory,
                     ),
                 ),
                 serverId = m.serverId,
                 sentAt = sentAt,
+                sourceOwner = m.sourceOwner,
+                sourceHistory = m.sourceHistory,
             )
         }
         else -> null
@@ -661,7 +702,16 @@ internal fun mergeHistoryPages(
             }.associateBy { it.serverId }
     val projected =
         fetched.map { row ->
+            // Never copy the verified owner onto richer cached text, files or a tool with a matching ID.
+            // A fresh physical row is already a complete source for the replacement owner.
+            val previousTool = update.tools[row.serverId]
+            if (previousTool != null &&
+                (previousTool.sourceOwner != row.sourceOwner || previousTool.sourceHistory != row.sourceHistory)
+            ) {
+                return@map row
+            }
             val known = richById[row.serverId] ?: return@map update.restoreTool(row)
+            if (known.sourceOwner != row.sourceOwner || known.sourceHistory != row.sourceHistory) return@map row
             row.authoritativeReplyOver(known)?.let { return@map it }
             val notice = known.delegationNoticePart()
             when {
@@ -684,8 +734,11 @@ internal fun mergeWithoutIds(
     fun same(
         a: ChatMsg,
         b: ChatMsg,
-    ) = if (a.role == DELEGATION_NOTICE_ROLE) a.sameDelegationNotice(b)
-        else b.localSubmissionId == null && a.role == b.role && a.sameInputKind(b) && a.plainText == b.plainText
+    ) = if (a.role == DELEGATION_NOTICE_ROLE) {
+        a.sameDelegationNotice(b)
+    } else {
+        b.localSubmissionId == null && a.role == b.role && a.sameInputKind(b) && a.plainText == b.plainText
+    }
     val max = minOf(fetched.size, local.size)
     for (n in max downTo 1) {
         if ((0 until n).all { i -> same(fetched[fetched.size - n + i], local[i]) }) {
@@ -701,7 +754,10 @@ internal fun mergeWithoutIds(
 }
 
 /** Keep transport errors out of the conversation. */
-internal fun historyErrorMessage(httpCode: Int, @Suppress("UNUSED_PARAMETER") detail: String?): String =
+internal fun historyErrorMessage(
+    httpCode: Int,
+    @Suppress("UNUSED_PARAMETER") detail: String?,
+): String =
     when (httpCode) {
         401 -> "请重新登录"
         403 -> "暂时无法查看这段对话"

@@ -4,20 +4,30 @@ import androidx.compose.runtime.Immutable
 import app.hermes.android.designsystem.HermesThemeMode
 import app.hermes.android.designsystem.HermesThemePack
 import app.hermes.android.designsystem.HermesThemePackSpec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Authenticator
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.nio.charset.CharacterCodingException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 
 /** Upstream bounds from `electron/vscode-marketplace.ts` (zero JS execution, pure ZIP inspection). */
@@ -28,6 +38,12 @@ internal const val VSIX_MAX_TOTAL_THEME_BYTES: Long = 64L * 1024 * 1024
 internal const val VSIX_MAX_ENTRIES: Int = 2048
 private const val VSIX_MAX_INCLUDE_DEPTH = 4
 private const val MARKETPLACE_MAX_RESPONSE_BYTES: Int = 4 * 1024 * 1024
+private const val MARKETPLACE_MAX_QUERY_CHARS = 128
+private const val MARKETPLACE_MAX_RESULTS = 100
+private const val THEME_MAX_NAME_CHARS = 128
+private const val MARKETPLACE_MAX_DESCRIPTION_CHARS = 280
+private const val MARKETPLACE_MAX_VERSION_CHARS = 64
+private const val MARKETPLACE_MAX_PUBLISHER_CHARS = 64
 private const val VSIX_ASSET_TYPE = "Microsoft.VisualStudio.Services.VSIXPackage"
 private const val VSIX_ICON_ASSET_TYPE = "Microsoft.VisualStudio.Services.Icons.Default"
 private const val MARKETPLACE_GALLERY_URL = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
@@ -62,17 +78,143 @@ internal data class VsCodeImportResult(
     val variants: List<ExtractedVsCodeThemeVariant>,
 )
 
+internal class VsCodeMarketplaceException(
+    val issue: ServiceIssue,
+    message: String,
+    val retryAtMs: Long? = null,
+    val httpCode: Int? = null,
+    val retryable: Boolean = issue !in NON_RETRYABLE_ISSUES,
+    cause: Throwable? = null,
+) : IOException(message, cause) {
+    private companion object {
+        val NON_RETRYABLE_ISSUES =
+            setOf(
+                ServiceIssue.AUTHENTICATION,
+                ServiceIssue.PERMISSION,
+                ServiceIssue.UNSUPPORTED,
+                ServiceIssue.REJECTED,
+            )
+    }
+}
+
+private fun sanitizeSingleLine(
+    raw: String?,
+    maxChars: Int,
+): String {
+    if (raw.isNullOrEmpty() || maxChars <= 0) return ""
+    val collapsed =
+        buildString(raw.length) {
+            var lastWasSpace = true
+            for (ch in raw) {
+                val normalized =
+                    if (ch.isWhitespace() || Character.isISOControl(ch) || ch == '\uFEFF') ' ' else ch
+                if (normalized == ' ') {
+                    if (!lastWasSpace) {
+                        append(' ')
+                        lastWasSpace = true
+                    }
+                } else {
+                    append(normalized)
+                    lastWasSpace = false
+                }
+            }
+        }.trimEnd()
+    if (collapsed.length <= maxChars) return collapsed
+    var end = maxChars
+    if (end > 0 && Character.isHighSurrogate(collapsed[end - 1])) end--
+    return collapsed.substring(0, end).trimEnd()
+}
+
+private fun sanitizeThemeDisplayName(
+    raw: String?,
+    fallback: String,
+): String =
+    sanitizeSingleLine(raw, THEME_MAX_NAME_CHARS)
+        .ifEmpty { sanitizeSingleLine(fallback, THEME_MAX_NAME_CHARS) }
+        .ifEmpty { "VS Code 主题" }
+
+private fun InputStream.readBoundedWithCancel(
+    limit: Int,
+    isCancelled: () -> Boolean,
+    onExceeded: () -> Throwable,
+): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+        if (isCancelled()) throw CancellationException("已取消读取")
+        val n = read(buffer)
+        if (n < 0) break
+        if (n == 0) continue
+        if (n > limit - out.size()) throw onExceeded()
+        out.write(buffer, 0, n)
+    }
+    if (isCancelled()) throw CancellationException("已取消读取")
+    return out.toByteArray()
+}
+
+private fun formatRetryWaitHint(
+    retryAtMs: Long?,
+    retryAfterMs: Long?,
+): String? =
+    serverRetryHint(retryAtMs)
+        ?: retryAfterMs
+            ?.takeIf { it > 0L }
+            ?.let { delayMs ->
+                val seconds = ((delayMs + 999L) / 1_000L).coerceAtLeast(1L)
+                when {
+                    seconds >= 3600L -> "约 ${(seconds + 3599L) / 3600L} 小时后重试"
+                    seconds >= 60L -> "约 ${(seconds + 59L) / 60L} 分钟后重试"
+                    else -> "约 $seconds 秒后重试"
+                }
+            }
+
+private fun marketplaceHttpException(
+    action: String,
+    code: Int,
+    retryAtMs: Long?,
+    retryAfterMs: Long?,
+): VsCodeMarketplaceException {
+    val issue = httpIssue(code)
+    val hint = formatRetryWaitHint(retryAtMs, retryAfterMs)
+    val message =
+        when (issue) {
+            ServiceIssue.RATE_LIMITED ->
+                "VS Code Marketplace ${action}请求过于频繁（HTTP $code）。${hint ?: "请稍后重试"}。"
+            ServiceIssue.AUTHENTICATION ->
+                "VS Code Marketplace 拒绝访问（HTTP $code），请检查网络或代理设置。"
+            ServiceIssue.PERMISSION ->
+                "VS Code Marketplace 无权限访问该资源（HTTP $code）。"
+            ServiceIssue.UNSUPPORTED ->
+                "该主题或接口在 VS Code Marketplace 已不可用（HTTP $code）。"
+            ServiceIssue.TIMEOUT ->
+                "连接 VS Code Marketplace ${action}超时（HTTP $code），请稍后重试。"
+            ServiceIssue.SERVER ->
+                "VS Code Marketplace 服务暂时不可用（HTTP $code）。${hint ?: "请稍后重试"}。"
+            ServiceIssue.REJECTED ->
+                "VS Code Marketplace 未接受本次${action}请求（HTTP $code）。"
+            else ->
+                "VS Code Marketplace ${action}失败（HTTP $code）。"
+        }
+    return VsCodeMarketplaceException(
+        issue = issue,
+        message = message,
+        retryAtMs = retryAtMs,
+        httpCode = code,
+    )
+}
+
 /**
  * Strips JSONC comments (`//`, `/* ... */`) and trailing commas while preserving quoted strings
  * (such as `https://...` URLs inside JSON values).
  */
 internal fun stripJsoncCommentsAndTrailingCommas(input: String): String {
-    val noComments = StringBuilder(input.length)
+    val source = if (input.startsWith('\uFEFF')) input.substring(1) else input
+    val noComments = StringBuilder(source.length)
     var i = 0
     var inString = false
     var escaped = false
-    while (i < input.length) {
-        val ch = input[i]
+    while (i < source.length) {
+        val ch = source[i]
         if (inString) {
             noComments.append(ch)
             if (escaped) {
@@ -91,15 +233,15 @@ internal fun stripJsoncCommentsAndTrailingCommas(input: String): String {
             i++
             continue
         }
-        if (ch == '/' && i + 1 < input.length && input[i + 1] == '/') {
+        if (ch == '/' && i + 1 < source.length && source[i + 1] == '/') {
             i += 2
-            while (i < input.length && input[i] != '\n') i++
+            while (i < source.length && source[i] != '\n') i++
             continue
         }
-        if (ch == '/' && i + 1 < input.length && input[i + 1] == '*') {
+        if (ch == '/' && i + 1 < source.length && source[i + 1] == '*') {
             i += 2
-            while (i + 1 < input.length && !(input[i] == '*' && input[i + 1] == '/')) i++
-            i = (i + 2).coerceAtMost(input.length)
+            while (i + 1 < source.length && !(source[i] == '*' && source[i + 1] == '/')) i++
+            i = (i + 2).coerceAtMost(source.length)
             continue
         }
         noComments.append(ch)
@@ -215,7 +357,7 @@ private fun parseVsCodeColorObject(
 
     fun rawColorOf(vararg keys: String): Int? {
         for (key in keys) {
-            val raw = colors.optString(key, "")
+            val raw = colors.opt(key) as? String ?: continue
             if (raw.isNotEmpty()) {
                 parseHexArgb(raw, rgbaOrder = true)?.let { return it }
             }
@@ -223,12 +365,13 @@ private fun parseVsCodeColorObject(
         return null
     }
 
-    val explicitType = json.optString("type", "").lowercase(Locale.ROOT)
+    val normalizedHint = uiThemeHint?.trim()?.lowercase(Locale.ROOT)
+    val explicitType = (json.opt("type") as? String).orEmpty().trim().lowercase(Locale.ROOT)
     val rawEditorBg = rawColorOf("editor.background")
     val provisionalDark =
         when {
-            uiThemeHint == "vs" || uiThemeHint == "hc-light" -> false
-            uiThemeHint == "vs-dark" || uiThemeHint == "hc-black" -> true
+            normalizedHint == "vs" || normalizedHint == "hc-light" -> false
+            normalizedHint == "vs-dark" || normalizedHint == "hc-black" -> true
             explicitType == "light" || explicitType == "hclight" -> false
             explicitType == "dark" || explicitType == "hcdark" -> true
             rawEditorBg != null -> argbToOklch(resolveOpaqueColor(rawEditorBg, 0xFF1E1E1E.toInt())).l < 0.54
@@ -239,8 +382,8 @@ private fun parseVsCodeColorObject(
     val bg = rawEditorBg?.let { resolveOpaqueColor(it, fallback.bgPrimary) } ?: fallback.bgPrimary
     val isDark =
         when {
-            uiThemeHint == "vs" || uiThemeHint == "hc-light" -> false
-            uiThemeHint == "vs-dark" || uiThemeHint == "hc-black" -> true
+            normalizedHint == "vs" || normalizedHint == "hc-light" -> false
+            normalizedHint == "vs-dark" || normalizedHint == "hc-black" -> true
             explicitType == "light" || explicitType == "hclight" -> false
             explicitType == "dark" || explicitType == "hcdark" -> true
             else -> argbToOklch(bg).l < 0.54
@@ -365,20 +508,26 @@ internal fun importRawVsCodeThemeJson(
 ): HermesThemePackSpec = importVsCodeThemeObject(parseColorThemeJson(rawJson), fallbackName)
 
 internal fun parseColorThemeJson(rawJson: String): JSONObject {
-    require(rawJson.encodeToByteArray().size in 2..VSIX_MAX_ENTRY_BYTES) { "主题 JSON 体积超出限制" }
-    return StrictJsonReader(stripJsoncCommentsAndTrailingCommas(rawJson)).read() as JSONObject
+    val trimmed = rawJson.trimStart('\uFEFF')
+    val byteSize = trimmed.encodeToByteArray().size
+    require(byteSize >= 2 && trimmed.isNotBlank()) { "主题 JSON 内容为空或格式无效" }
+    require(byteSize <= VSIX_MAX_ENTRY_BYTES) { "主题 JSON 体积超出限制（最大 16 MiB）" }
+    val parsed =
+        try {
+            StrictJsonReader(stripJsoncCommentsAndTrailingCommas(trimmed)).read()
+        } catch (error: JSONException) {
+            throw IllegalArgumentException("主题 JSON 格式无效：${error.message ?: "无法解析"}", error)
+        } catch (error: RuntimeException) {
+            throw IllegalArgumentException("主题 JSON 格式无效：${error.message ?: "无法解析"}", error)
+        }
+    return parsed as? JSONObject ?: throw IllegalArgumentException("主题 JSON 顶层必须是对象")
 }
 
 internal fun importVsCodeThemeObject(
     json: JSONObject,
     fallbackName: String,
 ): HermesThemePackSpec {
-    val name =
-        json
-            .optString("name", "")
-            .trim()
-            .ifEmpty { fallbackName }
-            .take(128)
+    val name = sanitizeThemeDisplayName(json.opt("name") as? String, fallback = fallbackName)
 
     val (isDark, tokens) = parseVsCodeColorObject(json, uiThemeHint = null)
     return HermesThemePackSpec(
@@ -402,72 +551,117 @@ internal fun importVsCodeThemeObject(
 internal fun importVsixArchive(
     bytes: ByteArray,
     sourceExtensionId: String? = null,
+): VsCodeImportResult = importVsixArchive(bytes, sourceExtensionId, checkActive = {})
+
+internal fun importVsixArchive(
+    bytes: ByteArray,
+    sourceExtensionId: String? = null,
+    checkActive: () -> Unit,
 ): VsCodeImportResult {
+    checkActive()
     require(bytes.size.toLong() in 22L..VSIX_MAX_ARCHIVE_BYTES) { "VSIX 归档超过 40 MiB 限制或格式无效" }
+    val isZipMagic =
+        bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte() &&
+            (
+                (bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) ||
+                    (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte())
+            )
+    require(isZipMagic) { "文件不是有效的 .vsix 压缩包" }
 
     val jsonEntries = linkedMapOf<String, String>()
     var totalUncompressedBytes = 0L
     var entryCount = 0
 
-    ZipInputStream(bytes.inputStream()).use { zip ->
-        val buffer = ByteArray(8192)
-        while (true) {
-            val entry = zip.nextEntry ?: break
-            entryCount++
-            require(entryCount <= VSIX_MAX_ENTRIES) { "VSIX 压缩包条目数超过上限（最多 $VSIX_MAX_ENTRIES 项）" }
-            if (entry.isDirectory) {
-                zip.closeEntry()
-                continue
-            }
-            val safePath = normalizeZipEntryPath(entry.name)
-            val lower = safePath.lowercase(Locale.ROOT)
-            if (lower.endsWith(".json") || lower.endsWith(".jsonc")) {
-                require(safePath.startsWith("extension/")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
-            }
-            val isRelevantJson =
-                safePath == "extension/package.json" ||
-                    (safePath.startsWith("extension/") && (lower.endsWith(".json") || lower.endsWith(".jsonc")))
-            if (!isRelevantJson) {
-                zip.closeEntry()
-                continue
-            }
-            val out = ByteArrayOutputStream()
-            var entryBytes = 0
+    try {
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            val buffer = ByteArray(8192)
             while (true) {
-                val n = zip.read(buffer)
-                if (n < 0) break
-                entryBytes += n
-                totalUncompressedBytes += n
-                require(entryBytes <= VSIX_MAX_ENTRY_BYTES) { "单个主题文件超过 16 MiB 限制：$safePath" }
-                require(totalUncompressedBytes <= VSIX_MAX_TOTAL_THEME_BYTES) { "主题解压总大小超过 64 MiB 限制" }
-                out.write(buffer, 0, n)
+                checkActive()
+                val entry = zip.nextEntry ?: break
+                entryCount++
+                require(entryCount <= VSIX_MAX_ENTRIES) { "VSIX 压缩包条目数超过上限（最多 $VSIX_MAX_ENTRIES 项）" }
+                val safePath = normalizeZipEntryPath(entry.name)
+                if (entry.isDirectory) {
+                    zip.closeEntry()
+                    continue
+                }
+                val lower = safePath.lowercase(Locale.ROOT)
+                if (lower.endsWith(".json") || lower.endsWith(".jsonc")) {
+                    require(safePath.startsWith("extension/")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
+                }
+                val isRelevantJson =
+                    safePath == "extension/package.json" ||
+                        (safePath.startsWith("extension/") && (lower.endsWith(".json") || lower.endsWith(".jsonc")))
+                if (!isRelevantJson) {
+                    zip.closeEntry()
+                    continue
+                }
+                require(safePath !in jsonEntries) { "VSIX 压缩包包含重复文件：$safePath" }
+                val out = ByteArrayOutputStream()
+                var entryBytes = 0
+                while (true) {
+                    checkActive()
+                    val n = zip.read(buffer)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    entryBytes += n
+                    totalUncompressedBytes += n
+                    require(entryBytes <= VSIX_MAX_ENTRY_BYTES) { "单个主题文件超过 16 MiB 限制：$safePath" }
+                    require(totalUncompressedBytes <= VSIX_MAX_TOTAL_THEME_BYTES) { "主题解压总大小超过 64 MiB 限制" }
+                    out.write(buffer, 0, n)
+                }
+                jsonEntries[safePath] = out.toByteArray().decodeToString(throwOnInvalidSequence = true)
+                zip.closeEntry()
             }
-            jsonEntries[safePath] = out.toByteArray().decodeToString(throwOnInvalidSequence = true)
-            zip.closeEntry()
         }
+    } catch (error: ZipException) {
+        throw IllegalArgumentException("VSIX 压缩包已损坏或格式无效", error)
+    } catch (error: CharacterCodingException) {
+        throw IllegalArgumentException("VSIX 内的主题文件不是有效的 UTF-8 编码", error)
     }
 
+    checkActive()
     val packageRaw = requireNotNull(jsonEntries["extension/package.json"]) { "VSIX 缺少 extension/package.json" }
-    val packageJson = JSONObject(stripJsoncCommentsAndTrailingCommas(packageRaw))
-    val publisher = packageJson.optString("publisher", "vscode").trim().ifEmpty { "vscode" }
-    val pkgName = packageJson.optString("name", "theme").trim().ifEmpty { "theme" }
-    val extensionId = sourceExtensionId?.takeIf { it.isNotBlank() } ?: "$publisher.$pkgName"
-    val displayName = packageJson.optString("displayName", "").trim().ifEmpty { pkgName }
+    val packageJson =
+        try {
+            JSONObject(stripJsoncCommentsAndTrailingCommas(packageRaw))
+        } catch (error: JSONException) {
+            throw IllegalArgumentException("VSIX 中的 package.json 格式无效", error)
+        }
+    val publisher =
+        sanitizeSingleLine(packageJson.opt("publisher") as? String, MARKETPLACE_MAX_PUBLISHER_CHARS)
+            .ifEmpty { "vscode" }
+    val pkgName =
+        sanitizeSingleLine(packageJson.opt("name") as? String, THEME_MAX_NAME_CHARS)
+            .ifEmpty { "theme" }
+    val extensionId = sourceExtensionId?.trim()?.takeIf { it.isNotEmpty() } ?: "$publisher.$pkgName"
+    val displayName = sanitizeThemeDisplayName(packageJson.opt("displayName") as? String, fallback = pkgName)
+    val fallbackPrefix = sanitizeSingleLine(displayName, THEME_MAX_NAME_CHARS - 8).ifEmpty { "VS Code 主题" }
 
     val themesArray = packageJson.optJSONObject("contributes")?.optJSONArray("themes")
     require(themesArray != null && themesArray.length() > 0) { "该扩展未声明任何配色主题" }
     require(themesArray.length() <= VSIX_MAX_THEMES) { "单个扩展的主题数量超过上限（最多 $VSIX_MAX_THEMES 套）" }
+
+    val parsedCache = mutableMapOf<String, JSONObject>()
 
     fun loadThemeWithIncludes(
         path: String,
         visited: Set<String>,
         depth: Int,
     ): JSONObject {
+        checkActive()
         require(depth <= VSIX_MAX_INCLUDE_DEPTH && path !in visited) { "主题 include 链过深或存在循环：$path" }
-        val raw = requireNotNull(jsonEntries[path]) { "找不到主题文件：$path" }
-        val parsed = parseColorThemeJson(raw)
-        require(!parsed.has("format") && !parsed.has("specVersion")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
-        val include = parsed.optString("include", "").trim()
+        val parsed =
+            parsedCache.getOrPut(path) {
+                val raw = requireNotNull(jsonEntries[path]) { "找不到主题文件：$path" }
+                parseColorThemeJson(raw).also {
+                    require(!it.has("format") && !it.has("specVersion")) { HermesThemePackSpec.UNSUPPORTED_FORMAT_MESSAGE }
+                }
+            }
+        if (!parsed.has("include")) return parsed
+        val rawInclude = parsed.opt("include") as? String ?: throw IllegalArgumentException("非法的主题 include 引用：$path")
+        val include = rawInclude.trim()
         if (include.isEmpty()) return parsed
         val baseDir = path.substringBeforeLast('/', "extension")
         val parentPath = resolveRelativePath(baseDir, include)
@@ -477,18 +671,17 @@ internal fun importVsixArchive(
 
     val variants = mutableListOf<ExtractedVsCodeThemeVariant>()
     for (i in 0 until themesArray.length()) {
+        checkActive()
         val decl = themesArray.optJSONObject(i) ?: continue
-        val relPath = decl.optString("path", "").trim()
+        val relPath = (decl.opt("path") as? String)?.trim().orEmpty()
         if (relPath.isEmpty()) continue
         val resolvedPath = resolveRelativePath("extension", relPath)
         val themeJson = loadThemeWithIncludes(resolvedPath, emptySet(), 0)
-        val label =
-            decl
-                .optString("label", "")
-                .trim()
-                .ifEmpty { themeJson.optString("name", "").trim() }
-                .ifEmpty { "$displayName #${i + 1}" }
-        val uiTheme = decl.optString("uiTheme", "").trim().takeIf { it.isNotEmpty() }
+        val rawLabel =
+            (decl.opt("label") as? String)?.takeIf { sanitizeSingleLine(it, THEME_MAX_NAME_CHARS).isNotEmpty() }
+                ?: (themeJson.opt("name") as? String)
+        val label = sanitizeThemeDisplayName(rawLabel, fallback = "$fallbackPrefix #${i + 1}")
+        val uiTheme = (decl.opt("uiTheme") as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val (isDark, tokens) = parseVsCodeColorObject(themeJson, uiThemeHint = uiTheme)
         variants.add(ExtractedVsCodeThemeVariant(label = label, isDark = isDark, tokens = tokens))
     }
@@ -553,16 +746,19 @@ private fun foldVsCodeVariantsIntoPacks(
  * Official VS Code Marketplace gallery query + bounded `.vsix` downloader.
  */
 internal class VsCodeMarketplaceClient(
-    http: OkHttpClient = sharedHttpClient,
+    private val http: OkHttpClient = sharedHttpClient,
     private val galleryEndpoint: HttpUrl = MARKETPLACE_GALLERY_URL.toHttpUrl(),
     private val allowLoopbackHttp: Boolean = false,
-    private val services: ServiceAvailability = ServiceAvailability(),
+    internal val services: ServiceAvailability = ServiceAvailability(),
 ) {
-    private val gallery = ServiceTarget.phone(ServiceId.VISUALSTUDIO_GALLERY, ServiceAction.DISCOVER)
+    internal val galleryTarget: ServiceTarget = ServiceTarget.phone(ServiceId.VISUALSTUDIO_GALLERY, ServiceAction.DISCOVER)
 
-    private val safeHttp: OkHttpClient =
+    private val baseSafeHttp: OkHttpClient =
         http
             .newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .authenticator(Authenticator.NONE)
+            .proxyAuthenticator(Authenticator.NONE)
             .followRedirects(true)
             .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -570,22 +766,52 @@ internal class VsCodeMarketplaceClient(
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
 
-    private fun isAllowedUrl(url: HttpUrl): Boolean =
-        url.isHttps || (allowLoopbackHttp && (url.host == "127.0.0.1" || url.host == "localhost"))
+    private val galleryHttp: OkHttpClient =
+        baseSafeHttp.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
+
+    private val downloadHttp: OkHttpClient =
+        baseSafeHttp.newBuilder().callTimeout(120, TimeUnit.SECONDS).build()
+
+    internal fun downloadTarget(item: VsCodeMarketplaceThemeItem): ServiceTarget =
+        ServiceTarget.phone(
+            ServiceId.VISUALSTUDIO_VSIX,
+            ServiceAction.DOWNLOAD,
+            ServiceScope.of(item.extensionId, item.version),
+        )
+
+    internal fun withServices(services: ServiceAvailability): VsCodeMarketplaceClient =
+        if (this.services === services) {
+            this
+        } else {
+            VsCodeMarketplaceClient(
+                http = http,
+                galleryEndpoint = galleryEndpoint,
+                allowLoopbackHttp = allowLoopbackHttp,
+                services = services,
+            )
+        }
+
+    private fun isAllowedUrl(url: HttpUrl): Boolean {
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+        return url.isHttps || (allowLoopbackHttp && (url.host == "127.0.0.1" || url.host == "localhost"))
+    }
 
     suspend fun searchThemes(
         query: String,
         pageSize: Int = 20,
+        manual: Boolean = true,
     ): List<VsCodeMarketplaceThemeItem> =
         withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
             require(isAllowedUrl(galleryEndpoint)) { "仅允许通过 HTTPS 访问 Marketplace" }
+            val cleanQuery = sanitizeSingleLine(query, MARKETPLACE_MAX_QUERY_CHARS)
             val boundedSize = pageSize.coerceIn(1, 50)
             val criteria =
                 JSONArray()
                     .put(JSONObject().put("filterType", 5).put("value", "Themes"))
                     .put(JSONObject().put("filterType", 8).put("value", "Microsoft.VisualStudio.Code"))
-            if (query.isNotBlank()) {
-                criteria.put(JSONObject().put("filterType", 10).put("value", query.trim()))
+            if (cleanQuery.isNotEmpty()) {
+                criteria.put(JSONObject().put("filterType", 10).put("value", cleanQuery))
             }
             val payload =
                 JSONObject()
@@ -596,7 +822,7 @@ internal class VsCodeMarketplaceClient(
                                 .put("criteria", criteria)
                                 .put("pageNumber", 1)
                                 .put("pageSize", boundedSize)
-                                .put("sortBy", if (query.isBlank()) 4 else 0)
+                                .put("sortBy", if (cleanQuery.isEmpty()) 4 else 0)
                                 .put("sortOrder", 0),
                         ),
                     ).put("assetTypes", JSONArray().put(VSIX_ASSET_TYPE).put(VSIX_ICON_ASSET_TYPE))
@@ -610,22 +836,86 @@ internal class VsCodeMarketplaceClient(
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
-            services.requireRead(gallery, manual = true)
-            safeHttp.observing(services, gallery).newCall(request).consumeRead { response ->
-                if (!response.isSuccessful) throw IOException("Marketplace 请求失败（HTTP ${response.code}）")
-                require(isAllowedUrl(response.request.url)) { "拒绝非 HTTPS 重定向" }
-                val body =
-                    response.body
-                        .byteStream()
-                        .boundedBytes(MARKETPLACE_MAX_RESPONSE_BYTES)
-                        .decodeToString()
-                parseMarketplaceResults(body)
-            }
+            services.requireRead(galleryTarget, manual = manual)
+            val call = galleryHttp.observing(services, galleryTarget).newCall(request)
+            var receivedHeaders = false
+            val body =
+                try {
+                    call.consumeRead { response ->
+                        receivedHeaders = true
+                        if (call.isCanceled()) throw CancellationException("已取消搜索")
+                        if (response.isRedirect) {
+                            throw VsCodeMarketplaceException(
+                                issue = ServiceIssue.INVALID_RESPONSE,
+                                message = "Marketplace 搜索拒绝降级或跨协议重定向（HTTP ${response.code}）。",
+                                httpCode = response.code,
+                                retryable = false,
+                            )
+                        }
+                        if (!response.isSuccessful) {
+                            val retryAfterMs =
+                                if (response.code == 429 || response.code == 503) {
+                                    retryAfterMillis(response.header("Retry-After"), response.header("Date"))
+                                } else {
+                                    null
+                                }
+                            throw marketplaceHttpException(
+                                action = "搜索",
+                                code = response.code,
+                                retryAtMs = services.state(galleryTarget).retryAtMs,
+                                retryAfterMs = retryAfterMs,
+                            )
+                        }
+                        if (!isAllowedUrl(response.request.url)) {
+                            throw VsCodeMarketplaceException(
+                                issue = ServiceIssue.TLS,
+                                message = "拒绝非 HTTPS 重定向访问 Marketplace。",
+                                retryable = false,
+                            )
+                        }
+                        response.body
+                            .byteStream()
+                            .readBoundedWithCancel(
+                                limit = MARKETPLACE_MAX_RESPONSE_BYTES,
+                                isCancelled = { call.isCanceled() || !services.isCurrent(galleryTarget) },
+                                onExceeded = {
+                                    VsCodeMarketplaceException(
+                                        issue = ServiceIssue.INVALID_RESPONSE,
+                                        message = "Marketplace 响应超过 4 MiB 限制，请缩小搜索范围后重试。",
+                                        retryable = false,
+                                    )
+                                },
+                            ).decodeToString()
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: VsCodeMarketplaceException) {
+                    throw error
+                } catch (error: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    val issue = transportIssue(error, opened = receivedHeaders) ?: ServiceIssue.CONNECTION
+                    throw VsCodeMarketplaceException(
+                        issue = issue,
+                        message = connectionProblem(issue),
+                        retryAtMs = services.state(galleryTarget).retryAtMs,
+                        cause = error,
+                    )
+                }
+            currentCoroutineContext().ensureActive()
+            if (!services.isCurrent(galleryTarget)) throw CancellationException("读取范围已变化")
+            val items = withContext(Dispatchers.Default) { parseMarketplaceResults(body) }
+            currentCoroutineContext().ensureActive()
+            if (!services.isCurrent(galleryTarget)) throw CancellationException("读取范围已变化")
+            items
         }
 
-    suspend fun downloadAndImport(item: VsCodeMarketplaceThemeItem): VsCodeImportResult =
+    suspend fun downloadAndImport(
+        item: VsCodeMarketplaceThemeItem,
+        manual: Boolean = true,
+    ): VsCodeImportResult =
         withContext(Dispatchers.IO) {
-            val url = item.vsixUrl.toHttpUrl()
+            currentCoroutineContext().ensureActive()
+            val url = item.vsixUrl.trim().toHttpUrlOrNull() ?: throw IllegalArgumentException("主题包下载地址无效")
             require(isAllowedUrl(url)) { "仅允许通过 HTTPS 下载 VSIX 主题包" }
 
             val request =
@@ -634,41 +924,101 @@ internal class VsCodeMarketplaceClient(
                     .url(url)
                     .get()
                     .build()
-            val target = ServiceTarget.phone(
-                ServiceId.VISUALSTUDIO_VSIX,
-                ServiceAction.DOWNLOAD,
-                ServiceScope.of(item.extensionId, item.version),
-            )
-            services.requireRead(target, manual = true)
-            safeHttp.observing(services, target).newCall(request).consumeRead { response ->
-                if (response.isRedirect) throw IOException("VSIX 下载拒绝降级或跨协议重定向（HTTP ${response.code}）")
-                if (!response.isSuccessful) throw IOException("VSIX 下载失败（HTTP ${response.code}）")
-                require(isAllowedUrl(response.request.url)) { "拒绝非 HTTPS 重定向下载 VSIX" }
-                val declaredLength = response.body.contentLength()
-                if (declaredLength > VSIX_MAX_ARCHIVE_BYTES) {
-                    throw IOException("VSIX 文件超过 40 MiB 限制")
-                }
-                val stream = response.body.byteStream()
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var readTotal = 0L
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n < 0) break
-                    readTotal += n
-                    if (readTotal > VSIX_MAX_ARCHIVE_BYTES) {
-                        throw IOException("VSIX 文件超过 40 MiB 限制")
+            val target = downloadTarget(item)
+            services.requireRead(target, manual = manual)
+            val call = downloadHttp.observing(services, target).newCall(request)
+            var receivedHeaders = false
+            val archiveBytes =
+                try {
+                    call.consumeRead { response ->
+                        receivedHeaders = true
+                        if (call.isCanceled()) throw CancellationException("已取消下载")
+                        if (response.isRedirect) {
+                            throw VsCodeMarketplaceException(
+                                issue = ServiceIssue.INVALID_RESPONSE,
+                                message = "VSIX 下载拒绝降级或跨协议重定向（HTTP ${response.code}）。",
+                                httpCode = response.code,
+                                retryable = false,
+                            )
+                        }
+                        if (!response.isSuccessful) {
+                            val retryAfterMs =
+                                if (response.code == 429 || response.code == 503) {
+                                    retryAfterMillis(response.header("Retry-After"), response.header("Date"))
+                                } else {
+                                    null
+                                }
+                            throw marketplaceHttpException(
+                                action = "下载",
+                                code = response.code,
+                                retryAtMs = services.state(target).retryAtMs,
+                                retryAfterMs = retryAfterMs,
+                            )
+                        }
+                        if (!isAllowedUrl(response.request.url)) {
+                            throw VsCodeMarketplaceException(
+                                issue = ServiceIssue.TLS,
+                                message = "拒绝非 HTTPS 重定向下载 VSIX。",
+                                retryable = false,
+                            )
+                        }
+                        val declaredLength = response.body.contentLength()
+                        if (declaredLength > VSIX_MAX_ARCHIVE_BYTES) {
+                            throw VsCodeMarketplaceException(
+                                issue = ServiceIssue.REJECTED,
+                                message = "VSIX 文件超过 40 MiB 限制，无法导入。",
+                                retryable = false,
+                            )
+                        }
+                        response.body
+                            .byteStream()
+                            .readBoundedWithCancel(
+                                limit = VSIX_MAX_ARCHIVE_BYTES.toInt(),
+                                isCancelled = { call.isCanceled() || !services.isCurrent(target) },
+                                onExceeded = {
+                                    VsCodeMarketplaceException(
+                                        issue = ServiceIssue.REJECTED,
+                                        message = "VSIX 文件超过 40 MiB 限制，无法导入。",
+                                        retryable = false,
+                                    )
+                                },
+                            )
                     }
-                    out.write(buf, 0, n)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: VsCodeMarketplaceException) {
+                    throw error
+                } catch (error: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    val issue = transportIssue(error, opened = receivedHeaders) ?: ServiceIssue.CONNECTION
+                    throw VsCodeMarketplaceException(
+                        issue = issue,
+                        message = connectionProblem(issue),
+                        retryAtMs = services.state(target).retryAtMs,
+                        cause = error,
+                    )
                 }
-                importVsixArchive(out.toByteArray(), sourceExtensionId = item.extensionId)
-            }
+            currentCoroutineContext().ensureActive()
+            if (!services.isCurrent(target)) throw CancellationException("读取范围已变化")
+            val result =
+                withContext(Dispatchers.Default) {
+                    val parseContext = currentCoroutineContext()
+                    importVsixArchive(archiveBytes, sourceExtensionId = item.extensionId) {
+                        parseContext.ensureActive()
+                    }
+                }
+            currentCoroutineContext().ensureActive()
+            if (!services.isCurrent(target)) throw CancellationException("读取范围已变化")
+            result
         }
 
     companion object {
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient
                 .Builder()
+                .cookieJar(CookieJar.NO_COOKIES)
+                .authenticator(Authenticator.NONE)
+                .proxyAuthenticator(Authenticator.NONE)
                 .followRedirects(true)
                 .followSslRedirects(false)
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -680,7 +1030,16 @@ internal class VsCodeMarketplaceClient(
         val shared: VsCodeMarketplaceClient by lazy { VsCodeMarketplaceClient(http = sharedHttpClient) }
 
         internal fun parseMarketplaceResults(rawJson: String): List<VsCodeMarketplaceThemeItem> {
-            val root = JSONObject(rawJson)
+            val root =
+                try {
+                    JSONObject(rawJson)
+                } catch (error: JSONException) {
+                    throw VsCodeMarketplaceException(
+                        issue = ServiceIssue.INVALID_RESPONSE,
+                        message = "Marketplace 返回的数据格式无法识别，请稍后重试。",
+                        cause = error,
+                    )
+                }
             val extensions =
                 root
                     .optJSONArray("results")
@@ -688,22 +1047,50 @@ internal class VsCodeMarketplaceClient(
                     ?.optJSONArray("extensions")
                     ?: return emptyList()
             return buildList {
+                val seenIds = mutableSetOf<String>()
                 for (i in 0 until extensions.length()) {
+                    if (size >= MARKETPLACE_MAX_RESULTS) break
                     val ext = extensions.optJSONObject(i) ?: continue
-                    val publisher = ext.optJSONObject("publisher")?.optString("publisherName", "").orEmpty()
-                    val name = ext.optString("extensionName", "")
+                    val publisher =
+                        sanitizeSingleLine(
+                            ext.optJSONObject("publisher")?.opt("publisherName") as? String,
+                            MARKETPLACE_MAX_PUBLISHER_CHARS,
+                        )
+                    val name = sanitizeSingleLine(ext.opt("extensionName") as? String, THEME_MAX_NAME_CHARS)
                     if (publisher.isEmpty() || name.isEmpty()) continue
+                    val extensionId = "$publisher.$name"
+                    if (!seenIds.add(extensionId)) continue
                     val versions = ext.optJSONArray("versions") ?: continue
-                    val latest = versions.optJSONObject(0) ?: continue
-                    val version = latest.optString("version", "")
-                    val files = latest.optJSONArray("files") ?: continue
+                    var version = ""
                     var vsixUrl: String? = null
                     var iconUrl: String? = null
-                    for (j in 0 until files.length()) {
-                        val file = files.optJSONObject(j) ?: continue
-                        when (file.optString("assetType")) {
-                            VSIX_ASSET_TYPE -> vsixUrl = file.optString("source").takeIf { it.isNotBlank() }
-                            VSIX_ICON_ASSET_TYPE -> iconUrl = file.optString("source").takeIf { it.isNotBlank() }
+                    for (v in 0 until versions.length()) {
+                        val candidate = versions.optJSONObject(v) ?: continue
+                        val files = candidate.optJSONArray("files") ?: continue
+                        var candidateVsix: String? = null
+                        var candidateIcon: String? = null
+                        for (j in 0 until files.length()) {
+                            val file = files.optJSONObject(j) ?: continue
+                            when (file.opt("assetType") as? String) {
+                                VSIX_ASSET_TYPE -> {
+                                    val parsed = (file.opt("source") as? String)?.trim()?.toHttpUrlOrNull()
+                                    if (parsed != null && parsed.username.isEmpty() && parsed.password.isEmpty()) {
+                                        candidateVsix = parsed.toString()
+                                    }
+                                }
+                                VSIX_ICON_ASSET_TYPE -> {
+                                    val parsed = (file.opt("source") as? String)?.trim()?.toHttpUrlOrNull()
+                                    if (parsed != null && parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) {
+                                        candidateIcon = parsed.toString()
+                                    }
+                                }
+                            }
+                        }
+                        if (candidateVsix != null) {
+                            version = sanitizeSingleLine(candidate.opt("version") as? String, MARKETPLACE_MAX_VERSION_CHARS)
+                            vsixUrl = candidateVsix
+                            iconUrl = candidateIcon
+                            break
                         }
                     }
                     if (vsixUrl == null) continue
@@ -713,19 +1100,21 @@ internal class VsCodeMarketplaceClient(
                     if (stats != null) {
                         for (j in 0 until stats.length()) {
                             val stat = stats.optJSONObject(j) ?: continue
-                            when (stat.optString("statisticName")) {
-                                "install" -> installs = stat.optDouble("value", 0.0).toLong()
-                                "averagerating" -> rating = stat.optDouble("value", 0.0)
+                            val value = stat.optDouble("value", Double.NaN)
+                            if (!value.isFinite() || value < 0.0) continue
+                            when (stat.opt("statisticName") as? String) {
+                                "install" -> installs = value.toLong()
+                                "averagerating" -> rating = value.coerceIn(0.0, 5.0)
                             }
                         }
                     }
                     add(
                         VsCodeMarketplaceThemeItem(
-                            extensionId = "$publisher.$name",
+                            extensionId = extensionId,
                             publisher = publisher,
                             extensionName = name,
-                            displayName = ext.optString("displayName", name).ifBlank { name },
-                            description = ext.optString("shortDescription", ""),
+                            displayName = sanitizeThemeDisplayName(ext.opt("displayName") as? String, fallback = name),
+                            description = sanitizeSingleLine(ext.opt("shortDescription") as? String, MARKETPLACE_MAX_DESCRIPTION_CHARS),
                             version = version,
                             installCount = installs,
                             averageRating = rating,

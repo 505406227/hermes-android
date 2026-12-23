@@ -3,7 +3,6 @@ package app.hermes.android
 import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -11,6 +10,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import app.hermes.android.designsystem.HermesSemanticColors
 import app.hermes.android.designsystem.ensureMinimumContrast
+import app.hermes.android.designsystem.prefersDarkInk
 
 internal const val CODE_HIGHLIGHT_MAX_CHARS = 20_000
 internal const val CODE_HIGHLIGHT_MAX_LINES = 500
@@ -74,57 +74,31 @@ internal fun resolveCodeSyntaxColors(
     scheme: ColorScheme,
     semantic: HermesSemanticColors,
     isDark: Boolean,
-    dynamicColor: Boolean,
+    dynamicColor: Boolean = false,
 ): SyntaxTokenColors {
-    val codeBg = scheme.surfaceContainerLowest
+    val syntax = semantic.codeSyntax
+    val codeBg = syntax.container
+    val preferLight = !prefersDarkInk(codeBg)
 
     fun clamp(color: Color): Color =
         ensureMinimumContrast(
             foreground = color,
             background = codeBg,
             minContrast = 4.5,
-            preferLight = isDark,
+            preferLight = preferLight,
         )
 
-    if (!dynamicColor) {
-        return if (isDark) {
-            SyntaxTokenColors(
-                background = codeBg,
-                plain = clamp(Color(0xFFEFEBE4)),
-                keyword = clamp(Color(0xFFF59670)),
-                string = clamp(Color(0xFF7CD9AE)),
-                number = clamp(Color(0xFFF2C26B)),
-                type = clamp(Color(0xFF8BC2FF)),
-                function = clamp(Color(0xFFD4A5FF)),
-                comment = clamp(Color(0xFF9E968B)),
-                punctuation = clamp(Color(0xFFB8AFA4)),
-            )
-        } else {
-            SyntaxTokenColors(
-                background = codeBg,
-                plain = clamp(Color(0xFF1F1B16)),
-                keyword = clamp(Color(0xFFB53D1B)),
-                string = clamp(Color(0xFF1B6B46)),
-                number = clamp(Color(0xFF8C4E00)),
-                type = clamp(Color(0xFF1E5B99)),
-                function = clamp(Color(0xFF6D3B8E)),
-                comment = clamp(Color(0xFF6B6359)),
-                punctuation = clamp(Color(0xFF5E564D)),
-            )
-        }
-    }
-
-    val baseFunction = if (isDark) Color(0xFFD4A5FF) else Color(0xFF6D3B8E)
+    val rawPlain = if (syntax.plain != Color.Unspecified) syntax.plain else scheme.onSurface
     return SyntaxTokenColors(
         background = codeBg,
-        plain = clamp(scheme.onSurface),
-        keyword = clamp(scheme.primary),
-        string = clamp(semantic.success),
-        number = clamp(semantic.warning),
-        type = clamp(scheme.tertiary),
-        function = clamp(lerp(baseFunction, scheme.primary, 0.12f)),
-        comment = clamp(scheme.onSurfaceVariant),
-        punctuation = clamp(scheme.onSurfaceVariant),
+        plain = clamp(rawPlain),
+        keyword = clamp(syntax.keyword),
+        string = clamp(syntax.string),
+        number = clamp(syntax.number),
+        type = clamp(syntax.type),
+        function = clamp(syntax.function),
+        comment = clamp(syntax.comment),
+        punctuation = clamp(syntax.punctuation),
     )
 }
 

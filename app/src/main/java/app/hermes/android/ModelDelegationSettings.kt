@@ -12,7 +12,10 @@ import androidx.compose.runtime.setValue
 import app.hermes.android.gateway.Provider
 
 @Composable
-internal fun DelegationRoutes(state: AdvancedModelWorkspace, current: DelegationRoutingSnapshot) {
+internal fun DelegationRoutes(
+    state: AdvancedModelWorkspace,
+    current: DelegationRoutingSnapshot,
+) {
     var section by rememberSaveable { mutableStateOf(0) }
     val backends = current.backends
     current.blockedReason?.let {
@@ -33,24 +36,29 @@ internal fun DelegationRoutes(state: AdvancedModelWorkspace, current: Delegation
                     if (backend.description.isNotBlank()) ModelSettingNote(sanitizeFreeTextHostPaths(backend.description))
                     val active = current.configured == backend.name
                     if (!backend.available) ModelFeedback(backend.reason ?: "实例未启用此方式。", true)
-                    if (active) Text("当前方式", color = MaterialTheme.colorScheme.primary)
-                    else TextButton(
-                        {
-                            state.confirm(
-                                "更换委派方式",
-                                "后续子任务将按“${backendName(backend.name)}”分配，可能使用其他模型和凭据。",
-                                "确认切换",
-                            ) {
-                                val latest = state.client.getDelegationRouting(state.profile)
-                                state.guard(latest.configured == current.configured && latest.backends.contains(backend))
-                                state.client.selectDelegationBackend(backend.name, state.profile)
-                                state.routing = state.readBack {
-                                    state.client.getDelegationRouting(state.profile).also { check(it.configured == backend.name) }
+                    if (active) {
+                        Text("当前方式", color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        TextButton(
+                            {
+                                state.confirm(
+                                    "更换委派方式",
+                                    "后续子任务将按“${backendName(backend.name)}”分配，可能使用其他模型和凭据。",
+                                    "确认切换",
+                                ) {
+                                    val latest = state.client.getDelegationRouting(state.profile)
+                                    state.guard(latest.configured == current.configured && latest.backends.contains(backend))
+                                    state.client.selectDelegationBackend(backend.name, state.profile)
+                                    state.routing =
+                                        state.readBack {
+                                            state.client.getDelegationRouting(state.profile).also { check(it.configured == backend.name) }
+                                        }
+                                    "已切换委派方式。"
                                 }
-                                "已切换委派方式。"
-                            }
-                        }, enabled = state.writable && backend.available,
-                    ) { Text("使用此方式") }
+                            },
+                            enabled = state.writable && backend.available,
+                        ) { Text("使用此方式") }
+                    }
                 }
             }
         }
@@ -59,15 +67,19 @@ internal fun DelegationRoutes(state: AdvancedModelWorkspace, current: Delegation
     }
 }
 
-private fun backendName(name: String): String = when (name) {
-    "default" -> "默认"
-    "model_map" -> "按模型分配"
-    "profile_routes" -> "按 Bot 分配"
-    else -> name
-}
+private fun backendName(name: String): String =
+    when (name) {
+        "default" -> "默认"
+        "model_map" -> "按模型分配"
+        "profile_routes" -> "按 Bot 分配"
+        else -> name
+    }
 
 @Composable
-private fun NamedRoutes(state: AdvancedModelWorkspace, current: DelegationRoutingSnapshot) {
+private fun NamedRoutes(
+    state: AdvancedModelWorkspace,
+    current: DelegationRoutingSnapshot,
+) {
     val map = current.modelMap
     val routes = map.options
     val editable = state.writable && map.canReplaceRoutes
@@ -82,38 +94,51 @@ private fun NamedRoutes(state: AdvancedModelWorkspace, current: DelegationRoutin
         SettingsControlSection(route.name + if (selected) " · 默认" else "") {
             Text(listOf(route.provider, route.model).filter(String::isNotEmpty).joinToString(" / "))
             ModelSettingNote(sanitizeFreeTextHostPaths(route.description))
-            val details = listOfNotNull(
-                route.reasoningEffort?.let(::reasoningEffortLabel), route.serviceTier?.let(::fastModeLabel),
-                route.fallbackProviders.size.takeIf { it > 0 }?.let { "$it 个备用模型" },
-            )
+            val details =
+                listOfNotNull(
+                    route.reasoningEffort?.let(::reasoningEffortLabel),
+                    route.serviceTier?.let(::fastModeLabel),
+                    route.fallbackProviders.size
+                        .takeIf { it > 0 }
+                        ?.let { "$it 个备用模型" },
+                )
             if (details.isNotEmpty()) ModelSettingNote(details.joinToString(" · "))
             ModelActions {
                 TextButton(
                     {
                         val next = map.copy(defaultRoute = if (selected) null else route.name)
                         state.submit { state.replaceRoutes(current, next) }
-                    }, enabled = editable,
+                    },
+                    enabled = editable,
                 ) { Text(if (selected) "取消默认" else "设为默认") }
                 TextButton({ state.editRoute(current, index) }, enabled = editable) { Text("编辑") }
                 TextButton(
                     {
                         state.confirm(
-                            "删除模型路由", "将移除“${route.name}”和它的专用配置。后续任务不能再选它。", "删除", true,
+                            "删除模型路由",
+                            "将移除“${route.name}”和它的专用配置。后续任务不能再选它。",
+                            "删除",
+                            true,
                         ) {
-                            val next = map.copy(
-                                options = routes.filterIndexed { i, _ -> i != index },
-                                defaultRoute = map.defaultRoute?.takeUnless { selected },
-                            )
+                            val next =
+                                map.copy(
+                                    options = routes.filterIndexed { i, _ -> i != index },
+                                    defaultRoute = map.defaultRoute?.takeUnless { selected },
+                                )
                             state.replaceRoutes(current, next)
                         }
-                    }, enabled = editable,
+                    },
+                    enabled = editable,
                 ) { Text("删除") }
             }
         }
     }
 }
 
-private fun AdvancedModelWorkspace.editRoute(current: DelegationRoutingSnapshot, index: Int) {
+private fun AdvancedModelWorkspace.editRoute(
+    current: DelegationRoutingSnapshot,
+    index: Int,
+) {
     val map = current.modelMap
     val original = map.options.getOrNull(index)
     val base = original ?: DelegationModelRoute("", "", "", "")
@@ -130,10 +155,17 @@ private fun AdvancedModelWorkspace.editRoute(current: DelegationRoutingSnapshot,
         val canRetarget = writable && base.apiKeyPreview == null && base.preserved == null
         val origin = checkedEndpointOrigin(address)
         val validAddress = address.isBlank() || origin != null || base.baseUrl == address
-        val next = base.copy(
-            name = name.trim(), description = purpose.trim(), provider = provider.trim(), model = model.trim(),
-            baseUrl = address.trim(), apiMode = mode, reasoningEffort = effort, serviceTier = tier,
-        )
+        val next =
+            base.copy(
+                name = name.trim(),
+                description = purpose.trim(),
+                provider = provider.trim(),
+                model = model.trim(),
+                baseUrl = address.trim(),
+                apiMode = mode,
+                reasoningEffort = effort,
+                serviceTier = tier,
+            )
         ModelEditorPane(if (original == null) "添加模型路由" else "编辑模型路由", ::close) {
             ModelSettingField("路由名称", name, writable) { name = it }
             if (duplicate) ModelFeedback("名称已占用。请换一个名称。", true)
@@ -156,8 +188,13 @@ private fun AdvancedModelWorkspace.editRoute(current: DelegationRoutingSnapshot,
                 base.fallbackProviders.forEach { Text("${it.provider} / ${it.model}") }
             }
             ModelSettingNote("子任务内容将交给所选模型，服务商可能收费。")
-            val valid = name.isNotBlank() && !duplicate && purpose.isNotBlank() && model.isNotBlank() &&
-                (provider.isNotBlank() || address.isNotBlank()) && validAddress
+            val valid =
+                name.isNotBlank() &&
+                    !duplicate &&
+                    purpose.isNotBlank() &&
+                    model.isNotBlank() &&
+                    (provider.isNotBlank() || address.isNotBlank()) &&
+                    validAddress
             ModelSettingActions(this@editRoute, valid = next != original && valid) {
                 val default = if (original != null && original.name == map.defaultRoute) next.name else map.defaultRoute
                 submit { replaceRoutes(current, map.copy(options = map.options.replacingModelAt(index, next), defaultRoute = default)) }
@@ -167,7 +204,10 @@ private fun AdvancedModelWorkspace.editRoute(current: DelegationRoutingSnapshot,
 }
 
 @Composable
-private fun DelegatedBots(state: AdvancedModelWorkspace, current: DelegationRoutingSnapshot) {
+private fun DelegatedBots(
+    state: AdvancedModelWorkspace,
+    current: DelegationRoutingSnapshot,
+) {
     val group = current.profileRoutes
     val names = (current.availableProfiles + group.profiles.map { it.name }).distinct()
     ModelSettingNote("委派会将任务内容交给目标 Bot，并使用它的权限和配置。")
@@ -186,7 +226,8 @@ private fun DelegatedBots(state: AdvancedModelWorkspace, current: DelegationRout
                 state.confirm(
                     if (allow) "允许委派" else "移除委派",
                     if (allow) "Agent 可以将子任务交给 $name，并使用它的工具与权限。" else "后续子任务将不再分配给 $name。",
-                    if (allow) "允许" else "移除", !allow,
+                    if (allow) "允许" else "移除",
+                    !allow,
                 ) { state.replaceBots(current, updated) }
             }
             if (entry != null && known) {
@@ -194,7 +235,8 @@ private fun DelegatedBots(state: AdvancedModelWorkspace, current: DelegationRout
                     TextButton(
                         {
                             state.submit { state.replaceBots(current, group.copy(defaultProfile = if (selected) null else name)) }
-                        }, enabled = state.writable,
+                        },
+                        enabled = state.writable,
                     ) { Text(if (selected) "取消默认" else "设为默认") }
                     TextButton(
                         {
@@ -208,7 +250,8 @@ private fun DelegatedBots(state: AdvancedModelWorkspace, current: DelegationRout
                                     }
                                 }
                             }
-                        }, enabled = state.writable,
+                        },
+                        enabled = state.writable,
                     ) { Text("编辑用途") }
                 }
             }

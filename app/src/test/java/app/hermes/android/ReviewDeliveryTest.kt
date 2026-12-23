@@ -46,7 +46,11 @@ class ReviewDeliveryTest {
     @Test
     fun partialFailureAndColdStartDoNotReplayEitherQuestion() {
         val disk = plan.lanes.associateBy { it.profile }.toMutableMap()
-        fun save(before: ReviewLane, after: ReviewLane) {
+
+        fun save(
+            before: ReviewLane,
+            after: ReviewLane,
+        ) {
             assertEquals(before, disk[before.profile])
             disk[before.profile] = after
         }
@@ -104,7 +108,11 @@ class ReviewDeliveryTest {
     fun collaborationEntrypointsRequireEditablePrivateConversation() {
         var reviewed = false
         var delegated = false
-        fun actions(editable: Boolean, group: Boolean) = buildConversationActions(
+
+        fun actions(
+            editable: Boolean,
+            group: Boolean,
+        ) = buildConversationActions(
             transcriptAvailable = false,
             editable = editable,
             hasBranches = false,

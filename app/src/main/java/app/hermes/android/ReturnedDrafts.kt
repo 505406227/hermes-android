@@ -20,10 +20,14 @@ internal class ReturnedDrafts {
     private val pending = linkedMapOf<SessionState, Transfer>()
     val waiting get() = pending.isNotEmpty()
 
-    fun retainedEditor(profile: String?, slot: String): SessionState? =
-        pending.entries.firstOrNull { (_, transfer) ->
-            transfer.firstMessage && transfer.profile == profile && transfer.slot == slot
-        }?.key
+    fun retainedEditor(
+        profile: String?,
+        slot: String,
+    ): SessionState? =
+        pending.entries
+            .firstOrNull { (_, transfer) ->
+                transfer.firstMessage && transfer.profile == profile && transfer.slot == slot
+            }?.key
 
     fun stage(
         editor: SessionState,
@@ -55,27 +59,34 @@ internal class ReturnedDrafts {
         writeIndex: (SharedPreferences.Editor) -> Unit,
     ): Boolean {
         if (pending.isEmpty()) return true
-        val saved = store != null && prefs.commitRevocation {
-            // An earlier failed commit can already have published identical values in RAM.
-            // Make even a later first attempt a real disk write, without touching unrelated keys.
-            putString("delivery-revision", java.util.UUID.randomUUID().toString())
-            val originals = mutableSetOf<String>()
-            for ((editor, transfer) in pending) {
-                check(editor.botProfile == transfer.profile && editor.composerSlot == transfer.slot)
-                check(editor.writeComposerCheckpoint(this, editor.queue))
-                for (id in transfer.notices.keys) {
-                    if (id.isBlank()) continue
-                    originals.add(id)
-                    if (transfer.firstMessage) store.writeTo(this, "pending:" + id, ComposerQueue(), "", emptyList())
+        val saved =
+            store != null &&
+                prefs.commitRevocation {
+                    // An earlier failed commit can already have published identical values in RAM.
+                    // Make even a later first attempt a real disk write, without touching unrelated keys.
+                    putString(
+                        "delivery-revision",
+                        java.util.UUID
+                            .randomUUID()
+                            .toString(),
+                    )
+                    val originals = mutableSetOf<String>()
+                    for ((editor, transfer) in pending) {
+                        check(editor.botProfile == transfer.profile && editor.composerSlot == transfer.slot)
+                        check(editor.writeComposerCheckpoint(this, editor.queue))
+                        for (id in transfer.notices.keys) {
+                            if (id.isBlank()) continue
+                            originals.add(id)
+                            if (transfer.firstMessage) store.writeTo(this, "pending:" + id, ComposerQueue(), "", emptyList())
+                        }
+                    }
+                    val previous = readDraftTableWithout(prefs, "")
+                    val retained = previous.filterNot { it.slot == it.createKey && it.slot in originals }
+                    if (retained.size != previous.size) {
+                        if (retained.isEmpty()) remove(KEY_DRAFT) else putString(KEY_DRAFT, encodeDraftTable(retained).toString())
+                    }
+                    writeIndex(this)
                 }
-            }
-            val previous = readDraftTableWithout(prefs, "")
-            val retained = previous.filterNot { it.slot == it.createKey && it.slot in originals }
-            if (retained.size != previous.size) {
-                if (retained.isEmpty()) remove(KEY_DRAFT) else putString(KEY_DRAFT, encodeDraftTable(retained).toString())
-            }
-            writeIndex(this)
-        }
         if (!saved) {
             warn()
             return false

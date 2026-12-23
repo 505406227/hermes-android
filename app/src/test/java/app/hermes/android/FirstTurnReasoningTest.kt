@@ -10,11 +10,18 @@ import org.junit.Test
 class FirstTurnReasoningTest {
     @Test
     fun reasoningLabelsCoverTheWholeSessionRangeAndDistinguishMediumFromRunning() {
-        val labels = mapOf(
-            "none" to "关", "minimal" to "极低", "low" to "低", "medium" to "中等",
-            "high" to "高", "xhigh" to "极高", "max" to "最大", "ultra" to "超强",
-            "persistent" to "持久",
-        )
+        val labels =
+            mapOf(
+                "none" to "关",
+                "minimal" to "极低",
+                "low" to "低",
+                "medium" to "中等",
+                "high" to "高",
+                "xhigh" to "极高",
+                "max" to "最大",
+                "ultra" to "超强",
+                "persistent" to "持久",
+            )
         assertEquals(sessionReasoningEfforts, labels.keys)
         for ((effort, label) in labels) assertEquals(label, reasoningEffortLabel(effort))
         assertEquals("关", reasoningEffortLabel("off"))
@@ -23,16 +30,21 @@ class FirstTurnReasoningTest {
     }
 
     private val levels = listOf("none", "low", "high", "max")
-    private val catalog = ModelCatalogSnapshot(
-        providers = listOf("one", "two").map {
-            DesensitizedModelProvider(
-                it, it, listOf("a", "b"), efforts = mapOf("a" to levels, "b" to levels),
-            )
-        },
-        currentProvider = "one",
-        currentModel = "a",
-        defaultReasoningEffort = "high",
-    )
+    private val catalog =
+        ModelCatalogSnapshot(
+            providers =
+                listOf("one", "two").map {
+                    DesensitizedModelProvider(
+                        it,
+                        it,
+                        listOf("a", "b"),
+                        efforts = mapOf("a" to levels, "b" to levels),
+                    )
+                },
+            currentProvider = "one",
+            currentModel = "a",
+            defaultReasoningEffort = "high",
+        )
     private val caps = FirstTurnCapabilities(model = true, reasoning = true)
 
     @Test
@@ -97,8 +109,10 @@ class FirstTurnReasoningTest {
 
     @Test
     fun defaultsNeverCrossRoutesOrBecomeUnsupportedChoices() {
-        fun forChoice(provider: String, model: String) =
-            firstTurnParameters("alpha", caps, catalog, FirstTurnModel("alpha", provider, model))
+        fun forChoice(
+            provider: String,
+            model: String,
+        ) = firstTurnParameters("alpha", caps, catalog, FirstTurnModel("alpha", provider, model))
         assertNull(forChoice("two", "a").reasoningEffort)
         assertNull(forChoice("one", "b").reasoningEffort)
         assertEquals("high", forChoice("ONE", "a").reasoningEffort)
@@ -130,7 +144,10 @@ class FirstTurnReasoningTest {
                 "models":["shared"],"capabilities":{"shared":{"reasoning":true}}}""",
         )
 
-        fun state(provider: String, vararg rows: JSONObject): SessionParameterState {
+        fun state(
+            provider: String,
+            vararg rows: JSONObject,
+        ): SessionParameterState {
             val raw = JSONObject().put("model", "shared").put("provider", provider).put("providers", org.json.JSONArray(rows.toList()))
             val catalog = projectDesensitizedModelCatalog(raw).copy(defaultReasoningEffort = "medium")
             return firstTurnParameters("alpha", caps, catalog, null)

@@ -208,12 +208,13 @@ internal enum class SharedField { Purpose, Notes, Routing, Lead }
 internal fun HostedGroupContextDraftState.changedElsewhere(
     before: HostedGroupRoomContext,
     now: HostedGroupRoomContext,
-): Set<SharedField> = buildSet {
-    if (purposeDirty && before.purpose != now.purpose && draft.purpose != now.purpose) add(SharedField.Purpose)
-    if (notesDirty && before.notes != now.notes && draft.notes != now.notes) add(SharedField.Notes)
-    if (routingDirty && before.routing != now.routing && draft.routing != now.routing) add(SharedField.Routing)
-    if (leadDirty && before.leadMemberId != now.leadMemberId && draft.leadMemberId != now.leadMemberId) add(SharedField.Lead)
-}
+): Set<SharedField> =
+    buildSet {
+        if (purposeDirty && before.purpose != now.purpose && draft.purpose != now.purpose) add(SharedField.Purpose)
+        if (notesDirty && before.notes != now.notes && draft.notes != now.notes) add(SharedField.Notes)
+        if (routingDirty && before.routing != now.routing && draft.routing != now.routing) add(SharedField.Routing)
+        if (leadDirty && before.leadMemberId != now.leadMemberId && draft.leadMemberId != now.leadMemberId) add(SharedField.Lead)
+    }
 
 internal fun HostedGroupContextDraftState.overlapsUpdate(
     before: HostedGroupRoomContext,
@@ -284,9 +285,13 @@ internal fun HostedGroupContextSheet(
     var originalNotes by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.notes) }
     var originalRoute by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.routing) }
     var originalLead by rememberSaveable(roomKey) { mutableStateOf(effectiveInitial.leadMemberId) }
-    val baseline = effectiveInitial.copy(
-        purpose = originalPurpose, notes = originalNotes, routing = originalRoute, leadMemberId = originalLead,
-    )
+    val baseline =
+        effectiveInitial.copy(
+            purpose = originalPurpose,
+            notes = originalNotes,
+            routing = originalRoute,
+            leadMemberId = originalLead,
+        )
     val conflicts = draftState.changedElsewhere(baseline, effectiveInitial)
     var reviewed by remember(roomKey, conflicts, effectiveInitial, draftState.draft) { mutableStateOf(false) }
     LaunchedEffect(roomKey, contextLoaded, effectiveInitial) {
@@ -416,35 +421,64 @@ internal fun HostedGroupContextSheet(
 
             if (contextLoaded && conflicts.isNotEmpty()) {
                 SettingsNoticeCard(
-                    if (reviewed) "将用草稿覆盖下列内容。保存前仍可更改。"
-                    else "其他成员也改了这些内容。请核对群里的最新版本。",
+                    if (reviewed) {
+                        "将用草稿覆盖下列内容。保存前仍可更改。"
+                    } else {
+                        "其他成员也改了这些内容。请核对群里的最新版本。"
+                    },
                     tone = HermesBadgeTone.Warning,
                 )
                 for (field in conflicts) {
-                    val (title, value) = when (field) {
-                        SharedField.Purpose -> "群目标" to effectiveInitial.purpose
-                        SharedField.Notes -> "共享笔记" to effectiveInitial.notes
-                        SharedField.Routing -> "回答方式" to effectiveInitial.routing?.let(::groupRoutingModeLabel).orEmpty()
-                        SharedField.Lead -> "负责人" to members.singleOrNull { it.id == effectiveInitial.leadMemberId }
-                            ?.let { "${it.label} · @${it.handle}" }.orEmpty()
-                    }
+                    val (title, value) =
+                        when (field) {
+                            SharedField.Purpose -> "群目标" to effectiveInitial.purpose
+                            SharedField.Notes -> "共享笔记" to effectiveInitial.notes
+                            SharedField.Routing -> "回答方式" to effectiveInitial.routing?.let(::groupRoutingModeLabel).orEmpty()
+                            SharedField.Lead ->
+                                "负责人" to
+                                    members
+                                        .singleOrNull { it.id == effectiveInitial.leadMemberId }
+                                        ?.let { "${it.label} · @${it.handle}" }
+                                        .orEmpty()
+                        }
                     Text(title, style = typography.labelLarge, color = scheme.onSurfaceVariant)
                     Text(value.ifBlank { "未设置" }, style = typography.bodyMedium)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HermesButton(
-                        "采用上面的内容", style = HermesButtonStyle.Tonal, enabled = editable, maxLines = 2,
+                        "采用上面的内容",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = editable,
+                        maxLines = 2,
                         onClick = {
-                            if (SharedField.Purpose in conflicts) { purpose = effectiveInitial.purpose; purposeDirty = false }
-                            if (SharedField.Notes in conflicts) { notes = effectiveInitial.notes; notesDirty = false }
-                            if (SharedField.Routing in conflicts) { routing = effectiveInitial.routing; routingDirty = false }
-                            if (SharedField.Lead in conflicts) { leadMemberId = effectiveInitial.leadMemberId; leadDirty = false }
+                            if (SharedField.Purpose in conflicts) {
+                                purpose = effectiveInitial.purpose
+                                purposeDirty = false
+                            }
+                            if (SharedField.Notes in conflicts) {
+                                notes = effectiveInitial.notes
+                                notesDirty = false
+                            }
+                            if (SharedField.Routing in conflicts) {
+                                routing = effectiveInitial.routing
+                                routingDirty = false
+                            }
+                            if (SharedField.Lead in conflicts) {
+                                leadMemberId = effectiveInitial.leadMemberId
+                                leadDirty = false
+                            }
                             localError = null
                         },
                     )
                     HermesButton(
-                        "使用我的草稿", style = HermesButtonStyle.Text, enabled = editable && !reviewed, maxLines = 2,
-                        onClick = { reviewed = true; localError = null },
+                        "使用我的草稿",
+                        style = HermesButtonStyle.Text,
+                        enabled = editable && !reviewed,
+                        maxLines = 2,
+                        onClick = {
+                            reviewed = true
+                            localError = null
+                        },
                     )
                 }
             }

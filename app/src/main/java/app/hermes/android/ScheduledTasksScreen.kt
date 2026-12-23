@@ -4,12 +4,16 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -48,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.time.ZoneId
 
 private data class ScheduledWriteCheck(
     val accepted: ScheduledTask,
@@ -114,6 +119,27 @@ internal fun mergeScheduledTaskDetail(
         incoming
     }
 
+internal fun removeScheduledTaskRows(
+    taskId: String,
+    ownerProfile: String,
+    currentProfile: String,
+    jobs: List<ScheduledTask>,
+    multiBotJobs: List<MultiBotCronJobItem>,
+): Pair<List<ScheduledTask>, List<MultiBotCronJobItem>> {
+    val cleanOwner = ownerProfile.trim()
+    val updatedJobs =
+        if (cleanOwner == currentProfile) {
+            jobs.filterNot { it.id == taskId && (it.profile == null || it.profile == cleanOwner) }
+        } else {
+            jobs
+        }
+    val updatedMulti =
+        multiBotJobs.filterNot { item ->
+            item.ownerProfile == cleanOwner && item.task.id == taskId
+        }
+    return updatedJobs to updatedMulti
+}
+
 internal fun shouldShowMultiBotCronToggle(authorizedBotCount: Int): Boolean = authorizedBotCount >= 2
 
 internal fun resolveOwnerClientForCronTask(
@@ -124,6 +150,19 @@ internal fun resolveOwnerClientForCronTask(
     val cleanOwner = ownerProfile?.trim()?.takeIf(String::isNotEmpty) ?: return defaultClient
     if (cleanOwner == defaultClient.profile) return defaultClient
     return clientForProfile?.invoke(cleanOwner)?.takeIf { it.profile == cleanOwner }
+}
+
+internal fun resolveCronRoomDeliveryTargets(
+    targetProfile: String?,
+    authorizedOwners: Set<String>,
+    hostedGroupTargets: List<CronRoomDeliveryOption>,
+    clientAuthorizedRooms: Set<String>,
+): List<CronRoomDeliveryOption> {
+    val cleanTarget = targetProfile?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
+    if (cleanTarget !in authorizedOwners || clientAuthorizedRooms.isEmpty()) return emptyList()
+    return hostedGroupTargets.filter { room ->
+        room.hostProfile in authorizedOwners && room.wireTarget in clientAuthorizedRooms
+    }
 }
 
 internal fun sortMultiBotCronJobs(items: List<MultiBotCronJobItem>): List<MultiBotCronJobItem> =
@@ -154,6 +193,8 @@ internal fun scheduledFailure(
     when {
         error is CronActivationProblem -> error.message.orEmpty()
         error is ScheduledTargetChanged || error is ScheduledDraftConflict -> error.message.orEmpty()
+        error is ScheduledCreateRetryForbidden && error.followUpFailed && error.savedId != null ->
+            "计划已创建并启用，但部分高级选项未能保存，请进入详情核对"
         error is ScheduledCreateRetryForbidden && error.savedId != null -> "任务已保存，请检查定时设置"
         error is ScheduledCreateRetryForbidden -> ScheduledOperation.CREATE.review
         operation != null && error.maybeAccepted -> operation.review
@@ -256,7 +297,7 @@ private fun rememberScheduledEditorOptions(
     return choices
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ScheduledTasksScreen(
     client: ScheduledTaskClient,
@@ -360,6 +401,8 @@ internal fun ScheduledTasksScreen(
     var notice by remember(client, cache) { mutableStateOf("") }
     var readError by remember(client, cache, selected) { mutableStateOf("") }
     val waitingForRun = remember { mutableStateMapOf<String, String>() }
+    var pendingActionRevision by remember(store) { mutableIntStateOf(0) }
+    var blueprintRevision by remember(store) { mutableIntStateOf(0) }
     var cancelUnsupported by remember(client, selectedOwnerProfile) { mutableStateOf(false) }
 
     val scopedClient =
@@ -369,6 +412,27 @@ internal fun ScheduledTasksScreen(
     val ownerAvailable = scopedClient != null && scopedClient.profile in owners
     val activeClient = scopedClient ?: client
     val activeCache = if (activeClient.profile == client.profile) cache else cacheForProfile?.invoke(activeClient.profile)
+    val activePendingAction =
+        remember(store, selected, activeClient.profile, pendingActionRevision) {
+            selected?.let { store.pendingAction(activeClient.profile, it) }
+        }
+    val visiblePendingBlueprints =
+        remember(store, owners, allBotsOverview, client.profile, blueprintRevision) {
+            val scopeProfiles = if (allBotsOverview) owners else setOf(client.profile)
+            store.pendingBlueprints(scopeProfiles)
+        }
+    var detailHistory by remember(activeClient, activeCache, selected, selectedOwnerProfile) {
+        mutableStateOf(
+            selected?.takeIf { activeCache?.cannotReadRuns(it) != true }?.let { activeCache?.cachedRuns(it, 20, activeClient.profile) },
+        )
+    }
+    var detailHistoryLoading by remember(activeClient, selected, selectedOwnerProfile) { mutableStateOf(false) }
+    var detailHistoryError by remember(activeClient, selected, selectedOwnerProfile) { mutableStateOf("") }
+    var detailHistoryRevision by remember(activeClient, selected, selectedOwnerProfile) { mutableIntStateOf(0) }
+    val authorizedRoomsForDisplay =
+        remember(hostedGroupTargets, owners) {
+            hostedGroupTargets.filter { it.hostProfile in owners }
+        }
     // #153 double-lock: BOTH UI gate AND owner-bound client gate must be true.
     val itemWritesAllowed = ownerAvailable && allowItemWrites && activeClient.allowItemWrites
     LaunchedEffect(scheduleNavigation, owners) { scheduleNavigation.retainOwners(owners) }
@@ -393,8 +457,10 @@ internal fun ScheduledTasksScreen(
             notice = "目标 Bot 已不可用，请重新选择。"
         }
     }
-    LaunchedEffect(itemWritesAllowed, selected) {
-        if (!itemWritesAllowed && selected != null) editing = false
+    LaunchedEffect(itemWritesAllowed, selected, activePendingAction, writing) {
+        if ((!itemWritesAllowed || (!writing && activePendingAction != null)) && selected != null) {
+            editing = false
+        }
     }
 
     val botLabels = remember(authorizedBots) { authorizedBots.toMap() }
@@ -448,7 +514,8 @@ internal fun ScheduledTasksScreen(
             } else {
                 fetchedMultiBotJobs
             }
-        if (waitingForRun[merged.id] != merged.last) waitingForRun.remove(merged.id)
+        val runKey = "$ownerProf:${merged.id}"
+        if (waitingForRun[runKey] != merged.last) waitingForRun.remove(runKey)
     }
 
     // The drawer and split layout observe this callback. Keep its identity stable while reading
@@ -493,11 +560,29 @@ internal fun ScheduledTasksScreen(
 
     LaunchedEffect(deletedTaskIds) {
         if (deletedTaskIds.isEmpty()) return@LaunchedEffect
-        jobs = jobs.filterNot { it.id in deletedTaskIds }
-        fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == client.profile && it.task.id in deletedTaskIds }
+        var updatedJobs = jobs
+        var updatedMulti = fetchedMultiBotJobs
+        deletedTaskIds.forEach { deletedId ->
+            val (nextJobs, nextMulti) =
+                removeScheduledTaskRows(
+                    taskId = deletedId,
+                    ownerProfile = client.profile,
+                    currentProfile = client.profile,
+                    jobs = updatedJobs,
+                    multiBotJobs = updatedMulti,
+                )
+            updatedJobs = nextJobs
+            updatedMulti = nextMulti
+            waitingForRun.remove("${client.profile}:$deletedId")
+            store.clearPendingAction(client.profile, deletedId)
+        }
+        jobs = updatedJobs
+        fetchedMultiBotJobs = updatedMulti
+        pendingActionRevision++
+        if (writeCheck?.let { (it.ownerProfile ?: it.accepted.profile) == client.profile && it.accepted.id in deletedTaskIds } == true) {
+            writeCheck = null
+        }
         if (selectedOwnerProfile != null && selectedOwnerProfile != client.profile) return@LaunchedEffect
-        deletedTaskIds.forEach(waitingForRun::remove)
-        if (writeCheck?.accepted?.id?.let { it in deletedTaskIds } == true) writeCheck = null
         val currentSelected = selected
         if (currentSelected != null && currentSelected in deletedTaskIds) {
             editing = false
@@ -597,16 +682,34 @@ internal fun ScheduledTasksScreen(
                         val own = fresh.map { MultiBotCronJobItem(client.profile, botLabels[client.profile] ?: client.profile, it) }
                         fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.ownerProfile == client.profile } + own
                         loaded = true
+                        store
+                            .pendingBlueprints(owners)
+                            .filter { bp ->
+                                bp.savedId != null &&
+                                    !bp.partialSave &&
+                                    (
+                                        (bp.profile == client.profile && fresh.any { it.id == bp.savedId }) ||
+                                            fetchedMultiBotJobs.any { it.ownerProfile == bp.profile && it.task.id == bp.savedId }
+                                    )
+                            }.forEach { confirmedBp ->
+                                if (store.releaseBlueprint(confirmedBp)) blueprintRevision++
+                            }
                     }
                 } else {
                     if (recheckList) {
                         val refreshed = activeClient.jobs(activeCache, true)
                         currentCoroutineContext().ensureActive()
                         if (activeClient.profile == client.profile) jobs = refreshed
+                        val refreshedOwnerLabel = botLabels[activeClient.profile] ?: activeClient.profile
+                        val refreshedMulti = refreshed.map { MultiBotCronJobItem(activeClient.profile, refreshedOwnerLabel, it) }
+                        fetchedMultiBotJobs =
+                            fetchedMultiBotJobs.filterNot { it.ownerProfile == activeClient.profile } + refreshedMulti
                         loaded = true
                         recheckList = false
                         if (refreshed.none { it.id == id }) {
-                            waitingForRun.remove(id)
+                            waitingForRun.remove("${activeClient.profile}:$id")
+                            store.clearPendingAction(activeClient.profile, id)
+                            pendingActionRevision++
                             writeCheck = null
                             pendingOperation = null
                             missing = true
@@ -621,6 +724,20 @@ internal fun ScheduledTasksScreen(
                     currentCoroutineContext().ensureActive()
                     if (fresh.id != id || fresh.profile != activeClient.profile) throw ApiException("目标任务已变化", 403)
                     merge(fresh)
+                    store.pendingAction(activeClient.profile, id)?.let { pending ->
+                        if (pending.isConfirmedBy(fresh)) {
+                            store.clearPendingAction(activeClient.profile, id)
+                            waitingForRun.remove("${activeClient.profile}:$id")
+                            pendingActionRevision++
+                            if (pending.uncertain) notice = "已核对服务端状态：${fresh.stateLabel}"
+                        }
+                    }
+                    store
+                        .pendingBlueprints(setOf(activeClient.profile))
+                        .filter { it.savedId == id && !it.partialSave }
+                        .forEach { confirmedBp ->
+                            if (store.releaseBlueprint(confirmedBp)) blueprintRevision++
+                        }
                 }
                 currentCoroutineContext().ensureActive()
                 verified = true
@@ -639,22 +756,25 @@ internal fun ScheduledTasksScreen(
                     }
                 }
                 readError = ""
-                writeCheck?.takeIf { id == null || it.accepted.id == id }?.let { receipt ->
-                    val confirmed =
-                        if (id == null) {
-                            findConfirmedCronTaskForWriteCheck(
-                                taskId = receipt.accepted.id,
-                                ownerProfile = receipt.ownerProfile,
-                                allBotsOverview = allBotsOverview,
-                                jobs = jobs,
-                                multiBotJobs = fetchedMultiBotJobs,
-                            )
-                        } else {
-                            detail
-                        }
-                    notice = receipt.feedback(confirmed)
-                    writeCheck = null
-                }
+                writeCheck
+                    ?.takeIf {
+                        id == null || (it.accepted.id == id && (it.ownerProfile ?: it.accepted.profile) == activeClient.profile)
+                    }?.let { receipt ->
+                        val confirmed =
+                            if (id == null) {
+                                findConfirmedCronTaskForWriteCheck(
+                                    taskId = receipt.accepted.id,
+                                    ownerProfile = receipt.ownerProfile,
+                                    allBotsOverview = allBotsOverview,
+                                    jobs = jobs,
+                                    multiBotJobs = fetchedMultiBotJobs,
+                                )
+                            } else {
+                                detail
+                            }
+                        notice = receipt.feedback(confirmed)
+                        writeCheck = null
+                    }
                 pendingOperation?.let { operation ->
                     if (id == null) editing = false
                     notice = if (id == null) "" else operation.review
@@ -712,11 +832,82 @@ internal fun ScheduledTasksScreen(
             }
             if (cache == null) return
             while (true) {
-                delay(if (id != null && waitingForRun.containsKey(id)) 4_000L else 30_000L)
+                val activeRunWait =
+                    id != null &&
+                        (
+                            waitingForRun.containsKey("${activeClient.profile}:$id") ||
+                                store.pendingAction(activeClient.profile, id)?.operation == ScheduledOperation.RUN
+                        )
+                delay(if (activeRunWait) 4_000L else 30_000L)
                 if (!writing && !editing && !missing) check(true)
             }
         }
         if (owner == null) visibleReads() else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { visibleReads() }
+    }
+
+    LaunchedEffect(
+        activeClient,
+        activeCache,
+        selected,
+        ownerAvailable,
+        verified,
+        active?.last,
+        revision,
+        detailHistoryRevision,
+        missing,
+    ) {
+        val id = selected ?: return@LaunchedEffect
+        if (!ownerAvailable || !verified || missing || active == null) return@LaunchedEffect
+        if (activeCache?.cannotReadRuns(id) == true) {
+            detailHistory = null
+            detailHistoryError = "当前无法查看此任务的运行历史。"
+            return@LaunchedEffect
+        }
+        detailHistoryLoading = true
+        detailHistoryError = ""
+        try {
+            val loadedHistory =
+                activeClient.jobRuns(
+                    id = id,
+                    limit = 20,
+                    cache = activeCache,
+                    force = revision > 0 || detailHistoryRevision > 0,
+                )
+            currentCoroutineContext().ensureActive()
+            detailHistory = loadedHistory
+            store.pendingAction(activeClient.profile, id)?.takeIf { it.operation == ScheduledOperation.RUN }?.let { pending ->
+                val baselineInstant = taskInstant(pending.baselineLastRun)?.toEpochMilli()
+                val runAppeared =
+                    loadedHistory.displayRuns(activeClient.profile).any { run ->
+                        if (run.active) return@any active.isRunning
+                        val ts = taskInstant(run.started)?.toEpochMilli() ?: return@any false
+                        if (baselineInstant != null) {
+                            ts > baselineInstant
+                        } else {
+                            ts >= pending.startedAtMs - 5_000L
+                        }
+                    }
+                if (runAppeared) {
+                    store.clearPendingAction(activeClient.profile, id)
+                    waitingForRun.remove("${activeClient.profile}:$id")
+                    pendingActionRevision++
+                    if (pending.uncertain) notice = "已核对到新的运行记录"
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: ApiException) {
+            if (error.httpCode == 401) onUnauthorized()
+            if (error.httpCode in setOf(401, 403, 404)) detailHistory = null
+            detailHistoryError =
+                when (error.httpCode) {
+                    401 -> "请重新登录"
+                    403 -> "当前无法查看此任务的运行历史"
+                    else -> "暂时无法读取运行历史，请刷新重试"
+                }
+        } finally {
+            detailHistoryLoading = false
+        }
     }
 
     fun change(
@@ -743,8 +934,14 @@ internal fun ScheduledTasksScreen(
         } else if (selected != null && !itemWritesAllowed) {
             return
         }
-        if (run && active != null && waitingForRun.containsKey(active.id)) return
         val effectiveOwner = targetOwnerProfile?.trim()?.takeIf(String::isNotEmpty) ?: selectedOwnerProfile ?: activeClient.profile
+        val runKey = active?.let { "$effectiveOwner:${it.id}" }
+        if (run && runKey != null && waitingForRun.containsKey(runKey)) return
+        val existingPendingAction = active?.takeIf { selected == it.id }?.let { store.pendingAction(effectiveOwner, it.id) }
+        if (existingPendingAction != null) {
+            notice = "上次「${existingPendingAction.operation.action}」尚未核对完成，请先刷新核对。"
+            return
+        }
         val effectiveCache = if (effectiveOwner == client.profile) cache else cacheForProfile?.invoke(effectiveOwner)
         val creation = slot.takeIf { !bypassDraftReservation && targetOwnerProfile != null && selected == null }
         val operation =
@@ -760,6 +957,17 @@ internal fun ScheduledTasksScreen(
             notice = if (duplicate != null) "已有相同计划等待核对，本次未提交。" else "草稿未保存，请返回后重新打开。"
             return
         }
+        val actionTarget = active?.takeIf { selected == it.id && activation == null }
+        val actionReceipt =
+            if (actionTarget != null) {
+                store.reserveAction(effectiveOwner, actionTarget, operation) ?: run {
+                    notice = "未能保存本机防重记录，本次未提交。"
+                    return
+                }
+            } else {
+                null
+            }
+        if (actionReceipt != null) pendingActionRevision++
         duplicate = null
         writing = true
         notice = ""
@@ -770,6 +978,18 @@ internal fun ScheduledTasksScreen(
                 currentCoroutineContext().ensureActive()
                 creation?.recordId(row.id, partial = false)
                 if (operation == ScheduledOperation.EDIT) scheduleNavigation.clearEdit(effectiveOwner, row.id)
+                if (actionReceipt != null) {
+                    if (run && row.last == actionTarget?.last && !row.terminal) {
+                        store.updatePendingAction(actionReceipt.copy(uncertain = false))
+                        waitingForRun["$effectiveOwner:${row.id}"] = row.last
+                    } else {
+                        store.clearPendingAction(effectiveOwner, row.id)
+                        waitingForRun.remove("$effectiveOwner:${row.id}")
+                    }
+                    pendingActionRevision++
+                } else if (run && row.last == active?.last && !row.terminal) {
+                    waitingForRun["$effectiveOwner:${row.id}"] = row.last
+                }
                 confirmingWrite = true
                 effectiveCache?.expireJob(row.id)
                 recheckList = true
@@ -778,14 +998,18 @@ internal fun ScheduledTasksScreen(
                     selectedOwnerProfile = effectiveOwner
                 }
                 merge(row, targetOwner = effectiveOwner)
-                if (run && row.last == active?.last && !row.terminal) waitingForRun[row.id] = row.last
                 selected = row.id
                 editing = false
                 writeCheck = ScheduledWriteCheck(row, expectedEnabled, run, ownerProfile = effectiveOwner)
                 revision++
             } catch (error: ScheduledCreateRetryForbidden) {
                 currentCoroutineContext().ensureActive()
-                error.savedId?.let { creation?.recordId(it, partial = true) }
+                if (error.httpCode == 401) onUnauthorized()
+                error.savedId?.let { creation?.recordId(it, partial = true, followUpFailed = error.followUpFailed) }
+                if (actionReceipt != null) {
+                    store.clearPendingAction(effectiveOwner, actionReceipt.jobId)
+                    pendingActionRevision++
+                }
                 editing = false
                 verified = false
                 confirmingWrite = true
@@ -798,7 +1022,18 @@ internal fun ScheduledTasksScreen(
                 effectiveCache?.handleJobError(error, selected)
                 if (error.httpCode in listOf(401, 403, 404)) {
                     verified = false
-                    if (selected != null && effectiveOwner == client.profile) jobs = jobs.filterNot { it.id == selected }
+                    selected?.let { currentId ->
+                        val (nextJobs, nextMulti) =
+                            removeScheduledTaskRows(
+                                taskId = currentId,
+                                ownerProfile = effectiveOwner,
+                                currentProfile = client.profile,
+                                jobs = jobs,
+                                multiBotJobs = fetchedMultiBotJobs,
+                            )
+                        jobs = nextJobs
+                        fetchedMultiBotJobs = nextMulti
+                    }
                     detail = null
                 }
                 val unresolved = error.maybeAccepted || error.httpCode == 409 && error !is ScheduledTargetChanged
@@ -812,6 +1047,26 @@ internal fun ScheduledTasksScreen(
                         revision++
                     }
                 }
+                if (actionReceipt != null) {
+                    when {
+                        error.httpCode == 409 && run -> {
+                            store.updatePendingAction(actionReceipt.copy(uncertain = false))
+                            waitingForRun["$effectiveOwner:${actionReceipt.jobId}"] = actionReceipt.baselineLastRun
+                        }
+                        unresolved -> {
+                            store.updatePendingAction(actionReceipt.copy(uncertain = true))
+                            if (operation == ScheduledOperation.EDIT) editing = false
+                            if (run) waitingForRun["$effectiveOwner:${actionReceipt.jobId}"] = actionReceipt.baselineLastRun
+                        }
+                        else -> {
+                            store.clearPendingAction(effectiveOwner, actionReceipt.jobId)
+                            waitingForRun.remove("$effectiveOwner:${actionReceipt.jobId}")
+                        }
+                    }
+                    pendingActionRevision++
+                } else if (unresolved && run && active != null) {
+                    waitingForRun["$effectiveOwner:${active.id}"] = active.last
+                }
                 pendingOperation = operation.takeIf { creation == null && error.maybeAccepted }
                 if (unresolved || creation?.submitted == true) {
                     effectiveCache?.expireJob(selected)
@@ -821,7 +1076,6 @@ internal fun ScheduledTasksScreen(
                 } else {
                     selected?.let { scheduleNavigation.verified(effectiveOwner, it) }
                 }
-                if (unresolved && run && active != null) waitingForRun[active.id] = active.last
                 missing = !error.maybeAccepted && error.httpCode == 404 && selected != null
                 notice =
                     when {
@@ -846,20 +1100,37 @@ internal fun ScheduledTasksScreen(
         ) {
             return
         }
+        val cancelOwner = activeClient.profile
+        if (store.pendingAction(cancelOwner, job.id) != null) {
+            notice = "有未核对的操作，请先刷新核对。"
+            return
+        }
+        val cancelReceipt =
+            store.reserveAction(cancelOwner, job, ScheduledOperation.CANCEL) ?: run {
+                notice = "未能保存本机防重记录，本次未提交。"
+                return
+            }
+        pendingActionRevision++
         writing = true
-        scheduleNavigation.markPending(activeClient.profile, job.id)
+        scheduleNavigation.markPending(cancelOwner, job.id)
         notice = ""
         scope.launch {
             try {
                 val outcome =
-                    if (activeClient.profile == client.profile && onCancelRun != null) {
+                    if (cancelOwner == client.profile && onCancelRun != null) {
                         onCancelRun(job)
                     } else {
                         activeClient.cancelRun(job.id)
                     }
                 val feedback = cronCancelFeedback(outcome)
                 if (feedback.markUnsupported) cancelUnsupported = true
-                if (feedback.markUncertain) pendingOperation = ScheduledOperation.CANCEL
+                if (feedback.markUncertain) {
+                    pendingOperation = ScheduledOperation.CANCEL
+                    store.updatePendingAction(cancelReceipt.copy(uncertain = true))
+                } else {
+                    store.clearPendingAction(cancelOwner, job.id)
+                }
+                pendingActionRevision++
                 notice = feedback.message
                 if (feedback.shouldRefresh) {
                     activeCache?.expireJob(job.id)
@@ -868,7 +1139,7 @@ internal fun ScheduledTasksScreen(
                     confirmingWrite = true
                     revision++
                 } else {
-                    scheduleNavigation.verified(activeClient.profile, job.id)
+                    scheduleNavigation.verified(cancelOwner, job.id)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -876,14 +1147,17 @@ internal fun ScheduledTasksScreen(
                 if (error.httpCode == 401) onUnauthorized()
                 if (error.maybeAccepted) {
                     pendingOperation = ScheduledOperation.CANCEL
+                    store.updatePendingAction(cancelReceipt.copy(uncertain = true))
                     activeCache?.expireJob(job.id)
                     recheckList = true
                     verified = false
                     confirmingWrite = true
                     revision++
                 } else {
-                    scheduleNavigation.verified(activeClient.profile, job.id)
+                    store.clearPendingAction(cancelOwner, job.id)
+                    scheduleNavigation.verified(cancelOwner, job.id)
                 }
+                pendingActionRevision++
                 notice = scheduledFailure(error, ScheduledOperation.CANCEL)
             } finally {
                 writing = false
@@ -893,20 +1167,43 @@ internal fun ScheduledTasksScreen(
 
     fun deleteActiveJob(job: ScheduledTask) {
         if (!itemWritesAllowed || !verified || !canLeave() || reading || pendingOperation != null || missing) return
+        val deleteOwner = activeClient.profile
+        if (store.pendingAction(deleteOwner, job.id) != null) {
+            notice = "有未核对的操作，请先刷新核对。"
+            return
+        }
+        val deleteReceipt =
+            store.reserveAction(deleteOwner, job, ScheduledOperation.DELETE) ?: run {
+                notice = "未能保存本机防重记录，本次未提交。"
+                return
+            }
+        pendingActionRevision++
         writing = true
-        scheduleNavigation.markPending(activeClient.profile, job.id)
+        scheduleNavigation.markPending(deleteOwner, job.id)
         notice = ""
         scope.launch {
             try {
                 activeClient.deleteJob(job.id)
-                scheduleNavigation.verified(activeClient.profile, job.id)
-                scheduleNavigation.clearEdit(activeClient.profile, job.id)
-                activeCache?.removeCachedJob(job.id)
+                store.clearPendingAction(deleteOwner, job.id)
+                pendingActionRevision++
+                scheduleNavigation.verified(deleteOwner, job.id)
+                scheduleNavigation.clearEdit(deleteOwner, job.id)
+                activeCache?.removeCachedJob(job.id, ownerProfile = deleteOwner)
                 activeCache?.expireJob(null)
-                jobs = jobs.filterNot { it.id == job.id }
-                fetchedMultiBotJobs = fetchedMultiBotJobs.filterNot { it.task.id == job.id && it.ownerProfile == activeClient.profile }
-                waitingForRun.remove(job.id)
-                if (writeCheck?.accepted?.id == job.id) writeCheck = null
+                val (nextJobs, nextMulti) =
+                    removeScheduledTaskRows(
+                        taskId = job.id,
+                        ownerProfile = deleteOwner,
+                        currentProfile = client.profile,
+                        jobs = jobs,
+                        multiBotJobs = fetchedMultiBotJobs,
+                    )
+                jobs = nextJobs
+                fetchedMultiBotJobs = nextMulti
+                waitingForRun.remove("$deleteOwner:${job.id}")
+                if (writeCheck?.let { it.accepted.id == job.id && (it.ownerProfile ?: it.accepted.profile) == deleteOwner } == true) {
+                    writeCheck = null
+                }
                 selected = null
                 selectedOwnerProfile = null
                 detail = null
@@ -921,17 +1218,32 @@ internal fun ScheduledTasksScreen(
                 activeCache?.handleJobError(error, job.id)
                 if (error.httpCode in listOf(401, 403, 404)) {
                     verified = false
-                    jobs = jobs.filterNot { it.id == job.id }
+                    val (nextJobs, nextMulti) =
+                        removeScheduledTaskRows(
+                            taskId = job.id,
+                            ownerProfile = deleteOwner,
+                            currentProfile = client.profile,
+                            jobs = jobs,
+                            multiBotJobs = fetchedMultiBotJobs,
+                        )
+                    jobs = nextJobs
+                    fetchedMultiBotJobs = nextMulti
                     detail = null
                 }
                 pendingOperation = ScheduledOperation.DELETE.takeIf { error.maybeAccepted }
+                if (error.maybeAccepted) {
+                    store.updatePendingAction(deleteReceipt.copy(uncertain = true))
+                } else {
+                    store.clearPendingAction(deleteOwner, job.id)
+                }
+                pendingActionRevision++
                 if (error.maybeAccepted || error.httpCode == 404) {
                     activeCache?.expireJob(job.id)
                     recheckList = error.maybeAccepted
                     confirmingWrite = error.maybeAccepted
                     revision++
                 }
-                if (!error.maybeAccepted) scheduleNavigation.verified(activeClient.profile, job.id)
+                if (!error.maybeAccepted) scheduleNavigation.verified(deleteOwner, job.id)
                 missing = !error.maybeAccepted && error.httpCode == 404
                 notice = scheduledFailure(error, ScheduledOperation.DELETE)
             } finally {
@@ -1037,6 +1349,32 @@ internal fun ScheduledTasksScreen(
                     },
                 )
             }
+            if (selected == null && !writing && visiblePendingBlueprints.isNotEmpty()) {
+                val pendingBp = visiblePendingBlueprints.first()
+                val mayReviewBp = pendingBp.profile in owners && pendingBp.profile !in failedProfiles && canLeave()
+                ScheduledBlueprintReview(
+                    submission = pendingBp,
+                    ownerLabel = botLabels[pendingBp.profile] ?: pendingBp.profile,
+                    canReview = mayReviewBp,
+                    onRefresh = { if (canLeave()) revision++ },
+                    onOpen =
+                        pendingBp.savedId?.let { savedId ->
+                            {
+                                if (enabled && mayReviewBp) {
+                                    editing = false
+                                    selectedOwnerProfile = pendingBp.profile
+                                    selected = savedId
+                                }
+                            }
+                        },
+                    onDismissRecord = {
+                        if (mayReviewBp && store.releaseBlueprint(pendingBp)) {
+                            blueprintRevision++
+                            notice = "已清除模板提交记录，服务端任务未更改。"
+                        }
+                    },
+                )
+            }
             when {
                 editing && selected == null && (slot.invalid || lostDraftOwner || slot.submitted && !writing) -> {
                     val message =
@@ -1048,17 +1386,38 @@ internal fun ScheduledTasksScreen(
                     SettingsNoticeCard(message, tone = HermesBadgeTone.Warning)
                 }
                 editing && selected == null -> {
-                    val chosenCreateProfile =
-                        createTargetProfile ?: if (allBotsOverview) owners.singleOrNull() else client.profile
                     val showTargetBotPicker = initialPrompt == null && initialBlueprint == null && allBotsOverview
+                    val chosenCreateProfile =
+                        createTargetProfile ?: if (showTargetBotPicker) owners.singleOrNull() else client.profile
                     val target = scheduledCreateTarget(client.profile, chosenCreateProfile, owners, failedProfiles, allBotsOverview)
                     val createClient =
                         remember(target, client, authorizedBots) {
                             target?.let { resolveOwnerClientForCronTask(it, client, clientForProfile) }
                         }
-                    val canCreate = createClient != null && (initialBlueprint == null || createClient.profile == client.profile && blueprintAllowed())
+                    val canCreate =
+                        createClient != null && (initialBlueprint == null || createClient.profile == client.profile && blueprintAllowed())
                     val options = rememberScheduledEditorOptions(createClient, true, onLoadCatalog, onUnauthorized)
                     val pausedOption = rememberPausedCronOption(createClient, slot, onUnauthorized)
+                    val createRoomTargets =
+                        createClient
+                            ?.let {
+                                resolveCronRoomDeliveryTargets(
+                                    targetProfile = it.profile,
+                                    authorizedOwners = owners,
+                                    hostedGroupTargets = hostedGroupTargets,
+                                    clientAuthorizedRooms = it.authorizedRoomTargets(),
+                                )
+                            }.orEmpty()
+                    val createRoomNotice =
+                        if (createClient != null &&
+                            createClient.profile != client.profile &&
+                            authorizedRoomsForDisplay.isNotEmpty() &&
+                            createRoomTargets.isEmpty()
+                        ) {
+                            "当前跨 Bot 入口未授予托管群投递权限；如需投递到托管群，请先切换至「${botLabels[createClient.profile] ?: createClient.profile}」的定时任务页。"
+                        } else {
+                            null
+                        }
                     if (!canCreate && chosenCreateProfile != null) {
                         SettingsNoticeCard("目标 Bot 暂不可用，请确认权限或重新选择。", tone = HermesBadgeTone.Warning)
                     }
@@ -1075,18 +1434,92 @@ internal fun ScheduledTasksScreen(
                         requestedBlueprint = initialBlueprint,
                         blueprintLoaded = options.loadedBlueprints,
                         onRefreshBlueprints = if (canCreate) ({ options.requestedRefresh++ }) else null,
-                        onInstantiateBlueprint = { blueprintKey, values ->
+                        onInstantiateBlueprint = instantiate@{ blueprintKey, values ->
                             val requested = options.fullBlueprints.exactBlueprint(blueprintKey)
-                            if (enabled && canCreate && createClient != null && requested != null && blueprintAllowed()) {
-                                change(targetOwnerProfile = createClient.profile, bypassDraftReservation = true) {
+                            if (!enabled || !canCreate || createClient == null || requested == null || !blueprintAllowed()) {
+                                notice = "未创建任务。请检查权限并刷新模板。"
+                                return@instantiate
+                            }
+                            val ownerProf = createClient.profile
+                            if (store.pendingBlueprintMatch(ownerProf, blueprintKey, values) != null) {
+                                notice = "已有相同模板创建等待核对，本次未提交。"
+                                blueprintRevision++
+                                return@instantiate
+                            }
+                            val reserved = store.reserveBlueprint(ownerProf, blueprintKey, requested.title, values)
+                            if (reserved == null) {
+                                notice = "未能保存本机防重记录，本次未提交。"
+                                return@instantiate
+                            }
+                            blueprintRevision++
+                            writing = true
+                            notice = ""
+                            val effectiveCache = if (ownerProf == client.profile) cache else cacheForProfile?.invoke(ownerProf)
+                            scope.launch {
+                                var postAttempted = false
+                                try {
                                     if (createClient.blueprints().exactBlueprint(blueprintKey) != requested || !blueprintAllowed()) {
-                                        throw ApiException("模板或权限已变化。请刷新后重新选择。")
+                                        throw ApiException("模板或权限已变化。请刷新后重新选择。", 409)
                                     }
-                                    createClient.instantiateBlueprint(blueprintKey, values)
+                                    postAttempted = true
+                                    val row = createClient.instantiateBlueprint(blueprintKey, values)
+                                    currentCoroutineContext().ensureActive()
+                                    store.recordBlueprintCreated(reserved, row.id, partial = false)
+                                    blueprintRevision++
+                                    confirmingWrite = true
+                                    effectiveCache?.expireJob(row.id)
+                                    recheckList = true
+                                    verified = false
+                                    selectedOwnerProfile = ownerProf
+                                    merge(row, targetOwner = ownerProf)
+                                    selected = row.id
+                                    editing = false
+                                    writeCheck = ScheduledWriteCheck(row, expectedEnabled = true, run = false, ownerProfile = ownerProf)
+                                    revision++
+                                } catch (error: ScheduledCreateRetryForbidden) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (error.httpCode == 401) onUnauthorized()
+                                    error.savedId?.let { store.recordBlueprintCreated(reserved, it, partial = true) }
+                                    blueprintRevision++
+                                    editing = false
+                                    verified = false
+                                    confirmingWrite = true
+                                    notice = scheduledFailure(error, ScheduledOperation.CREATE)
+                                    effectiveCache?.expireJob(null)
+                                    revision++
+                                } catch (error: ApiException) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (error.httpCode == 401) onUnauthorized()
+                                    val unresolved =
+                                        postAttempted &&
+                                            (
+                                                error.maybeAccepted ||
+                                                    error.httpCode == 409 ||
+                                                    error.httpCode in 500..599 ||
+                                                    error.httpCode in setOf(0, 408)
+                                            )
+                                    if (!unresolved) {
+                                        store.releaseBlueprint(reserved)
+                                        blueprintRevision++
+                                    } else {
+                                        editing = false
+                                        verified = false
+                                        confirmingWrite = true
+                                        effectiveCache?.expireJob(null)
+                                        revision++
+                                    }
+                                    notice =
+                                        if (!postAttempted && error.httpCode == 409) {
+                                            error.message.orEmpty().ifBlank { "模板或权限已变化。请刷新后重新选择。" }
+                                        } else {
+                                            scheduledFailure(error, ScheduledOperation.CREATE)
+                                        }
+                                } finally {
+                                    writing = false
                                 }
-                            } else notice = "未创建任务。请检查权限并刷新模板。"
+                            }
                         },
-                        hostedGroupTargets = if (createClient?.profile == client.profile) hostedGroupTargets else emptyList(),
+                        hostedGroupTargets = createRoomTargets,
                         modelCatalog = createClient?.profile?.let(catalogForProfile),
                         targetBotOptions = if (showTargetBotPicker) authorizedBots else emptyList(),
                         selectedTargetBot = chosenCreateProfile,
@@ -1110,6 +1543,8 @@ internal fun ScheduledTasksScreen(
                             } else {
                                 null
                             },
+                        allRoomOptions = authorizedRoomsForDisplay,
+                        roomDeliveryNotice = createRoomNotice,
                     ) { payload ->
                         if (payload.length() == 0) {
                             editing = false
@@ -1130,6 +1565,22 @@ internal fun ScheduledTasksScreen(
                         remember(scheduleNavigation, activeClient.profile, active.id) {
                             scheduleNavigation.editSlot(activeClient.profile, active)
                         }
+                    val editRoomTargets =
+                        resolveCronRoomDeliveryTargets(
+                            targetProfile = activeClient.profile,
+                            authorizedOwners = owners,
+                            hostedGroupTargets = hostedGroupTargets,
+                            clientAuthorizedRooms = activeClient.authorizedRoomTargets(),
+                        )
+                    val editRoomNotice =
+                        if (activeClient.profile != client.profile &&
+                            authorizedRoomsForDisplay.isNotEmpty() &&
+                            editRoomTargets.isEmpty()
+                        ) {
+                            "当前跨 Bot 入口未授予托管群投递权限，已有群投递将保持不变；如需更改群投递，请先切换至「${botLabels[activeClient.profile] ?: activeClient.profile}」的定时任务页。"
+                        } else {
+                            null
+                        }
                     ScheduledTaskEditor(
                         original = active,
                         enabled = enabled,
@@ -1139,8 +1590,10 @@ internal fun ScheduledTasksScreen(
                         allowEdit = true,
                         avatars = avatars,
                         deliveryTargets = options.targets,
-                        hostedGroupTargets = if (activeClient.profile == client.profile) hostedGroupTargets else emptyList(),
+                        hostedGroupTargets = editRoomTargets,
                         modelCatalog = catalogForProfile(activeClient.profile),
+                        allRoomOptions = authorizedRoomsForDisplay,
+                        roomDeliveryNotice = editRoomNotice,
                     ) { payload ->
                         if (payload.length() == 0) {
                             editing = false
@@ -1174,47 +1627,71 @@ internal fun ScheduledTasksScreen(
                     val open: (ScheduledTask, String?) -> Unit = open@{ opened, ownerProfile ->
                         if (!canLeave()) return@open
                         selected = opened.id
-                        selectedOwnerProfile = ownerProfile ?: client.profile
+                        selectedOwnerProfile =
+                            ownerProfile?.takeIf(String::isNotBlank)
+                                ?: opened.profile?.takeIf(String::isNotBlank)
+                                ?: client.profile
                         notice = ""
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         val current = if (allBotsOverview) "全部 Bot" else botLabels[client.profile] ?: client.profile
-                        Box(Modifier.weight(1f)) {
-                            if (showMultiBotToggle) {
-                                val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
-                                TextButton(
-                                    onClick = { if (canLeave()) allBotsOverview = !allBotsOverview },
-                                    modifier = Modifier.testTag("schedule-scope").semantics { stateDescription = "切换到$other" },
-                                ) {
-                                    AppIcon(AppIconName.Robot, size = 18.dp)
-                                    Text(
-                                        current,
-                                        Modifier.weight(1f, fill = false).padding(start = 4.dp),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            } else {
-                                Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    AppIcon(AppIconName.Robot, size = 18.dp)
-                                    Text(
-                                        current,
-                                        Modifier.padding(start = 4.dp),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                        if (showMultiBotToggle) {
+                            val other = if (allBotsOverview) botLabels[client.profile] ?: client.profile else "全部 Bot"
+                            TextButton(
+                                onClick = { if (canLeave()) allBotsOverview = !allBotsOverview },
+                                modifier =
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("schedule-scope")
+                                        .semantics { stateDescription = "切换到$other" },
+                            ) {
+                                AppIcon(AppIconName.Robot, size = 18.dp)
+                                Text(
+                                    current,
+                                    Modifier.padding(start = 4.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Row(
+                                Modifier.heightIn(min = 48.dp).padding(start = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppIcon(AppIconName.Robot, size = 18.dp)
+                                Text(
+                                    current,
+                                    Modifier.padding(start = 4.dp),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
-                        TextButton(onClick = { if (canLeave()) managing = !managing }) {
-                            AppIcon(if (managing) AppIconName.Cron else AppIconName.Kanban, size = 18.dp)
-                            Text(if (managing) "回到时间线" else "全部计划", Modifier.padding(start = 4.dp))
-                        }
-                        if (!isSplitSecondary) {
-                            TextButton(onClick = create, enabled = !slot.submitted && loaded && enabled) {
-                                AppIcon(AppIconName.Add, size = 18.dp)
-                                Text("新建", Modifier.padding(start = 4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            TextButton(
+                                onClick = { if (canLeave()) managing = !managing },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                AppIcon(if (managing) AppIconName.Cron else AppIconName.Kanban, size = 18.dp)
+                                Text(if (managing) "回到时间线" else "全部计划", Modifier.padding(start = 4.dp))
+                            }
+                            if (!isSplitSecondary) {
+                                TextButton(
+                                    onClick = create,
+                                    enabled = !slot.submitted && loaded && enabled,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    AppIcon(AppIconName.Add, size = 18.dp)
+                                    Text("新建", Modifier.padding(start = 4.dp))
+                                }
                             }
                         }
                     }
@@ -1240,6 +1717,7 @@ internal fun ScheduledTasksScreen(
                                 onInquiry = { canLeave() && onInquiry(it) },
                                 onUnauthorized = onUnauthorized,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                                onManageAll = { if (canLeave()) managing = true },
                             )
                         }
                     } else {
@@ -1249,6 +1727,7 @@ internal fun ScheduledTasksScreen(
                                 loaded = loaded,
                                 onOpen = open,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                                hostedGroupTargets = authorizedRoomsForDisplay,
                             )
                         }
                     }
@@ -1266,19 +1745,23 @@ internal fun ScheduledTasksScreen(
                         botLabels[ownerProfile]
                             ?: sortedMultiBot.firstOrNull { it.ownerProfile == ownerProfile }?.ownerLabel
                             ?: ownerProfile
+                    val waitingKey = "$ownerProfile:${active.id}"
+                    val isWaitingForRun =
+                        waitingForRun.containsKey(waitingKey) ||
+                            activePendingAction?.operation == ScheduledOperation.RUN
                     ScheduledTaskDetail(
                         avatars = avatars,
                         job = active,
                         enabled = enabled,
-                        waiting = waitingForRun.containsKey(active.id),
+                        waiting = isWaitingForRun,
                         onEdit = {
-                            if (itemWritesAllowed) {
+                            if (itemWritesAllowed && activePendingAction == null) {
                                 editing = true
                                 notice = ""
                             }
                         },
                         onAction = { action ->
-                            if (itemWritesAllowed) {
+                            if (itemWritesAllowed && activePendingAction == null) {
                                 val expectedEnabled =
                                     when (action) {
                                         TaskAction.PAUSE -> false
@@ -1306,6 +1789,62 @@ internal fun ScheduledTasksScreen(
                         onUnauthorized = onUnauthorized,
                         isSplitSecondary = isSplitSecondary,
                         onBackToList = ::back,
+                        hostedGroupTargets = authorizedRoomsForDisplay,
+                        pendingAction = activePendingAction,
+                        onRefreshPendingAction = {
+                            if (canLeave()) {
+                                recheckList = true
+                                revision++
+                                detailHistoryRevision++
+                            }
+                        },
+                        onAcknowledgePendingAction = {
+                            if (store.clearPendingAction(ownerProfile, active.id)) {
+                                waitingForRun.remove(waitingKey)
+                                pendingActionRevision++
+                                notice = "已解除本机操作锁定，服务端任务未更改。"
+                            }
+                        },
+                        history = detailHistory,
+                        historyLoading = detailHistoryLoading,
+                        historyError = detailHistoryError,
+                        onRefreshHistory = { detailHistoryRevision++ },
+                        onLoadRunReply = { run ->
+                            try {
+                                Result.success(activeClient.jobReply(active.id, run, activeCache, force = false))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: ApiException) {
+                                if (error.httpCode == 401) onUnauthorized()
+                                Result.failure(error)
+                            } catch (error: Exception) {
+                                Result.failure(error)
+                            }
+                        },
+                        onInquireRun = { run ->
+                            val expected = run.inquiry(ownerProfile, active.id, active.name, ZoneId.systemDefault())
+                            if (expected != null && canLeave()) {
+                                scope.launch {
+                                    try {
+                                        val verifiedInquiry = activeClient.verifyInquiry(expected, 20, ZoneId.systemDefault())
+                                        currentCoroutineContext().ensureActive()
+                                        if (verifiedInquiry == null ||
+                                            detailHistory?.rows.orEmpty().none { it.id == expected.session } ||
+                                            activeCache?.cannotReadRun(active.id, expected.session) == true
+                                        ) {
+                                            notice = "本次执行无法核实，请刷新后再试"
+                                        } else if (!onInquiry(verifiedInquiry)) {
+                                            notice = "无法打开该 Bot 的私聊草稿，请确认权限后再试"
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: ApiException) {
+                                        if (error.httpCode == 401) onUnauthorized()
+                                        notice = "本次执行无法核实，请刷新后再试"
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
                 isSplitSecondary && selected != null -> {

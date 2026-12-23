@@ -17,6 +17,8 @@ internal data class ScheduledCreation(
     val repeat: Int?,
     val catchUp: Boolean?,
     val grace: Int?,
+    val script: String? = null,
+    val noAgent: Boolean = false,
 ) {
     override fun toString() = "ScheduledCreation(redacted)"
 
@@ -32,7 +34,9 @@ internal data class ScheduledCreation(
                     else -> taskInstant(raw)?.toString() ?: raw
                 }
             val delivery = field("deliver")
-            val isScriptOnly = payload.opt("no_agent") == true && !field("script").isNullOrBlank()
+            val scriptValue = field("script")
+            val isNoAgent = payload.opt("no_agent") == true
+            val isScriptOnly = isNoAgent && !scriptValue.isNullOrBlank()
             val promptValue = field("prompt") ?: if (isScriptOnly) "" else throw IllegalArgumentException("prompt required")
             return ScheduledCreation(
                 name = requireNotNull(field("name")),
@@ -53,6 +57,8 @@ internal data class ScheduledCreation(
                 repeat = payload.nativeInteger("repeat")?.toInt(),
                 catchUp = payload.opt("catch_up") as? Boolean,
                 grace = payload.nativeInteger("grace_minutes")?.toInt(),
+                script = scriptValue,
+                noAgent = isNoAgent,
             )
         }
     }
@@ -74,8 +80,9 @@ internal fun ScheduledDraft.creationFields(): JSONObject {
             intervalUnit = unit,
         )
     val zone = (timezone ?: phoneZone)?.let(ZoneId::of) ?: ZoneId.systemDefault()
+    val cleanScript = script?.trim()?.takeIf(String::isNotEmpty)
     return JSONObject().apply {
-        put("name", title.trim().ifEmpty { taskNameFromPrompt(prompt) })
+        put("name", title.trim().ifEmpty { taskNameFromPrompt(prompt.ifBlank { cleanScript.orEmpty() }) })
         put("prompt", prompt)
         put(
             "schedule",
@@ -91,5 +98,7 @@ internal fun ScheduledDraft.creationFields(): JSONObject {
             put("catch_up", true)
             put("grace_minutes", grace)
         }
+        if (cleanScript != null) put("script", cleanScript)
+        if (noAgent) put("no_agent", true)
     }
 }

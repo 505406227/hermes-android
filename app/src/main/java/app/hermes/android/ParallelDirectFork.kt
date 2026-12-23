@@ -48,6 +48,7 @@ internal class DirectForkAction(
                 return
             }
         val click = ++visit
+
         fun verifySelection() {
             if (click != visit || !canNavigate()) throw ParallelFailure("原会话或授权已变化。请重新核对。")
         }

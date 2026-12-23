@@ -19,6 +19,13 @@ class MobileHealthConnectExecutorTest {
 
     private class FakeHealthBackend(
         var availabilityState: HealthConnectAvailability = HealthConnectAvailability.Available,
+        val granted: MutableSet<String> =
+            (
+                HealthConnectPermissionCatalog.requiredReadPermissions(HEALTH_ANDROID_SUPPORTED_METRICS) +
+                    HealthConnectPermissionCatalog.requiredWritePermissions(MOBILE_CONNECTOR_HEALTH_WRITE_METRICS) +
+                    HealthConnectPermissionCatalog.backgroundReadPermission +
+                    HealthConnectPermissionCatalog.historyReadPermission
+            ).toMutableSet(),
     ) : HealthConnectBackend {
         val summed = mutableMapOf<String, List<HealthIntervalSample>>()
         val measured = mutableMapOf<String, List<HealthPointSample>>()
@@ -27,22 +34,29 @@ class MobileHealthConnectExecutorTest {
         var mindfulness: List<HealthIntervalSample> = emptyList()
         var workouts: List<HealthWorkoutRecord> = emptyList()
         val written = mutableListOf<HealthLogEntry>()
+        var readCalls = 0
 
         override fun availability(): HealthConnectAvailability = availabilityState
 
-        override suspend fun grantedPermissions(): Set<String> = emptySet()
+        override suspend fun grantedPermissions(): Set<String> = granted.toSet()
 
         override suspend fun readSummedIntervals(
             metric: String,
             start: Instant,
             end: Instant,
-        ): List<HealthIntervalSample> = summed[metric].orEmpty()
+        ): List<HealthIntervalSample> {
+            readCalls++
+            return summed[metric].orEmpty()
+        }
 
         override suspend fun readMeasuredPoints(
             metric: String,
             start: Instant,
             end: Instant,
-        ): List<HealthPointSample> = measured[metric].orEmpty()
+        ): List<HealthPointSample> {
+            readCalls++
+            return measured[metric].orEmpty()
+        }
 
         override suspend fun readBloodPressure(
             start: Instant,
@@ -453,6 +467,217 @@ class MobileHealthConnectExecutorTest {
             assertEquals(1500.0, series.getJSONObject(0).getDouble("value"), 0.01)
             assertTrue(series.getJSONObject(1).isNull("value"))
             assertEquals(1500.0, series.getJSONObject(2).getDouble("value"), 0.01)
+        }
+
+    @Test
+    fun summaryDefaultsOmittedMetricsToSharedScopeOnlyAndEmitsBuckets() =
+        runTest {
+            val backend = FakeHealthBackend()
+            backend.summed["steps"] =
+                listOf(
+                    HealthIntervalSample(
+                        start = Instant.parse("2026-05-01T08:00:00Z"),
+                        end = Instant.parse("2026-05-01T09:00:00Z"),
+                        value = 2500.0,
+                    ),
+                )
+            backend.measured["heart_rate"] =
+                listOf(HealthPointSample(Instant.parse("2026-05-01T08:30:00Z"), 72.0))
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+
+            // Upstream 2.0.4 allows omitting `metrics`: defaults ONLY to allowedReadMetrics (never unshared metrics).
+            val result =
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-03T00:00:00Z"),
+                    allowedReadMetrics = setOf("steps"),
+                )
+            val metrics = result.getJSONObject("metrics")
+            assertTrue(metrics.has("steps"))
+            assertFalse(metrics.has("heart_rate"))
+            assertEquals(2500.0, metrics.getJSONObject("steps").getDouble("total"), 0.01)
+            assertEquals(2, result.getJSONArray("buckets").length())
+
+            // Empty allowedReadMetrics fails closed when metrics is omitted; empty or non-array `metrics` rejected.
+            assertLogError<MobileHealthPermissionException> {
+                executor.executeWireSummary(
+                    arguments =
+                        JSONObject()
+                            .put("start", "2026-05-01T00:00:00Z")
+                            .put("end", "2026-05-02T00:00:00Z"),
+                    allowedReadMetrics = emptySet(),
+                )
+            }
+            for (badMetrics in listOf<Any>(JSONArray(), "steps", 42)) {
+                assertLogError<MobileHealthRequestException> {
+                    executor.executeWireSummary(
+                        arguments =
+                            JSONObject()
+                                .put("start", "2026-05-01T00:00:00Z")
+                                .put("end", "2026-05-02T00:00:00Z")
+                                .put("metrics", badMetrics),
+                        allowedReadMetrics = setOf("steps"),
+                    )
+                }
+            }
+        }
+
+    @Test
+    fun healthLogAppliesUpstreamTopLevelDateAndFoodToNutritionEntriesAndValidatesBounds() =
+        runTest {
+            val backend = FakeHealthBackend()
+            val executor = MobileHealthConnectExecutor(backend, fixedClock)
+
+            // Upstream 2.0.4 schema places `date` and `food` at top level of `health.log` arguments.
+            val topLevelArgs =
+                JSONObject()
+                    .put(
+                        "entries",
+                        JSONArray()
+                            .put(JSONObject().put("metric", "dietary_energy").put("value", 320))
+                            .put(JSONObject().put("metric", "protein").put("value", 24))
+                            .put(JSONObject().put("metric", "water").put("value", 250)),
+                    ).put("date", "2026-05-09T12:30:00+08:00")
+                    .put("food", "Synthetic Oat Bowl")
+
+            val result =
+                executor.executeWireLog(
+                    arguments = topLevelArgs,
+                    allowedWriteMetrics = setOf("dietary_energy", "protein", "water"),
+                )
+            assertEquals(3, result.getInt("count"))
+            assertEquals(3, backend.written.size)
+            assertTrue(backend.written.all { it.date.toString() == "2026-05-09T12:30+08:00" })
+            assertEquals("Synthetic Oat Bowl", backend.written[0].food)
+            assertEquals("Synthetic Oat Bowl", backend.written[1].food)
+            // Non-nutrition entries do not fabricate a food tag from top-level `food`.
+            assertEquals(null, backend.written[2].food)
+
+            // Invalid top-level date (>1y old, >24h future, non-string) or control-char food fail before writing.
+            val writtenBefore = backend.written.size
+            for (badArgs in listOf(
+                JSONObject()
+                    .put("entries", JSONArray().put(JSONObject().put("metric", "water").put("value", 200)))
+                    .put("date", "2024-01-01T00:00:00Z"),
+                JSONObject()
+                    .put("entries", JSONArray().put(JSONObject().put("metric", "water").put("value", 200)))
+                    .put("date", "2026-05-12T12:00:00Z"),
+                JSONObject()
+                    .put("entries", JSONArray().put(JSONObject().put("metric", "water").put("value", 200)))
+                    .put("date", 12345),
+                JSONObject()
+                    .put("entries", JSONArray().put(JSONObject().put("metric", "protein").put("value", 10)))
+                    .put("food", "bad\u0000food"),
+            )) {
+                assertLogError<MobileHealthRequestException> {
+                    executor.executeWireLog(badArgs, setOf("water", "protein"))
+                }
+            }
+            assertEquals(writtenBefore, backend.written.size)
+        }
+
+    @Test
+    fun enforcesRealHealthConnectReadWriteBackgroundAndRestingEnergyPermissionsAtomically() =
+        runTest {
+            val summaryArgs =
+                JSONObject()
+                    .put("start", "2026-05-01T00:00:00Z")
+                    .put("end", "2026-05-02T00:00:00Z")
+
+            // 1. Read permission missing -> throws BEFORE reading (never masquerades as empty data).
+            val readBackend = FakeHealthBackend(granted = mutableSetOf())
+            val readExecutor = MobileHealthConnectExecutor(readBackend, fixedClock)
+            for (metric in listOf("steps", "cycling_distance", "walking_heart_rate", "body_mass_index", "resting_energy")) {
+                assertLogError<MobileHealthPermissionException> {
+                    readExecutor.executeWireSummary(
+                        JSONObject(summaryArgs.toString()).put("metrics", JSONArray(listOf(metric))),
+                        allowedReadMetrics = setOf(metric),
+                    )
+                }
+            }
+            assertEquals(0, readBackend.readCalls)
+
+            // 2. READ vs WRITE separation: write permission does NOT authorize read, read does NOT authorize write.
+            val writeOnlyBackend =
+                FakeHealthBackend(
+                    granted = HealthConnectPermissionCatalog.requiredWritePermissions(listOf("weight")).toMutableSet(),
+                )
+            val writeOnlyExecutor = MobileHealthConnectExecutor(writeOnlyBackend, fixedClock)
+            assertLogError<MobileHealthPermissionException> {
+                writeOnlyExecutor.executeWireSummary(
+                    JSONObject(summaryArgs.toString()).put("metrics", JSONArray(listOf("weight"))),
+                    allowedReadMetrics = setOf("weight"),
+                )
+            }
+            val readOnlyBackend =
+                FakeHealthBackend(
+                    granted = HealthConnectPermissionCatalog.requiredReadPermissions(listOf("weight")).toMutableSet(),
+                )
+            val readOnlyExecutor = MobileHealthConnectExecutor(readOnlyBackend, fixedClock)
+            assertLogError<MobileHealthPermissionException> {
+                readOnlyExecutor.executeWireLog(
+                    JSONObject().put("entries", JSONArray().put(JSONObject().put("metric", "weight").put("value", 68.5))),
+                    allowedWriteMetrics = setOf("weight"),
+                )
+            }
+            assertEquals(0, readOnlyBackend.written.size)
+
+            // 3. Multi-entry log fails atomically (0 writes) when ANY entry lacks OS write permission.
+            val partialWriteBackend =
+                FakeHealthBackend(
+                    granted = HealthConnectPermissionCatalog.requiredWritePermissions(listOf("water")).toMutableSet(),
+                )
+            val partialWriteExecutor = MobileHealthConnectExecutor(partialWriteBackend, fixedClock)
+            assertLogError<MobileHealthPermissionException> {
+                partialWriteExecutor.executeWireLog(
+                    JSONObject().put(
+                        "entries",
+                        JSONArray()
+                            .put(JSONObject().put("metric", "water").put("value", 200))
+                            .put(JSONObject().put("metric", "weight").put("value", 68.5)),
+                    ),
+                    allowedWriteMetrics = setOf("water", "weight"),
+                )
+            }
+            assertEquals(0, partialWriteBackend.written.size)
+
+            // 4. resting_energy succeeds with BMR-only permission without over-requiring Total+Active.
+            val bmrOnlyBackend =
+                FakeHealthBackend(
+                    granted = mutableSetOf("android.permission.health.READ_BASAL_METABOLIC_RATE"),
+                )
+            val bmrExecutor = MobileHealthConnectExecutor(bmrOnlyBackend, fixedClock)
+            val bmrSummary =
+                bmrExecutor.executeWireSummary(
+                    JSONObject(summaryArgs.toString()).put("metrics", JSONArray(listOf("resting_energy"))),
+                    allowedReadMetrics = setOf("resting_energy"),
+                )
+            assertTrue(bmrSummary.getJSONObject("metrics").has("resting_energy"))
+
+            // 5. Background summary requires PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND.
+            val fgOnlyBackend =
+                FakeHealthBackend(
+                    granted = HealthConnectPermissionCatalog.requiredReadPermissions(listOf("steps")).toMutableSet(),
+                )
+            val fgOnlyExecutor = MobileHealthConnectExecutor(fgOnlyBackend, fixedClock)
+            assertLogError<MobileHealthPermissionException> {
+                fgOnlyExecutor.executeWireSummary(
+                    JSONObject(summaryArgs.toString()).put("metrics", JSONArray(listOf("steps"))),
+                    allowedReadMetrics = setOf("steps"),
+                    inBackground = true,
+                )
+            }
+            assertEquals(0, fgOnlyBackend.readCalls)
+            fgOnlyBackend.granted.add(HealthConnectPermissionCatalog.backgroundReadPermission)
+            val bgOk =
+                fgOnlyExecutor.executeWireSummary(
+                    JSONObject(summaryArgs.toString()).put("metrics", JSONArray(listOf("steps"))),
+                    allowedReadMetrics = setOf("steps"),
+                    inBackground = true,
+                )
+            assertTrue(bgOk.getJSONObject("metrics").has("steps"))
         }
 
     private suspend inline fun <reified T : Throwable> assertLogError(block: suspend () -> Unit) {

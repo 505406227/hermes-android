@@ -14,8 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -32,7 +32,10 @@ import kotlinx.coroutines.withContext
 internal val LocalPhoneApi = staticCompositionLocalOf<Api?> { null }
 
 @Composable
-internal fun ExportDocument(text: String, table: AssistantTable? = null) {
+internal fun ExportDocument(
+    text: String,
+    table: AssistantTable? = null,
+) {
     val save = currentDeliverySaver() ?: return
     val context = LocalContext.current
     var open by remember(text, table) { mutableStateOf(false) }
@@ -48,19 +51,21 @@ internal fun ExportDocument(text: String, table: AssistantTable? = null) {
             TextButton(onClick = { open = true }) { Text("保存表格") }
         }
         if (open) {
-            val tables = remember(text, table) {
-                if (table != null) listOf(table) else assistantRichBlocks(text).mapNotNull { it.table }
-            }
+            val tables =
+                remember(text, table) {
+                    if (table != null) listOf(table) else assistantRichBlocks(text).mapNotNull { it.table }
+                }
             val title = if (table != null) "对比表" else documentTitle(text)
             ContextActionMenu(true, { open = false }) {
                 for (format in OfficeFormat.entries) {
                     if (table != null && format != OfficeFormat.Excel) continue
                     if (format == OfficeFormat.Excel && tables.size !in 1..16) continue
-                    val icon = when (format) {
-                        OfficeFormat.Word -> AppIconName.Doc
-                        OfficeFormat.Excel -> AppIconName.Analytics
-                        OfficeFormat.Slides -> AppIconName.SplitH
-                    }
+                    val icon =
+                        when (format) {
+                            OfficeFormat.Word -> AppIconName.Doc
+                            OfficeFormat.Excel -> AppIconName.Analytics
+                            OfficeFormat.Slides -> AppIconName.SplitH
+                        }
                     ContextActionItem(format.label, simpleIcon(icon)) {
                         open = false
                         save("$title.${format.ext}", format.mime) {
@@ -97,15 +102,20 @@ internal fun phoneOfficeLibrary(actions: LibraryActions): List<OfficeFile> {
     val context = LocalContext.current
     val resume = rememberProfileResumeRevision()
     val files by produceState<List<OfficeFile>>(emptyList(), api, actions.owner, resume) {
-        value = withContext(Dispatchers.IO) {
-            val home = context.noBackupFilesDir
-            val dir = java.io.File(home.canonicalFile, "hermes-home/.hermes/android-exports")
-            if (dir.canonicalFile != dir) return@withContext emptyList()
-            dir.listFiles().orEmpty().asSequence()
-                .filter { it.extension == "json" }
-                .mapNotNull { officeFile(home, it.nameWithoutExtension) }
-                .sortedByDescending { it.file.lastModified() }.toList()
-        }
+        value =
+            withContext(Dispatchers.IO) {
+                val home = context.noBackupFilesDir
+                val dir = java.io.File(home.canonicalFile, "hermes-home/.hermes/android-exports")
+                if (dir.canonicalFile != dir) return@withContext emptyList()
+                dir
+                    .listFiles()
+                    .orEmpty()
+                    .asSequence()
+                    .filter { it.extension == "json" }
+                    .mapNotNull { officeFile(home, it.nameWithoutExtension) }
+                    .sortedByDescending { it.file.lastModified() }
+                    .toList()
+            }
     }
     return files.filter { it.available(api, actions) }
 }
@@ -167,7 +177,10 @@ internal fun OfficeFileRow(
 }
 
 /** Share the same save journal between a reply and its authorized preview. */
-internal fun SafeLibraryArtifact.saveOwner(account: String, delivery: Boolean = true): String {
+internal fun SafeLibraryArtifact.saveOwner(
+    account: String,
+    delivery: Boolean = true,
+): String {
     val owner = if (delivery) "$account:delivery" else account
     return "$owner:${inIndexScope(id)}:$messageId"
 }
@@ -180,8 +193,10 @@ internal fun GeneratedFileRow(
     source: PrivateFileSource,
 ) {
     GeneratedFileCard(file, source.actions) {
-        source.current() && file.profile == source.profile &&
-            file.sessionId in source.sessions && source.actions.privateAllowed(file.profile, file.sessionId)
+        source.current() &&
+            file.profile == source.profile &&
+            file.sessionId in source.sessions &&
+            source.actions.privateAllowed(file.profile, file.sessionId)
     }
 }
 
@@ -203,51 +218,69 @@ internal fun GeneratedFileCard(
     }
 
     val canonical = actions.resolveGenerated(file)
-    val edited = canonical?.let(actions.editor)?.edited == true
+    val record = canonical ?: file
+    val edited = record.let(actions.editor)?.edited == true
     val preview = canonical?.takeIf { reference.hasLibraryPreview && actions.canRead(it) }
     var open by remember(actions.accessId, file) { mutableStateOf<LibraryChoice?>(null) }
-    val onPreview: (() -> Unit)? = preview?.let { item ->
-        {
-            val grant = actions.captureItem(item)
-            if (allowed() && grant() && actions.resolveGenerated(file) == item) {
-                open = LibraryChoice(item, grant)
+    val onPreview: (() -> Unit)? =
+        preview?.let { item ->
+            {
+                val grant = actions.captureItem(item)
+                if (allowed() && grant() && actions.resolveGenerated(file) == item) {
+                    open = LibraryChoice(item, grant)
+                }
             }
         }
-    }
 
     if (reference.large || reference.media) {
-        ManagedSaveCard(canonical ?: file, actions, allowed, showTitle = true, onPreview = onPreview)
+        ManagedSaveCard(record, actions, allowed, showTitle = true, onPreview = onPreview)
     } else {
-        val record = canonical ?: file
         val owner = record.saveOwner(actions.owner)
         var saved by remember(owner, actions.accessId) { mutableStateOf<SavedDelivery?>(null) }
-        val save = rememberDeliverySaver(
-            owner,
-            allowed,
-            capture = {
-                val grant = actions.capture(file.profile, file.sessionId)
-                val route = actions.networkGrant()
-                val check: DeliveryPermission = { grant?.invoke() == true && route() && allowed() }
-                if (canonical == null) check else actions.captureItem(record, transfer = true)
-            },
-            recheck = { client.source(record, client.lease(record, allowed)) },
-            onSaved = { saved = it },
-        ) { message ->
-            if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-        }
+        val save =
+            rememberDeliverySaver(
+                owner,
+                allowed,
+                capture = {
+                    if (canonical != null) {
+                        actions.captureItem(record, transfer = true)
+                    } else if (actions.editor(record)?.edited == true) {
+                        { false }
+                    } else {
+                        val grant = actions.capture(file.profile, file.sessionId)
+                        val route = actions.networkGrant()
+                        val check: DeliveryPermission = {
+                            grant?.invoke() == true && route() && allowed() && actions.editor(record)?.edited != true
+                        }
+                        check
+                    }
+                },
+                recheck = { client.source(record, client.lease(record, allowed)) },
+                onSaved = { saved = it },
+            ) { message ->
+                if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
         DocumentCard(
             label = file.title,
             tag = "generated-file",
             image = reference.mime.startsWith("image/"),
-            detail = when {
-                edited -> "已在手机上编辑"
-                preview == null -> "保存原件 · ${formatArtifactSize(reference.size)}"
-                else -> "预览 · ${formatArtifactSize(reference.size)}"
-            },
+            detail =
+                when {
+                    edited -> "已在手机上编辑"
+                    preview == null -> "保存原件 · ${formatArtifactSize(reference.size)}"
+                    else -> "预览 · ${formatArtifactSize(reference.size)}"
+                },
             onPreview = onPreview,
-            download = if (edited) null else ({
-                save.toDownloads(file.title, reference.mime) { client.download(record, allowed) }
-            }),
+            download =
+                if (edited) {
+                    null
+                } else {
+                    (
+                        {
+                            save.toDownloads(file.title, reference.mime) { client.download(record, allowed) }
+                        }
+                    )
+                },
         ) {
             if (!edited) save(file.title, reference.mime) { client.download(record, allowed) }
         }
@@ -290,7 +323,8 @@ internal fun DocumentHeading(
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth()
+        Modifier
+            .fillMaxWidth()
             .heightIn(min = 56.dp)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -314,7 +348,10 @@ private fun DocumentCard(
 ) {
     val primary = onPreview ?: save
     Column(
-        Modifier.fillMaxWidth().hermesSegmentedCard(0, 1).testTag(tag)
+        Modifier
+            .fillMaxWidth()
+            .hermesSegmentedCard(0, 1)
+            .testTag(tag)
             .clickable(onClickLabel = if (onPreview != null) "预览文件" else "保存原件", onClick = primary),
     ) {
         DocumentHeading(label, image, onPreview != null)
