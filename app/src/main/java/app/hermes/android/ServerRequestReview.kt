@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -185,6 +187,7 @@ internal fun ServerRequestDialogSurface(
     actions: @Composable () -> Unit,
     body: @Composable ColumnScope.() -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val colors = HermesDesign.colors
     val spacing = HermesDesign.dimens.spacing
     val shape = RoundedCornerShape(24.dp)
@@ -643,16 +646,17 @@ internal fun ServerRequestNonFocusableBanner(
     tag: String,
 ) {
     val dimens = HermesDesign.dimens
+    val scheme = MaterialTheme.colorScheme
     val semantic = HermesDesign.semanticColors
     val typography = HermesDesign.typography
     val viewport = LocalServerRequestViewport.current
     val shape = RoundedCornerShape(dimens.radii.card)
     val containerColor =
-        if (tone == HermesBadgeTone.Danger) semantic.dangerContainer else semantic.coachCardContainer
+        if (tone == HermesBadgeTone.Danger) semantic.dangerContainer else scheme.surfaceContainerHigh
     val contentColor =
-        if (tone == HermesBadgeTone.Danger) semantic.onDangerContainer else semantic.onCoachCard
+        if (tone == HermesBadgeTone.Danger) semantic.onDangerContainer else scheme.onSurface
     val borderColor =
-        if (tone == HermesBadgeTone.Danger) semantic.danger.copy(alpha = 0.6f) else semantic.coachCardBorder
+        if (tone == HermesBadgeTone.Danger) semantic.danger.copy(alpha = 0.6f) else scheme.outlineVariant
 
     Popup(
         alignment = Alignment.TopCenter,
@@ -667,6 +671,7 @@ internal fun ServerRequestNonFocusableBanner(
             modifier =
                 Modifier
                     .fillMaxWidth()
+                    .statusBarsPadding()
                     .then(if (viewport.maxWidth != null) Modifier.widthIn(max = viewport.maxWidth) else Modifier)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = Alignment.TopCenter,

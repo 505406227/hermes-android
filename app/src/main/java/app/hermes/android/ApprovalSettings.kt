@@ -95,16 +95,10 @@ internal fun BotDefaultApproval(
     store: BotProfileStore,
     profile: String,
 ) {
-    val scheme = MaterialTheme.colorScheme
+    SelfAppControlGuard.ProtectScreen()
     val grant = store.avatarGrant(profile) ?: return
     key(store, profile, grant) {
         SettingsSectionHeader("Bot 默认审批")
-        Text(
-            text = "影响此 Bot 的私聊和群聊",
-            modifier = Modifier.padding(start = 8.dp),
-            color = scheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
         ApprovalSetting<BotApprovalMode>(
             loadOrSave = { requested ->
                 if (requested == null) {
@@ -161,25 +155,22 @@ private fun BotApprovalChoices(
         }
     }
     pending?.let { next ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pending = null },
-            title = { Text("为 @$profile 启用${next.label}？") },
-            text = {
-                Text(
-                    if (next == BotApprovalMode.Off) {
-                        "此 Bot 的私聊和群聊将跳过常规审批。部分操作可能直接执行。设备权限和服务器限制仍有效。"
-                    } else {
-                        "此 Bot 的私聊和群聊将使用智能审批。部分操作可能自动获批。设备权限和服务器限制仍有效。"
-                    },
-                )
+        SettingsConfirmDialog(
+            title = "为 @$profile 启用${next.label}？",
+            impact =
+                if (next == BotApprovalMode.Off) {
+                    "将跳过此 Bot 的常规审批，部分操作会直接执行。设备权限和服务器限制仍生效。"
+                } else {
+                    "低风险操作将自动获批。设备权限和服务器限制仍生效。"
+                },
+            confirmLabel = "启用${next.label}",
+            destructive = next == BotApprovalMode.Off,
+            confirmEnabled = enabled,
+            onConfirm = {
+                pending = null
+                choose(next)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    pending = null
-                    choose(next)
-                }, enabled = enabled) { Text("启用${next.label}") }
-            },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } },
+            onDismiss = { pending = null },
         )
     }
 }
@@ -242,6 +233,7 @@ internal fun MemberApprovalSheet(
     retains: DeliveryPermission = { true },
     onDismiss: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val canManageLocal =
         canManageMemberLocalApproval(
@@ -286,12 +278,6 @@ internal fun MemberApprovalSheet(
         if (canManageLocal && grant != null && retains()) {
             key(store, room.key, member.id, member.profile, grant) {
                 SettingsSectionHeader("Bot 默认审批")
-                Text(
-                    text = "影响此 Bot 的私聊和群聊",
-                    modifier = Modifier.padding(start = 8.dp),
-                    color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
                 ApprovalSetting<BotApprovalMode>(
                     loadOrSave = { accessMemberApprovalMode(store, room, member, it, grant, retains) },
                     cache = { store.cachedApproval(member.profile) },
@@ -300,19 +286,25 @@ internal fun MemberApprovalSheet(
                     BotApprovalChoices(member.profile, current, enabled, choose)
                 }
                 if (!store.directoryVerified) {
-                    SettingsNoticeCard("请先刷新 Bot 列表，核对访问权限。")
+                    Text(
+                        text = "请先刷新 Bot 列表以核对权限。",
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
+        } else if (!member.isLocal) {
+            Text(
+                text = "请在此成员所属的服务器上修改审批设置。",
+                modifier = Modifier.padding(horizontal = 8.dp),
+                color = scheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         } else {
             SettingsNoticeCard(
-                text =
-                    if (!member.isLocal) {
-                        "请在此成员所属的服务器上修改审批设置。"
-                    } else {
-                        "你没有权限修改此 Bot 的审批设置。"
-                    },
-                tone = if (!member.isLocal) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
-                iconRes = R.drawable.ic_info,
+                text = "你没有权限修改此 Bot 的审批设置。",
+                tone = HermesBadgeTone.Warning,
             )
         }
     }

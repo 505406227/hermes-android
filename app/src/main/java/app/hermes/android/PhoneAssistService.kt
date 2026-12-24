@@ -2,7 +2,10 @@ package app.hermes.android
 
 import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -12,19 +15,203 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
-internal data class GuideWindow(val pkg: String, val id: Int)
+internal data class GuideWindow(
+    val pkg: String,
+    val id: Int,
+)
+
+/**
+ * Ironclad anti-self-escalation guard for Hermes Android (`context.packageName`).
+ * While any permission/grant policy editor or confirmation surface is active
+ * ([protectedScreenDepth] > 0), [PhoneAssistService] refuses automated screen reads
+ * and clicks on Hermes Android itself so prompt injection can never self-grant permissions.
+ */
+internal object SelfAppControlGuard {
+    private val depth = AtomicInteger(0)
+
+    val protectedScreenDepth: Int
+        get() = depth.get().coerceAtLeast(0)
+
+    val isProtected: Boolean
+        get() = depth.get() > 0
+
+    fun enter(): AutoCloseable {
+        depth.incrementAndGet()
+        val closed = AtomicBoolean(false)
+        return AutoCloseable {
+            if (closed.compareAndSet(false, true)) {
+                depth.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    fun exit() {
+        depth.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+    }
+
+    fun resetForTest() {
+        depth.set(0)
+    }
+
+    @Composable
+    fun ProtectScreen() {
+        DisposableEffect(Unit) {
+            val token = enter()
+            onDispose { token.close() }
+        }
+    }
+}
 
 internal fun PhoneAssistPolicy.taskDuration(grant: GuideGrant?): Long? =
     if (grant == null) effectiveDuration(MANUAL_ASSIST_DURATION_MS) else null
 
+internal fun autonomousGuideStopKey(
+    accountIdentity: String,
+    profile: String,
+    grant: GuideGrant,
+    grantId: String? = null,
+    expiresAtWallMs: Long? = null,
+    grantCreatedAtWallMs: Long? = null,
+): String =
+    "$accountIdentity\u0000" +
+        phoneTextDigest(
+            "$profile\u0000${grantId.orEmpty()}\u0000${expiresAtWallMs ?: -1L}\u0000${grantCreatedAtWallMs ?: -1L}\u0000" +
+                "${grant.readAll}\u0000${grant.controlAll}\u0000${grant.fill}\u0000" +
+                "${grant.allowSelfApp}\u0000${grant.allowSystemUi}\u0000" +
+                "${grant.allowSelfAppControl}\u0000${grant.allowSystemUiControl}\u0000" +
+                "${grant.apps.sorted().joinToString(",")}\u0000${grant.controls.sorted().joinToString(",")}",
+        )
+
 class PhoneAssistService : AccessibilityService() {
+    private class AutonomousGuideSpec(
+        val source: GuideSource,
+        val grant: GuideGrant,
+        val grantId: String?,
+        val expiresAtWallMs: Long?,
+        val grantCreatedAtWallMs: Long?,
+    ) {
+        fun stopKey(): String =
+            autonomousGuideStopKey(
+                accountIdentity = source.account.storage.identity,
+                profile = source.profile,
+                grant = grant,
+                grantId = grantId,
+                expiresAtWallMs = expiresAtWallMs,
+                grantCreatedAtWallMs = grantCreatedAtWallMs,
+            )
+    }
+
     internal companion object {
         var active by mutableStateOf<PhoneAssistService?>(null)
             private set
+
+        @Volatile
+        private var autonomousDesired: AutonomousGuideSpec? = null
+
+        private val stoppedAutonomousKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        private fun runOnMain(block: () -> Unit) {
+            val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+            if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                block()
+            } else {
+                Handler(mainLooper).post(block)
+            }
+        }
+
+        /**
+         * Synchronizes autonomous screen-control registration with the active persisted [grant].
+         * - When [grant] is valid and Accessibility is active, automatically starts/updates
+         *   [ScreenGuideSession] & [PhoneComputerAccess] without requiring manual [GuideSetup].
+         * - When [grant] is null (revoked, expired, or switched bot/account), immediately tears down
+         *   any active autonomous session while leaving explicit manual [GuideSetup] tasks and
+         *   previously user-stopped grant keys untouched.
+         */
+        internal fun syncAutonomousGuideGrant(
+            source: GuideSource?,
+            grant: GuideGrant?,
+            grantId: String? = null,
+            expiresAtWallMs: Long? = null,
+            grantCreatedAtWallMs: Long? = null,
+        ) {
+            runOnMain {
+                val expired = expiresAtWallMs != null && System.currentTimeMillis() >= expiresAtWallMs
+                if (source == null || grant == null || !grant.valid || !source.authorized() || expired) {
+                    autonomousDesired = null
+                    active?.let { service ->
+                        if (service.task?.autonomous == true) {
+                            service.finishSessionInternal(markAutonomousStopped = false)
+                        }
+                    }
+                    return@runOnMain
+                }
+                val spec = AutonomousGuideSpec(source, grant, grantId, expiresAtWallMs, grantCreatedAtWallMs)
+                autonomousDesired = spec
+                active?.applyAutonomousDesired()
+            }
+        }
+
+        internal fun syncAutonomousGuideGrant(
+            source: GuideSource?,
+            store: MobileGrantStore,
+            subject: MobileGrantSubject?,
+            nowWallMs: Long = System.currentTimeMillis(),
+            activeTaskId: String? = null,
+            activeSessionId: String? = null,
+        ) {
+            if (source == null || subject == null) {
+                syncAutonomousGuideGrant(null, null)
+                return
+            }
+            val resolved =
+                activeAutonomousGuideGrant(
+                    store = store,
+                    subject = subject,
+                    nowWallMs = nowWallMs,
+                    activeTaskId = activeTaskId,
+                    activeSessionId = activeSessionId,
+                )
+            syncAutonomousGuideGrant(
+                source = source,
+                grant = resolved?.second,
+                grantId = resolved?.first?.grantId,
+                expiresAtWallMs = resolved?.first?.expiresAtWallMs,
+                grantCreatedAtWallMs = resolved?.first?.createdAtWallMs,
+            )
+        }
+
+        internal fun clearAutonomousGuideGrant() {
+            syncAutonomousGuideGrant(null, null)
+        }
+
+        /**
+         * Clears explicitly user-stopped autonomous grant keys for [accountIdentity] (e.g. on
+         * account sign-out), or all accounts when null. Never called merely on bot switch or
+         * transport reconnect.
+         */
+        internal fun clearStoppedAutonomousGrants(accountIdentity: String? = null) {
+            if (accountIdentity == null) {
+                stoppedAutonomousKeys.clear()
+            } else {
+                val prefix = "$accountIdentity\u0000"
+                stoppedAutonomousKeys.removeIf { it.startsWith(prefix) }
+            }
+        }
+
+        internal fun markAutonomousStopKey(stopKey: String) {
+            stoppedAutonomousKeys.add(stopKey)
+        }
+
+        internal fun isAutonomousStopKeyRecorded(stopKey: String): Boolean = stopKey in stoppedAutonomousKeys
     }
 
     private class Task(
@@ -36,10 +223,16 @@ class PhoneAssistService : AccessibilityService() {
         val action: PageTask,
         val grant: GuideGrant?,
         val eligible: Set<String>,
+        val systemUiPackages: Set<String>,
+        val imePackage: String?,
+        val autonomous: Boolean = false,
+        val autonomousStopKey: String? = null,
+        val expiresAtWallMs: Long? = null,
     ) {
         val opened = SystemClock.elapsedRealtime()
         val authentication = owner.api.nativeGateway.authenticationGeneration
         var revocation: kotlinx.coroutines.DisposableHandle? = null
+
         // Exists only during one authorized call. No tree or page history is kept here.
         var window: GuideVisualOwner? = null
         var reachedTarget = false
@@ -55,23 +248,26 @@ class PhoneAssistService : AccessibilityService() {
     private val nextPage = Runnable { task?.let { collectPage(it) } }
     private val expire = Runnable { finishSession() }
     private val refresh = Runnable { updateTarget() }
+
     // Revocation and lock checks need no accessibility events and never examine foreground content.
-    private val checkGrant = object : Runnable {
-        override fun run() {
-            val current = task?.takeIf { it.grant != null } ?: return
-            if (!permitted(current)) return finishSession()
-            handler.postDelayed(this, 1000L)
+    private val checkGrant =
+        object : Runnable {
+            override fun run() {
+                val current = task?.takeIf { it.grant != null } ?: return
+                if (!permitted(current)) return finishSessionInternal(markAutonomousStopped = false)
+                handler.postDelayed(this, 1000L)
+            }
         }
-    }
     private var screenOff: AutoCloseable? = null
+    private var userPresentReceiver: BroadcastReceiver? = null
     private val shortcut =
         object : AccessibilityButtonController.AccessibilityButtonCallback() {
             override fun onClicked(controller: AccessibilityButtonController) {
                 val pending = task
-            if (pending?.client != null) {
-                finishSession()
-                return
-            }
+                if (pending?.client != null) {
+                    finishSession()
+                    return
+                }
                 if (pending?.reply == null && !PhoneAssist.policy(this@PhoneAssistService).canUseShortcut) {
                     PhoneAssist.notice(this@PhoneAssistService, "请在「自动化 → 提取页面文字」开启快捷按钮")
                     return
@@ -82,10 +278,87 @@ class PhoneAssistService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        if (active !== this) active?.finishSession()
+        if (active !== this) active?.finishSessionInternal(markAutonomousStopped = false)
         active = this
         accessibilityButtonController.registerAccessibilityButtonCallback(shortcut, handler)
-        if (screenOff == null) screenOff = phoneLock.observe(::finishSession)
+        if (screenOff == null) {
+            screenOff = phoneLock.observe { finishSessionInternal(markAutonomousStopped = false) }
+        }
+        if (userPresentReceiver == null) {
+            val receiver =
+                object : BroadcastReceiver() {
+                    override fun onReceive(
+                        context: Context,
+                        intent: Intent,
+                    ) {
+                        if (intent.action == Intent.ACTION_USER_PRESENT) {
+                            handler.post { applyAutonomousDesired() }
+                        }
+                    }
+                }
+            runCatching {
+                registerReceiver(
+                    receiver,
+                    IntentFilter(Intent.ACTION_USER_PRESENT),
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+                userPresentReceiver = receiver
+            }
+        }
+        applyAutonomousDesired()
+    }
+
+    private fun applyAutonomousDesired() {
+        if (active !== this) return
+        val spec = autonomousDesired
+        if (spec == null) {
+            if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
+            return
+        }
+        val stopKey = spec.stopKey()
+        if (stopKey in stoppedAutonomousKeys) {
+            if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
+            return
+        }
+        if (spec.expiresAtWallMs != null && System.currentTimeMillis() >= spec.expiresAtWallMs) {
+            autonomousDesired = null
+            if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
+            return
+        }
+        val account = DashboardSessions.get(this).account
+        if (account !== spec.source.account || !spec.source.authorized() || !unlocked()) {
+            if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
+            return
+        }
+        val systemUiPkgs = phoneAssistSystemUiPackages(this)
+        val resolvedGrant = spec.grant.resolveForDevice(packageName, systemUiPkgs)
+        if (!resolvedGrant.valid) {
+            if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
+            return
+        }
+        val existing = task
+        if (existing != null) {
+            if (!existing.autonomous) return
+            val unchanged =
+                existing.client?.source?.account === spec.source.account &&
+                    existing.client?.source?.profile == spec.source.profile &&
+                    existing.client?.source?.authentication == spec.source.authentication &&
+                    existing.client?.source?.access === spec.source.access &&
+                    existing.grant == resolvedGrant &&
+                    existing.expiresAtWallMs == spec.expiresAtWallMs &&
+                    existing.autonomousStopKey == stopKey
+            if (unchanged) return
+            finishSessionInternal(markAutonomousStopped = false)
+        }
+        val session = ScreenGuideSession(this, spec.source, resolvedGrant)
+        begin(
+            target = null,
+            reply = null,
+            client = session,
+            autonomous = true,
+            autonomousStopKey = stopKey,
+            expiresAtWallMs = spec.expiresAtWallMs,
+        )
     }
 
     internal fun begin(
@@ -93,6 +366,9 @@ class PhoneAssistService : AccessibilityService() {
         reply: String?,
         client: ScreenGuideSession? = null,
         action: PageTask = PageTask.Excerpt,
+        autonomous: Boolean = false,
+        autonomousStopKey: String? = null,
+        expiresAtWallMs: Long? = null,
     ): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         val account = DashboardSessions.get(this).account ?: return false
@@ -102,18 +378,53 @@ class PhoneAssistService : AccessibilityService() {
         if (client == null && (target == null || !policy.permitsTask(reply))) return false
         if (client != null && (reply != null || client.source.account !== account || !client.source.authorized())) return false
         if (!unlocked() || grant != null && !grant.valid) return false
+        if (expiresAtWallMs != null && System.currentTimeMillis() >= expiresAtWallMs) return false
+        val systemUiPackages = phoneAssistSystemUiPackages(this)
+        val imePackage = phoneAssistImePackage(this)
+        val hardBlocked = phoneAssistHardSecurityPackages() + setOfNotNull(imePackage)
         // Check the component without loading and sorting labels for every installed app.
-        val launchers = phoneAssistLaunchers(this)
+        val launchers =
+            phoneAssistLaunchers(
+                this,
+                allowSelfApp = grant?.allowSelfApp == true,
+                allowSystemUi = grant?.allowSystemUi == true,
+            )
         if (target != null) {
             if (grant?.canRead(target.pkg) == false) return false
-            val found = launchers.any {
-                it.activityInfo.packageName == target.pkg && it.activityInfo.name == target.component.className
-            }
+            val found =
+                launchers.any {
+                    it.activityInfo.packageName == target.pkg && it.activityInfo.name == target.component.className
+                }
             if (!found) return false
         }
-        val eligible = if (grant == null) emptySet() else launchers.mapTo(mutableSetOf()) { it.activityInfo.packageName }
+        val eligible =
+            if (grant == null) {
+                emptySet()
+            } else {
+                buildSet {
+                    addAll(launchers.map { it.activityInfo.packageName })
+                    if (grant.allowSelfApp) add(packageName)
+                    if (grant.allowSystemUi) addAll(systemUiPackages)
+                    removeAll(hardBlocked)
+                }
+            }
         val duration = policy.taskDuration(grant)
-        val current = Task(target, reply, account, client, duration, action, grant, eligible)
+        val current =
+            Task(
+                target = target,
+                reply = reply,
+                owner = account,
+                client = client,
+                durationMs = duration,
+                action = action,
+                grant = grant,
+                eligible = eligible,
+                systemUiPackages = systemUiPackages,
+                imePackage = imePackage,
+                autonomous = autonomous,
+                autonomousStopKey = autonomousStopKey,
+                expiresAtWallMs = expiresAtWallMs,
+            )
         task = current
         if (duration != null) {
             handler.postDelayed(expire, duration)
@@ -122,7 +433,7 @@ class PhoneAssistService : AccessibilityService() {
             requireNotNull(client)
             current.revocation =
                 client.source.access.onRevoked {
-                    handler.post { closeTask(client) }
+                    handler.post { closeTask(client, userInitiated = false) }
                 }
             client.onArrived()
             if (task !== current) return false
@@ -137,7 +448,10 @@ class PhoneAssistService : AccessibilityService() {
     }
 
     /** A new call acquires the foreground afresh. Returning to idle always drops its window. */
-    internal fun guideFocus(client: ScreenGuideSession, acquire: Boolean = false): GuideWindow? {
+    internal fun guideFocus(
+        client: ScreenGuideSession,
+        acquire: Boolean = false,
+    ): GuideWindow? {
         val current = task?.takeIf { it.client === client } ?: return null
         current.window = null
         if (!acquire || !client.followsWindows || !permitted(current)) return null
@@ -147,8 +461,15 @@ class PhoneAssistService : AccessibilityService() {
     }
 
     internal fun finishSession() {
+        finishSessionInternal(markAutonomousStopped = true)
+    }
+
+    private fun finishSessionInternal(markAutonomousStopped: Boolean) {
         val ended = task
         task = null
+        if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
+            stoppedAutonomousKeys.add(ended.autonomousStopKey)
+        }
         ended?.revocation?.dispose()
         handler.removeCallbacks(checkGrant)
         handler.removeCallbacks(expire)
@@ -159,13 +480,16 @@ class PhoneAssistService : AccessibilityService() {
         ended?.client?.onClosed()
     }
 
-    internal fun closeTask(client: ScreenGuideSession) {
-        if (task?.client === client) finishSession()
+    internal fun closeTask(
+        client: ScreenGuideSession,
+        userInitiated: Boolean = true,
+    ) {
+        if (task?.client === client) finishSessionInternal(markAutonomousStopped = userInitiated)
     }
 
     internal fun restrict(policy: PhoneAssistPolicy) {
         val current = task ?: return
-        if (!permitted(current, policy)) return finishSession()
+        if (!permitted(current, policy)) return finishSessionInternal(markAutonomousStopped = false)
         val duration = current.durationMs?.let(policy::effectiveDuration) ?: return
         current.durationMs = duration
         handler.removeCallbacks(expire)
@@ -185,20 +509,40 @@ class PhoneAssistService : AccessibilityService() {
             (current.grant != null || policy.permitsTask(current.reply)) &&
             (
                 current.durationMs?.let { SystemClock.elapsedRealtime() - current.opened in 0L until policy.effectiveDuration(it) }
-                    ?: (current.grant != null && current.grant == current.client?.grant)
+                    ?: (
+                        current.grant != null &&
+                            current.grant == current.client?.grant &&
+                            (current.expiresAtWallMs == null || System.currentTimeMillis() < current.expiresAtWallMs)
+                    )
             )
 
     private val phoneLock by lazy { AndroidPhoneLock(this) }
 
     private fun unlocked() = phoneLock.unlocked()
 
-    internal fun permitsControl(client: ScreenGuideSession, step: PhoneStep, pkg: String, window: Int): Boolean {
+    internal fun permitsControl(
+        client: ScreenGuideSession,
+        step: PhoneStep,
+        pkg: String,
+        window: Int,
+    ): Boolean {
         val current = task?.takeIf { it.client === client } ?: return false
         val grant = current.grant ?: return false
-        if (!client.handsOn || !permitted(current) || !grant.allowsStep(pkg, step)) return false
+        if (!client.handsOn || !permitted(current)) return false
+        val access =
+            evaluateScreenPackageAccess(
+                pkg = pkg,
+                grant = grant,
+                selfPackage = packageName,
+                systemUiPackages = current.systemUiPackages,
+                imePackage = current.imePackage,
+            )
+        if (!access.canControl || !grant.allowsStep(pkg, step)) return false
         val expected = GuideWindow(pkg, window)
-        return current.window?.page == expected && foreground(current) == expected &&
-            client.handsOn && permitted(current)
+        return current.window?.page == expected &&
+            foreground(current) == expected &&
+            client.handsOn &&
+            permitted(current)
     }
 
     // Reuse a single display-bound context. Creating one per validation registers additional window tokens.
@@ -214,15 +558,32 @@ class PhoneAssistService : AccessibilityService() {
         return current.window?.takeIf { permitted(current) }
     }
 
-    private fun approved(current: Task, root: AccessibilityNodeInfo): GuideWindow? {
+    private fun approved(
+        current: Task,
+        root: AccessibilityNodeInfo,
+    ): GuideWindow? {
         val pkg = root.packageName?.toString() ?: return null
-        if (pkg !in current.eligible || current.grant?.canRead(pkg) != true || root.sensitive()) return null
+        val grant = current.grant ?: return null
+        if (pkg !in current.eligible || root.sensitive()) return null
+        val access =
+            evaluateScreenPackageAccess(
+                pkg = pkg,
+                grant = grant,
+                selfPackage = packageName,
+                systemUiPackages = current.systemUiPackages,
+                imePackage = current.imePackage,
+            )
+        if (!access.canRead) return null
         return GuideWindow(pkg, root.windowId)
     }
 
     private fun foreground(current: Task): GuideWindow? {
         val root = activeRoot(strict = true) ?: return null
-        return try { approved(current, root) } finally { root.recycle() }
+        return try {
+            approved(current, root)
+        } finally {
+            root.recycle()
+        }
     }
 
     internal fun <T : Any> withTargetRoot(
@@ -245,7 +606,9 @@ class PhoneAssistService : AccessibilityService() {
         val current = task ?: return
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
-        ) return
+        ) {
+            return
+        }
         if (current.client == null) {
             scheduleRefresh(0L)
         } else {
@@ -259,7 +622,11 @@ class PhoneAssistService : AccessibilityService() {
         // Android interrupted accessibility feedback. Discard the observation without
         // terminating an independent session. A disconnected service always revokes it.
         val current = task ?: return
-        if (current.client == null || !permitted(current)) finishSession() else current.window = null
+        if (current.client == null || !permitted(current)) {
+            finishSessionInternal(markAutonomousStopped = false)
+        } else {
+            current.window = null
+        }
     }
 
     override fun onUnbind(intent: Intent): Boolean {
@@ -268,13 +635,17 @@ class PhoneAssistService : AccessibilityService() {
     }
 
     private fun disconnect() {
-        finishSession()
+        finishSessionInternal(markAutonomousStopped = false)
         if (active === this) {
             active = null
             accessibilityButtonController.unregisterAccessibilityButtonCallback(shortcut)
         }
         screenOff?.close()
         screenOff = null
+        userPresentReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        userPresentReceiver = null
     }
 
     override fun onDestroy() {
@@ -285,25 +656,55 @@ class PhoneAssistService : AccessibilityService() {
     private fun activeRoot(strict: Boolean = false): AccessibilityNodeInfo? =
         withActiveWindow(strict) { window ->
             val root = window.root ?: return@withActiveWindow null
-            if (root.windowId == window.id) root else {
+            if (root.windowId == window.id) {
+                root
+            } else {
                 root.recycle()
                 null
             }
         }
 
-    private inline fun <T> withActiveWindow(strict: Boolean, use: (AccessibilityWindowInfo) -> T?): T? {
+    private inline fun <T> withActiveWindow(
+        strict: Boolean,
+        use: (AccessibilityWindowInfo) -> T?,
+    ): T? {
         if (!unlocked()) return null
         val current = task
         if (current?.grant != null) {
             if (!strict || current.client?.followsWindows != true || !permitted(current)) return null
-        } else if (!PhoneAssist.isServerAllowed(this)) return null
+        } else if (!PhoneAssist.isServerAllowed(this)) {
+            return null
+        }
         val layers = windows
         try {
-            if (layers.any { (it.isFocused || it.isActive) && it.type == AccessibilityWindowInfo.TYPE_SYSTEM }) return null
-            val apps = layers.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            val window = apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: return null
+            val allowSystemUi = current?.grant?.allowSystemUi == true
+            val activeSystem =
+                layers
+                    .filter {
+                        it.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                            (it.isFocused || it.isActive) &&
+                            (!strict || it.displayId == Display.DEFAULT_DISPLAY)
+                    }.sortedByDescending { it.layer }
+            val focusedSystem =
+                activeSystem.firstOrNull { it.isActive && it.isFocused }
+                    ?: activeSystem.firstOrNull { it.isFocused }
+                    ?: activeSystem.firstOrNull()
+            if (focusedSystem != null) {
+                if (!allowSystemUi) return null
+                return use(focusedSystem)
+            }
+            val apps =
+                layers.filter {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        (!strict || it.displayId == Display.DEFAULT_DISPLAY)
+                }
+            val window =
+                apps.firstOrNull { it.isActive && it.isFocused }
+                    ?: apps.firstOrNull { it.isFocused }
+                    ?: apps.firstOrNull { it.isActive }
+                    ?: return null
             if (strict) {
-                if (apps.size != 1 || !window.isFocused || !window.isActive) return null
+                if (!window.isFocused && !window.isActive) return null
                 if (window.displayId != Display.DEFAULT_DISPLAY) return null
             }
             return use(window)
@@ -327,9 +728,12 @@ class PhoneAssistService : AccessibilityService() {
                 val control = PhoneAssistOverlay(this)
                 overlay = control
                 val stop: () -> Unit = { if (task === current) finishSession() }
-                val collect: (() -> Unit)? = if (current.reply == null && PhoneAssist.policy(this).pages > 1) {
-                    { toggleCollection(current) }
-                } else null
+                val collect: (() -> Unit)? =
+                    if (current.reply == null && PhoneAssist.policy(this).pages > 1) {
+                        { toggleCollection(current) }
+                    } else {
+                        null
+                    }
                 if (!control.show(current.reply != null, { applyTask(current) }, stop, collect)) {
                     finishSession()
                     PhoneAssist.notice(this, "系统暂时无法显示本次协助按钮")
@@ -380,7 +784,10 @@ class PhoneAssistService : AccessibilityService() {
         }
     }
 
-    private fun finishReading(current: Task, pages: PageCollection) {
+    private fun finishReading(
+        current: Task,
+        pages: PageCollection,
+    ) {
         val target = current.target ?: return finishSession()
         val draft = pages.draft(target.label).copy(action = current.action)
         if (!permitted(current)) return finishSession()

@@ -105,6 +105,7 @@ internal fun GuideSetup(
     loadTargets: suspend () -> List<PhoneAssistTarget>,
     start: (PhoneAssistTarget?, GuideGrant) -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     if (PhoneAssistService.active?.guiding == true) {
         ProfileSettingsLayout("操作手机", back) { GuideRunningRow() }
         return

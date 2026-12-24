@@ -47,10 +47,8 @@ class UnwireParityAndSecurityTest {
         assertTrue(part.canRespond("session", contract))
 
         val badges = formatApprovalSandboxBadges(part)
-        assertTrue(badges.any { it.first == "工具 terminal" })
-        assertTrue(badges.any { it.first == "网络访问" })
-        assertTrue(badges.any { it.first == "权限 读写" && it.second == HermesBadgeTone.Warning })
-        assertTrue(badges.any { it.first.startsWith("风险 ") && it.second == HermesBadgeTone.Danger })
+        assertTrue(badges.any { it.first == "读写" && it.second == HermesBadgeTone.Warning })
+        assertTrue(badges.any { it.first == "高风险" && it.second == HermesBadgeTone.Danger })
 
         // Without allow_permanent == true, "always" remains strictly blocked
         val noPermanent =

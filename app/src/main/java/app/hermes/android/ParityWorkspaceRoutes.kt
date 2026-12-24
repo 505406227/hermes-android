@@ -3438,6 +3438,9 @@ private fun ParityMobileGrantsRoute(
     mobileCoordinator: MobileExecutionCoordinator,
     onBack: () -> Unit,
 ) {
+    // Anti-self-escalation guard covers unpaired & paired #27 route states alike.
+    SelfAppControlGuard.ProtectScreen()
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val resume = rememberProfileResumeRevision()
@@ -3500,6 +3503,7 @@ private fun ParityMobileGrantsRoute(
                 availableFolderRoots = availableFolderRoots,
                 activeTaskId = activeTaskId,
                 activeSessionId = sessionId,
+                botDisplayName = activeProfileLabel,
                 onPolicyChanged = {
                     val account = dashboardAccount ?: return@MobileGrantPolicyOverview
                     policySyncJob?.cancel()

@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /** One explicit grant. A tool call borrows the foreground window; idle time never reads the screen. */
 internal class ScreenGuideSession(
@@ -22,7 +23,7 @@ internal class ScreenGuideSession(
 ) {
     private val gateway = source.account.api.nativeGateway
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val deviceId = java.util.UUID.randomUUID().toString()
+    private val deviceId = UUID.randomUUID().toString()
     private val notice = GuideNotice(service, ::pause, ::resume, ::stop)
     private val reader = ScreenGuideReader(service, this, ::covered)
     private val views = LinkedHashMap<PhoneCallScope, PhoneComputerView>()
@@ -39,15 +40,21 @@ internal class ScreenGuideSession(
     val handsOn get() = acting && live()
     val followsWindows get() = live()
 
-    private fun live() = !closed && !paused && source.authorized() &&
-        DashboardSessions.get(service).account === source.account && lease?.invoke() == true
+    private fun live() =
+        !closed &&
+            !paused &&
+            source.authorized() &&
+            DashboardSessions.get(service).account === source.account &&
+            lease?.invoke() == true
+
     private fun covered(rect: Rect) = SessionBubbleHost.covers(rect)
+
     private fun stop() = service.closeTask(this)
 
     fun onArrived() = publish()
 
     private fun publish() {
-        if (!source.authorized()) return stop()
+        if (!source.authorized()) return service.closeTask(this, userInitiated = false)
         val registration = PhoneComputerAccess(source.account.storage.identity, source.profile, deviceId, source.access, ::handle)
         access = registration
         registration.register()
@@ -101,18 +108,38 @@ internal class ScreenGuideSession(
     private fun unknown() = computerFailure("outcome_unknown", "Input may have arrived. The outcome is unknown.")
 
     private fun accepted() = JSONObject().put("ok", true).put("message", "Action accepted by Android.")
+
     private fun pid(pkg: String) = appIds.getOrPut(pkg) { appIds.size + 1 }
-    private fun title(pkg: String) = apps?.firstOrNull { it.pkg == pkg }?.label?.take(96) ?: "Android"
+
+    private fun title(pkg: String): String =
+        apps?.firstOrNull { it.pkg == pkg }?.label?.take(96)
+            ?: when (pkg) {
+                service.packageName -> "Hermes"
+                "com.android.systemui" -> "系统界面"
+                "com.android.settings" -> "系统设置"
+                else -> "Android"
+            }
 
     private suspend fun allowedApps(): List<PhoneAssistTarget> {
         apps?.let { return it }
-        val result = withContext(Dispatchers.IO) { phoneAssistTargets(service).filter { grant.canRead(it.pkg) } }
+        val result =
+            withContext(Dispatchers.IO) {
+                phoneAssistTargets(
+                    service,
+                    allowSelfApp = grant.allowSelfApp,
+                    allowSystemUi = grant.allowSystemUi,
+                ).filter { grant.canRead(it.pkg) }
+            }
         if (!live()) return emptyList()
         apps = result
         return result
     }
 
-    private suspend fun handle(owner: PhoneCallScope, call: PhoneComputerCall, valid: () -> Boolean): JSONObject {
+    private suspend fun handle(
+        owner: PhoneCallScope,
+        call: PhoneComputerCall,
+        valid: () -> Boolean,
+    ): JSONObject {
         if (lease != null || closed || paused || !valid()) return restricted()
         lease = valid
         try {
@@ -163,31 +190,57 @@ internal class ScreenGuideSession(
         return null
     }
 
-    private fun matches(args: JSONObject, frame: PhoneFrame) =
+    private fun matches(
+        args: JSONObject,
+        frame: PhoneFrame,
+    ): Boolean =
         args.nativeInteger("pid") == pid(frame.packageName).toLong() &&
             (!args.has("window_id") || args.nativeInteger("window_id") == frame.window.toLong() + 1L)
 
-    private suspend fun windows(page: GuideWindow?, call: PhoneComputerCall): JSONObject {
+    private suspend fun windows(
+        page: GuideWindow?,
+        call: PhoneComputerCall,
+    ): JSONObject {
         val list = JSONArray()
         val available = allowedApps()
         val app = call.request.optString("app")
         val focus = call.request.opt("action") == "focus_app" && call.request.opt("bring_to_front") == true
         val launch = available.singleOrNull { it.label.equals(app, true) && grant.canControl(it.pkg) }
-        if (page != null) list.put(JSONObject().put("pid", pid(page.pkg)).put("window_id", page.id + 1L)
-            .put("app_name", title(page.pkg)).put("title", title(page.pkg)).put("is_on_screen", true))
+        if (page != null) {
+            list.put(
+                JSONObject()
+                    .put("pid", pid(page.pkg))
+                    .put("window_id", page.id + 1L)
+                    .put("app_name", title(page.pkg))
+                    .put("title", title(page.pkg))
+                    .put("is_on_screen", true),
+            )
+        }
         if (focus && launch != null && launch.pkg != page?.pkg) {
-            list.put(JSONObject().put("pid", pid(launch.pkg)).put("window_id", launcherWindow(launch.pkg))
-                .put("app_name", launch.label).put("title", launch.label).put("is_on_screen", false))
+            list.put(
+                JSONObject()
+                    .put("pid", pid(launch.pkg))
+                    .put("window_id", launcherWindow(launch.pkg))
+                    .put("app_name", launch.label)
+                    .put("title", launch.label)
+                    .put("is_on_screen", false),
+            )
         }
         return JSONObject().put("windows", list)
     }
 
     private fun launcherWindow(pkg: String) = 1_000_000L + pid(pkg)
+
     private suspend fun launchApp(call: PhoneComputerCall): JSONObject {
         val label = call.request.opt("app") as? String ?: return restricted()
-        val target = withContext(Dispatchers.IO) {
-            phoneAssistTargets(service).singleOrNull { grant.canControl(it.pkg) && it.label.equals(label, true) }
-        } ?: return restricted()
+        val target =
+            withContext(Dispatchers.IO) {
+                phoneAssistTargets(
+                    service,
+                    allowSelfApp = grant.allowSelfApp,
+                    allowSystemUi = grant.allowSystemUi,
+                ).singleOrNull { grant.canControl(it.pkg) && it.label.equals(label, true) }
+            } ?: return restricted()
         if (!live() || call.args.nativeInteger("pid") != pid(target.pkg).toLong()) return stale()
         val window = call.args.nativeInteger("window_id")
         if (window != launcherWindow(target.pkg)) {
@@ -204,10 +257,21 @@ internal class ScreenGuideSession(
         }
     }
 
-    private suspend fun capture(owner: PhoneCallScope, call: PhoneComputerCall, frame: PhoneFrame): JSONObject {
+    private suspend fun capture(
+        owner: PhoneCallScope,
+        call: PhoneComputerCall,
+        frame: PhoneFrame,
+    ): JSONObject {
         views.remove(owner)
-        val count = if (call.mode == "vision") 0 else minOf(frame.elements.size,
-            (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 100).toInt())
+        val count =
+            if (call.mode == "vision") {
+                0
+            } else {
+                minOf(
+                    frame.elements.size,
+                    (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 100).toInt(),
+                )
+            }
         val image = if (canCapture) picture(frame, count, call.mode == "som") else null
         if (!live() || reader.read() != frame) return stale()
         if (image == null && count == 0) return restricted()
@@ -218,7 +282,11 @@ internal class ScreenGuideSession(
         return view.encode(title(frame.packageName), image?.second, call.mode)
     }
 
-    private suspend fun picture(frame: PhoneFrame, count: Int, mark: Boolean): Pair<PhonePixels, String>? {
+    private suspend fun picture(
+        frame: PhoneFrame,
+        count: Int,
+        mark: Boolean,
+    ): Pair<PhonePixels, String>? {
         val wait = nextCapture - SystemClock.uptimeMillis()
         if (wait > 0L) delay(wait)
         if (!canCapture || reader.read() != frame) return null
@@ -235,7 +303,10 @@ internal class ScreenGuideSession(
         }
     }
 
-    private suspend fun apply(call: PhoneComputerCall, seen: PhoneComputerView): JSONObject {
+    private suspend fun apply(
+        call: PhoneComputerCall,
+        seen: PhoneComputerView,
+    ): JSONObject {
         val frame = seen.frame
         val args = call.args
         val index = args.nativeInteger("element_index")
@@ -270,7 +341,12 @@ internal class ScreenGuideSession(
         return submit(frame, target, step, text)
     }
 
-    private fun submit(frame: PhoneFrame, target: PhoneElement, step: PhoneStep, text: String?): JSONObject {
+    private fun submit(
+        frame: PhoneFrame,
+        target: PhoneElement,
+        step: PhoneStep,
+        text: String?,
+    ): JSONObject {
         if (!live() || step !in target.steps) return restricted()
         return when (reader.apply(frame, target, step, text)) {
             PhoneSubmission.Stale -> stale()
@@ -279,7 +355,10 @@ internal class ScreenGuideSession(
         }
     }
 
-    private suspend fun clickAt(view: PhoneComputerView, args: JSONObject): JSONObject {
+    private suspend fun clickAt(
+        view: PhoneComputerView,
+        args: JSONObject,
+    ): JSONObject {
         val pixels = view.pixels ?: return stale()
         val x = args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt() ?: return stale()
         val y = args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt() ?: return stale()
@@ -292,10 +371,15 @@ internal class ScreenGuideSession(
         val area = hit.bounds.rect().apply { offset(pixels.area.left, pixels.area.top) }
         if (covered(area)) return restricted()
         val fresh = picture(frame, 0, false)?.first ?: return stale()
-        if (fresh.area != pixels.area || fresh.digest != pixels.digest ||
+        if (fresh.area != pixels.area ||
+            fresh.digest != pixels.digest ||
             service.visualEvidence(this, area.visualBox(), px to py) == null ||
-            !service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) || !live() || covered(area)
-        ) return stale()
+            !service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) ||
+            !live() ||
+            covered(area)
+        ) {
+            return stale()
+        }
         currentCoroutineContext().ensureActive()
         return if (service.dispatchGesture(guideTapGesture(px, py), null, null)) accepted() else unknown()
     }
