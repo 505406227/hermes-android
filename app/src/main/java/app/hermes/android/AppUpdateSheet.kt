@@ -10,25 +10,28 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,17 +42,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.withResumed
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun rememberAppUpdates(): AppUpdates? {
@@ -58,8 +70,8 @@ internal fun rememberAppUpdates(): AppUpdates? {
 }
 
 @Composable
-internal fun AboutClientLabel() {
-    Text("关于 Hermes")
+internal fun AboutClientLabel(compact: Boolean = false) {
+    Text(if (compact) "关于" else "关于 Hermes")
     UpdateDot(Modifier.padding(start = 6.dp))
 }
 
@@ -84,6 +96,53 @@ internal fun UpdateDot(
         if (visible) Box(modifier) { dot() }
     } else {
         AnimatedVisibility(visible, modifier, enter = fadeIn() + scaleIn(), exit = fadeOut()) { dot() }
+    }
+}
+
+/** Compact single-line H07 update notice row placed in Left Drawer above Settings footer. */
+@Composable
+internal fun SidebarUpdateBanner(
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+    updates: AppUpdates? = rememberAppUpdates(),
+) {
+    val activeUpdates = updates ?: return
+    val state by activeUpdates.state.collectAsState()
+    val target = state.release ?: return
+    if (state.stage == UpdateStage.Blocked) return
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    val label =
+        when (state.stage) {
+            UpdateStage.Ready -> "v${target.version} 已就绪 · 安装"
+            UpdateStage.Downloading -> "下载更新中 · ${state.progress}%"
+            else -> "新版本 v${target.version} · 更新"
+        }
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+                .heightIn(min = HandTarget)
+                .clip(shape)
+                .background(scheme.primaryContainer, shape)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("sidebar-update-banner"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HermesIconGlyph(HermesIcon.Download, null, size = 17.dp, tint = scheme.onPrimaryContainer)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.tabular(),
+            fontWeight = FontWeight.Medium,
+            color = scheme.onPrimaryContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        AppIcon(AppIconName.ChevronRight, size = 15.dp, tint = scheme.onPrimaryContainer)
     }
 }
 
@@ -208,98 +267,160 @@ private fun AppUpdateSheet(
 
     ModalBottomSheet(
         onDismissRequest = dismiss,
-        sheetState =
-            rememberBottomSheetState(
-                initialValue = SheetValue.Hidden,
-                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            ),
-        containerColor = scheme.surface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = scheme.surfaceContainer,
+        contentColor = scheme.onSurface,
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, top = 8.dp, end = 24.dp, bottom = 20.dp)
+                .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp)
                 .testTag("update-sheet"),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 LauncherArtwork(46.dp)
                 Column(Modifier.weight(1f)) {
                     Text("应用更新", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "当前 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+                        "当前 v${BuildConfig.VERSION_NAME}",
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
-            ProfileSettingSwitch("自动下载更新", automatic, {
-                feedback = null
-                updates.setAutomatic(it)
-            })
-            Text(UPDATE_DOWNLOAD_POLICY, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+
             val checkLabel = if (manualCheck) "检查中" else "检查更新"
-            if (feedback != null) {
-                val message =
-                    when {
-                        feedback == CheckStatus.Unavailable -> updateAccessHint(route, metadata, "版本接口") ?: "暂时无法检查更新。请稍后重试。"
-                        target == null -> "已是最新版本"
-                        else -> null
+            val cardShape = RoundedCornerShape(16.dp)
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(scheme.surfaceContainerLow, cardShape)
+                        .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (feedback != null) {
+                    val unavailable = feedback == CheckStatus.Unavailable
+                    val message =
+                        when {
+                            unavailable -> updateAccessHint(route, metadata, "版本接口") ?: "暂时无法检查更新。请稍后重试。"
+                            target == null -> "已是最新版本"
+                            else -> null
+                        }
+                    if (message != null) {
+                        SettingsNoticeCard(
+                            text = message,
+                            tone = if (unavailable) HermesBadgeTone.Danger else HermesBadgeTone.Success,
+                        )
                     }
-                if (message != null) Text(message, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-            }
-            if (target == null) {
-                HermesButton(checkLabel, ::checkNow, Modifier.fillMaxWidth(), enabled = !manualCheck)
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("${target.version}（${target.code}）", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = ::checkNow, enabled = !manualCheck && !downloading) { Text(checkLabel) }
                 }
-                if (target.notes.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        target.notes.lines().forEach { line ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(Modifier.padding(top = 9.dp).size(5.dp).background(scheme.primary, CircleShape))
-                                Text(line, style = MaterialTheme.typography.bodyLarge)
+                if (target == null) {
+                    HermesButton(checkLabel, ::checkNow, Modifier.fillMaxWidth(), enabled = !manualCheck)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "新版本 v${target.version}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        HermesButton(
+                            text = checkLabel,
+                            onClick = ::checkNow,
+                            style = HermesButtonStyle.Text,
+                            enabled = !manualCheck && !downloading,
+                        )
+                    }
+                    val cleanedNotes =
+                        remember(target.notes) {
+                            target.notes
+                                .lines()
+                                .map { it.trim().replace(Regex("""^(?:[-*•]+|#+\s*)\s*"""), "").trim() }
+                                .filter(String::isNotEmpty)
+                        }
+                    if (cleanedNotes.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            cleanedNotes.forEach { line ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(Modifier.padding(top = 8.dp).size(5.dp).background(scheme.primary, CircleShape))
+                                    Text(line, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+                                }
+                            }
+                        }
+                    }
+                    if (state.stage == UpdateStage.Blocked) {
+                        val reason =
+                            when (state.issue) {
+                                UpdateIssue.Signer, UpdateIssue.InstalledSigner -> "签名不匹配，无法安装"
+                                UpdateIssue.Sdk -> "此版本需要更新的 Android 系统"
+                                else -> "安装包与当前应用不匹配"
+                            }
+                        SettingsNoticeCard(text = reason, tone = HermesBadgeTone.Danger)
+                    } else {
+                        key(target.fileId) {
+                            UpdatePackageActions(updates, target, state, route, checking, installProblem ?: state.installError) { message ->
+                                feedback = null
+                                installProblem = message
                             }
                         }
                     }
                 }
-                if (state.stage == UpdateStage.Blocked) {
-                    val reason =
-                        when (state.issue) {
-                            UpdateIssue.Signer, UpdateIssue.InstalledSigner -> "签名不匹配，无法安装"
-                            UpdateIssue.Sdk -> "此版本需要更新的 Android 系统"
-                            else -> "安装包与当前应用不匹配"
-                        }
-                    Text(reason, color = scheme.onSurfaceVariant)
-                } else {
-                    key(target.fileId) {
-                        UpdatePackageActions(updates, target, state, route, checking, installProblem) { message ->
-                            feedback = null
-                            installProblem = message
-                        }
-                    }
-                }
             }
-            val failed = state.issue != null || state.stage == UpdateStage.Recheck
+
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(scheme.surfaceContainerLow, cardShape)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                ProfileSettingSwitch(
+                    title = "自动下载更新",
+                    checked = automatic,
+                    onCheckedChange = {
+                        feedback = null
+                        updates.setAutomatic(it)
+                    },
+                )
+            }
+
+            val failed = state.issue != null || state.stage == UpdateStage.Recheck || state.installError != null
             if ((feedback == CheckStatus.Unavailable && !checking) ||
                 failed ||
-                (state.stage == UpdateStage.Ready && installProblem != null)
+                (state.stage == UpdateStage.Ready && (installProblem != null || state.installError != null))
             ) {
-                Text(DIAGNOSTIC_EXPORT_NOTICE, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = export) { Text("导出诊断日志") }
-                    TextButton(onClick = {
-                        runCatching { browser.openUri(target?.page ?: "$ClientProject/releases/latest") }
-                            .onFailure {
-                                android.widget.Toast
-                                    .makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT)
-                                    .show()
-                            }
-                    }) { Text("GitHub ↗") }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(DIAGNOSTIC_EXPORT_NOTICE, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        HermesButton(text = "导出诊断日志", onClick = export, style = HermesButtonStyle.Text)
+                        HermesButton(
+                            text = "GitHub ↗",
+                            style = HermesButtonStyle.Text,
+                            onClick = {
+                                runCatching { browser.openUri(target?.page ?: "$ClientProject/releases/latest") }
+                                    .onFailure {
+                                        android.widget.Toast
+                                            .makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT)
+                                            .show()
+                                    }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -318,11 +439,13 @@ private fun UpdatePackageActions(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scheme = MaterialTheme.colorScheme
     val online = route.mayHaveInternet
     val asset = remember(target.fileId) { UpdateTargets.asset(target.apkUrl) }
     val observed = rememberServiceState(updates.services, asset)
     val mayDownload = online && updates.services.mayRead(asset, manual = true)
     var refresh by remember { mutableStateOf(0) }
+    var networkSwitchedNotice by remember { mutableStateOf<String?>(null) }
     val unmetered = remember(route, state.stage, refresh) { online && updates.unmetered() }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -337,25 +460,65 @@ private fun UpdatePackageActions(
     }
 
     fun openInstaller() {
+        if (busy) return
         scope.launch {
             busy = true
+            updates.setPreparingInstall(target, true)
             try {
-                val file = updates.forInstaller(target) ?: return@launch
-                lifecycle.withResumed {
-                    if (updates.state.value.release
+                val file = updates.forInstaller(target)
+                if (file == null) {
+                    updates.setPreparingInstall(target, false)
+                    return@launch
+                }
+                val shouldInstall =
+                    lifecycle.withResumed {
+                        updates.state.value.release
                             ?.fileId == target.fileId &&
-                        file.exists()
-                    ) {
-                        context.startActivity(AndroidUpdates.installation(context, file))
-                        updates.installEvent(UpdateStep.Installer, target)
+                            file.exists()
+                    }
+                if (!shouldInstall) {
+                    updates.setPreparingInstall(target, false)
+                    return@launch
+                }
+                try {
+                    withContext(Dispatchers.IO) {
+                        AndroidUpdates.installViaSession(context.applicationContext, file, target)
+                    }
+                    updates.installEvent(UpdateStep.Installer, target)
+                } catch (fallbackReason: Exception) {
+                    if (fallbackReason is CancellationException) throw fallbackReason
+                    if (fallbackReason is SecurityException || fallbackReason is UnsupportedOperationException) {
+                        runCatching {
+                            context.startActivity(AndroidUpdates.installation(context, file))
+                            updates.setPreparingInstall(target, false)
+                            updates.installEvent(UpdateStep.Installer, target)
+                        }.onFailure { err ->
+                            updates.setPreparingInstall(target, false)
+                            report(UpdateStep.Installer, err as? Exception ?: fallbackReason, "未能打开安装器")
+                        }
+                    } else {
+                        updates.setPreparingInstall(target, false)
+                        report(UpdateStep.Installer, fallbackReason, "未能启动系统安装会话，请重试")
                     }
                 }
             } catch (cancelled: CancellationException) {
+                updates.setPreparingInstall(target, false)
                 throw cancelled
             } catch (failure: RuntimeException) {
+                updates.setPreparingInstall(target, false)
                 report(UpdateStep.Installer, failure, "未能打开安装器")
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    // Recover seamlessly if Android 14+ restarted the process while toggling unknown app sources permission.
+    LaunchedEffect(target.fileId, state.stage) {
+        if (state.stage == UpdateStage.Ready && updates.pendingInstallFileId() == target.fileId) {
+            updates.consumePendingInstallIfMatches(target.fileId)
+            if (runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)) {
+                openInstaller()
             }
         }
     }
@@ -367,6 +530,7 @@ private fun UpdatePackageActions(
             ) {
                 return@rememberLauncherForActivityResult
             }
+            updates.consumePendingInstallIfMatches(target.fileId)
             try {
                 if (context.packageManager.canRequestPackageInstalls()) {
                     openInstaller()
@@ -381,33 +545,70 @@ private fun UpdatePackageActions(
     fun install() {
         try {
             if (context.packageManager.canRequestPackageInstalls()) {
+                updates.consumePendingInstallIfMatches(target.fileId)
                 openInstaller()
             } else {
+                updates.markPendingInstallAfterPermission(target.fileId)
                 permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
             }
         } catch (failure: RuntimeException) {
+            updates.consumePendingInstallIfMatches(target.fileId)
             report(UpdateStep.Permission, failure, "未能打开安装权限设置")
         }
     }
 
     if (state.stage == UpdateStage.Downloading) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
+        val total = if (state.totalBytes > 0L) state.totalBytes else target.bytes
+        val done = state.downloadedBytes.coerceIn(0L, total)
+        val speed = AndroidUpdates.formatTransferSpeed(state.bytesPerSecond)
+        val verifying = state.progress >= 100
+        val transferLabel =
+            if (verifying) {
+                "正在校验安装包…"
+            } else {
+                buildString {
+                    append("${AndroidUpdates.formatTransferBytes(done)} / ${AndroidUpdates.formatTransferBytes(total)}")
+                    if (speed.isNotEmpty()) append(" · $speed")
+                }
+            }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (verifying) {
+                    LinearProgressIndicator(modifier = Modifier.weight(1f))
+                } else {
+                    LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
+                }
+                Text(
+                    "${state.progress}%",
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                    color = scheme.primary,
+                )
+            }
             Text(
-                if (state.progress == 100) "正在检查安装包" else "${state.progress}%",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+                transferLabel,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = scheme.onSurfaceVariant,
             )
+            if (!verifying) {
+                HermesButton(
+                    text = "暂停下载",
+                    style = HermesButtonStyle.Tonal,
+                    onClick = { updates.pauseManualDownload() },
+                    modifier = Modifier.fillMaxWidth().testTag("update-pause"),
+                )
+            }
         }
         return
     }
 
     val ready = state.stage == UpdateStage.Ready
     val recheck = state.stage == UpdateStage.Recheck
+    val preparing = ready && (busy || state.preparingInstall)
     val resume = state.progress in 1..99
-    val size = "${(target.bytes + 999999L) / 1000000L} MB"
+    val size = AndroidUpdates.formatTransferBytes(target.bytes)
     val action =
         when {
+            preparing -> "正在校验并准备安装…"
             ready -> "立即安装"
             recheck -> "重新检查安装包"
             else ->
@@ -418,34 +619,72 @@ private fun UpdatePackageActions(
                         else -> "下载更新 · $size"
                     }
         }
-    val detail =
+    val noticeEntry: Pair<String, HermesBadgeTone>? =
         when {
-            ready -> problem
-            state.stage == UpdateStage.LowSpace -> "手机存储空间不足"
-            state.issue == UpdateIssue.Digest -> "安装包校验未通过，请重新下载"
-            state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载"
-            state.issue == UpdateIssue.Move -> "未能保存安装包"
-            recheck -> "未能确认安装包是否完整"
-            !mayDownload -> updateAccessHint(route, observed, "下载") ?: "暂时无法下载。请稍后重试。"
-            state.stage == UpdateStage.Retry -> updateAccessHint(route, observed, "下载") ?: if (resume) null else "下载未完成"
+            ready && problem != null -> problem to HermesBadgeTone.Danger
+            networkSwitchedNotice != null -> networkSwitchedNotice!! to HermesBadgeTone.Warning
+            state.stage == UpdateStage.LowSpace -> "手机存储空间不足" to HermesBadgeTone.Danger
+            state.issue == UpdateIssue.Digest -> "安装包校验未通过，请重新下载" to HermesBadgeTone.Danger
+            state.issue == UpdateIssue.Missing -> "找不到安装包，请重新下载" to HermesBadgeTone.Danger
+            state.issue == UpdateIssue.Move -> "未能保存安装包" to HermesBadgeTone.Danger
+            recheck -> "未能确认安装包是否完整" to HermesBadgeTone.Warning
+            !mayDownload -> (updateAccessHint(route, observed, "下载") ?: "暂时无法下载。请稍后重试。") to HermesBadgeTone.Warning
+            state.stage == UpdateStage.Retry -> {
+                val retryHint = updateAccessHint(route, observed, "下载")
+                when {
+                    retryHint != null -> retryHint to HermesBadgeTone.Warning
+                    !resume -> "下载未完成" to HermesBadgeTone.Danger
+                    else -> null
+                }
+            }
             else -> null
         }
-    if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (preparing) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    } else if (resume) {
+        val total = if (state.totalBytes > 0L) state.totalBytes else target.bytes
+        val done = state.downloadedBytes.coerceIn(0L, total)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
+                Text(
+                    "${state.progress}%",
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "已暂停 · ${AndroidUpdates.formatTransferBytes(done)} / ${AndroidUpdates.formatTransferBytes(total)}",
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+    if (noticeEntry != null) {
+        SettingsNoticeCard(text = noticeEntry.first, tone = noticeEntry.second)
+    }
     HermesButton(
         action,
         onClick = {
             onProblem(null)
+            networkSwitchedNotice = null
             when {
                 ready -> install()
-                !recheck && unmetered != updates.unmetered() -> refresh++
                 else -> {
-                    busy = true
-                    scope.launch {
-                        try {
-                            updates.request(target, allowMetered = !recheck && !unmetered).await()
-                        } finally {
-                            refresh++
-                            busy = false
+                    val nowUnmetered = online && updates.unmetered()
+                    if (!recheck && unmetered && !nowUnmetered) {
+                        refresh++
+                        networkSwitchedNotice = "当前已切换为计费网络，再次点击确认用流量下载"
+                    } else {
+                        if (!recheck && nowUnmetered != unmetered) refresh++
+                        busy = true
+                        scope.launch {
+                            try {
+                                updates.request(target, allowMetered = !recheck && !nowUnmetered).await()
+                            } finally {
+                                refresh++
+                                busy = false
+                            }
                         }
                     }
                 }
@@ -454,6 +693,6 @@ private fun UpdatePackageActions(
         modifier = Modifier.fillMaxWidth().testTag("update-install"),
         leadingIcon = if (ready || recheck) null else AppIconName.Download,
         // Local verification and installation don't need an answer from GitHub.
-        enabled = !busy && (ready || recheck || (mayDownload && !checking)),
+        enabled = !busy && !preparing && (ready || recheck || (mayDownload && !checking)),
     )
 }

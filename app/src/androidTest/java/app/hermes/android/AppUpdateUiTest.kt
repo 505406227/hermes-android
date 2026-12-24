@@ -223,7 +223,7 @@ class AppUpdateUiTest {
         ui.onNodeWithText("开启后每小时", substring = true).assertDoesNotExist()
         ui
             .onNodeWithText("仅在非计费网络自动下载，安装前由你确认。关闭「自动下载更新」后仍会向 GitHub 检查新版本。")
-            .assertExists()
+            .assertDoesNotExist()
         ui.runOnIdle { check(lookups.get() == 0) }
         ui.onNodeWithText("检查更新").performClick()
         ui.waitUntil(5000) { updates.state.value.release == offered }

@@ -19,13 +19,16 @@ internal class AppUpdateStore(
 ) {
     private val installedFiles = File(root, "ready")
     private val metadata = File(root, "release.json")
+
     private fun partial(target: ClientRelease) = File(root, "${target.fileId}.part.apk")
+
     private fun apk(target: ClientRelease) = File(installedFiles, "${target.fileId}.apk")
 
-    fun cached(currentCode: Long): ClientRelease? = runCatching {
-        if (!metadata.isFile || metadata.length() > 8192L) return null
-        ClientRelease.restored(metadata.readText())?.takeIf { it.code > currentCode }
-    }.getOrNull()
+    fun cached(currentCode: Long): ClientRelease? =
+        runCatching {
+            if (!metadata.isFile || metadata.length() > 8192L) return null
+            ClientRelease.restored(metadata.readText())?.takeIf { it.code > currentCode }
+        }.getOrNull()
 
     fun save(target: ClientRelease?) {
         if (target == null) {
@@ -39,16 +42,21 @@ internal class AppUpdateStore(
     }
 
     private val paused = File(root, "paused")
-    // Old pause markers contained only the file ID. An unknown reason still blocks automatic retries.
-    fun pauseReason(target: ClientRelease): UpdateIssue? = runCatching {
-        if (paused.length() !in 1..512L) return null
-        val marker = paused.readText()
-        if (marker.substringBefore('\n') != target.fileId) return null
-        val name = marker.substringAfter('\n', "")
-        UpdateIssue.entries.find { it.name == name } ?: UpdateIssue.Unavailable
-    }.getOrNull()
 
-    fun pause(target: ClientRelease, issue: UpdateIssue) {
+    // Old pause markers contained only the file ID. An unknown reason still blocks automatic retries.
+    fun pauseReason(target: ClientRelease): UpdateIssue? =
+        runCatching {
+            if (paused.length() !in 1..512L) return null
+            val marker = paused.readText()
+            if (marker.substringBefore('\n') != target.fileId) return null
+            val name = marker.substringAfter('\n', "")
+            UpdateIssue.entries.find { it.name == name } ?: UpdateIssue.Unavailable
+        }.getOrNull()
+
+    fun pause(
+        target: ClientRelease,
+        issue: UpdateIssue,
+    ) {
         root.mkdirs()
         runCatching {
             val pending = File(root, "paused.tmp")
@@ -68,8 +76,7 @@ internal class AppUpdateStore(
 
     fun received(target: ClientRelease) = if (ready(target)) target.bytes else partial(target).length()
 
-    fun progress(target: ClientRelease) =
-        (100L * received(target) / target.bytes).coerceIn(0L, 100L).toInt()
+    fun progress(target: ClientRelease) = (100L * received(target) / target.bytes).coerceIn(0L, 100L).toInt()
 
     fun staged(target: ClientRelease) = partial(target).length() == target.bytes || ready(target)
 
@@ -87,7 +94,10 @@ internal class AppUpdateStore(
 
     fun ready(target: ClientRelease): Boolean = apk(target).length() == target.bytes
 
-    private fun verify(file: File, target: ClientRelease) {
+    private fun verify(
+        file: File,
+        target: ClientRelease,
+    ) {
         if (!file.isFile) throw UpdateFailure(UpdateIssue.Missing)
         val length = file.length()
         if (length != target.bytes) {
@@ -125,11 +135,16 @@ internal class AppUpdateStore(
         allowed: () -> Boolean,
         operation: UpdateRequest = UpdateRequest(),
         localOnly: Boolean = false,
+        onTransfer: (done: Long, total: Long, bytesPerSecond: Long) -> Unit = { _, _, _ -> },
         progress: (Int) -> Unit,
     ): File {
-        checked(target)?.let { return it }
+        checked(target)?.let {
+            onTransfer(target.bytes, target.bytes, 0L)
+            return it
+        }
         if (localOnly && !staged(target)) throw UpdateFailure(UpdateIssue.Missing)
         val context = currentCoroutineContext()
+
         fun checkTransfer() {
             context.ensureActive()
             if (operation.stopped || !allowed()) throw IOException("Transfer paused")
@@ -144,21 +159,22 @@ internal class AppUpdateStore(
             checkTransfer()
             if (spaceLow(target)) throw UpdateFailure(UpdateIssue.Storage, actual = root.usableSpace)
             open(target, offset, operation).use { response ->
-                val resume = when (response.code) {
-                    200 -> false // Servers may ignore Range and return the entire file.
-                    206 -> {
-                        val expected = "bytes $offset-${target.bytes - 1}/${target.bytes}"
-                        if (response.header("Content-Range") != expected) {
+                val resume =
+                    when (response.code) {
+                        200 -> false // Servers may ignore Range and return the entire file.
+                        206 -> {
+                            val expected = "bytes $offset-${target.bytes - 1}/${target.bytes}"
+                            if (response.header("Content-Range") != expected) {
+                                throw UpdateFailure(UpdateIssue.Range, response.code)
+                            }
+                            true
+                        }
+                        416 -> {
+                            part.delete()
                             throw UpdateFailure(UpdateIssue.Range, response.code)
                         }
-                        true
+                        else -> throw UpdateFailure(UpdateIssue.Http, response.code)
                     }
-                    416 -> {
-                        part.delete()
-                        throw UpdateFailure(UpdateIssue.Range, response.code)
-                    }
-                    else -> throw UpdateFailure(UpdateIssue.Http, response.code)
-                }
                 var done = offset
                 val length = response.body.contentLength()
                 if (length >= 0 && length != target.bytes - (if (resume) offset else 0L) && (resume || length > target.bytes)) {
@@ -181,6 +197,10 @@ internal class AppUpdateStore(
                     val buffer = ByteArray(128 * 1024)
                     var previous = -1
                     var sincePolicyCheck = 0
+                    var windowStartNs = System.nanoTime()
+                    var windowBytes = 0L
+                    var smoothedBps = 0L
+                    onTransfer(done, target.bytes, 0L)
                     while (true) {
                         context.ensureActive()
                         val n = input.read(buffer)
@@ -188,12 +208,26 @@ internal class AppUpdateStore(
                         if (done + n > target.bytes) throw UpdateFailure(UpdateIssue.Size, response.code, done + n)
                         output.write(buffer, 0, n)
                         done += n
+                        windowBytes += n
                         sincePolicyCheck += n
                         val percent = (done * 100 / target.bytes).toInt()
-                        if (percent != previous || sincePolicyCheck >= 256 * 1024) {
+                        val nowNs = System.nanoTime()
+                        val elapsedNs = nowNs - windowStartNs
+                        val shouldEmitTransfer = elapsedNs >= 250_000_000L
+                        if (percent != previous || sincePolicyCheck >= 256 * 1024 || shouldEmitTransfer) {
                             checkTransfer()
                             sincePolicyCheck = 0
-                            if (percent != previous) progress(percent)
+                            if (shouldEmitTransfer && elapsedNs > 0L) {
+                                val sampleBps = (windowBytes * 1_000_000_000L) / elapsedNs
+                                smoothedBps = if (smoothedBps == 0L) sampleBps else (smoothedBps * 3 + sampleBps) / 4
+                                windowStartNs = nowNs
+                                windowBytes = 0L
+                                onTransfer(done, target.bytes, smoothedBps)
+                            }
+                            if (percent != previous) {
+                                progress(percent)
+                                if (!shouldEmitTransfer) onTransfer(done, target.bytes, smoothedBps)
+                            }
                             previous = percent
                         }
                     }
@@ -201,6 +235,7 @@ internal class AppUpdateStore(
                 if (done != target.bytes) throw UpdateFailure(UpdateIssue.Incomplete, response.code, done)
             }
         }
+        onTransfer(target.bytes, target.bytes, 0L)
         progress(100)
         context.ensureActive()
         verify(part, target)
@@ -210,5 +245,10 @@ internal class AppUpdateStore(
             if (!part.renameTo(it)) throw UpdateFailure(UpdateIssue.Move)
             paused.delete()
         }
+    }
+
+    fun migrateLegacyCache(legacyDir: File) {
+        if (!legacyDir.exists() || legacyDir.canonicalPath == root.canonicalPath) return
+        runCatching { legacyDir.deleteRecursively() }
     }
 }
