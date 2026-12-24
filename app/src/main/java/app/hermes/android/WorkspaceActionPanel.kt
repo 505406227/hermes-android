@@ -649,7 +649,7 @@ internal fun WorkspaceActionColumn(
         modifier
             .width(columnWidth)
             .fillMaxHeight()
-            .background(colors.surfaceContainerLowest.copy(alpha = 0.72f))
+            .background(colors.surfaceContainerLowest)
             .then(if (inlineHeader) Modifier.statusBarsPadding() else Modifier)
             .semantics { paneTitle = panelTitle }
             .focusGroup(),

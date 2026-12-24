@@ -306,7 +306,8 @@ class OptionADesignVisualDeviceTest {
             }
         }
         ui.waitForIdle()
-        ui.onNodeWithText("历史").assertIsDisplayed()
+        ui.onNodeWithText("历史").assertDoesNotExist()
+        ui.onNodeWithTag("sidebar-server-switcher").assertIsDisplayed()
         ui.onNodeWithTag("sidebar-scope-tabs").assertIsDisplayed()
         ui.onNodeWithTag("sidebar-workbench-strip").assertIsDisplayed()
         ui.onNodeWithContentDescription("切换 Bot").assertIsDisplayed()
@@ -327,7 +328,8 @@ class OptionADesignVisualDeviceTest {
         ui.onNodeWithText("群聊").performClick()
         ui.onNodeWithText("前端设计评审群").assertIsDisplayed()
         ui.onNodeWithText("项目").performClick()
-        ui.runOnIdle { assertEquals(1, projectOpened) }
+        ui.onNodeWithTag("sidebar-project-list").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, projectOpened) }
     }
 
     @Test
@@ -385,6 +387,9 @@ class OptionADesignVisualDeviceTest {
         ui.onNodeWithTag("side-panel-compact").assertIsDisplayed()
         ui.onNodeWithContentDescription("关闭").assertDoesNotExist()
         saveShot("04_right_drawer_light")
+        ui.onNodeWithTag("side-panel-compact").performClick()
+        ui.onNodeWithText("确定压缩？").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, compacted) }
         ui.onNodeWithTag("side-panel-compact").performClick()
         ui.runOnIdle { assertEquals(1, compacted) }
     }

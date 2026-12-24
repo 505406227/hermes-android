@@ -2,6 +2,8 @@ package app.hermes.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +28,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** The edit buffer is isolated from the real draft, queued prompts, files and references. */
@@ -85,6 +91,17 @@ internal fun InlineRewriteComposer(
     submit: (String) -> Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val cardShape = RoundedCornerShape(22.dp)
+    val messageScale = LocalHermesAppearance.current.readingSize.factor
+    val bodyStyle = MaterialTheme.typography.bodyMedium
+    val inputStyle =
+        bodyStyle.copy(
+            color = scheme.onSurface,
+            fontSize = bodyStyle.fontSize * messageScale,
+            lineHeight = bodyStyle.lineHeight * messageScale,
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+        )
     val focus = remember(draft) { FocusRequester() }
     val text = draft.editor.text.toString()
     var confirming by remember(draft) { mutableStateOf(false) }
@@ -95,33 +112,49 @@ internal fun InlineRewriteComposer(
         confirming = false
         if (valid && !draft.submitting && text.isNotBlank()) draft.failed = !submit(text)
     }
-    Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(horizontal = 12.dp, vertical = 8.dp)) {
-        if (!draft.rewind) {
-            Text(
-                if (draft.hasFiles) "将另发文字。原消息和附件不变。" else "将作为新消息发送。原消息不变。",
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
-            )
-        }
-        draft.originalReply?.let {
-            Text(
-                "原消息引用 · ${it.excerpt}",
-                maxLines = 2,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
-            )
-        }
-        if (draft.submitting || !valid || draft.failed) {
-            Text(
-                when {
-                    draft.submitting -> "正在核对，修改已保留"
-                    !valid -> "会话已更新，修改已保留"
-                    else -> "未能发送，修改已保留"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (draft.submitting) scheme.onSurfaceVariant else scheme.error,
-                modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
-            )
+    val hasHeaderInfo = !draft.rewind || draft.originalReply != null || draft.submitting || !valid || draft.failed
+    Column(Modifier.fillMaxWidth().testTag("inline-rewrite").padding(vertical = 6.dp)) {
+        if (hasHeaderInfo) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .background(scheme.surfaceContainerLow, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (!draft.rewind) {
+                    Text(
+                        if (draft.hasFiles) "将另发文字。原消息和附件不变。" else "将作为新消息发送。原消息不变。",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                draft.originalReply?.let {
+                    Text(
+                        "原消息引用 · ${it.excerpt}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (draft.submitting || !valid || draft.failed) {
+                    Text(
+                        when {
+                            draft.submitting -> "正在核对，修改已保留"
+                            !valid -> "会话已更新，修改已保留"
+                            else -> "未能发送，修改已保留"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (draft.submitting) scheme.onSurfaceVariant else scheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (branch != null) {
             HermesButton(
@@ -136,7 +169,12 @@ internal fun InlineRewriteComposer(
         Box(
             Modifier
                 .fillMaxWidth()
-                .background(scheme.surfaceContainerHigh, RoundedCornerShape(24.dp))
+                .graphicsLayer {
+                    shadowElevation = if (isDark) 0f else 1.dp.toPx()
+                    shape = cardShape
+                    clip = true
+                }.background(scheme.surfaceContainerHigh, cardShape)
+                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.45f), cardShape)
                 .testTag("composer-surface"),
         ) {
             ComposerInputRows(
@@ -153,17 +191,16 @@ internal fun InlineRewriteComposer(
                                 .onFocusChanged { onFocusChanged?.invoke(it.isFocused) }
                                 .testTag("composer-text"),
                         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                        textStyle = inputStyle,
                         cursorBrush = SolidColor(scheme.primary),
                     )
                 },
                 leading = { HermesIconButton(AppIconName.Close, "取消重写", onClick = onCancel, enabled = !draft.submitting) },
                 trailing = {
-                    HermesIconButton(
-                        AppIconName.Send,
-                        if (draft.rewind) "发送修改" else "作为新消息发送",
+                    HermesSendFab(
                         onClick = { if (draft.rewind) confirming = true else send() },
                         enabled = valid && !draft.submitting && text.isNotBlank(),
+                        contentDescription = if (draft.rewind) "发送修改" else "作为新消息发送",
                     )
                 },
             )
@@ -172,6 +209,8 @@ internal fun InlineRewriteComposer(
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
+            shape = MaterialTheme.shapes.extraLarge,
+            containerColor = scheme.surfaceContainerHigh,
             title = { Text("回退并重新发送？") },
             text = {
                 val detail = if (draft.laterTurns == 0) "本轮" else "本轮和后续 ${draft.laterTurns} 轮"

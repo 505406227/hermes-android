@@ -5,7 +5,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -219,62 +218,6 @@ class CommandCenterTest {
         )
         val byServer = CommandCenterAggregator.groupItems(snapshot.items, CommandCenterGroupBy.SERVER)
         assertEquals(2, byServer.size)
-    }
-
-    @Test
-    fun globalRunCapsuleAndNotificationSummaryReflectActiveAndAttentionCounts() {
-        val emptySnapshot = CommandCenterAggregator.aggregate(emptyList())
-        val idleCapsule = deriveGlobalRunCapsuleState(emptySnapshot, alwaysShowWhenIdle = false)
-        assertFalse(idleCapsule.visible)
-        assertNull(buildOngoingRunNotificationSummary(emptySnapshot))
-
-        val now = 1_700_000_000_000L
-        val activeSnapshot =
-            CommandCenterAggregator.aggregate(
-                listOf(
-                    CommandCenterServerSlice(
-                        serverId = "local",
-                        serverLabel = "本机",
-                        allowedProfiles = setOf("default"),
-                        runs =
-                            listOf(
-                                CommandCenterRunInput(
-                                    runId = "r1",
-                                    profile = "default",
-                                    sessionId = "s1",
-                                    stage = CommandCenterStage.STREAMING,
-                                    title = "生成代码审查报告",
-                                    progressFraction = 0.5f,
-                                    updatedAtEpochMs = now,
-                                ),
-                            ),
-                        approvals =
-                            listOf(
-                                CommandCenterApprovalInput(
-                                    requestId = "a1",
-                                    profile = "default",
-                                    sessionId = "s1",
-                                    summary = "确认部署",
-                                    createdAtEpochMs = now,
-                                ),
-                            ),
-                    ),
-                ),
-                nowEpochMs = now,
-            )
-
-        val capsule = deriveGlobalRunCapsuleState(activeSnapshot)
-        assertTrue(capsule.visible)
-        assertTrue(capsule.urgent)
-        assertEquals(1, capsule.activeCount)
-        assertEquals(1, capsule.attentionCount)
-        assertEquals("1 待确认 · 1 运行中", capsule.primaryLabel)
-        assertEquals(2, capsule.quickItems.size)
-
-        val notif = buildOngoingRunNotificationSummary(activeSnapshot)
-        assertNotNull(notif)
-        assertEquals(50, notif?.progressPercent)
-        assertTrue(notif!!.title.contains("1 待确认 · 1 运行中"))
     }
 
     @Test
@@ -557,11 +500,6 @@ class CommandCenterTest {
             assertEquals(1, pausedSnap.counts.totalAttention)
             assertEquals(0, pausedSnap.counts.activeRuns)
             assertEquals(0, pausedSnap.counts.totalActive)
-            val capsule = deriveGlobalRunCapsuleState(pausedSnap)
-            assertTrue(capsule.visible)
-            assertEquals(1, capsule.attentionCount)
-            assertEquals(0, capsule.activeCount)
-            assertEquals("1 项待确认", capsule.primaryLabel)
 
             // 3. Remote Waiting session with empty approval.pending (remote clarification) -> ATTENTION, not ACTIVE_RUN.
             val loader =

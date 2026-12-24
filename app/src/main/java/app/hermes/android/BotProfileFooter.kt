@@ -35,6 +35,7 @@ internal fun BotProfileFooter(
     profile: String?,
     visible: Boolean,
     onSelect: (String?) -> Unit,
+    showUpdateDot: Boolean = true,
     onOpenSettings: () -> Unit,
 ) {
     var picker by remember(store) { mutableStateOf(false) }
@@ -60,7 +61,7 @@ internal fun BotProfileFooter(
     val subtitle = name?.takeIf { it != label }
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -108,7 +109,9 @@ internal fun BotProfileFooter(
         }
         Box {
             HermesIconTouchButton(HermesIcon.Settings, "设置", onOpenSettings)
-            UpdateDot(Modifier.align(Alignment.TopEnd))
+            if (showUpdateDot && !LocalSidebarUpdateBannerVisible.current) {
+                UpdateDot(Modifier.align(Alignment.TopEnd))
+            }
         }
     }
 

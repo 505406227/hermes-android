@@ -1,20 +1,31 @@
 package app.hermes.android
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -25,15 +36,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,9 +62,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -60,6 +79,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -70,7 +90,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
+
+internal enum class ChoiceBarStyle {
+    InlineMatte,
+    FooterTextOnly,
+}
 
 internal enum class SessionMenu { Models, Reasoning, Usage }
 
@@ -192,7 +219,6 @@ internal fun resolveEffortStatus(controls: SessionChoiceControls): ChoiceButtonS
                 ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
             }
         controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
-        controls.busy -> ChoiceButtonStatus("执行中", "任务执行中，暂不可切换", ChoiceStatusTone.Active)
         else -> null
     }
 }
@@ -208,7 +234,6 @@ internal fun resolveModelStatus(controls: SessionChoiceControls): ChoiceButtonSt
                 ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
             }
         controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
-        controls.busy -> ChoiceButtonStatus("执行中", "任务执行中，暂不可切换", ChoiceStatusTone.Active)
         else -> null
     }
 }
@@ -281,21 +306,15 @@ private fun ChoiceAnchor(
                     .testTag("choice-popup")
                     .widthIn(max = available)
                     .then(if (searchable) Modifier.height(height) else Modifier.heightIn(max = height))
-            if (target == SessionMenu.Reasoning) {
-                Box(frame) { popup(available) }
-            } else {
-                val popupShape =
-                    androidx.compose.foundation.shape
-                        .RoundedCornerShape(20.dp)
-                Box(
-                    frame
-                        .matteTonalSurface(
-                            shape = popupShape,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            elevation = 6.dp,
-                        ).clip(popupShape),
-                ) { popup(available) }
-            }
+            val popupShape = RoundedCornerShape(20.dp)
+            Box(
+                frame
+                    .matteTonalSurface(
+                        shape = popupShape,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        elevation = 6.dp,
+                    ).clip(popupShape),
+            ) { popup(available) }
         }
     }
 }
@@ -305,9 +324,11 @@ internal fun SessionChoiceBar(
     controls: SessionChoiceControls,
     modifier: Modifier = Modifier,
     keyboardOwnerCurrent: () -> Boolean = { true },
+    style: ChoiceBarStyle = ChoiceBarStyle.InlineMatte,
 ) {
     val state = controls.state
     val scheme = MaterialTheme.colorScheme
+    val borderless = style == ChoiceBarStyle.FooterTextOnly
     var target by remember { mutableStateOf<Pair<String, String>?>(null) }
     var requestedLevel by remember { mutableStateOf<String?>(null) }
     var applying by remember { mutableStateOf(false) }
@@ -334,15 +355,18 @@ internal fun SessionChoiceBar(
     }
 
     BoxWithConstraints(modifier) {
-        val extra =
+        val density = LocalDensity.current
+        val cramped = maxWidth < 210.dp || density.fontScale >= 1.4f
+        val labelStyle = MaterialTheme.typography.labelMedium
+        val chromePadding =
             when {
-                !state.canSwitchModel && controls.resetFirstTurn != null -> 94.dp
-                controls.recheck != null && (state.modelIssue?.canCheck == true || state.reasoningIssue?.canCheck == true) -> 50.dp
-                else -> 0.dp
+                borderless -> 28.dp
+                cramped -> 32.dp
+                else -> 36.dp
             }
-        // A finite row keeps the weighted model anchor usable even when the
-        // reasoning, usage and retry controls would otherwise consume its width.
-        val level = reasoningEffortLabel(state.reasoningEffort)
+        val measurer = rememberTextMeasurer()
+        val rawEffort = state.reasoningEffort?.trim().orEmpty()
+        val level = if (rawEffort.isEmpty()) "默认" else reasoningEffortLabel(rawEffort)
         val effortLabel = "思考 · $level"
         val effortStatus = resolveEffortStatus(controls)
         val modelButton =
@@ -352,15 +376,11 @@ internal fun SessionChoiceBar(
         val modelStatus = resolveModelStatus(controls)
         val effortWidth =
             if (controls.canShow(SessionMenu.Reasoning)) {
-                val measurer =
-                    androidx.compose.ui.text
-                        .rememberTextMeasurer()
-                val density = LocalDensity.current
                 val labelPixels =
                     measurer
                         .measure(
                             effortLabel,
-                            MaterialTheme.typography.labelLarge,
+                            labelStyle,
                             softWrap = false,
                             maxLines = 1,
                         ).size.width
@@ -374,27 +394,43 @@ internal fun SessionChoiceBar(
                                 maxLines = 1,
                             ).size.width + with(density) { 10.dp.roundToPx() }
                     } ?: 0
-                (with(density) { maxOf(labelPixels, statusPixels).toDp() } + 32.dp).coerceIn(80.dp, 216.dp)
+                (with(density) { maxOf(labelPixels, statusPixels).toDp() } + chromePadding).coerceAtLeast(HandTarget)
             } else {
-                80.dp
+                HandTarget
             }
-        // Leave the full effort label visible next to the model at large font scales.
-        // Keep a full model touch target, both outer insets and the gap before the selector.
-        val modelSpace = (maxWidth - effortWidth).coerceIn(HandTarget + 8.dp, 102.dp)
-        val required = modelSpace + effortWidth + extra + if (controls.summary != null) 50.dp else 0.dp
-        Row(
-            Modifier
-                .horizontalScroll(rememberScrollState())
-                .width(maxOf(maxWidth, required))
-                .background(scheme.surfaceContainerLow.copy(.8f), CircleShape)
-                .padding(horizontal = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        val modelWidth =
+            if (cramped && (controls.canShow(SessionMenu.Models) || state.model.isNotBlank())) {
+                val labelPixels =
+                    measurer
+                        .measure(
+                            modelButton.label,
+                            labelStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                        ).size.width
+                val natural = with(density) { labelPixels.toDp() } + chromePadding
+                val upper =
+                    (maxWidth - effortWidth - 14.dp)
+                        .coerceIn(HandTarget + 8.dp, if (maxWidth < 210.dp) 104.dp else 196.dp)
+                natural.coerceIn(HandTarget + 8.dp, upper)
+            } else {
+                84.dp
+            }
+        val showReasoningPill =
+            controls.canShow(SessionMenu.Reasoning) ||
+                (
+                    state.reasoningIssue != null &&
+                        state.reasoningIssue != ControlIssue.Model &&
+                        state.reasoningIssue != ControlIssue.Unsupported &&
+                        state.reasoningIssue != ControlIssue.Checking
+                )
+
+        @Composable
+        fun ModelAnchorSlot(slotModifier: Modifier) {
             ChoiceAnchor(
                 controls,
                 SessionMenu.Models,
-                Modifier.weight(1f),
+                slotModifier,
                 button = {
                     ChoiceButton(
                         tag = "session-model",
@@ -404,6 +440,8 @@ internal fun SessionChoiceBar(
                         issue = state.modelIssue,
                         supporting = modelButton.providerHint,
                         status = modelStatus,
+                        compact = cramped,
+                        borderless = borderless,
                         onClick = { controls.open(SessionMenu.Models) },
                     )
                 },
@@ -418,11 +456,15 @@ internal fun SessionChoiceBar(
                     }
                 }
             }
+        }
+
+        @Composable
+        fun ReasoningAndAuxSlots() {
             if (controls.canShow(SessionMenu.Reasoning)) {
                 ChoiceAnchor(
                     controls,
                     SessionMenu.Reasoning,
-                    Modifier.widthIn(max = effortWidth),
+                    Modifier.widthIn(min = HandTarget, max = effortWidth),
                     button = {
                         ChoiceButton(
                             tag = "session-reasoning",
@@ -430,22 +472,31 @@ internal fun SessionChoiceBar(
                             description = "思考强度，$level",
                             enabled = !state.applying,
                             status = effortStatus,
+                            compact = cramped,
+                            borderless = borderless,
                         ) {
                             controls.open(SessionMenu.Reasoning)
                         }
                     },
                 ) {
-                    val choices = state.supportedReasoningEfforts.let { if (PERSISTENT_EFFORT in it) it else it + PERSISTENT_EFFORT }
+                    val choices = state.supportedReasoningEfforts
                     val pendingReasoning = controls.pending?.takeIf { it.menu == SessionMenu.Reasoning }
                     Column(
-                        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                        Modifier
+                            .widthIn(min = 148.dp, max = 240.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.Start,
                     ) {
                         controls.error?.let {
                             Text(
                                 it,
-                                Modifier.widthIn(max = 200.dp).background(scheme.surface, MaterialTheme.shapes.medium).padding(8.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(scheme.surfaceContainerLow)
+                                    .padding(8.dp),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = scheme.error,
                             )
@@ -461,9 +512,9 @@ internal fun SessionChoiceBar(
                         statusNotice?.let { noticeText ->
                             Row(
                                 Modifier
-                                    .widthIn(max = 224.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .background(scheme.surface)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(scheme.surfaceContainerLow)
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("reasoning-status-notice"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -490,12 +541,10 @@ internal fun SessionChoiceBar(
                             }
                         }
                         for ((index, effort) in choices.withIndex()) {
-                            val supported = effort in state.supportedReasoningEfforts
                             val isPendingEffort = pendingReasoning?.effort == effort
                             FloatingChoice(
                                 text =
                                     when {
-                                        !supported -> "持久 · 不支持"
                                         isPendingEffort && pendingReasoning.review == ChoiceReview.Waiting ->
                                             "${reasoningEffortLabel(effort)} · 待切换"
                                         isPendingEffort && pendingReasoning.review == ChoiceReview.Unverified ->
@@ -503,8 +552,9 @@ internal fun SessionChoiceBar(
                                         else -> reasoningEffortLabel(effort)
                                     },
                                 checked = state.reasoningEffort == effort,
-                                enabled = supported && controls.accepts(SessionMenu.Reasoning) && effort !in unavailableLevels,
+                                enabled = controls.accepts(SessionMenu.Reasoning) && effort !in unavailableLevels,
                                 order = choices.lastIndex - index,
+                                flat = true,
                                 modifier = Modifier.testTag("effort-$effort"),
                             ) {
                                 if (effort == state.reasoningEffort && controls.pending?.menu != SessionMenu.Reasoning) {
@@ -518,14 +568,15 @@ internal fun SessionChoiceBar(
                         }
                     }
                 }
-            } else {
-                Box(Modifier.widthIn(max = 80.dp)) {
+            } else if (showReasoningPill) {
+                Box(Modifier.widthIn(min = HandTarget, max = 128.dp)) {
                     ChoiceButton(
-                        "session-reasoning",
-                        "思考",
-                        "思考强度",
-                        false,
-                        issue = state.reasoningIssue ?: ControlIssue.Model,
+                        tag = "session-reasoning",
+                        label = "思考",
+                        description = "思考强度",
+                        enabled = false,
+                        issue = state.reasoningIssue,
+                        borderless = borderless,
                     ) {}
                 }
             }
@@ -538,15 +589,52 @@ internal fun SessionChoiceBar(
             } else if (controls.recheck != null && (state.modelIssue?.canCheck == true || state.reasoningIssue?.canCheck == true)) {
                 HermesIconButton(AppIconName.Refresh, "重新核对可用功能", controls.recheck, compact = true)
             }
+        }
+
+        @Composable
+        fun UsageAnchorSlot() {
             controls.summary?.let { summary ->
                 ChoiceAnchor(
                     controls,
                     SessionMenu.Usage,
-                    Modifier.size(48.dp),
+                    if (borderless) Modifier.heightIn(min = 38.dp) else Modifier.widthIn(min = 38.dp).heightIn(min = HandTarget),
                     button = {
-                        UsageRing(summary) { controls.open(SessionMenu.Usage) }
+                        UsageRing(summary = summary, borderless = borderless) { controls.open(SessionMenu.Usage) }
                     },
                 ) { width -> ContextBreakdown(summary, Modifier.width(width.coerceAtMost(304.dp))) }
+            }
+        }
+
+        if (cramped) {
+            Row(
+                Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .widthIn(min = maxWidth)
+                    .padding(horizontal = if (borderless) 2.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (borderless) 8.dp else 4.dp),
+            ) {
+                ModelAnchorSlot(Modifier.widthIn(min = HandTarget + 4.dp, max = modelWidth))
+                ReasoningAndAuxSlots()
+                UsageAnchorSlot()
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (borderless) 4.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (borderless) 8.dp else 4.dp),
+            ) {
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (borderless) 10.dp else 4.dp),
+                ) {
+                    ModelAnchorSlot(Modifier.weight(1f, fill = false).widthIn(min = 64.dp))
+                    ReasoningAndAuxSlots()
+                }
+                UsageAnchorSlot()
             }
         }
     }
@@ -561,10 +649,21 @@ private fun ChoiceButton(
     issue: ControlIssue? = null,
     supporting: String? = null,
     status: ChoiceButtonStatus? = null,
+    compact: Boolean = false,
+    borderless: Boolean = false,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    // Pure matte tonal fill (zero white mask on light surfaces; elevated matte on dark).
+    val pillFill =
+        when {
+            borderless -> Color.Transparent
+            isDark -> scheme.surfaceContainerHighest
+            else -> scheme.surfaceContainerLow
+        }
     val ink = scheme.onSurfaceVariant
+    val visibleIssue = issue?.takeUnless { tag == "session-model" && it == ControlIssue.Unsupported }
     val activeStatus = if (issue == null) status else null
     val statusColor =
         when (activeStatus?.tone) {
@@ -576,7 +675,7 @@ private fun ChoiceButton(
     val secondaryLine =
         listOfNotNull(
             supporting?.takeIf { it.isNotBlank() },
-            issue?.label ?: activeStatus?.label,
+            visibleIssue?.label ?: activeStatus?.label,
         ).joinToString(" · ")
     val fullDescription =
         buildString {
@@ -589,50 +688,96 @@ private fun ChoiceButton(
                 append(activeStatus.description)
             }
         }
-    Row(
-        Modifier
-            .testTag(tag)
-            .then(if (tag == "session-model") Modifier.fillMaxWidth() else Modifier.widthIn(min = HandTarget))
-            .semantics { contentDescription = fullDescription }
-            .heightIn(min = HandTarget)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val pillShape = RoundedCornerShape(12.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduced = rememberReducedMotion()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.97f else 1f,
+        animationSpec = if (reduced) snap() else HermesMotionTokens.spatialFastSpec(),
+        label = "choicePress",
+    )
+    Box(
+        modifier =
+            Modifier
+                .testTag(tag)
+                .widthIn(min = HandTarget)
+                .heightIn(min = if (borderless) 38.dp else HandTarget)
+                .semantics { contentDescription = fullDescription }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(Modifier.weight(1f, fill = false)) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = ink,
-                maxLines = 1,
-                overflow = if (tag == "session-model") TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
-            )
-            if (secondaryLine.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (activeStatus != null) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
+        Row(
+            Modifier
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }.clip(pillShape)
+                .background(pillFill, pillShape)
+                .then(
+                    if (borderless) {
+                        Modifier
+                    } else {
+                        Modifier.border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.5f), pillShape)
+                    },
+                ).indication(interactionSource, LocalIndication.current)
+                .heightIn(min = if (borderless) 28.dp else 32.dp)
+                .padding(
+                    horizontal =
+                        when {
+                            borderless -> 4.dp
+                            compact -> 7.dp
+                            else -> 8.dp
+                        },
+                    vertical = 3.dp,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color =
+                        when {
+                            borderless && enabled -> scheme.onSurfaceVariant
+                            enabled || issue == null -> scheme.onSurface
+                            else -> ink
+                        },
+                    maxLines = 1,
+                    overflow = if (tag == "session-model") TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+                )
+                if (secondaryLine.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (activeStatus != null) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor),
+                            )
+                        }
+                        Text(
+                            secondaryLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeStatus != null) statusColor else ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
                         )
                     }
-                    Text(
-                        secondaryLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (activeStatus != null) statusColor else ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
-                    )
                 }
             }
+            if (enabled) AppIcon(name = AppIconName.ChevronDown, size = 12.dp, tint = ink)
         }
-        if (issue == null) AppIcon(name = AppIconName.ChevronDown, size = 13.dp, tint = ink)
     }
 }
 
@@ -645,12 +790,17 @@ private fun ModelSearch(
     val edits = remember(field) { KeyboardEditWitness(field) }
     val query = field.text
     val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val searchShape = RoundedCornerShape(14.dp)
+    val searchFill = if (isDark) scheme.surfaceContainerHighest else scheme.surfaceContainerLowest
     val placeholder = if (scopeLabel.isNullOrBlank()) "搜索模型或服务商" else "在${scopeLabel}中搜索"
     val searchDescription = if (scopeLabel.isNullOrBlank()) "搜索模型或服务商" else "在${scopeLabel}中搜索模型或服务商"
     Row(
         Modifier
             .fillMaxWidth()
-            .background(scheme.surfaceContainerHigh, CircleShape)
+            .clip(searchShape)
+            .background(searchFill, searchShape)
+            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.65f), searchShape)
             .heightIn(min = HandTarget)
             .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1023,8 +1173,7 @@ private fun ModelList(
                 recent.isNotEmpty() ||
                 activeScopeLabel != null ||
                 controls.resetFirstTurn != null ||
-                (controls.toggleFast != null && state.canToggleFast) ||
-                !controls.firstTurn
+                (controls.toggleFast != null && state.canToggleFast)
         if (term.isEmpty() && hasToolbarControls) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1066,16 +1215,6 @@ private fun ModelList(
                     )
                 }
                 if (library != null) ModelSortMenu(sort, true, library::sortBy)
-            }
-            // The reason is static content. It must never be behind a horizontal chip scroll.
-            if (!controls.firstTurn && (controls.toggleFast == null || !state.canToggleFast)) {
-                val why = state.fastIssue ?: state.modelIssue ?: if (state.canToggleFast) ControlIssue.Busy else ControlIssue.Model
-                Text(
-                    text = "极速 · " + why.reason,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).testTag("model-speed-status"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
             }
         } else if (term.isNotEmpty() && activeScopeLabel != null) {
             Row(
@@ -1181,8 +1320,8 @@ private fun ModelList(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(scheme.surface)
-                                .clip(CircleShape)
+                                .background(scheme.surfaceContainerHigh)
+                                .clip(RoundedCornerShape(12.dp))
                                 .testTag("provider-$slug")
                                 .semantics { stateDescription = if (hidden) "已折叠" else "已展开" }
                                 .clickable(role = Role.Button, onClickLabel = if (hidden) "展开" else "折叠") {
@@ -1258,12 +1397,13 @@ private fun OptionPill(
     select: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val pillShape = RoundedCornerShape(14.dp)
     Row(
         modifier
             .padding(vertical = ModelRowGap)
             .heightIn(min = HandTarget)
-            .clip(if (service == null && detail == null) CircleShape else MaterialTheme.shapes.medium)
-            .background(if (checked) scheme.primaryContainer else scheme.surfaceContainerHigh.copy(alpha = .45f))
+            .clip(pillShape)
+            .background(if (checked) scheme.primaryContainer else Color.Transparent, pillShape)
             .semantics { selected = checked }
             .clickable(enabled = enabled, role = Role.RadioButton, onClick = select)
             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1308,28 +1448,305 @@ private fun usageColor(summary: SessionContextSummary) =
 @Composable
 private fun UsageRing(
     summary: SessionContextSummary,
+    borderless: Boolean = false,
     open: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val containerFill =
+        when {
+            borderless -> Color.Transparent
+            isDark -> scheme.surfaceContainerHighest
+            else -> scheme.surfaceContainerLow
+        }
+    val trackColor = if (isDark) scheme.onSurfaceVariant.copy(alpha = 0.28f) else scheme.outlineVariant
+    val ringShape = RoundedCornerShape(12.dp)
     val ink = usageColor(summary)
     val fraction = summary.usageFraction
     val label = summary.usagePercent?.let { "上下文已用${if (summary.estimated) "约" else ""}$it%" } ?: "上下文用量未知"
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .size(HandTarget)
+            .widthIn(min = 38.dp)
+            .heightIn(min = if (borderless) 38.dp else HandTarget)
             .testTag("session-context")
             .semantics { contentDescription = label }
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = open),
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = open),
         contentAlignment = Alignment.Center,
     ) {
-        if (fraction == null) {
-            Text("—", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+        if (borderless) {
+            Row(
+                modifier =
+                    Modifier
+                        .clip(ringShape)
+                        .indication(interactionSource, LocalIndication.current)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (fraction == null) {
+                    Text("—", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                } else {
+                    Canvas(Modifier.size(15.dp)) {
+                        val stroke = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round)
+                        drawCircle(trackColor, style = stroke)
+                        if (fraction > 0) drawArc(ink, -90f, 360f * fraction.toFloat(), false, style = stroke)
+                    }
+                    summary.usagePercent?.let { pct ->
+                        Text(
+                            "$pct%",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = if (pct >= 75) ink else scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         } else {
-            Canvas(Modifier.size(18.dp)) {
-                val stroke = Stroke(2.8.dp.toPx(), cap = StrokeCap.Round)
-                drawCircle(scheme.outlineVariant, style = stroke)
-                if (fraction > 0) drawArc(ink, -90f, 360f * fraction.toFloat(), false, style = stroke)
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(ringShape)
+                    .background(containerFill, ringShape)
+                    .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.5f), ringShape)
+                    .indication(interactionSource, LocalIndication.current),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (fraction == null) {
+                    Text("—", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                } else {
+                    Canvas(Modifier.size(16.dp)) {
+                        val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)
+                        drawCircle(trackColor, style = stroke)
+                        if (fraction > 0) drawArc(ink, -90f, 360f * fraction.toFloat(), false, style = stroke)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Compact inline model/tune trigger for [ComposerLayoutVariant.MinimalWithSheet]. */
+@Composable
+internal fun MinimalComposerTuneButton(
+    controls: SessionChoiceControls,
+    onOpenSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val pillFill = if (isDark) scheme.surfaceContainerHighest else scheme.surfaceContainerLow
+    val presentation =
+        remember(controls.state.provider, controls.state.model, controls.state.serviceTier, controls.catalog) {
+            resolveModelButtonPresentation(controls.state, controls.catalog)
+        }
+    val pillShape = RoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduced = rememberReducedMotion()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = if (reduced) snap() else HermesMotionTokens.spatialFastSpec(),
+        label = "minimalTunePress",
+    )
+    Box(
+        modifier =
+            modifier
+                .heightIn(min = HandTarget)
+                .testTag("composer-tune-trigger")
+                .semantics { contentDescription = "模型与思考参数，当前 ${presentation.label}" }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = !controls.state.applying,
+                    role = Role.Button,
+                    onClick = onOpenSheet,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }.widthIn(max = 104.dp)
+                    .heightIn(min = 34.dp)
+                    .clip(pillShape)
+                    .background(pillFill, pillShape)
+                    .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.5f), pillShape)
+                    .indication(interactionSource, LocalIndication.current)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AppIcon(name = AppIconName.Sparkle, size = 14.dp, tint = scheme.primary)
+            Text(
+                text = presentation.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            AppIcon(name = AppIconName.ChevronDown, size = 12.dp, tint = scheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Clean bottom parameter sheet opened by [ComposerLayoutVariant.MinimalWithSheet]. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun ComposerParameterBottomSheet(
+    controls: SessionChoiceControls,
+    keyboardOwnerCurrent: () -> Boolean = { true },
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var browsingModels by remember { mutableStateOf(false) }
+    val state = controls.state
+    val modelButton =
+        remember(state.provider, state.model, state.serviceTier, controls.catalog) {
+            resolveModelButtonPresentation(state, controls.catalog)
+        }
+    ModalBottomSheet(
+        onDismissRequest = { if (!state.applying) onDismiss() },
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 18.dp)
+                    .testTag("composer-parameter-sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (browsingModels) {
+                    HermesIconButton(
+                        icon = AppIconName.Back,
+                        contentDescription = "返回参数概览",
+                        compact = true,
+                        onClick = { browsingModels = false },
+                    )
+                }
+                Text(
+                    text = if (browsingModels) "选择模型" else "模型与参数",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (browsingModels) {
+                BoxWithConstraints(Modifier.fillMaxWidth().height(400.dp)) {
+                    ModelList(
+                        controls = controls,
+                        width = maxWidth,
+                        unavailable = emptySet(),
+                        keyboardOwnerCurrent = keyboardOwnerCurrent,
+                    ) { provider, model ->
+                        controls.selectModel(provider, model)
+                        browsingModels = false
+                    }
+                }
+            } else {
+                // Model row
+                val rowShape = RoundedCornerShape(16.dp)
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .background(scheme.surfaceContainerLow, rowShape)
+                            .clickable(
+                                enabled = !state.applying && controls.canShow(SessionMenu.Models),
+                                role = Role.Button,
+                            ) { browsingModels = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("session-model"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AppIcon(name = AppIconName.Sparkle, size = 18.dp, tint = scheme.primary)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("模型", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        Text(
+                            text = modelButton.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                    }
+                    if (controls.canShow(SessionMenu.Models)) {
+                        AppIcon(name = AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
+                    }
+                }
+
+                // Reasoning effort chips
+                if (controls.canShow(SessionMenu.Reasoning) && state.supportedReasoningEfforts.isNotEmpty()) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(scheme.surfaceContainerLow, rowShape)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("session-reasoning"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("思考强度", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            state.supportedReasoningEfforts.forEach { effort ->
+                                HermesFilterChip(
+                                    label = reasoningEffortLabel(effort),
+                                    selected = state.reasoningEffort == effort,
+                                    enabled = controls.accepts(SessionMenu.Reasoning),
+                                    onClick = { controls.selectEffort(effort) },
+                                    modifier = Modifier.testTag("effort-$effort"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (controls.toggleFast != null && state.canToggleFast) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HermesFilterChip(
+                            label = "极速模式",
+                            selected = state.serviceTier == "fast",
+                            enabled = controls.enabled,
+                            onClick = controls.toggleFast,
+                        )
+                    }
+                }
+
+                controls.summary?.let { summary ->
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                    ContextBreakdown(summary, Modifier.fillMaxWidth().testTag("session-context"))
+                }
             }
         }
     }

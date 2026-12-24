@@ -1,7 +1,9 @@
 package app.hermes.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,17 +14,16 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,9 +41,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
 
 @Composable
@@ -92,7 +95,12 @@ private fun QuestionInput(
     var showCustom by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     if (question.choices.isNotEmpty() && draft.text.isEmpty() && !showCustom) {
-        TextButton(enabled = enabled, onClick = { showCustom = true }) { Text("其他回答") }
+        HermesButton(
+            text = "其他回答",
+            style = HermesButtonStyle.Text,
+            enabled = enabled,
+            onClick = { showCustom = true },
+        )
     } else {
         OutlinedTextField(
             value = draft.text,
@@ -129,9 +137,12 @@ private fun ClarificationConflict(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 10.dp),
                 )
-                TextButton(enabled = enabled, onClick = { onChange(draft) }) {
-                    Text(if (local) "保留草稿" else "使用已存")
-                }
+                HermesButton(
+                    text = if (local) "保留草稿" else "使用已存",
+                    style = HermesButtonStyle.Text,
+                    enabled = enabled,
+                    onClick = { onChange(draft) },
+                )
             }
         }
     }
@@ -152,9 +163,9 @@ private fun ClarificationPage(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(q.question, color = p.ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            if (!page.conflict && !page.draft.skipped && q.choices.isNotEmpty()) {
+            if (!page.conflict && !page.draft.skipped && q.choices.isNotEmpty() && q.multiSelect) {
                 HermesTonalBadge(
-                    text = if (q.multiSelect) "可多选" else "单选",
+                    text = "可多选",
                     tone = HermesBadgeTone.Neutral,
                     tabular = false,
                 )
@@ -180,9 +191,13 @@ internal fun ClarificationCard(
     bodyLimit: Dp = 420.dp,
     initialQuestion: String? = null,
     onPage: (String) -> Unit = {},
+    countdownText: String? = null,
+    embedded: Boolean = false,
+    headerTrailing: (@Composable () -> Unit)? = null,
     onSubmit: (skipAll: Boolean) -> Unit,
 ) {
     if (part.questions.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
     if (part.resolved != null) {
         val result =
             when (part.resolved) {
@@ -200,19 +215,24 @@ internal fun ClarificationCard(
                 else -> part.resolved
             }
         Row(
-            Modifier.fillMaxWidth().hermesAttention(p, false).padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) {},
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                if (part.questions.size == 1) part.questions.first().question else "${part.questions.size} 个问题",
-                style = MaterialTheme.typography.bodyMedium,
-                color = p.ink2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            HorizontalDivider(
                 modifier = Modifier.weight(1f),
+                color = scheme.outlineVariant.copy(alpha = 0.65f),
             )
-            Text(result, style = MaterialTheme.typography.labelMedium, color = p.ink2)
+            Text(
+                text = result,
+                color = scheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            )
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = scheme.outlineVariant.copy(alpha = 0.65f),
+            )
         }
         return
     }
@@ -252,9 +272,22 @@ internal fun ClarificationCard(
             }
         }
 
+        val cardShape = RoundedCornerShape(16.dp)
+        val containerModifier =
+            if (embedded) {
+                Modifier.fillMaxWidth().testTag("clarification-card")
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(scheme.surfaceContainerLow, cardShape)
+                    .border(1.5.dp, scheme.primary.copy(alpha = 0.55f), cardShape)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("clarification-card")
+            }
         Column(
-            Modifier.fillMaxWidth().hermesAttention(p, true).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = containerModifier,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -262,17 +295,41 @@ internal fun ClarificationCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("需要澄清", color = p.ink, style = typography.titleSmallEmphasized)
-                if (multiple) Text("${index + 1} / ${pages.size}", color = p.ink2, style = typography.labelLarge)
+                if (multiple) {
+                    Text(
+                        "${index + 1} / ${pages.size}",
+                        color = p.ink2,
+                        style = typography.labelLarge.tabular(),
+                    )
+                }
+                if (!countdownText.isNullOrBlank()) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(CircleShape)
+                                .background(if (embedded) scheme.surfaceContainerLow else scheme.surfaceContainerHigh, CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = countdownText,
+                            color = scheme.onSurfaceVariant,
+                            style = typography.labelSmall.tabular(),
+                        )
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 if (multiple && !page.conflict) {
-                    TextButton(
+                    HermesButton(
+                        text = if (page.draft.skipped) "撤销跳过" else "跳过",
+                        style = HermesButtonStyle.Text,
                         enabled = editable,
                         onClick = {
                             focus.clearFocus()
                             onDraft(page.question.qid, page.draft.copy(skipped = !page.draft.skipped))
                         },
-                    ) { Text(if (page.draft.skipped) "撤销跳过" else "跳过本题") }
+                    )
                 }
+                headerTrailing?.invoke()
             }
             val stored = pages.count { !it.changed }
             val hint =
@@ -294,35 +351,48 @@ internal fun ClarificationCard(
                 val current = pages[position]
                 ClarificationPage(p, current, enabled, bodyLimit) { draft -> onDraft(current.question.qid, draft) }
             }
+            val primaryLabel =
+                when {
+                    next == null -> "确认并继续"
+                    next > index -> "下一题"
+                    else -> "核对第 ${next + 1} 题"
+                }
+            val primaryEnabled = !pager.isScrollInProgress && (next != null || enabled && review < 0 && pages.any { it.changed })
+            val showPrevious = index > 0
+            val showSingleSkip = !showPrevious && !multiple && !page.conflict
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (index > 0) {
-                    TextButton(enabled = !pager.isScrollInProgress, onClick = { goTo(index - 1) }) { Text("上一题") }
-                } else if (!multiple && !page.conflict) {
-                    TextButton(enabled = editable, onClick = { onSubmit(true) }) { Text("跳过") }
+                if (showPrevious) {
+                    HermesButton(
+                        text = "上一题",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !pager.isScrollInProgress,
+                        onClick = { goTo(index - 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else if (showSingleSkip) {
+                    HermesButton(
+                        text = "跳过",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = editable,
+                        onClick = { onSubmit(true) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Button(
+                HermesButton(
+                    text = primaryLabel,
+                    style = HermesButtonStyle.Primary,
+                    enabled = primaryEnabled,
                     onClick = {
                         if (!pager.isScrollInProgress) {
                             if (next != null) goTo(next) else onSubmit(false)
                         }
                     },
-                    shapes = ButtonDefaults.shapes(),
-                    enabled = !pager.isScrollInProgress && (next != null || enabled && review < 0 && pages.any { it.changed }),
-                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.accentInk),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    val label =
-                        when {
-                            next == null -> "确认并继续"
-                            next > index -> "下一题"
-                            else -> "核对第 ${next + 1} 题"
-                        }
-                    Text(label, style = typography.labelLarge)
-                }
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

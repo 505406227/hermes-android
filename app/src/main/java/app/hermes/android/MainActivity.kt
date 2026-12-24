@@ -60,6 +60,7 @@ import androidx.core.util.Consumer
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.hermes.android.designsystem.HermesDesign
@@ -78,8 +79,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -2183,7 +2186,10 @@ class MainActivity : ComponentActivity() {
                 storage.searchDatabaseName,
                 current.prefs,
                 storage.key,
-                onSignOut = { dashboard.signOut(account.api, it) },
+                onSignOut = {
+                    PhoneAssistService.clearStoppedAutonomousGrants(account.storage.identity)
+                    dashboard.signOut(account.api, it)
+                },
                 onSwitchServer = dashboard::chooseAnother,
                 dashboardAccount = account,
                 accountPreferences = current.preferences,
@@ -8817,7 +8823,14 @@ internal fun Root(
     ) { backToMessages() }
 
     val guideRequests by parity.serverRequestRouter.pendingRequests.collectAsState()
-    var updatePanel by remember(api, state.authGeneration) { mutableStateOf<AppUpdates?>(null) }
+    var updatePanelOpen by rememberSaveable(api.origin.toString(), state.authGeneration) {
+        mutableStateOf(AndroidUpdates.hasPendingInstallAfterPermission(ctx))
+    }
+    LaunchedEffect(ctx, state.authGeneration) {
+        if (AndroidUpdates.hasPendingInstallAfterPermission(ctx)) {
+            updatePanelOpen = true
+        }
+    }
 
     fun showQuestionPicker(): Boolean =
         !inlineQuestion &&
@@ -8849,7 +8862,7 @@ internal fun Root(
             sprint.pendingModelConfirmFor(session) != null ||
             pendingStandard != null ||
             pendingSwitch != null ||
-            updatePanel != null ||
+            updatePanelOpen ||
             showResults ||
             openResult != null ||
             requestedResult != null ||
@@ -9139,7 +9152,7 @@ internal fun Root(
                     profiles,
                     verifiedRoutes,
                     projectAccess,
-                    required = navigation.page == HomePage.Projects || navigation.projectFilter != null,
+                    required = navigation.page == HomePage.Projects || navigation.projectFilter != null || drawer.isOpen,
                     onUnauthorized = { handle401(uiAuth) },
                 )
             SideEffect { paletteCatalog = catalog }
@@ -9616,8 +9629,42 @@ internal fun Root(
                     standard = { changeMode(UsageMode.Standard, keepDestination = true) },
                 )
             } else {
+                val sidebarProjectItems =
+                    remember(catalog.entries, profiles.summaries) {
+                        catalog.entries.map { listing ->
+                            val proj = listing.project
+                            val botLabel = profiles.summaries[proj.profile]?.label?.takeIf(String::isNotBlank) ?: proj.profile
+                            val qualifiedIds =
+                                listing.previewIds.mapTo(mutableSetOf()) { raw ->
+                                    if (':' in raw) raw else profileSessionKey(proj.profile, raw)
+                                }
+                            SidebarProjectItem(
+                                key = "${proj.profile}:${proj.id}",
+                                id = proj.id,
+                                name = proj.name,
+                                profile = proj.profile,
+                                botLabel = botLabel,
+                                subtitle = proj.directories.firstOrNull() ?: proj.description.takeIf(String::isNotBlank),
+                                kind = proj.kind,
+                                sessionCount = listing.count,
+                                sessionIds = qualifiedIds,
+                                onOpenProject = {
+                                    val owner = taskAccess.owner(proj.profile)
+                                    if (owner != null) {
+                                        requestedProject = DirectedProject(owner, listing)
+                                    }
+                                    navigation.openProjects()
+                                },
+                            )
+                        }
+                    }
                 SessionDrawer(
                     scheduleNavigation = scheduleNavigation,
+                    projectItems = sidebarProjectItems,
+                    projectsLoading = catalog.loading,
+                    onRefreshProjects = catalog::refresh,
+                    onCreateProject = navigation::openProjects,
+                    onManageProjects = navigation::openProjects,
                     recentList =
                         if (wideRecents) {
                             {
@@ -9704,7 +9751,9 @@ internal fun Root(
                         } else {
                             null
                         },
-                    serverName = api.origin.host,
+                    serverName =
+                        savedSidebarServers.firstOrNull { it.isCurrent }?.name?.takeIf(String::isNotBlank)
+                            ?: if (api.phone != null) "本机" else api.origin.host,
                     serverHealth = wave2.serverHealthByOrigin[currentServerOriginKey],
                     savedServers = savedSidebarServers,
                     onQuickSwitchServer = switcher.select,
@@ -10521,36 +10570,7 @@ internal fun Root(
                                                 roster = splitSubagentRoster,
                                                 worktrees = splitWorktrees,
                                                 controller = sprint,
-                                                sessionActions =
-                                                    if (isPrivateAuthority && !minimal && !session.sessionId.isNullOrBlank()) {
-                                                        {
-                                                            SessionActivityControls(
-                                                                sprint,
-                                                                session,
-                                                                profile,
-                                                                uiAuth,
-                                                                prefs,
-                                                                ::handle401,
-                                                                features = wave2.hermesFeatures(api),
-                                                                onOpenQueue = {
-                                                                    if (stillCurrent()) {
-                                                                        parity.openChatOverlay(
-                                                                            ParityChatOverlay.QueueAndStop,
-                                                                        )
-                                                                    }
-                                                                },
-                                                                onGoalStarted = {
-                                                                    if (stillCurrent()) {
-                                                                        historyLoader.requestSessionHistory(session, force = true)
-                                                                        observeDirectorySession(session)
-                                                                    }
-                                                                },
-                                                                current = { stillCurrent() && canChat(profile) },
-                                                            )
-                                                        }
-                                                    } else {
-                                                        null
-                                                    },
+                                                sessionActions = null,
                                                 load = { part ->
                                                     if (stillCurrent() &&
                                                         part.childSessionId?.let { !sprint.isPhysicalSessionDenied(profile, it) } == true
@@ -10664,10 +10684,33 @@ internal fun Root(
                             secondary = panelContent,
                             contextSummary = activeContextSummary,
                             onCompactContext =
-                                compactActiveSession?.let {
-                                    { reviewSessionControl(SlashCommandId.Compact, null) }
+                                compactActiveSession?.let { compact ->
+                                    {
+                                        if (activeChatProfile != null &&
+                                            state.current === session &&
+                                            state.logged &&
+                                            state.authGeneration == uiAuth &&
+                                            taskAccess.routeEpoch == controlRoute &&
+                                            taskAccess.actionable(controlTarget) === session &&
+                                            botPreferences.activeMode != UsageMode.Minimal &&
+                                            navigation.page == HomePage.Chat &&
+                                            canChat(activeChatProfile) &&
+                                            session.controlsAvailable(activeChatProfile) &&
+                                            sprint.compactingSessionKey == null &&
+                                            !isSessionDenied(session)
+                                        ) {
+                                            compact()
+                                        }
+                                    }
                                 },
                             compactingContext = sprint.compactingSessionKey == session.key,
+                            onOpenUsageAnalytics = { parity.openRoute(ParityRoute.Analytics) },
+                            btwExchanges =
+                                if (isPrivateAuthority) sprint.btwExchanges[session.key].orEmpty() else emptyList(),
+                            onDismissBtw = { taskId -> sprint.dismissBtw(session.key, taskId) },
+                            backgroundTasks =
+                                if (isPrivateAuthority) wave2.backgroundTasksBySession[session.key].orEmpty() else emptyList(),
+                            onDismissBackgroundTask = { taskId -> wave2.dismissBackgroundTask(session.key, taskId) },
                         ) { sidePanel, panelVisible ->
                             SplitWorkspaceLayout(
                                 scheduleNavigation = scheduleNavigation,
@@ -10723,15 +10766,12 @@ internal fun Root(
                                         } else {
                                             null
                                         }
-                                    val currentRunInCapsule =
-                                        if (minimal || privateStatus != RUNNING_LABEL) {
-                                            false
-                                        } else {
-                                            taskSnapshot.items.any {
-                                                it.isActive && taskAccess.resolve(it.source.location, sameTurn = true) === session
-                                            } &&
-                                                deriveGlobalRunCapsuleState(taskSnapshot).visible
-                                        }
+                                    val otherSessionsAttention =
+                                        !minimal &&
+                                            taskSnapshot.items.any { item ->
+                                                item.needsAttention &&
+                                                    taskAccess.resolve(item.source.location, sameTurn = true) !== session
+                                            }
 
                                     fun currentChatItem(): SessionSidebarItem? =
                                         if (currentRoom != null ||
@@ -10823,13 +10863,13 @@ internal fun Root(
                                             execution =
                                                 when {
                                                     !showSessionHistory -> null
-                                                    currentRunInCapsule -> null
                                                     currentRoom == null -> privateStatus
                                                     !groups.canReadRoom(currentRoom) -> null
                                                     groups.history(currentRoom).actions.any { it.kind == "approval" } -> "等待审批"
                                                     currentGroupWorking -> "运行中"
                                                     else -> null
                                                 },
+                                            otherSessionsAttention = otherSessionsAttention,
                                             onOpenSidebar = openSidebar,
                                             onBackToMessages =
                                                 when {
@@ -11161,6 +11201,11 @@ internal fun Root(
                                             } else {
                                                 emptySet()
                                             }
+                                        LaunchedEffect(timelineReading, session.historySessionId, mayRead, currentRoom) {
+                                            if (mayRead && currentRoom == null && !session.historySessionId.isNullOrBlank()) {
+                                                timelineReading.loadAllProgressively()
+                                            }
+                                        }
                                         ParityChatInlineBanners(
                                             parity = parity,
                                             api = api,
@@ -12284,6 +12329,9 @@ internal fun Root(
                                                     }
                                                 },
                                                 serverQueueHeld = isPrivateAuthority && sprint.serverQueueHeld[session.key] == true,
+                                                serverQueueUnconfirmed =
+                                                    isPrivateAuthority &&
+                                                        sprint.serverQueueUnconfirmed[session.key] == true,
                                                 serverQueueResuming = sprint.serverQueueResuming[session.key] == true,
                                                 serverQueueError = sprint.serverQueueError[session.key],
                                                 onResumeServerQueue =
@@ -12426,8 +12474,13 @@ internal fun Root(
                                                         parity.openChatOverlay(ParityChatOverlay.BranchSwitcher)
                                                     }
                                                 },
-                                                onOpenTimelineSheet = { parity.openChatOverlay(ParityChatOverlay.Timeline) },
+                                                onOpenTimelineSheet = {
+                                                    parity.commandPaletteController.open(
+                                                        initialQuestionFilter = TopSearchQuestionFilter.QuestionsOnly,
+                                                    )
+                                                },
                                                 onTimelineJumpToNode = { node -> revealQuestion(timelineReading.locate(node)) },
+                                                timelineRemoteEntries = timelineReading.index?.entries.orEmpty(),
                                                 timelineBookmarkedIds = timelineReading.bookmarks,
                                                 questionsOnlyReadingMode = timelineReading.navigator.questionsOnlyReadingMode,
                                                 onExitQuestionsOnly = { timelineReading.navigator.questionsOnlyReadingMode = false },
@@ -12435,6 +12488,7 @@ internal fun Root(
                                                 statusBarConfig = parity.activeChatStatusBarConfig,
                                                 liveMetrics = activeChatLiveMetrics,
                                                 onOpenAnalytics = { parity.openRoute(ParityRoute.Analytics) },
+                                                compactingContext = sprint.compactingSessionKey == session.key,
                                             )
                                         }
                                     }
@@ -13721,7 +13775,10 @@ internal fun Root(
             return null
         }
 
-        updatePanel?.let { updates -> AppUpdateSheet(updates) { if (updatePanel === updates) updatePanel = null } }
+        if (updatePanelOpen) {
+            AndroidUpdates.get(ctx)?.let { updates -> AppUpdateSheet(updates) { updatePanelOpen = false } }
+                ?: LaunchedEffect(Unit) { updatePanelOpen = false }
+        }
         val parityBot = state.current.botProfile?.takeIf(::canDisplayProfile) ?: primaryBot ?: "default"
         val parityBotLabel = profiles.summaries[parityBot]?.label?.takeIf(String::isNotBlank) ?: parityBot
         val parityAuthBots =
@@ -13734,6 +13791,101 @@ internal fun Root(
         val parityCurrentModel =
             sprint.sessionParameters[state.current.key]?.model?.ifBlank { null }
                 ?: sprint.modelCatalogFor(parityBot)?.currentModel?.ifBlank { null }
+        val phoneLock = remember(ctx) { AndroidPhoneLock(ctx) }
+        val latestAccount by rememberUpdatedState(dashboardAccount)
+        val latestSessionId by rememberUpdatedState(state.current.sessionId)
+        val latestTaskId by
+            rememberUpdatedState(
+                state.current.live
+                    ?.startedAt
+                    ?.toString(),
+            )
+        val hostLifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(ctx, api, parity.mobileGrantStore, parity.mobileCoordinator) {
+            val binding =
+                PhonePermissions.bindSubjectPolicy(
+                    store = parity.mobileGrantStore,
+                    coordinator = parity.mobileCoordinator,
+                    subjectForFolder = { folder ->
+                        val account = latestAccount ?: return@bindSubjectPolicy null
+                        if (folder.owner != account.storage.identity) return@bindSubjectPolicy null
+                        resolveActiveMobileGrantSubject(ctx, api, account, folder.profile)
+                            ?: MobileGrantSubject(
+                                serverOrigin = api.origin.toString().trimEnd('/'),
+                                accountIdentity = folder.owner,
+                                deviceId = folder.deviceId,
+                                botProfile = folder.profile,
+                            )
+                    },
+                    inForeground = { hostLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+                    screenUnlocked = { phoneLock.unlocked() },
+                    taskId = { latestTaskId },
+                    sessionId = { latestSessionId },
+                    allowPersistentPrompt = { folder ->
+                        val account = latestAccount ?: return@bindSubjectPolicy false
+                        folder.owner == account.storage.identity &&
+                            resolveActiveMobileGrantSubject(ctx, api, account, folder.profile) != null
+                    },
+                )
+            onDispose { binding.close() }
+        }
+        val assistService = PhoneAssistService.active
+        val assistRegRevision by MobileRegistration.revision.collectAsState()
+        LaunchedEffect(assistRegRevision, dashboardAccount, parityBot) {
+            val account = dashboardAccount ?: return@LaunchedEffect
+            val reg = runCatching { MobileRegistration(ctx, account.storage, parityBot, previous = false) }.getOrNull()
+            if (reg != null && (reg.withdrawn || reg.retired)) {
+                val folder = runCatching { PhoneFolders(ctx).folder(account.storage.identity, parityBot) }.getOrNull()
+                if (folder != null) {
+                    val legacySubject =
+                        MobileGrantSubject(
+                            serverOrigin = api.origin.toString().trimEnd('/'),
+                            accountIdentity = folder.owner,
+                            deviceId = folder.deviceId,
+                            botProfile = folder.profile,
+                        )
+                    parity.mobileCoordinator.revokeSubject(legacySubject)
+                }
+            }
+        }
+        val grantRevisionFlow = remember(parity.mobileGrantStore) { MutableStateFlow(0L) }
+        val grantStoreRevision by grantRevisionFlow.collectAsState()
+        DisposableEffect(parity.mobileGrantStore) {
+            val handle = parity.mobileGrantStore.addListener { grantRevisionFlow.update { it + 1L } }
+            onDispose {
+                handle.close()
+                PhoneAssistService.clearAutonomousGuideGrant()
+            }
+        }
+        LaunchedEffect(
+            assistService,
+            dashboardAccount,
+            api.origin,
+            parityBot,
+            parityBotLabel,
+            state.logged,
+            state.authGeneration,
+            api.nativeGateway.authenticationGeneration,
+            assistRegRevision,
+            grantStoreRevision,
+            latestTaskId,
+            latestSessionId,
+        ) {
+            val account = dashboardAccount
+            if (!state.logged || account == null || assistService == null) {
+                PhoneAssistService.clearAutonomousGuideGrant()
+                return@LaunchedEffect
+            }
+            val subject = resolveActiveMobileGrantSubject(ctx, api, account, parityBot)
+            val source = GuideSource(account, parityBot, parityBotLabel)
+            PhoneAssistService.syncAutonomousGuideGrant(
+                source = source,
+                store = parity.mobileGrantStore,
+                subject = subject,
+                activeTaskId = latestTaskId,
+                activeSessionId = latestSessionId,
+            )
+        }
         ParityRootOverlaysHost(
             parity = parity,
             agentActions = agentActions,
@@ -14041,7 +14193,7 @@ internal fun Root(
             onCheckUpdates = {
                 val updater = AndroidUpdates.get(activity)
                 if (updater != null) {
-                    updatePanel = updater
+                    updatePanelOpen = true
                 } else {
                     android.widget.Toast
                         .makeText(activity, "当前版本无需应用内更新检查", android.widget.Toast.LENGTH_SHORT)

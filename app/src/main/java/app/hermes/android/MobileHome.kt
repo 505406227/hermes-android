@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +29,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -286,12 +288,20 @@ internal fun MobileHome(
                         )
                         if (navigation.filter == ConversationFilter.Recent && filter == null) home.recheck()
                         state.hint?.let { hint ->
-                            Text(
-                                hint,
-                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                                color = colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.surfaceContainerHigh)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    hint,
+                                    color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     },
                 ) {
@@ -305,12 +315,7 @@ internal fun MobileHome(
                     ) {
                         HorizontalPager(
                             state = pager,
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .underNavigation()
-                                    .fadeReadingEdges()
-                                    .recordReadingLayer(LocalReadingLayer.current),
+                            modifier = Modifier.fillMaxSize(),
                         ) { index ->
                             val current = filters[index]
                             val project = filter.takeIf { current == ConversationFilter.Recent }
@@ -340,7 +345,7 @@ internal fun MobileHome(
                                 emptyText = emptyText,
                                 state = positionState,
                                 active = pager.settledPage == index && !covered,
-                                underNavigation = true,
+                                underNavigation = false,
                             )
                         }
                     }

@@ -778,10 +778,10 @@ internal enum class ChatStatusBarMetric(
     val label: String,
     val defaultVisible: Boolean,
 ) {
-    MODEL("model", "当前模型", true),
-    CONTEXT_OCCUPANCY("context_occupancy", "上下文占用", true),
-    GENERATION_SPEED("generation_speed", "生成速度 (tok/s)", true),
-    SESSION_COST("session_cost", "费用（估算/结算）", true),
+    MODEL("model", "当前模型", false),
+    CONTEXT_OCCUPANCY("context_occupancy", "上下文占用", false),
+    GENERATION_SPEED("generation_speed", "生成速度 (tok/s)", false),
+    SESSION_COST("session_cost", "费用（估算/结算）", false),
     CACHE_HIT_RATE("cache_hit_rate", "缓存命中率", false),
     REASONING_EFFORT("reasoning_effort", "推理档位", false),
     TOKENS_IO("tokens_io", "输入/输出 Token", false),
@@ -794,7 +794,7 @@ internal data class ChatStatusBarMetricItem(
     val visible: Boolean,
 )
 
-private const val STATUS_BAR_CONFIG_PREF_KEY = "hermes.chat.status_bar.metrics.v1"
+private const val STATUS_BAR_CONFIG_PREF_KEY = "hermes.chat.status_bar.metrics.v2"
 
 @Immutable
 internal data class ChatStatusBarConfig(

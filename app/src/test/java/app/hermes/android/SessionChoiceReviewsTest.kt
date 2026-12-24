@@ -257,10 +257,9 @@ class SessionChoiceReviewsTest {
         assertNull(resolveEffortStatus(controls()))
         assertNull(resolveModelStatus(controls()))
 
-        val runningStatus = requireNotNull(resolveEffortStatus(controls(busy = true)))
-        assertEquals("执行中", runningStatus.label)
-        assertEquals(ChoiceStatusTone.Active, runningStatus.tone)
-        assertTrue(runningStatus.description.contains("执行中"))
+        // Busy state stays calm without duplicating "执行中" sub-labels on both pills.
+        assertNull(resolveEffortStatus(controls(busy = true)))
+        assertNull(resolveModelStatus(controls(busy = true)))
 
         val applyingStatus = requireNotNull(resolveEffortStatus(controls(state = baseState.copy(applying = true))))
         assertEquals("切换中", applyingStatus.label)
@@ -273,7 +272,7 @@ class SessionChoiceReviewsTest {
         val waitingStatus = requireNotNull(resolveEffortStatus(controls(busy = true, pending = waiting)))
         assertEquals("待切 · 高", waitingStatus.label)
         assertEquals(waiting.hint, waitingStatus.description)
-        assertEquals("执行中", resolveModelStatus(controls(busy = true, pending = waiting))?.label)
+        assertNull(resolveModelStatus(controls(busy = true, pending = waiting)))
 
         val unverified = waiting.copy(review = ChoiceReview.Unverified)
         val unverifiedStatus = requireNotNull(resolveEffortStatus(controls(pending = unverified)))

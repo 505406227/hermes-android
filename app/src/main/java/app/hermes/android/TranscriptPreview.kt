@@ -287,7 +287,11 @@ private fun ColumnScope.PreparePreview(
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             val message = issue
             if (message != null) {
-                Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(message, color = LocalPalette.current.ink2)
                     TextButton(onClick = { if (permission()) retry++ }) { Text("重试") }
                     if (images.isNotEmpty()) {
@@ -314,7 +318,7 @@ private fun ColumnScope.PreparePreview(
                 .fillMaxWidth()
                 .padding(top = 10.dp)
                 .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surface.copy(.88f))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(14.dp),
         )
     } else {
@@ -352,7 +356,11 @@ private fun SheetPreview(
         failed = bitmap == null
     }
     val image = bitmap
-    val area = Modifier.fillMaxWidth().aspectRatio(page.width.toFloat() / page.height).clip(RoundedCornerShape(12.dp))
+    val area =
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio((page.width.toFloat() / page.height.coerceAtLeast(1)).coerceIn(0.25f, 4f))
+            .clip(RoundedCornerShape(12.dp))
     if (image == null) {
         Box(area.background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
             if (failed) Text("预览图片已失效") else CircularProgressIndicator()

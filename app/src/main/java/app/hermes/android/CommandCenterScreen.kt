@@ -210,26 +210,44 @@ internal fun CommandCenterScreen(
 
                 if (filtered.isEmpty()) {
                     item(key = "empty") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            HermesEmptyStateArt(size = 96.dp)
-                            Text(
-                                text =
-                                    if (refreshing) {
-                                        "正在读取任务…"
-                                    } else if (snapshot.errorsByServer.isNotEmpty()) {
-                                        "部分任务未能加载。请检查连接后刷新。"
-                                    } else if (searchQuery.isNotBlank()) {
-                                        "没有匹配的任务记录"
-                                    } else {
-                                        "当前筛选下暂无「${activeFilter.label}」项目"
-                                    },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        when {
+                            refreshing ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    SettingsProgress()
+                                    Text(
+                                        text = "正在读取任务…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            snapshot.errorsByServer.isNotEmpty() ->
+                                SettingsNoticeCard(
+                                    text = "部分任务未能加载。请检查连接后刷新。",
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                    tone = HermesBadgeTone.Danger,
+                                )
+                            else ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    HermesEmptyStateArt(size = 96.dp)
+                                    Text(
+                                        text =
+                                            if (searchQuery.isNotBlank()) {
+                                                "没有匹配的任务记录"
+                                            } else {
+                                                "当前筛选下暂无「${activeFilter.label}」项目"
+                                            },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                         }
                     }
                 } else {

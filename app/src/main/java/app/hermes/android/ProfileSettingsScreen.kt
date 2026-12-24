@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -783,8 +782,14 @@ internal fun ProfileSettingsScreen(
         }
         "conversations" -> {
             ProfileSettingsLayout("消息与会话", { page = "" }) {
-                SettingsSectionHeader("回复时发送新消息")
-                SettingsChoiceLine(RunningInput.entries, preferences.runningInput(), { it.label }, select = preferences::setRunningInput)
+                SettingsControlSection("回复时发送新消息") {
+                    SettingsChoiceLine(
+                        items = RunningInput.entries,
+                        current = preferences.runningInput(),
+                        title = { it.label },
+                        select = preferences::setRunningInput,
+                    )
+                }
                 ResultReminderSettings(
                     activeProfile,
                     store.directory?.profiles.orEmpty().filter {
@@ -1023,49 +1028,19 @@ internal fun ProfileSettingsScreen(
             }
 
             pendingRemoveServer?.let { target ->
-                AlertDialog(
-                    onDismissRequest = { pendingRemoveServer = null },
-                    containerColor = scheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(28.dp),
-                    title = {
-                        Text(
-                            text = "移除这台服务器？",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                SettingsConfirmDialog(
+                    title = "移除这台服务器？",
+                    impact = "将从列表移除 ${target.shortName()} 并清除本机登录状态，不会删除服务器上的对话。",
+                    confirmLabel = "确认移除",
+                    destructive = true,
+                    onConfirm = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val key = target.originKey
+                        pendingRemoveServer = null
+                        if (expandedServerKey == key) expandedServerKey = null
+                        onRemoveServer?.invoke(key)
                     },
-                    text = {
-                        Text(
-                            text = serverRemovalExplanation(target.address),
-                            color = scheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    confirmButton = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HermesButton(
-                                text = "取消",
-                                onClick = { pendingRemoveServer = null },
-                                style = HermesButtonStyle.Tonal,
-                                modifier = Modifier.weight(1f),
-                            )
-                            HermesButton(
-                                text = "确认移除",
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val key = target.originKey
-                                    pendingRemoveServer = null
-                                    if (expandedServerKey == key) expandedServerKey = null
-                                    onRemoveServer?.invoke(key)
-                                },
-                                style = HermesButtonStyle.Danger,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    },
+                    onDismiss = { pendingRemoveServer = null },
                 )
             }
 
@@ -1087,6 +1062,13 @@ internal fun ProfileSettingsScreen(
         }
         else -> {
             val current = serverEntries.firstOrNull { it.isCurrent }
+            val currentModel =
+                activeProfile
+                    ?.let { store.details[it]?.model }
+                    ?.takeIf(String::isNotBlank)
+                    ?: modelCatalog?.currentModel?.takeIf(String::isNotBlank)
+                    ?: ""
+            val activeTheme = themePreferences?.config ?: LocalHermesAppearance.current
             ManagementOverview(
                 server = current?.shortName() ?: serverAddress?.removePrefix("https://") ?: "服务器与账号",
                 profile = activeProfileLabel,
@@ -1105,6 +1087,8 @@ internal fun ProfileSettingsScreen(
                 onOpenArchive = onOpenArchive,
                 onSearch = onSearch,
                 onOpenModule = onOpenModule,
+                modelSummary = currentModel,
+                appearanceSummary = "${activeTheme.displayName} · ${activeTheme.themeMode.label}",
             )
         }
     }
@@ -1367,7 +1351,6 @@ internal fun SettingsServerExpandableCard(
 
                     if (showPasswordForm) {
                         val busy = loginJob != null || passwordPhase == InlineLoginButtonPhase.SIGNING_IN
-                        Text("账号和密码只发给上方服务器。", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
                             value = username,
                             onValueChange = {

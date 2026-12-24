@@ -26,17 +26,25 @@ private fun canPostNotifications(context: Context) =
     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 /** Checking the settings page must not create a channel or trigger a permission prompt. */
-internal fun notificationAvailable(context: Context, channel: String): Boolean {
+internal fun notificationAvailable(
+    context: Context,
+    channel: String,
+): Boolean {
     if (!canPostNotifications(context)) return false
     val manager = context.getSystemService(NotificationManager::class.java) ?: return false
     return manager.areNotificationsEnabled() &&
         manager.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
 }
 
-private fun notificationSettingsIntent(context: Context, channel: String): Intent {
+private fun notificationSettingsIntent(
+    context: Context,
+    channel: String,
+): Intent {
     val manager = context.getSystemService(NotificationManager::class.java)
-    val channelOnly = canPostNotifications(context) && manager?.areNotificationsEnabled() == true &&
-        manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
+    val channelOnly =
+        canPostNotifications(context) &&
+            manager?.areNotificationsEnabled() == true &&
+            manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
     return if (channelOnly) {
         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -68,15 +76,20 @@ internal fun openNotificationSettings(
 
 /** Shared system consent. Each feature still requires a separate explicit opt-in. */
 @Composable
-internal fun rememberNotificationRequest(channel: String, onReady: (Boolean) -> Unit): () -> Unit {
+internal fun rememberNotificationRequest(
+    channel: String,
+    onReady: (Boolean) -> Unit,
+): () -> Unit {
     val context = LocalContext.current
     val complete by rememberUpdatedState(onReady)
-    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        complete(notificationAvailable(context, channel))
-    }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        complete(allowed && notificationAvailable(context, channel))
-    }
+    val settings =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            complete(notificationAvailable(context, channel))
+        }
+    val permission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            complete(allowed && notificationAvailable(context, channel))
+        }
     return {
         val prefs = context.getSharedPreferences("notification_permission", Context.MODE_PRIVATE)
         when {
@@ -106,21 +119,24 @@ internal fun ResultReminderSettings(
         val store = remember(account) { ResultInboxStore.get(context, account.storage.key) }
         val state by store.state.collectAsState()
         val resume = rememberProfileResumeRevision()
-        val available = remember(resume, state.notificationsEnabled) {
-            !state.notificationsEnabled || notificationAvailable(context, ResultReminders.CHANNEL)
-        }
+        val available =
+            remember(resume, state.notificationsEnabled) {
+                !state.notificationsEnabled || notificationAvailable(context, ResultReminders.CHANNEL)
+            }
         var failed by remember { mutableStateOf(false) }
+
         fun save(enabled: Boolean) {
             if (DashboardSessions.get(context).account === account && account.api.hasSession()) {
                 failed = !store.setNotificationsEnabled(account.reminderOwner, enabled)
             }
         }
-        val request = rememberNotificationRequest(ResultReminders.CHANNEL) { granted ->
-            if (granted) save(true)
-        }
+        val request =
+            rememberNotificationRequest(ResultReminders.CHANNEL) { granted ->
+                if (granted) save(true)
+            }
         ResultReminderSwitch(state.notificationsEnabled, available, failed, request) { save(false) }
         if (state.noticeWriteFailed) {
-            Text("任务通知的状态未能完整保存，请检查手机存储。仍可从消息列表查看结果。")
+            SettingsNoticeCard("任务通知状态未能保存，请检查手机存储。", tone = HermesBadgeTone.Warning)
         }
         PromptReminderSettings(account)
         RelaySettings(account, profile, profiles)
@@ -138,16 +154,21 @@ internal fun ResultReminderSwitch(
     SettingsControlSection("通知") {
         val blocked = enabled && !available
         ProfileSettingSwitch(
-            "任务完成时提醒", enabled,
+            "任务完成时提醒",
+            enabled,
             onCheckedChange = { if (it) request() else disable() },
-            supporting = when {
-                failed -> "未能保存，请重试。"
-                blocked -> "系统已关闭通知"
-                else -> "私聊和群聊的新结果不显示正文。默认在应用在线时提醒，离开应用后的提醒需单独登记。"
-            },
-            accessory = if (blocked) {
-                { TextButton(onClick = request) { Text("去开启") } }
-            } else null,
+            supporting =
+                when {
+                    failed -> "未能保存，请重试"
+                    blocked -> "系统已关闭通知"
+                    else -> ""
+                },
+            accessory =
+                if (blocked) {
+                    { TextButton(onClick = request) { Text("去开启") } }
+                } else {
+                    null
+                },
         )
     }
 }

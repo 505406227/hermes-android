@@ -3,19 +3,23 @@ package app.hermes.android
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -153,20 +157,12 @@ internal fun BotMentionOverlay(
                     "@${candidate.profile}"
                 }
 
-            Row(
+            val pillShape = RoundedCornerShape(12.dp)
+            Box(
                 modifier =
                     Modifier
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                        }.height(36.dp)
-                        .clip(CircleShape)
-                        .background(containerColor, CircleShape)
-                        .border(
-                            width = 0.5.dp,
-                            color = if (candidate.isSeatedInGroup) scheme.primary.copy(alpha = 0.25f) else scheme.outlineVariant,
-                            shape = CircleShape,
-                        ).clickable(
+                        .heightIn(min = HandTarget)
+                        .clickable(
                             interactionSource = interactionSource,
                             indication = null,
                             role = Role.Button,
@@ -175,23 +171,46 @@ internal fun BotMentionOverlay(
                         }.semantics {
                             role = Role.Button
                             contentDescription = "提及 $label"
-                        }.padding(start = 6.dp, end = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                        },
+                contentAlignment = Alignment.Center,
             ) {
-                BotAvatar(
-                    botKey = candidate.profile,
-                    size = 20.dp,
-                )
-                Text(
-                    text = label,
-                    color = textColor,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = if (candidate.isSeatedInGroup) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier =
+                        Modifier
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }.height(34.dp)
+                            .clip(pillShape)
+                            .background(containerColor, pillShape)
+                            .border(
+                                width = 0.5.dp,
+                                color =
+                                    if (candidate.isSeatedInGroup) {
+                                        scheme.primary.copy(alpha = 0.25f)
+                                    } else {
+                                        scheme.outlineVariant.copy(alpha = 0.65f)
+                                    },
+                                shape = pillShape,
+                            ).indication(interactionSource, LocalIndication.current)
+                            .padding(start = 6.dp, end = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BotAvatar(
+                        botKey = candidate.profile,
+                        size = 20.dp,
+                    )
+                    Text(
+                        text = label,
+                        color = textColor,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = if (candidate.isSeatedInGroup) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

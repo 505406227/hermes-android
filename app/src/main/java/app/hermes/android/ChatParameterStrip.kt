@@ -4,16 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -27,10 +27,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.hermes.android.designsystem.LocalHermesSemanticColors
-import app.hermes.android.designsystem.tabular
 import java.util.Locale
 
 internal fun reasoningEffortLabel(effort: String?): String =
@@ -274,7 +273,10 @@ internal fun resolvePendingRewindPrimaryAction(
         onRestoreDraft
     }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Lightweight Android-style rewind recovery pill (zero nested confirmation AlertDialogs).
+ * Returns unsent edits to the composer instead of stacking modal confirmation cards.
+ */
 @Composable
 internal fun PendingRewindRecoveryBanner(
     recovery: PendingRewindRecovery,
@@ -283,155 +285,56 @@ internal fun PendingRewindRecoveryBanner(
     onBringBackDraftOnly: (() -> Unit)? = null,
     onCheckProgress: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    draftReturnedToComposer: Boolean = false,
 ) {
-    val semantic = LocalHermesSemanticColors.current
-    val typography = MaterialTheme.typography
-    val shape = MaterialTheme.shapes.medium
     val spec = pendingRewindBannerSpec(recovery, hasBringBackDraftOnly = onBringBackDraftOnly != null)
-    val bringBackLabel = spec.secondaryBringBackLabel
-    val primaryAction = resolvePendingRewindPrimaryAction(recovery, onRestoreDraft, onCheckProgress)
-    var discarding by remember(recovery) { mutableStateOf(false) }
-    var confirmingSend by remember(recovery) { mutableStateOf(false) }
-    if (confirmingSend && !recovery.canCheckProgressOnly && primaryAction != null) {
-        val effect =
-            if (recovery.rewoundConfirmed) {
-                "原问答已撤回。将发送下面的修改。"
-            } else {
-                "将撤回原问题及后续记录，再发送下面的修改。"
-            }
-        ModelDecision(
-            title = "继续发送修改？",
-            message =
-                buildString {
-                    append(effect).append("工具可能再次执行，模型和工具可能产生费用。")
-                    if (recovery.attachmentIds.isNotEmpty()) append("\n原附件 · ").append(recovery.attachmentIds.size)
-                    if (recovery.reply != null) append("\n包含原回复引用")
-                    append("\n\n").append(recovery.draftText)
-                },
-            confirm = "确认发送",
-            onDismiss = { confirmingSend = false },
-        ) {
-            if (confirmingSend) {
-                confirmingSend = false
-                primaryAction()
-            }
+    val headline =
+        when {
+            draftReturnedToComposer -> "修改未发出，已放回输入框"
+            recovery.canCheckProgressOnly -> "修改结果待核对"
+            else -> "修改未发出"
         }
-    }
-    if (discarding) {
-        AlertDialog(
-            onDismissRequest = { discarding = false },
-            title = { Text("丢弃这份本机恢复记录？") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("这不会撤销服务器上的操作。丢弃后，下面的修改将无法通过此记录找回。")
-                    SelectionContainer { Text(recovery.draftText) }
-                    if (recovery.attachmentIds.isNotEmpty()) Text("包含 ${recovery.attachmentIds.size} 个原附件")
-                }
-            },
-            dismissButton = { HermesButton("保留", style = HermesButtonStyle.Text, onClick = { discarding = false }) },
-            confirmButton = {
-                HermesButton("丢弃记录", style = HermesButtonStyle.Danger, onClick = {
-                    discarding = false
-                    onDismiss()
-                })
-            },
-        )
+    val primaryLabel: String?
+    val primaryClick: (() -> Unit)?
+    val secondaryLabel: String?
+    val secondaryClick: (() -> Unit)?
+    when {
+        draftReturnedToComposer -> {
+            primaryLabel = if (recovery.canCheckProgressOnly && onCheckProgress != null) "核对结果" else null
+            primaryClick = if (recovery.canCheckProgressOnly) onCheckProgress else null
+            secondaryLabel = null
+            secondaryClick = null
+        }
+        recovery.canCheckProgressOnly -> {
+            primaryLabel = if (onCheckProgress != null) spec.primaryLabel else null
+            primaryClick = onCheckProgress
+            secondaryLabel = spec.secondaryBringBackLabel?.takeIf { onBringBackDraftOnly != null }
+            secondaryClick = onBringBackDraftOnly
+        }
+        else -> {
+            primaryLabel = if (onBringBackDraftOnly != null) "放回输入框" else spec.primaryLabel
+            primaryClick = onBringBackDraftOnly ?: onRestoreDraft
+            secondaryLabel = null
+            secondaryClick = null
+        }
     }
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp)
-                .clip(shape)
-                .background(semantic.warningContainer, shape)
-                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(spec.headline, modifier = Modifier.weight(1f), style = typography.labelLarge, color = semantic.onWarningContainer)
-            HermesIconButton(
-                icon = AppIconName.Close,
-                contentDescription = "丢弃恢复记录",
-                compact = true,
-                tint = semantic.onWarningContainer,
-                onClick = { discarding = true },
-            )
-        }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (bringBackLabel != null && onBringBackDraftOnly != null) {
-                HermesButton(
-                    text = bringBackLabel,
-                    style = HermesButtonStyle.Text,
-                    onClick = onBringBackDraftOnly,
-                )
-            }
-            HermesButton(
-                text = spec.primaryLabel,
-                style = HermesButtonStyle.Text,
-                enabled = primaryAction != null,
-                onClick = {
-                    if (recovery.canCheckProgressOnly) primaryAction?.invoke() else confirmingSend = true
-                },
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun ServerQueueHeldBanner(
-    queuedCount: Int,
-    resuming: Boolean,
-    error: String? = null,
-    onResume: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val semantic = LocalHermesSemanticColors.current
-    val typography = MaterialTheme.typography
-    val shape = MaterialTheme.shapes.medium
-    Column(modifier = modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FlowRow(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(semantic.warningContainer, shape)
-                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = if (queuedCount > 0) "$queuedCount 条消息已暂停发送" else "已暂停发送",
-                modifier = Modifier.align(Alignment.CenterVertically),
-                style = typography.titleSmallEmphasized.tabular(),
-                color = semantic.onWarningContainer,
-            )
-            HermesButton(
-                text = "查看队列",
-                style = HermesButtonStyle.Primary,
-                enabled = !resuming,
-                onClick = onResume,
-            )
-        }
-        if (!error.isNullOrBlank()) {
-            SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
-        }
-    }
+    ChatErrorToastPill(
+        text = headline,
+        tone = HermesBadgeTone.Warning,
+        actionLabel = primaryLabel,
+        onAction = primaryClick,
+        secondaryActionLabel = secondaryLabel,
+        onSecondaryAction = secondaryClick,
+        onDismiss = onDismiss,
+        modifier = modifier.testTag("pending-rewind-pill"),
+    )
 }
 
 /**
  * Distinct side-question card for `/btw` exchanges so users never confuse it with the main transcript.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun BtwExchangeCard(
     p: Palette,
@@ -442,29 +345,30 @@ internal fun BtwExchangeCard(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     var collapsed by remember(exchange.cardId) { mutableStateOf(false) }
-    val shape = MaterialTheme.shapes.medium
+    val shape = RoundedCornerShape(16.dp)
 
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .clip(shape)
                 .background(scheme.surfaceContainerLow, shape),
     ) {
         Box(
             Modifier
                 .width(3.dp)
-                .heightIn(min = 56.dp)
+                .fillMaxHeight()
                 .background(scheme.tertiary),
         )
         Column(
-            modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
+            modifier = Modifier.weight(1f).padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            FlowRow(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 HermesTonalBadge(text = "临时提问", tone = HermesBadgeTone.Tertiary, tabular = false)
                 Spacer(Modifier.weight(1f))

@@ -4,10 +4,8 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -414,8 +412,11 @@ fun Modifier.hermesUnreadDragToRead(
 
 /**
  * Drag the logical end panel in the fixed viewport. The start panel belongs to
- * ModalNavigationDrawer. Never claim a startward drawer close or a long press
- * that is still selecting text. Positive deltas always point towards logical end.
+ * ModalNavigationDrawer. Tolerates a right-handed thumb's natural diagonal arc
+ * (`abs(dx) > abs(dy) * 0.8f` toward drawer open direction) and supports opening
+ * smoothly from the right half of the screen while never claiming a startward
+ * drawer gesture or a long press that is still selecting text.
+ * Positive deltas always point towards logical end.
  */
 @Composable
 internal fun Modifier.hermesEdgeSwipeDrawer(
@@ -425,39 +426,100 @@ internal fun Modifier.hermesEdgeSwipeDrawer(
     onDragBy: (Float) -> Unit,
     onFinish: (released: Boolean, velocity: Float, threshold: Float) -> Unit,
 ): Modifier {
-    val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val sign = if (rtl) -1f else 1f
     val begin by rememberUpdatedState(onBegin)
     val dragBy by rememberUpdatedState(onDragBy)
     val finish by rememberUpdatedState(onFinish)
     return pointerInput(owner, opening, sign) {
+        val flingThresholdPx = 220.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            val fromEndPx = if (rtl) down.position.x else size.width - down.position.x
+            val inEndHalf = fromEndPx <= size.width * 0.55f
             val tracker = VelocityTracker()
             tracker.addPosition(down.uptimeMillis, down.position)
-            val start =
-                awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                    if ((!opening || over * sign < 0f) &&
-                        change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
-                    ) {
-                        change.consume()
-                        begin()
-                        dragBy(over * sign)
-                    }
-                } ?: return@awaitEachGesture
-            tracker.addPosition(start.uptimeMillis, start.position)
+            val slop = viewConfiguration.touchSlop
+            var dragging = false
             var released = false
             try {
-                released =
-                    horizontalDrag(start.id) { change ->
-                        dragBy(change.positionChange().x * sign)
+                while (true) {
+                    val event =
+                        if (!dragging && opening && inEndHalf) {
+                            val initial = awaitPointerEvent(PointerEventPass.Initial)
+                            val initialChange =
+                                if (initial.changes.size == 1) {
+                                    initial.changes.firstOrNull { it.id == down.id }
+                                } else {
+                                    null
+                                }
+                            if (initialChange != null && !initialChange.isConsumed && initialChange.pressed) {
+                                val dx = (initialChange.position.x - down.position.x) * sign
+                                val dy = abs(initialChange.position.y - down.position.y)
+                                val elapsed = initialChange.uptimeMillis - down.uptimeMillis
+                                val diagonalPreempt =
+                                    dx < 0f &&
+                                        abs(dx) > dy * 0.8f &&
+                                        dy >= slop * 0.85f &&
+                                        hypot(dx, dy) >= slop &&
+                                        elapsed < viewConfiguration.longPressTimeoutMillis
+                                if (diagonalPreempt) {
+                                    initialChange.consume()
+                                    tracker.addPosition(initialChange.uptimeMillis, initialChange.position)
+                                    dragging = true
+                                    begin()
+                                    dragBy(dx)
+                                    continue
+                                }
+                            }
+                            awaitPointerEvent(PointerEventPass.Main)
+                        } else {
+                            awaitPointerEvent(if (dragging) PointerEventPass.Initial else PointerEventPass.Main)
+                        }
+                    if (event.changes.size != 1) break
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!dragging && change.isConsumed) break
+                    if (!change.pressed) {
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        if (dragging) {
+                            change.consume()
+                            released = true
+                        }
+                        break
+                    }
+                    if (!dragging) {
+                        val dx = (change.position.x - down.position.x) * sign
+                        val dy = abs(change.position.y - down.position.y)
+                        val elapsed = change.uptimeMillis - down.uptimeMillis
+                        if (elapsed >= viewConfiguration.longPressTimeoutMillis) break
+                        val distance = hypot(dx, dy)
+                        if (distance < slop) continue
+                        if (abs(dx) <= dy * 0.8f) break
+                        if (opening && dx >= 0f) break
+                        dragging = true
+                        change.consume()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        begin()
+                        val initialStep =
+                            if (abs(dx) > slop) {
+                                dx - if (dx > 0f) slop else -slop
+                            } else {
+                                dx
+                            }
+                        dragBy(initialStep)
+                    } else {
+                        val deltaX = change.positionChange().x * sign
                         tracker.addPosition(change.uptimeMillis, change.position)
                         change.consume()
+                        if (deltaX != 0f) dragBy(deltaX)
                     }
+                }
             } finally {
-                // A pause before lifting must not turn an old fast move into a fling.
-                val up = currentEvent.changes.firstOrNull { it.id == start.id }
-                if (up != null) tracker.addPosition(up.uptimeMillis, up.position)
-                finish(released, tracker.calculateVelocity().x * sign, 400.dp.toPx())
+                if (dragging) {
+                    val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                    if (up != null) tracker.addPosition(up.uptimeMillis, up.position)
+                    finish(released, tracker.calculateVelocity().x * sign, flingThresholdPx)
+                }
             }
         }
     }

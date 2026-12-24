@@ -545,6 +545,13 @@ internal fun RoutinesInboxScreen(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val reducedMotion = rememberReducedMotion()
+    var userRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(userRefreshing, snapshot.loading) {
+        if (userRefreshing && !snapshot.loading) {
+            kotlinx.coroutines.delay(300L)
+            userRefreshing = false
+        }
+    }
     val visibleItems = remember(dedupedItems, filter) { filterRoutinesInboxItems(dedupedItems, filter) }
     val runningMarkedUnread = remember(snapshot.items) { snapshot.items.count { it.running && it.unread } }
     val visibleUnreadCount = remember(dedupedItems) { dedupedItems.count { it.unread && !it.running } }
@@ -577,7 +584,7 @@ internal fun RoutinesInboxScreen(
             }
         }
         Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
-            if (snapshot.loading) {
+            if (snapshot.loading && visibleItems.isNotEmpty() && !userRefreshing) {
                 if (reducedMotion) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {
@@ -610,8 +617,11 @@ internal fun RoutinesInboxScreen(
         }
 
         PullToRefreshBox(
-            isRefreshing = snapshot.loading,
-            onRefresh = onRefresh,
+            isRefreshing = userRefreshing && snapshot.loading,
+            onRefresh = {
+                userRefreshing = true
+                onRefresh()
+            },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(
@@ -624,7 +634,6 @@ internal fun RoutinesInboxScreen(
                         SettingsNoticeCard(
                             text = "当前离线，联网后可刷新定时收件箱。",
                             tone = HermesBadgeTone.Warning,
-                            iconRes = R.drawable.ic_info,
                         )
                     }
                 }
@@ -637,7 +646,6 @@ internal fun RoutinesInboxScreen(
                             SettingsNoticeCard(
                                 text = snapshot.error,
                                 tone = HermesBadgeTone.Danger,
-                                iconRes = R.drawable.ic_info,
                             )
                             OutlinedButton(
                                 onClick = onRefresh,

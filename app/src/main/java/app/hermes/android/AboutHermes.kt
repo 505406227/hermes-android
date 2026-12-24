@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -31,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -324,7 +326,18 @@ internal fun AboutHermes(
                 }
             val export = rememberDiagnosticExport(summary)
             ProfileSettingsLayout("诊断信息", back) {
-                SelectionContainer { Text(summary) }
+                val diagShape = RoundedCornerShape(16.dp)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(diagShape)
+                        .background(HermesDesign.colors.surfaceContainerLow, diagShape)
+                        .padding(14.dp),
+                ) {
+                    SelectionContainer {
+                        Text(summary, style = HermesDesign.typography.bodyMedium)
+                    }
+                }
                 if (remote != null && check != null) {
                     val hint = remoteDiagnosticHint(rememberDeviceNetwork(), remote.originKey)
                     val busy = remote.healthCheck.checking || remote.health?.state == ServerHealthState.CHECKING
@@ -335,14 +348,9 @@ internal fun AboutHermes(
                         onClick = check,
                     )
                     if (hint != null) {
-                        Text(hint, style = HermesDesign.typography.bodyMedium, color = HermesDesign.colors.onSurfaceVariant)
+                        SettingsNoticeCard(hint, tone = HermesBadgeTone.Warning)
                     }
                 }
-                Text(
-                    DIAGNOSTIC_EXPORT_NOTICE,
-                    style = HermesDesign.typography.bodyMedium,
-                    color = HermesDesign.colors.onSurfaceVariant,
-                )
                 SettingsSegmentedGroup {
                     ProfileSettingsRow("复制诊断信息", index = 0, count = 2, showChevron = false) {
                         ctx.copyForUser("诊断信息", summary)
@@ -350,9 +358,10 @@ internal fun AboutHermes(
                     ProfileSettingsRow("导出诊断信息", index = 1, count = 2, showChevron = false, onClick = export)
                 }
                 Text(
-                    "日志不含聊天内容和密钥。反馈时不会自动附上日志。",
-                    style = HermesDesign.typography.bodyMedium,
+                    DIAGNOSTIC_EXPORT_NOTICE,
+                    style = HermesDesign.typography.bodySmall,
                     color = HermesDesign.colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
                 FeedbackLink(repository, links)
             }
@@ -385,15 +394,23 @@ internal fun AboutHermes(
                 val styles = HermesDesign.typography
                 val updates = rememberAppUpdates()
                 val linksOffline = rememberLinksOffline(links)
+                val cardShape = RoundedCornerShape(16.dp)
                 Column(
                     Modifier
                         .align(Alignment.CenterHorizontally)
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = space.sm, vertical = space.lg),
-                    verticalArrangement = Arrangement.spacedBy(space.xxl),
+                        .padding(horizontal = space.sm, vertical = space.md),
+                    verticalArrangement = Arrangement.spacedBy(space.lg),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(colors.surfaceContainerLow, cardShape)
+                            .padding(space.lg),
+                        verticalArrangement = Arrangement.spacedBy(space.sm),
+                    ) {
                         ProjectIdentity()
                         Text("独立开发 · AI 辅助创作", color = colors.onSurfaceVariant, style = styles.bodyMedium)
                         ProjectAction(
@@ -413,13 +430,21 @@ internal fun AboutHermes(
                             style = styles.bodyMedium,
                         )
                     }
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
-                    ProjectStory()
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(colors.surfaceContainerLow, cardShape)
+                            .padding(space.lg),
+                    ) {
+                        ProjectStory()
+                    }
                     Column(
                         Modifier
                             .fillMaxWidth()
                             .testTag("about-official-mobile")
-                            .background(colors.surfaceContainerLow, HermesDesign.shapes.large)
+                            .clip(cardShape)
+                            .background(colors.surfaceContainerLow, cardShape)
                             .padding(space.lg),
                         verticalArrangement = Arrangement.spacedBy(space.sm),
                     ) {
@@ -430,8 +455,14 @@ internal fun AboutHermes(
                         )
                         OfficialMobileLink(links)
                     }
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
-                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(colors.surfaceContainerLow, cardShape)
+                            .padding(space.lg),
+                        verticalArrangement = Arrangement.spacedBy(space.sm),
+                    ) {
                         if (linksOffline) {
                             OfflineLinksNotice(Modifier.padding(bottom = space.xs))
                         }
@@ -445,8 +476,10 @@ internal fun AboutHermes(
                         LinkRow("查看 Hermes Agent 源码", "复制 Hermes Agent 源码链接", UPSTREAM_HERMES, links)
                         LinkRow("Nous Research 官网", "复制 Nous Research 官网链接", NOUS_HOMEPAGE, links)
                         ProjectAction("许可、版权与第三方声明", HermesIcon.ChevronRight) { page = "notices" }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                        HorizontalDivider(
+                            color = colors.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(vertical = space.xs),
+                        )
                         ProjectHeading("当前项目")
                         Text("从连接网关开始，Hermes Android 逐渐支持了本机运行、远程连接和手机操作。", style = styles.bodyLarge)
                         LinkRow("Hermes Android 仓库", "复制 Hermes Android 仓库链接", repository, links)
@@ -455,8 +488,8 @@ internal fun AboutHermes(
                         }
                         FeedbackLink(repository, links, showOfflineNotice = false)
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(space.md)) {
-                        ProjectHeading("隐私与维护")
+                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                        SettingsSectionHeader("隐私与维护")
                         val count = if (updates == null) 2 else 3
                         SettingsSegmentedGroup {
                             ProfileSettingsRow("隐私与数据", index = 0, count = count) { page = "privacy" }

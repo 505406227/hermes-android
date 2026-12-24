@@ -11,6 +11,8 @@ internal data class DesensitizedModelProvider(
     val authenticated: Boolean = true,
     val efforts: Map<String, List<String>> = emptyMap(),
     val quota: ProviderQuota? = null,
+    val aliases: List<String> = emptyList(),
+    val reasoningDisabledModels: Set<String> = emptySet(),
 )
 
 @Immutable

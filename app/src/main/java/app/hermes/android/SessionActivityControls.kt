@@ -1,16 +1,7 @@
 package app.hermes.android
 
 import android.content.SharedPreferences
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 
 /** Bind decisions to the account, permission epochs and exact canonical session displayed when opened. */
 internal class SessionActionOwner(
@@ -140,6 +131,11 @@ internal class SessionActionOwner(
     }
 }
 
+/**
+ * Queue and goal controls moved to the inline composer strip above the input box.
+ * Kept as a no-op compatibility stub until callers remove the slot.
+ */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun SessionActivityControls(
     controller: SprintWorkspaceController,
@@ -152,30 +148,4 @@ internal fun SessionActivityControls(
     onOpenQueue: () -> Unit,
     onGoalStarted: () -> Unit,
     current: () -> Boolean,
-) {
-    val isCurrent by rememberUpdatedState(current)
-    val owner =
-        remember(
-            controller,
-            session,
-            profile,
-            auth,
-            session.sessionId,
-            session.accessRevision,
-            controller.captureSessionEpoch(session.key),
-            controller.captureProfileEpoch(profile),
-        ) {
-            SessionActionOwner(controller, session, profile, auth, prefs, onUnauthorized) {
-                isCurrent()
-            }
-        }
-    if (!owner.allowed()) return
-    key(owner) {
-        var goalOpen by remember { mutableStateOf(false) }
-        FlowRow {
-            TextButton(onClick = { if (owner.allowed()) onOpenQueue() }) { Text("发送队列") }
-            TextButton(onClick = { goalOpen = true }) { Text("当前目标") }
-        }
-        if (goalOpen) GoalControlDialog(owner, features, onGoalStarted) { goalOpen = false }
-    }
-}
+) = Unit

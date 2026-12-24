@@ -188,7 +188,7 @@ internal fun ProfileSettingsAvatar(
         SettingsSectionHeader("服务器")
         HermesListRow(
             title = "服务器头像",
-            subtitle = "在使用 @$profile 的设备上共享一张静态图片。",
+            subtitle = "跨设备共享",
             icon = AppIconName.Server,
             enabled = enabled,
             modifier = Modifier.hermesSegmentedCard(0, 1),
@@ -300,9 +300,8 @@ private fun ServerAvatarEditor(
                 contentScale = ContentScale.Crop,
             )
         } else {
-            Text("尚未设置头像")
+            Text("尚未设置头像", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text("其他设备也会看到更改。本机静态和动态头像仍优先显示。")
         if (next == null) {
             HermesButton(
                 "选择图片",

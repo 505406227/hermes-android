@@ -58,7 +58,7 @@ internal data class FirstTurnModel(
             caps.model &&
             catalog != null &&
             catalog.offers(provider, model) &&
-            (effort == null || caps.reasoning && effort in catalog.effortsFor(provider, model))
+            (effort == null || caps.reasoning && effort in catalog.effortsFor(provider, model, defaultWhenSilent = true))
 
     fun writeTo(params: JSONObject) {
         if (!valid) throw FirstTurnMismatch("请重新选择模型，原稿已保留")
@@ -148,11 +148,18 @@ internal fun firstTurnParameters(
     val selected = chosen ?: catalog?.let { FirstTurnModel(profile, it.currentProvider, it.currentModel) }
     val allowed = selected?.allowed(profile, caps, catalog) == true
     val model = selected?.takeIf { it.valid && it.profile == profile }
-    val levels = if (allowed && caps.reasoning && model != null) catalog?.effortsFor(model.provider, model.model).orEmpty() else emptyList()
+    val levels =
+        if (allowed && caps.reasoning && model != null) {
+            catalog?.effortsFor(model.provider, model.model, defaultWhenSilent = true).orEmpty()
+        } else {
+            emptyList()
+        }
     // The profile default can include a model-specific override. It does not describe another route.
-    val inherited = catalog?.takeIf {
-        model != null && model.provider.equals(it.currentProvider, ignoreCase = true) && model.model == it.currentModel
-    }?.defaultReasoningEffort
+    val inherited =
+        catalog
+            ?.takeIf {
+                model != null && model.provider.equals(it.currentProvider, ignoreCase = true) && model.model == it.currentModel
+            }?.defaultReasoningEffort
     return SessionParameterState(
         visible = true,
         model = model?.model ?: if (chosen != null) "重选模型" else "跟随 Bot",

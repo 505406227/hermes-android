@@ -18,13 +18,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -45,6 +47,7 @@ import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
+import kotlinx.coroutines.delay
 
 internal const val APPROVAL_UNSPECIFIED = "未提供"
 
@@ -78,6 +81,25 @@ internal data class ApprovalReviewModel(
     val summaryText: String,
     val missingAction: Boolean,
 )
+
+internal fun extractApprovalRiskDetail(rawRisk: String?): String? {
+    val safe =
+        rawRisk
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?.let(::redactApprovalCredentials)
+            ?.trim()
+            ?: return null
+    val sepIdx = safe.indexOfAny(charArrayOf(':', '：'))
+    if (sepIdx >= 0 && sepIdx < safe.lastIndex) {
+        return safe.substring(sepIdx + 1).trim().takeIf(String::isNotEmpty)
+    }
+    val lower = safe.lowercase()
+    if (lower in setOf("high", "critical", "medium", "moderate", "low", "warn", "warning", "高", "高风险", "中", "中风险", "低", "低风险")) {
+        return null
+    }
+    return safe
+}
 
 internal fun buildApprovalReviewModel(
     part: Part.Approval,
@@ -125,6 +147,12 @@ internal fun buildApprovalReviewModel(
             ?.trim()
             ?.takeIf(String::isNotEmpty)
             ?.let(::sanitizeApprovalHost)
+    val commandText =
+        if (part.edit == null && !part.editUnavailable && part.command.isNotBlank()) {
+            redactApprovalCredentials(part.command)
+        } else {
+            ""
+        }
     val scopeFacts =
         buildList {
             when {
@@ -162,6 +190,7 @@ internal fun buildApprovalReviewModel(
                     if (safePath == null &&
                         safeHost == null &&
                         resolvedDevice == null &&
+                        commandText.isBlank() &&
                         normalizedKind != "access" &&
                         normalizedKind != "network"
                     ) {
@@ -171,25 +200,25 @@ internal fun buildApprovalReviewModel(
             }
         }
 
-    val commandText =
-        if (part.edit == null && !part.editUnavailable && part.command.isNotBlank()) {
-            redactApprovalCredentials(part.command)
-        } else {
-            ""
-        }
-
     val rawSummary =
         when {
             part.edit != null -> part.safeSummary()
             part.editUnavailable -> ""
             else -> redactApprovalCredentials(part.description)
         }
+    val riskDetail = extractApprovalRiskDetail(part.risk)
     val summaryText =
-        if (rawSummary.isNotBlank() && rawSummary.trim() != commandText.trim()) {
-            rawSummary
-        } else {
-            ""
-        }
+        buildList {
+            if (rawSummary.isNotBlank() && rawSummary.trim() != commandText.trim()) {
+                add(rawSummary.trim())
+            }
+            if (riskDetail != null &&
+                riskDetail != commandText.trim() &&
+                none { it.contains(riskDetail, ignoreCase = true) }
+            ) {
+                add(riskDetail)
+            }
+        }.joinToString(" · ")
 
     val missingAction =
         part.edit == null &&
@@ -216,51 +245,62 @@ internal fun ApprovalReviewHeader(
     countdownText: String?,
     target: ToolDevice?,
     sandboxBadges: List<Pair<String, HermesBadgeTone>>,
+    headerTrailing: (@Composable () -> Unit)? = null,
+    embedded: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val typography = MaterialTheme.typography
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                HermesIconGlyph(
-                    icon = HermesIcon.Shield,
-                    contentDescription = null,
-                    size = 16.dp,
-                    tint = semantic.warning,
-                )
-                Text(
-                    text = title,
-                    color = scheme.onSurface,
-                    style = typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.semantics { heading() },
-                )
-            }
-            if (!countdownText.isNullOrBlank()) {
-                Box(
-                    modifier =
-                        Modifier
-                            .clip(CircleShape)
-                            .background(scheme.surfaceContainerHigh, CircleShape)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    HermesIconGlyph(
+                        icon = HermesIcon.Shield,
+                        contentDescription = null,
+                        size = 16.dp,
+                        tint = semantic.warning,
+                    )
                     Text(
-                        text = countdownText,
-                        color = scheme.onSurfaceVariant,
-                        style = typography.labelSmall.tabular(),
+                        text = title,
+                        color = scheme.onSurface,
+                        style = typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.semantics { heading() },
                     )
                 }
+                if (!countdownText.isNullOrBlank()) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (embedded) scheme.surfaceContainerLow else scheme.surfaceContainerHigh,
+                                    CircleShape,
+                                ).padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = countdownText,
+                            color = scheme.onSurfaceVariant,
+                            style = typography.labelSmall.tabular(),
+                        )
+                    }
+                }
             }
+            headerTrailing?.invoke()
         }
         if (target != null || sandboxBadges.isNotEmpty()) {
             FlowRow(
@@ -347,6 +387,7 @@ internal fun ApprovalCommandPreview(
     command: String,
     compact: Boolean,
     testTag: String,
+    embedded: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -358,29 +399,12 @@ internal fun ApprovalCommandPreview(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = label,
-                color = scheme.onSurfaceVariant,
-                style = typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (longCommand) {
-                TextButton(
-                    onClick = { expanded = !expanded },
-                    modifier = Modifier.heightIn(min = HandTarget),
-                ) {
-                    Text(
-                        text = if (expanded) "收起" else "展开完整内容",
-                        style = typography.labelMedium,
-                    )
-                }
-            }
-        }
+        Text(
+            text = label,
+            color = scheme.onSurfaceVariant,
+            style = typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
         Box(
             modifier =
                 Modifier
@@ -394,14 +418,24 @@ internal fun ApprovalCommandPreview(
                                 .verticalScroll(rememberScrollState())
                         },
                     ).clip(cmdShape)
-                    .background(scheme.surfaceContainerHigh, cmdShape)
-                    .padding(if (compact) 8.dp else 10.dp)
+                    .background(
+                        if (embedded) scheme.surfaceContainerLow else scheme.surfaceContainerHigh,
+                        cmdShape,
+                    ).padding(if (compact) 8.dp else 10.dp)
                     .testTag(testTag),
         ) {
             Text(
                 text = command,
                 color = scheme.onSurface,
                 style = HermesCodeTextStyle,
+            )
+        }
+        if (longCommand) {
+            HermesButton(
+                text = if (expanded) "收起" else "展开完整内容",
+                style = HermesButtonStyle.Text,
+                onClick = { expanded = !expanded },
+                modifier = Modifier.align(Alignment.Start),
             )
         }
     }
@@ -499,24 +533,23 @@ internal fun ApprovalDecisionButtons(
     if ((hasSession || hasAlways) && enabled) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (hasSession) {
-                TextButton(
+                HermesButton(
+                    text = "本会话允许",
+                    style = HermesButtonStyle.Text,
                     onClick = { onExpand(ApprovalExpansionScope.Session) },
-                    modifier = Modifier.heightIn(min = HandTarget),
-                ) {
-                    Text("本会话允许同类操作…")
-                }
+                )
             }
             if (hasAlways) {
-                TextButton(
+                HermesButton(
+                    text = "始终允许",
+                    style = HermesButtonStyle.Text,
+                    destructive = true,
                     onClick = { onExpand(ApprovalExpansionScope.Always) },
-                    modifier = Modifier.heightIn(min = HandTarget),
-                ) {
-                    Text("始终允许…", color = semantic.danger)
-                }
+                )
             }
         }
     }
@@ -533,6 +566,7 @@ internal fun ApprovalExpansionConfirmPanel(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     BackHandler(enabled = true, onBack = onCancel)
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
@@ -540,7 +574,7 @@ internal fun ApprovalExpansionConfirmPanel(
     val haptic = LocalHapticFeedback.current
     val fontScale = LocalDensity.current.fontScale
     val isPermanent = scope == ApprovalExpansionScope.Always
-    val panelShape = RoundedCornerShape(14.dp)
+    val panelShape = RoundedCornerShape(16.dp)
     val containerColor = if (isPermanent) semantic.dangerContainer else semantic.warningContainer
     val onContainerColor = if (isPermanent) semantic.onDangerContainer else semantic.onWarningContainer
     val accentBorder = if (isPermanent) semantic.danger else semantic.warning
@@ -580,8 +614,8 @@ internal fun ApprovalExpansionConfirmPanel(
                 .fillMaxWidth()
                 .clip(panelShape)
                 .background(containerColor, panelShape)
-                .border(1.dp, accentBorder.copy(alpha = 0.7f), panelShape)
-                .padding(if (compact) 10.dp else 12.dp)
+                .border(1.5.dp, accentBorder, panelShape)
+                .padding(if (compact) 12.dp else 16.dp)
                 .testTag(if (isPermanent) "approval-confirm-always" else "approval-confirm-session"),
         verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
     ) {
@@ -699,4 +733,266 @@ internal fun ApprovalStatusText(
         lineHeight = 16.sp,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/**
+ * Embedded approval review panel rendered directly on the morphed bottom composer matte surface
+ * (single focal surface, zero double box, optional top-right minimize pill).
+ */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun ApprovalMorphContent(
+    p: Palette,
+    part: Part.Approval,
+    busy: Boolean,
+    available: Boolean = true,
+    blocked: Boolean = false,
+    feedback: String? = null,
+    compact: Boolean = false,
+    allowSession: Boolean = false,
+    allowPermanent: Boolean = part.allowPermanent,
+    onSubmitWithReason: ((choice: String, reason: String?) -> Unit)? = null,
+    showSessionContext: Boolean = false,
+    headerTrailing: (@Composable () -> Unit)? = null,
+    onSubmit: (choice: String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val resolved = part.resolved
+    if (resolved == null) {
+        SelfAppControlGuard.ProtectScreen()
+    }
+
+    if (resolved != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = scheme.outlineVariant.copy(alpha = 0.65f),
+            )
+            Text(
+                text = formatResolvedApprovalDividerText(resolved),
+                color = scheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            )
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = scheme.outlineVariant.copy(alpha = 0.65f),
+            )
+        }
+        return
+    }
+
+    val deadline = part.expiresAt
+    val expired by produceState(initialValue = part.promptExpired(), part, deadline) {
+        if (deadline == null) {
+            value = false
+            return@produceState
+        }
+        val remaining = deadline - System.currentTimeMillis()
+        if (remaining <= 0L) {
+            value = true
+            return@produceState
+        }
+        value = false
+        delay(remaining)
+        value = true
+    }
+
+    val editPreviewState = if (part.edit != null) rememberAsyncUnifiedDiffPreview(part.edit) else null
+    val editDiffUnsafe =
+        part.edit != null &&
+            (editPreviewState !is EditDiffPreviewState.Ready || !editPreviewState.preview.safeToApprove)
+    val editBlocked = part.editUnavailable || editDiffUnsafe
+    val hasOnce = !editBlocked && "once" in part.choices
+    val hasDeny = "deny" in part.choices
+    val canExpand = part.canExpandScope() && !editBlocked && part.edit == null
+    val hasSession = allowSession && canExpand && "session" in part.choices
+    val hasAlways = allowPermanent && part.allowPermanent && canExpand && "always" in part.choices
+    val enabled = available && !busy && !blocked && !expired
+    var showReasonInput by remember(part) { mutableStateOf(false) }
+    var denialReason by remember(part) { mutableStateOf("") }
+    val denialIssue = remember(denialReason) { denialReason.trim().denialReasonIssue() }
+    var confirming by remember(part, enabled, hasSession, hasAlways) { mutableStateOf<ApprovalExpansionScope?>(null) }
+    val sandboxBadges = remember(part) { formatApprovalSandboxBadges(part) }
+    val locations = LocalToolLocations.current
+    val target = part.toolName?.let { locations.resolve(ToolTarget("", it, part.device)) }
+    val reviewContext = LocalApprovalReviewContext.current
+    val reviewModel = remember(part, target, reviewContext) { buildApprovalReviewModel(part, target, reviewContext) }
+
+    fun submitDecision(
+        choice: String,
+        reason: String? = null,
+    ) {
+        if (!enabled || expired) return
+        keyboard?.hide()
+        val cleanReason = if (choice == "deny") reason.checkedDenialReason() else null
+        if (onSubmitWithReason != null) {
+            onSubmitWithReason(choice, cleanReason)
+        } else {
+            onSubmit(choice)
+        }
+    }
+
+    val activeConfirmation = confirming
+    if (activeConfirmation != null && enabled) {
+        ApprovalExpansionConfirmPanel(
+            scope = activeConfirmation,
+            part = part,
+            model = reviewModel,
+            compact = compact,
+            enabled = enabled,
+            onCancel = { confirming = null },
+            onConfirm = {
+                confirming = null
+                submitDecision(if (activeConfirmation == ApprovalExpansionScope.Always) "always" else "session")
+            },
+        )
+        return
+    }
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("approval-card"),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+    ) {
+        ApprovalReviewHeader(
+            p = p,
+            title = reviewModel.title,
+            countdownText = if (expired) null else reviewContext?.countdownText,
+            target = target,
+            sandboxBadges = sandboxBadges,
+            headerTrailing = headerTrailing,
+            embedded = true,
+        )
+
+        when {
+            part.edit != null -> EditApprovalPreview(p, part.edit, previewState = editPreviewState)
+            part.editUnavailable -> {
+                Text(
+                    text = "修改内容显示不全",
+                    color = semantic.danger,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                )
+            }
+            reviewModel.commandText.isNotBlank() -> {
+                ApprovalCommandPreview(
+                    label = "待执行操作",
+                    command = reviewModel.commandText,
+                    compact = compact,
+                    testTag = "approval-command-preview",
+                    embedded = true,
+                )
+            }
+            reviewModel.missingAction -> {
+                Text(
+                    text = "操作内容：$APPROVAL_UNSPECIFIED",
+                    color = semantic.warning,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
+        val factsToDisplay =
+            if (showSessionContext) {
+                reviewModel.contextFacts + reviewModel.scopeFacts
+            } else {
+                reviewModel.scopeFacts
+            }
+        ApprovalFactList(facts = factsToDisplay, compact = compact)
+
+        if (reviewModel.summaryText.isNotBlank()) {
+            Text(
+                text = reviewModel.summaryText,
+                color = scheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        }
+
+        val statusNote =
+            when {
+                busy -> "提交中…"
+                expired -> "审批已超时，无法再提交。"
+                !feedback.isNullOrBlank() -> feedback
+                !available -> "暂时无法提交。请核对原会话和连接。"
+                blocked -> "请先核对上一项操作。"
+                !canExpand && ("session" in part.choices || "always" in part.choices) && part.edit == null && !part.editUnavailable ->
+                    "动作或目标未核实，不允许扩大授权范围。"
+                else -> null
+            }
+        if (statusNote != null) {
+            ApprovalStatusText(text = statusNote, isError = expired)
+        }
+
+        val canOfferReason = hasDeny && enabled && onSubmitWithReason != null
+        if (canOfferReason && showReasonInput) {
+            DenialReasonInput(
+                value = denialReason,
+                issue = denialIssue,
+                enabled = enabled,
+            ) { denialReason = it }
+        }
+
+        ApprovalDecisionButtons(
+            hasDeny = hasDeny,
+            hasOnce = hasOnce,
+            hasSession = false,
+            hasAlways = false,
+            enabled = enabled,
+            denyEnabled = denialIssue == null,
+            onDeny = { submitDecision("deny", denialReason) },
+            onOnce = { submitDecision("once") },
+            onExpand = { scope ->
+                keyboard?.hide()
+                confirming = scope
+            },
+        )
+
+        val showReasonToggle = canOfferReason && !showReasonInput
+        if (showReasonToggle || (enabled && (hasSession || hasAlways))) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (showReasonToggle) {
+                    HermesButton(
+                        text = "附带拒绝原因",
+                        style = HermesButtonStyle.Text,
+                        onClick = { showReasonInput = true },
+                    )
+                }
+                if (enabled && hasSession) {
+                    HermesButton(
+                        text = "本会话允许",
+                        style = HermesButtonStyle.Text,
+                        onClick = {
+                            keyboard?.hide()
+                            confirming = ApprovalExpansionScope.Session
+                        },
+                    )
+                }
+                if (enabled && hasAlways) {
+                    HermesButton(
+                        text = "始终允许",
+                        style = HermesButtonStyle.Text,
+                        destructive = true,
+                        onClick = {
+                            keyboard?.hide()
+                            confirming = ApprovalExpansionScope.Always
+                        },
+                    )
+                }
+            }
+        }
+    }
 }

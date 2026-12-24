@@ -271,7 +271,12 @@ internal fun LibraryArtifactsScreen(
                 .displayCutoutPadding()
         }
 
-    Column(modifier = rootModifier.readingWallpaper(HermesWallpaperArea.Workbench)) {
+    Column(
+        modifier =
+            rootModifier.then(
+                if (isSplitPane) Modifier else Modifier.readingWallpaper(HermesWallpaperArea.Workbench),
+            ),
+    ) {
         if (!isSplitPane) {
             HermesPageTopBar(title = "成果", onBack = onBack)
         }

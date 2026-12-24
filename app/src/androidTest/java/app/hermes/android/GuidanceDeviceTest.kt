@@ -489,7 +489,7 @@ class GuidanceDeviceTest {
         repeat(2) {
             body.performTouchInput {
                 down(Offset(width * .92f, height * .5f))
-                dragPanel(motion.widthPx * .4f)
+                dragPanel(motion.widthPx * .22f)
                 advanceEventTime(250)
                 up()
             }

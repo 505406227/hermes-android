@@ -32,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -681,9 +681,12 @@ internal fun GroupMessageList(
                     topic = topics[event.threadId]?.takeIf { event.id != it.id && event.seq > it.seq },
                     onOpenTopic = onOpenTopic,
                     latest = event.seq == messages.lastOrNull()?.seq,
-                    onRevealed = if (next != null && event.seq == rows.last().seq) {
-                        { historyThrough = maxOf(historyThrough ?: 0L, event.seq) }
-                    } else null,
+                    onRevealed =
+                        if (next != null && event.seq == rows.last().seq) {
+                            { historyThrough = maxOf(historyThrough ?: 0L, event.seq) }
+                        } else {
+                            null
+                        },
                 )
                 handoffs[event.seq]?.let { GroupActivityLine(it) }
             }
@@ -768,7 +771,11 @@ private fun GroupBoundedContinueCard(
             colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.accentInk),
             modifier = Modifier.heightIn(min = 48.dp),
         ) {
-            if (continuing) ResponseWaitingDots(p, "继续讨论") else Text("继续讨论", style = typography.labelLarge)
+            if (continuing) {
+                LoadingIndicator(modifier = Modifier.size(18.dp), color = p.accentInk)
+            } else {
+                Text("继续讨论", style = typography.labelLarge)
+            }
         }
     }
 }

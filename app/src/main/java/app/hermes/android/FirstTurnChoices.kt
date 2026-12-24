@@ -154,7 +154,11 @@ internal fun rememberFirstTurnChoices(
         dismiss = { menu = null },
         selectModel = { provider, model ->
             val supported =
-                if (caps.reasoning) sprint.modelCatalogFor(profile)?.effortsFor(provider, model).orEmpty() else emptyList()
+                if (caps.reasoning) {
+                    sprint.modelCatalogFor(profile)?.effortsFor(provider, model, defaultWhenSilent = true).orEmpty()
+                } else {
+                    emptyList()
+                }
             val effort = preferences.restore(provider, model, efforts = supported).reasoningEffort
             select(FirstTurnModel(profile, provider, model, effort))
         },

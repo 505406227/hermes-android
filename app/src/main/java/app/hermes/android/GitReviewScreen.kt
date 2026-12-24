@@ -1627,7 +1627,6 @@ private fun GitReceiptBanner(
     onReconcileRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val (bg, fg) =
         when (receipt) {
@@ -1635,7 +1634,7 @@ private fun GitReceiptBanner(
             is TaskReceipt.Refused -> semantic.dangerContainer to semantic.onDangerContainer
             is TaskReceipt.Unconfirmed,
             is TaskReceipt.Acknowledged,
-            -> semantic.warningContainer to scheme.onSurface
+            -> semantic.warningContainer to semantic.onWarningContainer
         }
     Column(
         modifier =

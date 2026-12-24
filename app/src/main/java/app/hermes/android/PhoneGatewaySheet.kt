@@ -1,10 +1,13 @@
 package app.hermes.android
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -12,10 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -24,6 +29,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -45,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -62,8 +69,10 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.gateway.AccountProvider
+import app.hermes.android.gateway.CatalogFailure
 import app.hermes.android.gateway.PhoneProtocol
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -219,7 +228,7 @@ internal fun ConnectionHeader(
                                 enabled = enabled,
                                 modifier = Modifier.heightIn(min = sizes.minTouchTarget).testTag("connection-about"),
                             ) {
-                                AboutClientLabel()
+                                AboutClientLabel(compact = true)
                             }
                         }
                     },
@@ -256,7 +265,7 @@ internal fun ConnectionHeader(
         if (switch != null) {
             val index = if (local) 0 else 1
             HermesSegmentedControl(
-                options = listOf("本机", "远端"),
+                options = listOf("本地", "服务器"),
                 selectedIndex = index,
                 onSelect = { if (it != index) switch() },
                 modifier = Modifier.fillMaxWidth().testTag("connection-mode"),
@@ -276,21 +285,53 @@ internal fun PhoneGatewaySheet(
 ) {
     val source = remember { dashboard.account }
     if (source?.api?.phone != null) {
+        val scheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = dashboard::dismissPhone,
-            title = { Text("本机运行中") },
-            text = { Text("管理模型服务或停止运行会中断当前任务。会话和配置会保留。") },
-            confirmButton = {
-                TextButton(onClick = { dashboard.leavePhone(true) }, modifier = Modifier.testTag("local-edit")) {
-                    Text("管理模型服务")
-                }
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    "本地服务运行中",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
             },
-            dismissButton = {
-                Column {
-                    TextButton(onClick = { dashboard.leavePhone(false) }, modifier = Modifier.testTag("local-stop")) {
-                        Text("停止运行")
+            text = {
+                Text(
+                    "修改模型服务或停止运行会中断当前任务，会话和配置会保留。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "管理模型服务",
+                        onClick = { dashboard.leavePhone(true) },
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.fillMaxWidth().testTag("local-edit"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HermesButton(
+                            text = "取消",
+                            onClick = dashboard::dismissPhone,
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.weight(1f),
+                        )
+                        HermesButton(
+                            text = "停止运行",
+                            onClick = { dashboard.leavePhone(false) },
+                            style = HermesButtonStyle.Danger,
+                            modifier = Modifier.weight(1f).testTag("local-stop"),
+                        )
                     }
-                    TextButton(onClick = dashboard::dismissPhone) { Text("取消") }
                 }
             },
         )
@@ -344,6 +385,10 @@ internal fun PhoneGatewaySheet(
     val endpoint = PhoneProtocol.endpoint(base)
     val selected = settings?.profiles?.firstOrNull { it.id == active }
     val account = selected?.account
+    var authTab by remember(binding) { mutableIntStateOf(0) }
+    LaunchedEffect(account) {
+        authTab = if (account != null) 1 else 0
+    }
     val reuse = phoneCanReuseKey(selected, endpoint, key)
     val knownServiceLabel = localServiceTemplates.firstOrNull { it.baseUrl == endpoint?.toString() }?.label
     val name =
@@ -358,6 +403,16 @@ internal fun PhoneGatewaySheet(
             phoneEntryAddressProblem(base, missing)
         } else {
             null
+        }
+    val invalidKey = account == null && key.isNotEmpty() && !PhoneProtocol.validKey(key)
+    val savedAccounts =
+        remember(settings) {
+            buildMap<AccountProvider, SavedService> {
+                settings?.profiles.orEmpty().forEach { item ->
+                    val provider = item.account ?: return@forEach
+                    putIfAbsent(provider, item)
+                }
+            }
         }
 
     fun pick(
@@ -479,24 +534,45 @@ internal fun PhoneGatewaySheet(
     }
 
     if (confirmForget) {
-        AlertDialog(
-            onDismissRequest = { confirmForget = false },
-            title = { Text("移除 $name？") },
-            text = { Text(if (account == null) "将删除这套配置和密钥，保留会话。" else "将退出本机上的 $name，保留会话。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmForget = false
-                    scope.launch {
-                        guarded(PhoneStartupPhase.FORGET) {
-                            binding.forget(active)
-                            settings = binding.settings()
-                            pick(settings?.profiles?.firstOrNull())
-                        }
+        SettingsConfirmDialog(
+            title = "移除 $name？",
+            impact = if (account == null) "将删除这套配置与密钥，历史会话会保留。" else "将退出本机上的 $name，历史会话会保留。",
+            confirmLabel = "移除",
+            destructive = true,
+            onConfirm = {
+                confirmForget = false
+                scope.launch {
+                    guarded(PhoneStartupPhase.FORGET) {
+                        binding.forget(active)
+                        settings = binding.settings()
+                        pick(settings?.profiles?.firstOrNull())
                     }
-                }) { Text("清除") }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("取消") } },
+            onDismiss = { confirmForget = false },
         )
+    }
+
+    val catalog =
+        remember(active, endpoint, mode, account) {
+            account?.serviceTarget(ServiceAction.DISCOVER) ?: catalogTarget(active, endpoint, mode)
+        }
+    val catalogState = rememberServiceState(services, catalog)
+    val startDisabled =
+        if (authTab == 1 && account == null) {
+            "请先选择或授权订阅账号"
+        } else {
+            phoneStartRequirement(missing, model, catalogState.issue)
+        }
+    val showForm = authorizing == null && !busy && settings != null && problem !in listOf("closed", "changed")
+
+    // A correction invalidates a refusal for the previous secret only. Respect rate limits.
+    var ready by remember(catalog) { mutableStateOf(false) }
+    LaunchedEffect(catalog, key) {
+        if (ready && services.state(catalog).issue in setOf(ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION)) {
+            services.forget(catalog)
+        }
+        ready = true
     }
 
     val standalone = source == null
@@ -510,14 +586,58 @@ internal fun PhoneGatewaySheet(
                 else -> dashboard.dismissPhone()
             }
         },
+        footer =
+            if (showForm) {
+                {
+                    Button(
+                        onClick = {
+                            focus.clearFocus()
+                            scope.launch {
+                                guarded(PhoneStartupPhase.CONFIGURE) {
+                                    val current = settings
+                                    val targetId = phoneConfigureProfileId(active, selected, endpoint, key)
+                                    if (selected == null ||
+                                        targetId != selected.id ||
+                                        selected != current?.profiles?.firstOrNull() ||
+                                        key.isNotEmpty() ||
+                                        endpoint.toString() != selected.address ||
+                                        model.trim() != selected.model ||
+                                        name != selected.label ||
+                                        mode != selected.apiMode
+                                    ) {
+                                        binding.configure(targetId, name, base, model, key, reuse, mode)
+                                        eraseInput()
+                                        settings = binding.settings()
+                                        pick(settings?.profiles?.firstOrNull())
+                                    }
+                                    open()
+                                }
+                            }
+                        },
+                        enabled = startDisabled == null,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
+                    ) {
+                        Text(
+                            if (problem == null) "启动 Hermes" else "重试启动",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
     ) { openAbout ->
+        val scheme = MaterialTheme.colorScheme
+        val cardShape = RoundedCornerShape(16.dp)
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val resuming = standalone && busy && dashboard.resumeHome != null
             if (!standalone) {
-                Text("在本机运行", style = MaterialTheme.typography.headlineSmall)
+                Text("本地运行", style = MaterialTheme.typography.headlineSmall)
             } else if (!resuming) {
                 ConnectionHeader(
                     local = true,
@@ -619,122 +739,144 @@ internal fun PhoneGatewaySheet(
             } else {
                 val error =
                     problem?.let(::phoneFailure)
-                        ?: "本机服务已停止。请重新启动。".takeIf { dashboard.lostPhone }
+                        ?: "本地服务已停止，请重新启动。".takeIf { dashboard.lostPhone }
                 if (error != null) {
-                    Text(
-                        error,
-                        Modifier.testTag("local-error").semantics { liveRegion = LiveRegionMode.Polite },
-                        color = MaterialTheme.colorScheme.error,
+                    SettingsNoticeCard(
+                        text = error,
+                        modifier = Modifier.testTag("local-error").semantics { liveRegion = LiveRegionMode.Polite },
+                        tone = HermesBadgeTone.Danger,
                     )
                 }
                 if (settings == null || problem in listOf("closed", "changed")) {
-                    TextButton(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("重新连接")
-                    }
-                } else {
-                    val shape = MaterialTheme.shapes.large
-                    PhoneAccountMenu(account) {
-                        focus.clearFocus()
-                        problem = null
-                        authorizing = it
-                    }
-                    ServiceChoice(
-                        settings?.profiles.orEmpty(),
-                        active,
-                        name,
-                        choose = { pick(it) },
-                        create = { pick(null, it) },
-                        customize = if (account == null) ({ updateForm(form.toggleDetails()) }) else null,
+                    HermesButton(
+                        text = "重新连接",
+                        onClick = { attempt++ },
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    if (account == null && details) {
-                        OutlinedTextField(
-                            value = label,
-                            onValueChange = { updateForm(form.editLabel(it)) },
-                            label = { Text("名称") },
-                            placeholder = { Text(name) },
-                            singleLine = true,
-                            shape = shape,
-                            modifier = Modifier.fillMaxWidth().testTag("local-name"),
+                } else {
+                    // Card 1: 模型服务与认证
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(scheme.surfaceContainerLow, cardShape)
+                                .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "模型服务与认证",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
                         )
-                        OutlinedTextField(
-                            value = base,
-                            onValueChange = {
-                                val (next, clearSecret) =
-                                    form.editAddress(it, selected) { url ->
-                                        localServiceTemplates.firstOrNull { template -> template.baseUrl == url.toString() }?.apiMode
-                                    }
-                                if (clearSecret) eraseInput()
-                                updateForm(next)
+                        HermesSegmentedControl(
+                            options = listOf("API 密钥", "订阅账号授权"),
+                            selectedIndex = authTab,
+                            onSelect = { nextTab ->
+                                focus.clearFocus()
                                 problem = null
+                                authTab = nextTab
+                                if (nextTab == 0 && account != null) {
+                                    pick(settings?.profiles?.firstOrNull { it.account == null })
+                                } else if (nextTab == 1 && account == null) {
+                                    settings?.profiles?.firstOrNull { it.account != null }?.let { pick(it) }
+                                }
                             },
-                            label = { Text("服务地址") },
-                            placeholder = { Text("https://example.com/v1") },
-                            singleLine = true,
-                            isError = base.isNotEmpty() && endpoint == null,
-                            supportingText =
-                                addressProblem?.let { message ->
-                                    { Text(message, Modifier.testTag("local-requirement")) }
+                            modifier = Modifier.fillMaxWidth().testTag("local-auth-mode"),
+                        )
+                        if (authTab == 0) {
+                            val fieldShape = RoundedCornerShape(14.dp)
+                            ServiceChoice(
+                                settings?.profiles.orEmpty().filter { it.account == null },
+                                active,
+                                name,
+                                choose = { pick(it) },
+                                create = { pick(null, it) },
+                                customize = { updateForm(form.toggleDetails()) },
+                            )
+                            if (details) {
+                                OutlinedTextField(
+                                    value = label,
+                                    onValueChange = { updateForm(form.editLabel(it)) },
+                                    label = { Text("名称") },
+                                    placeholder = { Text(name) },
+                                    singleLine = true,
+                                    shape = fieldShape,
+                                    modifier = Modifier.fillMaxWidth().testTag("local-name"),
+                                )
+                                OutlinedTextField(
+                                    value = base,
+                                    onValueChange = {
+                                        val (next, clearSecret) =
+                                            form.editAddress(it, selected) { url ->
+                                                localServiceTemplates
+                                                    .firstOrNull { template -> template.baseUrl == url.toString() }
+                                                    ?.apiMode
+                                            }
+                                        if (clearSecret) eraseInput()
+                                        updateForm(next)
+                                        problem = null
+                                    },
+                                    label = { Text("服务地址") },
+                                    placeholder = { Text("https://example.com/v1") },
+                                    singleLine = true,
+                                    isError = base.isNotEmpty() && endpoint == null,
+                                    supportingText =
+                                        if (base.isNotEmpty() && addressProblem != null) {
+                                            { Text(addressProblem, Modifier.testTag("local-requirement")) }
+                                        } else {
+                                            null
+                                        },
+                                    shape = fieldShape,
+                                    modifier = Modifier.fillMaxWidth().testTag("local-url"),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                                )
+                                PhoneProtocolChoice(mode) {
+                                    updateForm(form.editMode(it))
+                                    problem = null
+                                }
+                            }
+                            OutlinedSecureTextField(
+                                state = secret,
+                                label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
+                                isError = invalidKey,
+                                supportingText =
+                                    if (invalidKey) {
+                                        { Text("密钥不能包含空格或无效字符", Modifier.testTag("local-requirement")) }
+                                    } else {
+                                        null
+                                    },
+                                shape = fieldShape,
+                                textObfuscationMode = TextObfuscationMode.Hidden,
+                                modifier = Modifier.fillMaxWidth().testTag("local-key"),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                            )
+                        } else {
+                            PhoneAccountProviderList(
+                                selected = account,
+                                savedAccounts = savedAccounts,
+                                onSelectSaved = { saved ->
+                                    focus.clearFocus()
+                                    pick(saved)
                                 },
-                            shape = shape,
-                            modifier = Modifier.fillMaxWidth().testTag("local-url"),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                        )
-                        PhoneProtocolChoice(mode) {
-                            updateForm(form.editMode(it))
-                            problem = null
+                                onAuthorize = { chosen ->
+                                    focus.clearFocus()
+                                    problem = null
+                                    authorizing = chosen
+                                },
+                            )
                         }
                     }
-                    if (endpoint != null) {
-                        Text(
-                            phoneReceiverNotice(
-                                endpoint = endpoint,
-                                account = account,
-                                serviceLabel = knownServiceLabel,
-                                sendsKey = key.isNotEmpty() || reuse || endpoint.host == "ollama.com",
-                            ),
-                            Modifier.testTag("local-receiver"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (account == null) {
-                        OutlinedSecureTextField(
-                            state = secret,
-                            label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
-                            shape = shape,
-                            textObfuscationMode = TextObfuscationMode.Hidden,
-                            modifier = Modifier.fillMaxWidth().testTag("local-key"),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                        )
-                    }
-                    if (missing != null && addressProblem == null) {
-                        Text(
-                            missing,
-                            Modifier.testTag("local-requirement"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    val catalog =
-                        remember(active, endpoint, mode, account) {
-                            account?.serviceTarget(ServiceAction.DISCOVER) ?: catalogTarget(active, endpoint, mode)
-                        }
-                    val catalogState = rememberServiceState(services, catalog)
-                    val disabled = phoneStartRequirement(missing, model, catalogState.issue)
-                    // A correction invalidates a refusal for the previous secret only. Respect rate limits.
-                    var ready by remember(catalog) { mutableStateOf(false) }
-                    LaunchedEffect(catalog, key) {
-                        if (ready && services.state(catalog).issue in setOf(ServiceIssue.AUTHENTICATION, ServiceIssue.PERMISSION)) {
-                            services.forget(catalog)
-                        }
-                        ready = true
-                    }
+
+                    // Card 2: 默认模型
                     androidx.compose.runtime.key(binding, active, endpoint, mode, key, reuse) {
-                        PhoneModelPicker(
+                        LocalModelCard(
                             services = services,
                             target = catalog,
                             model = model,
-                            usable = missing == null,
+                            usable = missing == null && (authTab == 0 || account != null),
                             onChange = {
                                 updateForm(form.editModel(it))
                                 problem = null
@@ -744,49 +886,153 @@ internal fun PhoneGatewaySheet(
                             },
                         )
                     }
-                    if (disabled != null && missing == null) {
-                        Text(
-                            disabled,
-                            Modifier.testTag("local-requirement"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                    if (selected != null && endpoint?.toString() == selected.address) {
+                        HermesButton(
+                            text = "移除这套配置",
+                            onClick = { confirmForget = true },
+                            style = HermesButtonStyle.Text,
+                            destructive = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Button(
-                        onClick = {
-                            focus.clearFocus()
-                            scope.launch {
-                                guarded(PhoneStartupPhase.CONFIGURE) {
-                                    val current = settings
-                                    val targetId = phoneConfigureProfileId(active, selected, endpoint, key)
-                                    if (selected == null ||
-                                        targetId != selected.id ||
-                                        selected != current?.profiles?.firstOrNull() ||
-                                        key.isNotEmpty() ||
-                                        endpoint.toString() != selected.address ||
-                                        model.trim() != selected.model ||
-                                        name != selected.label ||
-                                        mode != selected.apiMode
-                                    ) {
-                                        binding.configure(targetId, name, base, model, key, reuse, mode)
-                                        eraseInput()
-                                        settings = binding.settings()
-                                        pick(settings?.profiles?.firstOrNull())
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LocalModelCard(
+    services: ServiceAvailability,
+    target: ServiceTarget,
+    model: String,
+    usable: Boolean,
+    onChange: (String) -> Unit,
+    discover: suspend () -> List<String>,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val state = rememberServiceState(services, target)
+    val retry = rememberServerRetryHint(state.retryAtMs)
+    val admitted = services.shouldCheck(target, manual = true)
+    var request by remember { mutableStateOf<Job?>(null) }
+    var models by remember { mutableStateOf(emptyList<String>()) }
+    var result by remember { mutableStateOf<String?>(null) }
+
+    fun cancel() {
+        request?.cancel()
+        request = null
+        result = null
+    }
+
+    DisposableEffect(Unit) { onDispose { request?.cancel() } }
+    val cardShape = RoundedCornerShape(16.dp)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(scheme.surfaceContainerLow, cardShape)
+                .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "默认模型",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+            )
+            HermesButton(
+                text =
+                    when {
+                        request != null -> "取消读取"
+                        !admitted && retry != null -> retry
+                        models.isNotEmpty() -> "刷新列表"
+                        else -> "读取列表"
+                    },
+                onClick = {
+                    focus.clearFocus()
+                    if (request != null) {
+                        cancel()
+                    } else if (usable && services.shouldCheck(target, manual = true)) {
+                        result = null
+                        request =
+                            scope.launch(start = CoroutineStart.LAZY) {
+                                val route = services.routeEpoch
+                                val attempt = services.begin(target)
+                                try {
+                                    val received = discover().distinct()
+                                    ensureActive()
+                                    if (request !== coroutineContext.job) return@launch
+                                    if (route != services.routeEpoch) {
+                                        result = "网络已变化，请重新读取。"
+                                        return@launch
                                     }
-                                    open()
+                                    models = received
+                                    if (received.isEmpty()) {
+                                        attempt.partial(ServiceIssue.INVALID_RESPONSE)
+                                        result = "列表为空，请手动输入模型名。"
+                                    } else {
+                                        attempt.success()
+                                        result = "已读取 ${received.size} 个可选模型"
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: CatalogFailure) {
+                                    ensureActive()
+                                    attempt.failure(failure.issue, failure.retryAfterMs)
+                                    result = if (route == services.routeEpoch) catalogProblem(failure.issue) else "网络已变化，请重新读取。"
+                                } catch (_: Exception) {
+                                    ensureActive()
+                                    attempt.unknown()
+                                    result = "未能读取列表，请重试或手动输入。"
+                                } finally {
+                                    if (request === coroutineContext.job) request = null
                                 }
                             }
-                        },
-                        enabled = disabled == null,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
-                    ) { Text(if (problem == null) "启动 Hermes" else "重试启动") }
-                    if (selected != null && endpoint?.toString() == selected.address) {
-                        TextButton(onClick = { confirmForget = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text("移除这套配置")
-                        }
+                        request?.start()
                     }
-                }
-                if (standalone) FirstQuestion(questions)
+                },
+                style = HermesButtonStyle.Tonal,
+                enabled = request != null || (usable && admitted),
+                modifier = Modifier.testTag("local-discover"),
+            )
+        }
+        LocalModelChoice(model, models, request != null, onChange)
+        val invalidModel = model.isNotBlank() && !PhoneProtocol.modelId.matches(model.trim())
+        val description =
+            phoneModelPickerHint(
+                loading = request != null,
+                issue = state.issue,
+                usable = usable,
+                model = model,
+                result = result,
+            )
+        when {
+            invalidModel -> {
+                Text(
+                    text = "模型名不能包含空格。",
+                    modifier = Modifier.testTag("local-requirement"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
+                )
+            }
+            description != null -> {
+                Text(
+                    text = description,
+                    modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -984,13 +1230,20 @@ internal fun PhoneEntrySurface(
     showAbout: Boolean,
     leave: () -> Unit,
     links: ProjectLinks = rememberProjectLinks(),
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable (openAbout: (() -> Unit)?) -> Unit,
 ) {
     if (standalone) {
         var about by androidx.compose.runtime.saveable
             .rememberSaveable { mutableStateOf(false) }
         if (about) {
-            Box(Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding(),
+            ) {
                 AboutHermes(onBack = { about = false }, signedIn = false, links = links)
             }
             return
@@ -1000,19 +1253,35 @@ internal fun PhoneEntrySurface(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .systemBarsPadding()
+                    .statusBarsPadding()
                     .displayCutoutPadding()
                     .imePadding(),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                Column(
-                    Modifier
-                        .widthIn(max = 584.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
-                ) {
-                    content { if (showAbout) about = true }
+                Column(Modifier.widthIn(max = 584.dp).fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .then(if (footer == null) Modifier.navigationBarsPadding() else Modifier)
+                            .padding(vertical = 8.dp),
+                    ) {
+                        content { if (showAbout) about = true }
+                    }
+                    if (footer != null) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .navigationBarsPadding(),
+                        ) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                                footer()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1023,7 +1292,156 @@ internal fun PhoneEntrySurface(
             containerColor = MaterialTheme.colorScheme.surface,
             properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
         ) {
-            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) { content(null) }
+            Column(Modifier.fillMaxWidth().imePadding()) {
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .then(if (footer == null) Modifier.navigationBarsPadding() else Modifier),
+                ) {
+                    content(null)
+                }
+                if (footer != null) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .navigationBarsPadding(),
+                    ) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+                            footer()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Deterministic preview/gallery wrapper rendering the exact same Local Setup layout
+ * (`ConnectionHeader` + Card 1 + Card 2 + sticky bottom CTA) without requiring IPC bind.
+ */
+@Composable
+internal fun PhoneLocalSetupPreview(
+    initialAuthTab: Int = 0,
+    initialForm: PhoneSetupForm = PhoneSetupForm().pickTemplate(PhoneProtocol.OLLAMA),
+    savedProfiles: List<SavedService> = emptyList(),
+    onSwitchRemote: () -> Unit = {},
+    onStart: () -> Unit = {},
+) {
+    val scheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(16.dp)
+    val fieldShape = RoundedCornerShape(14.dp)
+    val services = rememberPublicServices()
+    val secret = remember { TextFieldState() }
+    val key = secret.text.toString().trim()
+    var form by remember { mutableStateOf(initialForm) }
+    var authTab by remember { mutableIntStateOf(initialAuthTab) }
+    val endpoint = PhoneProtocol.endpoint(form.base)
+    val selected = savedProfiles.firstOrNull { it.id == form.active }
+    val account = selected?.account
+    val reuse = phoneCanReuseKey(selected, endpoint, key)
+    val knownServiceLabel = localServiceTemplates.firstOrNull { it.baseUrl == endpoint?.toString() }?.label
+    val name = form.label.trim().ifEmpty { knownServiceLabel ?: endpoint?.let(PhoneProtocol::label) ?: "自定义" }
+    val missing = phoneAddressProblem(endpoint, key, reuse)
+    val catalog =
+        remember(form.active, endpoint, form.mode, account) {
+            account?.serviceTarget(ServiceAction.DISCOVER) ?: catalogTarget(form.active, endpoint, form.mode)
+        }
+    val savedAccounts =
+        remember(savedProfiles) {
+            buildMap<AccountProvider, SavedService> {
+                savedProfiles.forEach { item ->
+                    val provider = item.account ?: return@forEach
+                    putIfAbsent(provider, item)
+                }
+            }
+        }
+    PhoneEntrySurface(
+        standalone = true,
+        showAbout = true,
+        leave = onSwitchRemote,
+        footer = {
+            Button(
+                onClick = onStart,
+                enabled = (authTab == 0 || account != null) && phoneStartRequirement(missing, form.model) == null,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
+            ) {
+                Text(
+                    "启动 Hermes",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+    ) { openAbout ->
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ConnectionHeader(local = true, enabled = true, onAbout = openAbout, switch = onSwitchRemote)
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(scheme.surfaceContainerLow, cardShape)
+                        .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "模型服务与认证",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                )
+                HermesSegmentedControl(
+                    options = listOf("API 密钥", "订阅账号授权"),
+                    selectedIndex = authTab,
+                    onSelect = { authTab = it },
+                    modifier = Modifier.fillMaxWidth().testTag("local-auth-mode"),
+                )
+                if (authTab == 0) {
+                    ServiceChoice(
+                        savedProfiles.filter { it.account == null },
+                        form.active,
+                        name,
+                        choose = { form = form.pickSaved(it) },
+                        create = { addr ->
+                            val mode = localServiceTemplates.firstOrNull { it.baseUrl == addr }?.apiMode
+                            form = form.pickTemplate(addr, mode)
+                        },
+                        customize = { form = form.toggleDetails() },
+                    )
+                    OutlinedSecureTextField(
+                        state = secret,
+                        label = { Text(if (reuse) "API 密钥 · 已保存" else "API 密钥") },
+                        shape = fieldShape,
+                        textObfuscationMode = TextObfuscationMode.Hidden,
+                        modifier = Modifier.fillMaxWidth().testTag("local-key"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    )
+                } else {
+                    PhoneAccountProviderList(
+                        selected = account,
+                        savedAccounts = savedAccounts,
+                        onSelectSaved = { form = form.pickSaved(it) },
+                        onAuthorize = {},
+                    )
+                }
+            }
+            LocalModelCard(
+                services = services,
+                target = catalog,
+                model = form.model,
+                usable = missing == null && (authTab == 0 || account != null),
+                onChange = { form = form.editModel(it) },
+                discover = { emptyList() },
+            )
         }
     }
 }

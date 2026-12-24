@@ -455,6 +455,8 @@ internal fun filterTimelineNodes(
             cleanQuery.isEmpty() ||
                 node.preview.lowercase(Locale.ROOT).contains(cleanQuery) ||
                 node.fullText.lowercase(Locale.ROOT).contains(cleanQuery) ||
+                "第${node.turnNumber}问".contains(cleanQuery) ||
+                "第 ${node.turnNumber} 问".contains(cleanQuery) ||
                 "第${node.turnNumber}轮".contains(cleanQuery) ||
                 "#${node.turnNumber}".contains(cleanQuery)
         matchesBookmark && matchesDate && matchesQuery

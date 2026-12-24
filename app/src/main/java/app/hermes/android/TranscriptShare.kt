@@ -231,8 +231,8 @@ internal fun ShareMessage(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (checked) scheme.primaryContainer.copy(.86f) else scheme.surfaceContainerLow.copy(.94f))
-            .then(if (checked) Modifier.border(1.dp, scheme.primary.copy(.65f), shape) else Modifier)
+            .background(if (checked) scheme.primaryContainer else scheme.surfaceContainerLow)
+            .then(if (checked) Modifier.border(1.dp, scheme.primary, shape) else Modifier)
             .then(action)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -81,8 +81,8 @@ class ComposerViewportDeviceTest {
         val card = ui.onNodeWithTag("queue-card-waiting")
         val area = message.fetchSemanticsNode().boundsInRoot
         val button = action.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(area.bottom <= button.top)
-        assertTrue(button.bottom <= card.fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(button.bottom <= area.bottom + 1f)
+        assertTrue(button.bottom <= card.fetchSemanticsNode().boundsInRoot.top + 1f)
         ui.onNodeWithText("已暂停", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("继续", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithContentDescription("1，继续队列").performClick()
@@ -94,7 +94,7 @@ class ComposerViewportDeviceTest {
         ui.onNodeWithText("已暂停", useUnmergedTree = true).assertIsDisplayed()
         action.performClick()
         action.assertDoesNotExist()
-        assertTrue(message.fetchSemanticsNode().boundsInRoot.bottom > area.bottom)
+        assertEquals(area.bottom, message.fetchSemanticsNode().boundsInRoot.bottom, 1f)
     }
 
     @Test
@@ -194,7 +194,15 @@ class ComposerViewportDeviceTest {
             )
         val settledChoices =
             SessionChoiceControls(
-                state = SessionParameterState(),
+                state =
+                    SessionParameterState(
+                        visible = true,
+                        model = "deepseek-v4.1-flash",
+                        canSwitchModel = true,
+                        reasoningEffort = "medium",
+                        supportedReasoningEfforts = listOf("low", "medium", "high"),
+                        canSwitchReasoning = true,
+                    ),
                 menu = null,
                 catalog = null,
                 summary = null,
@@ -251,15 +259,9 @@ class ComposerViewportDeviceTest {
                         .assertIsDisplayed()
                         .fetchSemanticsNode()
                         .boundsInRoot
-                val reasoning =
-                    ui
-                        .onNodeWithTag("session-reasoning")
-                        .assertIsDisplayed()
-                        .fetchSemanticsNode()
-                        .boundsInRoot
+                ui.onNodeWithTag("session-reasoning").assertDoesNotExist()
                 assertTrue("Draft clipped above composer at ${stepMs}ms: $editor vs $surface", editor.top >= surface.top - 1f)
                 assertTrue("Draft covered by model choice at ${stepMs}ms: $editor vs $model", editor.bottom <= model.top + 1f)
-                assertTrue("Draft covered by reasoning choice at ${stepMs}ms: $editor vs $reasoning", editor.bottom <= reasoning.top + 1f)
             }
 
             ui.runOnUiThread { choices = null }
@@ -289,6 +291,15 @@ class ComposerViewportDeviceTest {
                             kotlin.math.abs(editor.bottom - editorWithoutChoices.bottom) <= 1f,
                     )
                     assertTrue(editor.bottom <= model.top + 1f)
+                    if (next === settledChoices) {
+                        val reasoning =
+                            ui
+                                .onNodeWithTag("session-reasoning")
+                                .assertIsDisplayed()
+                                .fetchSemanticsNode()
+                                .boundsInRoot
+                        assertTrue(editor.bottom <= reasoning.top + 1f)
+                    }
                 }
             }
         } finally {

@@ -11,17 +11,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
@@ -132,24 +128,9 @@ class SessionModelLibraryDeviceTest {
             }
         }
         ui.onNodeWithTag("session-model").performClick()
-        val frame =
-            ui
-                .onNodeWithTag("choice-popup")
-                .assertIsDisplayed()
-                .fetchSemanticsNode()
-                .boundsInWindow
-        val status =
-            ui
-                .onNodeWithTag("model-speed-status")
-                .assertIsDisplayed()
-                .assertTextEquals("极速 · 当前模型未提供此功能")
-        val bounds = status.fetchSemanticsNode().boundsInWindow
-        val layouts = mutableListOf<TextLayoutResult>()
-        status.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val result = layouts.single()
-        assertTrue(!result.hasVisualOverflow)
-        assertTrue(bounds.left >= frame.left - 1 && bounds.right <= frame.right + 1)
-        assertTrue(bounds.width + 1 >= result.size.width && bounds.height + 1 >= result.size.height)
+        ui.onNodeWithTag("choice-popup").assertIsDisplayed()
+        ui.onNodeWithTag("model-speed-status").assertDoesNotExist()
+        ui.onNodeWithText("极速 · 当前模型未提供此功能").assertDoesNotExist()
         ui.onNodeWithTag("model-list").assertIsDisplayed()
     }
 

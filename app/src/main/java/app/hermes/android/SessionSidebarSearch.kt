@@ -6,11 +6,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -404,17 +405,17 @@ private fun SidebarSearchRow(
             tint = iconTint,
         )
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { content() }
-        Box(Modifier.size(48.dp)) {
-            if (query.isNotEmpty()) {
-                IconButton(onClick = onClear, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        painterResource(R.drawable.ic_session_search_clear),
-                        "清空搜索",
-                        Modifier.size(18.dp),
-                        tint = iconTint,
-                    )
-                }
+        if (query.isNotEmpty()) {
+            IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    painterResource(R.drawable.ic_session_search_clear),
+                    "清空搜索",
+                    Modifier.size(18.dp),
+                    tint = iconTint,
+                )
             }
+        } else {
+            Spacer(Modifier.width(14.dp))
         }
     }
 }
@@ -604,7 +605,7 @@ internal fun SidebarSearchResults(
     val list = rememberLazyListState()
     LaunchedEffect(query) { list.requestScrollToItem(0) }
     LazyColumn(
-        modifier.padding(horizontal = 10.dp).testTag("sidebar-search-results"),
+        modifier.padding(horizontal = 14.dp).testTag("sidebar-search-results"),
         state = list,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

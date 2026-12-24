@@ -10,11 +10,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -31,7 +33,6 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,10 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -61,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.ensureMinimumContrast
 import app.hermes.android.designsystem.hermesChevron
 import app.hermes.android.designsystem.hermesEnter
 import app.hermes.android.designsystem.rememberHermesMotionArmed
@@ -390,29 +388,13 @@ fun ToolBlock(
                         }
                     }
                     val resultShape = RoundedCornerShape(12.dp)
-                    val showFadeMask = truncated && !expandedFull
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(max = if (expandedFull) 320.dp else 160.dp)
                             .clip(resultShape)
                             .background(p.chip, resultShape)
-                            .drawWithContent {
-                                drawContent()
-                                if (showFadeMask) {
-                                    val fadeHeight = 24.dp.toPx().coerceAtMost(size.height)
-                                    drawRect(
-                                        brush =
-                                            Brush.verticalGradient(
-                                                colors = listOf(Color.Transparent, p.chip),
-                                                startY = size.height - fadeHeight,
-                                                endY = size.height,
-                                            ),
-                                        topLeft = Offset(0f, size.height - fadeHeight),
-                                        size = Size(size.width, fadeHeight),
-                                    )
-                                }
-                            }.verticalScroll(rememberScrollState())
+                            .verticalScroll(rememberScrollState())
                             .then(if (expandedFull) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                             .padding(10.dp),
                     ) {
@@ -566,46 +548,26 @@ internal fun formatResolvedApprovalDividerText(resolved: String): String =
 
 internal fun formatApprovalSandboxBadges(part: Part.Approval): List<Pair<String, HermesBadgeTone>> =
     buildList {
-        part.toolName?.takeIf(String::isNotBlank)?.let {
-            add("工具 ${redactApprovalCredentials(it)}" to HermesBadgeTone.Secondary)
-        }
-        part.kind?.takeIf(String::isNotBlank)?.let { kind ->
-            val lower = kind.lowercase()
-            if (lower != "approval") {
-                val label =
-                    when (lower) {
-                        "access" -> "目录访问"
-                        "network" -> "网络访问"
-                        "command" -> "命令执行"
-                        else -> redactApprovalCredentials(kind)
-                    }
-                add(label to HermesBadgeTone.Neutral)
+        part.access?.takeIf(String::isNotBlank)?.let { access ->
+            if (access.equals("read_write", ignoreCase = true)) {
+                add("读写" to HermesBadgeTone.Warning)
+            } else if (!access.equals("read", ignoreCase = true)) {
+                add(redactApprovalCredentials(access) to HermesBadgeTone.Neutral)
             }
         }
-        part.access?.takeIf(String::isNotBlank)?.let { access ->
-            val label =
-                when (access.lowercase()) {
-                    "read" -> "只读"
-                    "read_write" -> "读写"
-                    else -> redactApprovalCredentials(access)
-                }
-            val tone = if (access.equals("read_write", ignoreCase = true)) HermesBadgeTone.Warning else HermesBadgeTone.Secondary
-            add("权限 $label" to tone)
-        }
         part.risk?.takeIf(String::isNotBlank)?.let { risk ->
-            val safeRisk = redactApprovalCredentials(risk)
+            val safeRisk = redactApprovalCredentials(risk).trim()
             val lower = safeRisk.lowercase()
-            val tone =
-                when {
-                    "high" in lower || "critical" in lower || "高" in safeRisk -> HermesBadgeTone.Danger
-                    "medium" in lower || "warn" in lower || "中" in safeRisk -> HermesBadgeTone.Warning
-                    else -> HermesBadgeTone.Neutral
-                }
-            add("风险 $safeRisk" to tone)
+            when {
+                "high" in lower || "critical" in lower || "高" in safeRisk ->
+                    add("高风险" to HermesBadgeTone.Danger)
+                "medium" in lower || "warn" in lower || "中" in safeRisk ->
+                    add("中风险" to HermesBadgeTone.Warning)
+            }
         }
     }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ApprovalCard(
     p: Palette,
@@ -618,6 +580,7 @@ fun ApprovalCard(
     allowSession: Boolean = false,
     allowPermanent: Boolean = part.allowPermanent,
     onSubmitWithReason: ((choice: String, reason: String?) -> Unit)? = null,
+    showSessionContext: Boolean = false,
     onSubmit: (choice: String) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -708,48 +671,40 @@ fun ApprovalCard(
         }
     }
 
+    val activeConfirmation = confirming
+    if (activeConfirmation != null && enabled) {
+        ApprovalExpansionConfirmPanel(
+            scope = activeConfirmation,
+            part = part,
+            model = reviewModel,
+            compact = compact,
+            enabled = enabled,
+            onCancel = { confirming = null },
+            onConfirm = {
+                confirming = null
+                submitDecision(if (activeConfirmation == ApprovalExpansionScope.Always) "always" else "session")
+            },
+        )
+        return
+    }
+
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .clip(cardShape)
                 .background(scheme.surfaceContainerLow, cardShape)
-                .border(
-                    1.5.dp,
-                    if (confirming == ApprovalExpansionScope.Always) semantic.danger else semantic.warning,
-                    cardShape,
-                ).padding(if (compact) 12.dp else 16.dp)
+                .border(1.5.dp, semantic.warning, cardShape)
+                .padding(if (compact) 12.dp else 16.dp)
                 .testTag("approval-card"),
         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
     ) {
-        val activeConfirmation = confirming
-        if (activeConfirmation != null && enabled) {
-            ApprovalExpansionConfirmPanel(
-                scope = activeConfirmation,
-                part = part,
-                model = reviewModel,
-                compact = compact,
-                enabled = enabled,
-                onCancel = { confirming = null },
-                onConfirm = {
-                    confirming = null
-                    submitDecision(if (activeConfirmation == ApprovalExpansionScope.Always) "always" else "session")
-                },
-            )
-            return@Column
-        }
-
         ApprovalReviewHeader(
             p = p,
             title = reviewModel.title,
             countdownText = if (expired) null else reviewContext?.countdownText,
             target = target,
             sandboxBadges = sandboxBadges,
-        )
-
-        ApprovalFactList(
-            facts = reviewModel.contextFacts + reviewModel.scopeFacts,
-            compact = compact,
         )
 
         when {
@@ -781,6 +736,17 @@ fun ApprovalCard(
             }
         }
 
+        val factsToDisplay =
+            if (showSessionContext) {
+                reviewModel.contextFacts + reviewModel.scopeFacts
+            } else {
+                reviewModel.scopeFacts
+            }
+        ApprovalFactList(
+            facts = factsToDisplay,
+            compact = compact,
+        )
+
         if (reviewModel.summaryText.isNotBlank()) {
             Text(
                 text = reviewModel.summaryText,
@@ -805,28 +771,20 @@ fun ApprovalCard(
             ApprovalStatusText(text = statusNote, isError = expired)
         }
 
-        if (hasDeny && enabled && onSubmitWithReason != null) {
-            if (showReasonInput) {
-                DenialReasonInput(
-                    value = denialReason,
-                    issue = denialIssue,
-                    enabled = enabled,
-                ) { denialReason = it }
-            } else {
-                TextButton(
-                    onClick = { showReasonInput = true },
-                    modifier = Modifier.align(Alignment.Start).heightIn(min = HandTarget),
-                ) {
-                    Text("附带拒绝原因…", fontSize = 12.sp)
-                }
-            }
+        val canOfferReason = hasDeny && enabled && onSubmitWithReason != null
+        if (canOfferReason && showReasonInput) {
+            DenialReasonInput(
+                value = denialReason,
+                issue = denialIssue,
+                enabled = enabled,
+            ) { denialReason = it }
         }
 
         ApprovalDecisionButtons(
             hasDeny = hasDeny,
             hasOnce = hasOnce,
-            hasSession = hasSession,
-            hasAlways = hasAlways,
+            hasSession = false,
+            hasAlways = false,
             enabled = enabled,
             denyEnabled = denialIssue == null,
             onDeny = { submitDecision("deny", denialReason) },
@@ -836,6 +794,44 @@ fun ApprovalCard(
                 confirming = scope
             },
         )
+
+        val showReasonToggle = canOfferReason && !showReasonInput
+        if (showReasonToggle || (enabled && (hasSession || hasAlways))) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (showReasonToggle) {
+                    HermesButton(
+                        text = "附带拒绝原因",
+                        style = HermesButtonStyle.Text,
+                        onClick = { showReasonInput = true },
+                    )
+                }
+                if (enabled && hasSession) {
+                    HermesButton(
+                        text = "本会话允许",
+                        style = HermesButtonStyle.Text,
+                        onClick = {
+                            keyboard?.hide()
+                            confirming = ApprovalExpansionScope.Session
+                        },
+                    )
+                }
+                if (enabled && hasAlways) {
+                    HermesButton(
+                        text = "始终允许",
+                        style = HermesButtonStyle.Text,
+                        destructive = true,
+                        onClick = {
+                            keyboard?.hide()
+                            confirming = ApprovalExpansionScope.Always
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -853,20 +849,38 @@ fun ErrorRetryRow(
 ) {
     val semantic = LocalHermesSemanticColors.current
     val typography = MaterialTheme.typography
-    val shape = RoundedCornerShape(16.dp)
-    Column(
+    val shape = RoundedCornerShape(14.dp)
+    Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(semantic.dangerContainer, shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = semantic.onDangerContainer, style = typography.bodySmall)
-        HermesButton(
-            text = actionLabel,
-            style = HermesButtonStyle.Danger,
-            onClick = onRetry,
+        Text(
+            text = text,
+            color = semantic.onDangerContainer,
+            style = typography.bodySmall,
+            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
         )
+        Box(
+            modifier =
+                Modifier
+                    .defaultMinSize(minWidth = HandTarget, minHeight = HandTarget)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onRetry)
+                    .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = actionLabel,
+                color = ensureMinimumContrast(semantic.danger, semantic.dangerContainer, 4.5),
+                style = typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
     }
 }

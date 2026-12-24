@@ -26,10 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
@@ -328,9 +326,6 @@ internal fun hermesSwitchColors(p: Palette): SwitchColors {
         disabledUncheckedBorderColor = scheme.outline.copy(alpha = 0.38f),
     )
 }
-
-/** 强调色画刷：克制的单色调微光泽，既贴合 M3 Expressive 又保持像素颜色辨识度。 */
-internal fun accentBrush(p: Palette): Brush = Brush.linearGradient(listOf(lerp(p.accent, p.accentInk, 0.06f), p.accent))
 
 /** 顶栏底边：轻量化发丝分隔线，去掉旧版 10dp 伪阴影。 */
 @Composable

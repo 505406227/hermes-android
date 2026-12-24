@@ -3,6 +3,7 @@ package app.hermes.android
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,7 +53,7 @@ internal fun AttachmentTray(
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val itemShape = MaterialTheme.shapes.medium
+    val itemShape = RoundedCornerShape(12.dp)
     var preview by remember(session, session.composerSlot, session.accessRevision) {
         mutableStateOf<ComposerAttachment?>(null)
     }
@@ -60,14 +62,16 @@ internal fun AttachmentTray(
         DraftDocumentPreview(session, intake, file) { preview = null }
     }
     val copies = session.draftAttachments.any { it.processedCopy && it.isImage }
-    Text(
-        "发给 " + session.attachmentRecipient,
-        Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
-        style = typography.labelMedium,
-        color = scheme.onSurfaceVariant,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
+    if (session.hostedRoomKey != null) {
+        Text(
+            "发给 " + session.attachmentRecipient,
+            Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+            style = typography.labelMedium,
+            color = scheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
     if (copies) {
         Text(
             PROCESSED_PHOTO_NOTICE,
@@ -77,13 +81,16 @@ internal fun AttachmentTray(
         )
     }
     LazyRow(
-        Modifier.padding(start = 8.dp, top = 6.dp, end = 6.dp).testTag("draft-attachments"),
+        Modifier.padding(start = 8.dp, top = 6.dp, end = 6.dp, bottom = 6.dp).testTag("draft-attachments"),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         items(files, key = { it.id }) { item ->
             val label = files.selectionLabel(item)
             Row(
-                Modifier.clip(itemShape).background(scheme.surfaceContainerLow, itemShape),
+                Modifier
+                    .clip(itemShape)
+                    .background(scheme.surfaceContainerHigh, itemShape)
+                    .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.65f), itemShape),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val uri = if (item.isImage) intake.store.previewUri(item) else null

@@ -75,6 +75,7 @@ internal class SprintWorkspaceController(
     val modelCatalogIssues = mutableStateMapOf<String, ControlIssue>()
     private val catalogRequests = mutableMapOf<String, Any>()
     val serverQueueHeld = mutableStateMapOf<String, Boolean>()
+    val serverQueueUnconfirmed = mutableStateMapOf<String, Boolean>()
     val serverQueueSupportsHold = mutableStateMapOf<String, Boolean>()
     val serverQueueResuming = mutableStateMapOf<String, Boolean>()
     val serverQueueError = mutableStateMapOf<String, String>()
@@ -465,6 +466,7 @@ internal class SprintWorkspaceController(
             toolExpanded.keys.removeAll(localKeysToBump)
             worktrees.keys.removeAll(localKeysToBump)
             serverQueueHeld.keys.removeAll(localKeysToBump)
+            serverQueueUnconfirmed.keys.removeAll(localKeysToBump)
             serverQueueSupportsHold.keys.removeAll(localKeysToBump)
             serverQueueResuming.keys.removeAll(localKeysToBump)
             serverQueueError.keys.removeAll(localKeysToBump)
@@ -523,6 +525,7 @@ internal class SprintWorkspaceController(
                 worktrees.remove(sessionKey)
                 btwExchanges.remove(sessionKey)
                 serverQueueHeld.remove(sessionKey)
+                serverQueueUnconfirmed.remove(sessionKey)
                 serverQueueSupportsHold.remove(sessionKey)
                 serverQueueResuming.remove(sessionKey)
                 serverQueueError.remove(sessionKey)
@@ -756,6 +759,7 @@ internal class SprintWorkspaceController(
         modelCatalogIssues.clear()
         catalogRequests.clear()
         serverQueueHeld.clear()
+        serverQueueUnconfirmed.clear()
         serverQueueSupportsHold.clear()
         serverQueueResuming.clear()
         serverQueueError.clear()
@@ -827,6 +831,7 @@ internal class SprintWorkspaceController(
                         toolExpanded.keys +
                         worktrees.keys +
                         serverQueueHeld.keys +
+                        serverQueueUnconfirmed.keys +
                         serverQueueSupportsHold.keys +
                         serverQueueResuming.keys +
                         serverQueueError.keys +
@@ -849,6 +854,7 @@ internal class SprintWorkspaceController(
             toolExpanded.keys.removeAll(revokedSessions)
             worktrees.keys.removeAll(revokedSessions)
             serverQueueHeld.keys.removeAll(revokedSessions)
+            serverQueueUnconfirmed.keys.removeAll(revokedSessions)
             serverQueueSupportsHold.keys.removeAll(revokedSessions)
             serverQueueResuming.keys.removeAll(revokedSessions)
             serverQueueError.keys.removeAll(revokedSessions)
@@ -1001,6 +1007,7 @@ internal class SprintWorkspaceController(
             toolExpanded.keys.removeAll(matchingKeys)
             worktrees.keys.removeAll(matchingKeys)
             serverQueueHeld.keys.removeAll(matchingKeys)
+            serverQueueUnconfirmed.keys.removeAll(matchingKeys)
             serverQueueSupportsHold.keys.removeAll(matchingKeys)
             serverQueueResuming.keys.removeAll(matchingKeys)
             serverQueueError.keys.removeAll(matchingKeys)
@@ -1089,10 +1096,9 @@ internal class SprintWorkspaceController(
         val held = attached.queueHeld || unconfirmed
         if (!held && !attached.supportsHoldQueue && serverQueueHeld[sessionKey] == true) return
         serverQueueHeld[sessionKey] = held
+        serverQueueUnconfirmed[sessionKey] = unconfirmed
         if (!held) {
             serverQueueError.remove(sessionKey)
-        } else if (unconfirmed) {
-            serverQueueError[sessionKey] = "有任务的结果尚未确认。请先查看队列。"
         }
     }
 
@@ -1946,7 +1952,7 @@ internal class SprintWorkspaceController(
             modelSettings(session, profile).restore(
                 providerSlug,
                 model,
-                catalog.effortsFor(providerSlug, model),
+                catalog.effortsFor(providerSlug, model, defaultWhenSilent = true),
                 allowedServiceTiers,
             )
         val network = api.services.epochFor(api.services.socket(profile))
@@ -2091,7 +2097,12 @@ internal class SprintWorkspaceController(
             modelSettings(session, profile).restore(
                 confirmation.targetProvider,
                 confirmation.targetModel,
-                modelCatalogFor(profile, authGen)?.effortsFor(confirmation.targetProvider, confirmation.targetModel).orEmpty(),
+                modelCatalogFor(profile, authGen)
+                    ?.effortsFor(
+                        confirmation.targetProvider,
+                        confirmation.targetModel,
+                        defaultWhenSilent = true,
+                    ).orEmpty(),
                 allowedServiceTiers,
             )
         val network = api.services.epochFor(api.services.socket(profile))
@@ -2263,7 +2274,14 @@ internal class SprintWorkspaceController(
                         compactingSessionKey == sessionKey ||
                         modelCatalogIssues[profile] != null ||
                         catalog?.offers(selected.provider, selected.model) != true ||
-                        requested.reasoningEffort?.let { it !in catalog.effortsFor(selected.provider, selected.model) } == true ||
+                        requested.reasoningEffort?.let {
+                            it !in
+                                catalog.effortsFor(
+                                    selected.provider,
+                                    selected.model,
+                                    defaultWhenSilent = true,
+                                )
+                        } == true ||
                         isAttachedSessionDenied(profile, attachment) ||
                         deferredHints[sessionKey]?.selectionId != selected.selectionId ||
                         api.services.epochFor(route) != network ||

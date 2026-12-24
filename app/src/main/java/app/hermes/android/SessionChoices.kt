@@ -5,11 +5,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-/** Only project the protocol fields used by these two controls, scoped to this provider's listed models. */
+/** Only project the protocol fields used by these two controls, scoped to this provider's listed models and capability keys. */
 internal fun JSONObject.declaredEfforts(models: List<String>): Map<String, List<String>> {
     val capabilities = optJSONObject("capabilities") ?: return emptyMap()
+    val candidates = (models + capabilities.keys().asSequence().toList()).distinct()
     return buildMap {
-        for (id in models) {
+        for (id in candidates) {
             val row = capabilities.optJSONObject(id) ?: continue
             if (row.opt("reasoning") != true) continue
             val declared = row.opt("reasoning_efforts")
@@ -38,20 +39,64 @@ internal fun JSONObject.declaredEfforts(models: List<String>): Map<String, List<
     }
 }
 
+/** Captures only models that the server explicitly marks `reasoning: false` (e.g. `moa` or non-reasoning routes). */
+internal fun JSONObject.declaredReasoningDisabled(models: List<String>): Set<String> {
+    val capabilities = optJSONObject("capabilities") ?: return emptySet()
+    val candidates = (models + capabilities.keys().asSequence().toList()).distinct()
+    return buildSet {
+        for (id in candidates) {
+            val row = capabilities.optJSONObject(id) ?: continue
+            if (row.opt("reasoning") == false) add(id)
+        }
+    }
+}
+
 internal fun ModelCatalogSnapshot.selectableProviders(): List<DesensitizedModelProvider> {
     val names = providers.groupingBy { it.slug.lowercase() }.eachCount()
     return providers.filter { it.authenticated && it.models.isNotEmpty() && names[it.slug.lowercase()] == 1 }
 }
 
+internal fun ModelCatalogSnapshot.resolveProvider(provider: String): DesensitizedModelProvider? {
+    val trimmed = provider.trim()
+    val exactMatches = providers.filter { it.slug.equals(trimmed, ignoreCase = true) }
+    if (exactMatches.isNotEmpty()) {
+        return exactMatches.firstOrNull { it.authenticated && it.isCurrent }
+            ?: exactMatches.firstOrNull { it.authenticated }
+            ?: exactMatches.firstOrNull { it.isCurrent }
+            ?: exactMatches.first()
+    }
+    if (trimmed.isNotEmpty()) {
+        val aliasMatches = providers.filter { p -> p.aliases.any { it.equals(trimmed, ignoreCase = true) } }
+        aliasMatches.singleOrNull { it.authenticated }?.let { return it }
+        aliasMatches.singleOrNull()?.let { return it }
+    }
+    if (trimmed.lowercase() in setOf("", "auto", "custom")) {
+        return providers.firstOrNull { currentProvider.isNotBlank() && it.slug.equals(currentProvider, ignoreCase = true) }
+            ?: providers.singleOrNull { it.isCurrent }
+    }
+    return null
+}
+
+internal fun ModelCatalogSnapshot.isReasoningExplicitlyDisabled(
+    provider: String,
+    model: String,
+): Boolean = resolveProvider(provider)?.reasoningDisabledModels?.contains(model) == true
+
 internal fun ModelCatalogSnapshot.effortsFor(
     provider: String,
     model: String,
-): List<String> =
-    selectableProviders()
-        .singleOrNull { it.slug.equals(provider, ignoreCase = true) }
+    defaultWhenSilent: Boolean = false,
+): List<String> {
+    val resolved = resolveProvider(provider)
+    if (resolved != null && model in resolved.reasoningDisabledModels) return emptyList()
+    resolved
         ?.efforts
         ?.get(model)
-        .orEmpty()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { return it }
+    // Align with official Hermes v1.0.8 hermes_cli/inventory.py:653: reasoning defaults True when catalog is silent.
+    return if (defaultWhenSilent) allowedReasoningEfforts.toList() else emptyList()
+}
 
 internal data class DeferredChoice(
     val provider: String,
@@ -73,7 +118,10 @@ internal data class DeferredChoice(
         }
 
     /** A fallback profile model is not a readback of this session's active choice. */
-    fun afterRead(state: SessionParameterState, running: Boolean): DeferredChoice? {
+    fun afterRead(
+        state: SessionParameterState,
+        running: Boolean,
+    ): DeferredChoice? {
         if (!state.visible || state.applying || running) return this
         if (state.provider.isBlank() || state.model.isBlank() || effort != null && state.reasoningEffort == null) {
             return copy(review = ChoiceReview.Unverified)
@@ -136,16 +184,34 @@ internal fun SessionState.choiceAvailable(profile: String): Boolean {
     val turn = live?.takeUnless { it.finished } ?: return false
     val native = turn.native ?: return false
     val connection = native.connection ?: return false
-    return botProfile == profile && !sessionId.isNullOrBlank() && hostedRoomKey == null &&
-        !directoryViewOnly && !previewUnavailable && !preparingPhonePrompt && observedNative == null &&
-        native.canControl && !native.stopping && !native.steering && native.recoveryAction == null &&
-        connection.contract == NativeChatContract.SessionAuthority && connection.subscription?.sessionId == sessionId
+    return botProfile == profile &&
+        !sessionId.isNullOrBlank() &&
+        hostedRoomKey == null &&
+        !directoryViewOnly &&
+        !previewUnavailable &&
+        !preparingPhonePrompt &&
+        observedNative == null &&
+        native.canControl &&
+        !native.stopping &&
+        !native.steering &&
+        native.recoveryAction == null &&
+        connection.contract == NativeChatContract.SessionAuthority &&
+        connection.subscription?.sessionId == sessionId
 }
 
 internal fun SessionParameterState.forCatalog(catalog: ModelCatalogSnapshot?): SessionParameterState =
     copy(
         supportedReasoningEfforts =
-            if (visible && canSwitchReasoning) catalog?.effortsFor(provider, model).orEmpty() else emptyList(),
+            when {
+                !visible || !canSwitchReasoning -> emptyList()
+                catalog == null ->
+                    when {
+                        supportedReasoningEfforts.isNotEmpty() -> supportedReasoningEfforts
+                        reasoningEffort != null -> allowedReasoningEfforts.toList()
+                        else -> emptyList()
+                    }
+                else -> catalog.effortsFor(provider, model, defaultWhenSilent = true)
+            },
     )
 
 internal fun SessionParameterState.allowsEffort(level: String?): Boolean =

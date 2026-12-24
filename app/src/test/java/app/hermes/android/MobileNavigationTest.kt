@@ -519,7 +519,13 @@ class MobileNavigationTest {
 
     @Test
     fun metricsNeverRepeatTheModelPickerAndNeverInventValuesForMissingData() {
-        val config = ChatStatusBarConfig()
+        val defaults = ChatStatusBarConfig()
+        assertTrue(defaults.visibleItems().isEmpty())
+        val config =
+            defaults
+                .toggleVisibility(ChatStatusBarMetric.MODEL)
+                .toggleVisibility(ChatStatusBarMetric.CONTEXT_OCCUPANCY)
+                .toggleVisibility(ChatStatusBarMetric.SESSION_COST)
         val initial = SessionLiveMetrics(model = "phone")
         assertTrue(config.liveItems(initial, modelPicker = true).isEmpty())
         assertEquals(listOf(ChatStatusBarMetric.MODEL), config.liveItems(initial, modelPicker = false))

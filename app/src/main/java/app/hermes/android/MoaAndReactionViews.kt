@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,34 +32,37 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.hermesChevron
+import app.hermes.android.designsystem.hermesEnter
+import app.hermes.android.designsystem.rememberHermesMotionArmed
 import app.hermes.android.designsystem.tabular
 
 /**
@@ -206,8 +211,6 @@ internal fun formatMoaProgressSummary(progress: MoaTurnProgress): String {
     }
 }
 
-internal fun formatMoaLinkLabel(references: List<MoaReferenceOutput>): String = if (references.isEmpty()) "" else "${references.size} 模型合成"
-
 @Composable
 internal fun MoaProgressStrip(
     progress: MoaTurnProgress,
@@ -259,6 +262,136 @@ internal fun MoaProgressStrip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * Default-collapsed inline process block displaying MoA reference drafts above the assistant
+ * answer body (alongside ReasoningBlock / ToolBlock), with in-place model filter chips when expanded.
+ */
+@Composable
+internal fun MoaReferencesBlock(
+    p: Palette,
+    references: List<MoaReferenceOutput>,
+    aggregator: String = "",
+    defaultOpen: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (references.isEmpty()) return
+    val typography = MaterialTheme.typography
+    val holdReading = LocalHoldReadingPosition.current
+    val armed = rememberHermesMotionArmed()
+    var open by remember(references, defaultOpen) { mutableStateOf(defaultOpen) }
+    var selectedIdx by remember(references) { mutableIntStateOf(0) }
+    val safeIndex = selectedIdx.coerceIn(0, references.lastIndex)
+    val activeRef = references[safeIndex]
+    val containerShape = RoundedCornerShape(16.dp)
+    val toggleLabel = if (open) "收起多模型参考稿" else "展开多模型参考稿"
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .clip(containerShape)
+                .background(p.surface, containerShape)
+                .testTag("moa-references-block"),
+    ) {
+        TranscriptToggleRow(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "多模型参考，${references.size} 个模型，$toggleLabel" }
+                .clickable(role = Role.Button, onClickLabel = toggleLabel) {
+                    holdReading()
+                    open = !open
+                }.padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            AppIcon(
+                name = AppIconName.Sparkle,
+                size = 16.dp,
+                tint = if (open) p.accent else p.ink2,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "多模型参考",
+                color = if (open) p.ink else p.ink2,
+                style = typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(6.dp))
+            HermesTonalBadge(
+                text = "${references.size} 模型",
+                tone = HermesBadgeTone.Neutral,
+                tabular = true,
+            )
+            Spacer(Modifier.weight(1f))
+            AppIcon(
+                name = AppIconName.ChevronRight,
+                size = 16.dp,
+                tint = p.ink2,
+                modifier = Modifier.hermesChevron(open),
+            )
+        }
+
+        if (open) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesEnter(armed, HermesMotionTokens.Durations.RevealMs, HermesMotionTokens.Displacements.RevealRise)
+                        .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    references.forEachIndexed { idx, ref ->
+                        val label =
+                            ref.label
+                                .trim()
+                                .takeIf { it.isNotEmpty() }
+                                ?.let(::shortModelDisplayName)
+                                ?: "模型 ${idx + 1}"
+                        HermesFilterChip(
+                            label = label,
+                            selected = idx == safeIndex,
+                            onClick = { selectedIdx = idx },
+                        )
+                    }
+                }
+
+                if (aggregator.isNotBlank()) {
+                    Text(
+                        text = "由 ${shortModelDisplayName(aggregator)} 综合以下参考稿生成",
+                        color = p.ink2,
+                        style = typography.labelSmall,
+                    )
+                }
+
+                val bodyShape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp, max = 260.dp)
+                            .clip(bodyShape)
+                            .background(p.chip, bodyShape)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = sanitizeFreeTextHostPaths(activeRef.text).ifBlank { "（该参考模型无文本输出）" },
+                            color = p.ink,
+                            style = typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -343,91 +476,6 @@ internal fun MessageReactionBar(
     }
 }
 
-/**
- * MoA 多模型参考稿底部弹层（严格遵守 design_system.md §7.5：顶部仅小横条，无标题栏、无 ✕）。
- * 顶部横向筛选标签切换单窗展示各参考模型输出，不堆叠撑屏。
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun MoaReferencesBottomSheet(
-    references: List<MoaReferenceOutput>,
-    aggregator: String = "",
-    onDismiss: () -> Unit,
-) {
-    if (references.isEmpty()) return
-    val scheme = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedIdx by remember(references) { mutableIntStateOf(0) }
-    val safeIndex = selectedIdx.coerceIn(0, references.lastIndex)
-    val activeRef = references[safeIndex]
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = scheme.surfaceContainer,
-        contentColor = scheme.onSurface,
-        dragHandle = { HermesBottomSheetHandle() },
-    ) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                references.forEachIndexed { idx, ref ->
-                    val label =
-                        ref.label
-                            .trim()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let(::shortModelDisplayName)
-                            ?: "模型 ${idx + 1}"
-                    HermesFilterChip(
-                        label = label,
-                        selected = idx == safeIndex,
-                        onClick = { selectedIdx = idx },
-                    )
-                }
-            }
-
-            if (aggregator.isNotBlank()) {
-                Text(
-                    text = "由 ${shortModelDisplayName(aggregator)} 综合以下参考稿生成",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                )
-            }
-
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 380.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-            ) {
-                Text(
-                    text = sanitizeFreeTextHostPaths(activeRef.text).ifBlank { "（该参考模型无文本输出）" },
-                    color = scheme.onSurface,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                )
-            }
-        }
-    }
-}
-
 @Composable
 internal fun BackgroundTaskResultCard(
     p: Palette,
@@ -441,11 +489,12 @@ internal fun BackgroundTaskResultCard(
         modifier =
             modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .clip(shape)
                 .background(scheme.surfaceContainerLow, shape)
                 .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.5f), shape),
     ) {
-        Box(Modifier.width(3.dp).heightIn(min = 52.dp).background(LocalActionAccent.current))
+        Box(Modifier.width(3.dp).fillMaxHeight().background(LocalActionAccent.current))
         Column(
             modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

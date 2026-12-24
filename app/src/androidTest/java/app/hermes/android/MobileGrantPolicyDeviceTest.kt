@@ -1,6 +1,9 @@
 package app.hermes.android
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
@@ -13,11 +16,19 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,10 +95,13 @@ class MobileGrantPolicyDeviceTest {
             }
         }
 
-        ui.onNodeWithText("能力授权与自主执行 · planner").assertIsDisplayed()
-        ui.onNodeWithText("手机文件等本机通道不受影响", substring = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("planner").assertIsDisplayed()
+        ui.onNodeWithTag("mobile-grants-active-section").assertIsDisplayed()
+        ui.onNodeWithTag("mobile-grants-available-section").assertIsDisplayed()
+        ui.onNodeWithText("能力授权与自主执行", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("未授权 · 触发时按需询问").assertDoesNotExist()
 
-        // Unavailable capability cannot save permitting grant, but legacy rule can be revoked cleanly.
+        // Legacy unavailable capability appears in active grants only so user can revoke it, never save new ones.
         ui.onNodeWithText(MobileCapability.NOTIFICATIONS.label).performScrollTo().performClick()
         ui.onNodeWithText("配置「${MobileCapability.NOTIFICATIONS.label}」授权").assertIsDisplayed()
         ui.onNodeWithText("保存授权").assertIsNotEnabled()
@@ -95,11 +109,14 @@ class MobileGrantPolicyDeviceTest {
         ui.runOnIdle {
             assertTrue(store.activeGrantsFor(subject, baseWallMs).none { it.capability == MobileCapability.NOTIFICATIONS })
         }
+        // Once revoked, unavailable NOTIFICATIONS stays completely hidden from the capability list.
+        ui.onAllNodesWithText(MobileCapability.NOTIFICATIONS.label).fetchSemanticsNodes().let { nodes ->
+            assertTrue(nodes.isEmpty())
+        }
 
         // Local FILES remains fully configurable even when server does not support Connector V2.
         ui.onNodeWithText(MobileCapability.FILES.label).performScrollTo().performClick()
         ui.onNodeWithText("配置「${MobileCapability.FILES.label}」授权").assertIsDisplayed()
-        ui.onNodeWithText("本机独立 WebSocket 通道", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("保存授权").assertIsEnabled().performClick()
         ui.runOnIdle {
             val saved = store.activeGrantsFor(subject, baseWallMs).single { it.capability == MobileCapability.FILES }
@@ -388,6 +405,343 @@ class MobileGrantPolicyDeviceTest {
             assertEquals(MobileGrantDuration.DURING_TASK, saved.duration)
             assertEquals("turn-77", saved.boundTaskId)
             assertEquals("sess-77", saved.boundSessionId)
+        }
+    }
+
+    @Test
+    fun screenControlGrantEditorActivatesSelfAppGuardPersistsAutonomousGuideAndUsesTwoStageRevoke() {
+        SelfAppControlGuard.resetForTest()
+        val subject = syntheticSubject("screen-bot")
+        val (store, coordinator) = newFixture()
+        var showOverview by mutableStateOf(true)
+        val dispatched = mutableListOf<GrantPermissionItem>()
+
+        try {
+            ui.setContent {
+                HermesTheme {
+                    if (showOverview) {
+                        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            MobileGrantPolicyOverview(
+                                subject = subject,
+                                store = store,
+                                coordinator = coordinator,
+                                nowWallMs = { baseWallMs },
+                                osPermissionSnapshotOverride =
+                                    MobileGrantOsPermissionSnapshot(accessibilityServiceEnabled = false),
+                                onPermissionActionOverride = { dispatched += it },
+                                botDisplayName = "日常助手",
+                            )
+                        }
+                    }
+                }
+            }
+
+            // SelfAppControlGuard is active while grant overview is on screen.
+            ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
+            ui.onNodeWithText("日常助手").assertIsDisplayed()
+            ui.onNodeWithText(MobileCapability.NOTIFICATIONS.label).assertDoesNotExist()
+            ui.onNodeWithText(MobileCapability.DEVICE_EXECUTION.label).performScrollTo().performClick()
+
+            // Screen control editor exposes one-tap Accessibility settings + self-app & system-UI toggles.
+            ui
+                .onNodeWithText("去开启无障碍服务")
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+            ui.runOnIdle {
+                assertEquals(1, dispatched.size)
+                assertEquals(
+                    GrantPermissionActionKind.OpenSystemSettings(
+                        SystemPermissionRequest(SystemPermissionDestination.ACCESSIBILITY),
+                    ),
+                    dispatched.single().action,
+                )
+            }
+            ui.onNodeWithText(MobileConfirmationMode.AUTO_IN_SCOPE.label).performScrollTo().performClick()
+            ui.onNodeWithText(MobileOperationType.EXECUTE.label).performScrollTo().performClick()
+            ui.onNodeWithText("允许操控本应用自身界面").performScrollTo().performClick()
+            ui.onNodeWithText("允许查看与操作桌面及系统设置").performScrollTo().performClick()
+            ui.onNodeWithText("保存授权").performClick()
+
+            ui.runOnIdle {
+                val active = activeAutonomousGuideGrant(store, subject, baseWallMs)
+                assertTrue(active != null)
+                val (saved, guide) = requireNotNull(active)
+                assertEquals(MobileCapability.DEVICE_EXECUTION, saved.capability)
+                assertTrue(guide.allowSelfApp)
+                assertTrue(guide.allowSelfAppControl)
+                assertTrue(guide.allowSystemUi)
+                assertTrue(guide.allowSystemUiControl)
+            }
+
+            // Bottom red revoke button requires two-stage in-place confirmation without a modal.
+            ui.onNodeWithTag("mobile-grants-revoke-all").performScrollTo().performClick()
+            ui.onNodeWithText("确定撤销全部？").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(1, store.activeGrantsFor(subject, baseWallMs).size) }
+            ui.onNodeWithTag("mobile-grants-revoke-all").performClick()
+            ui.runOnIdle {
+                assertTrue(store.activeGrantsFor(subject, baseWallMs).isEmpty())
+                assertTrue(activeAutonomousGuideGrant(store, subject, baseWallMs) == null)
+            }
+
+            // Leaving the grant editor drops SelfAppControlGuard immediately.
+            ui.runOnIdle { showOverview = false }
+            ui.runOnIdle { assertFalse(SelfAppControlGuard.isProtected) }
+        } finally {
+            SelfAppControlGuard.resetForTest()
+        }
+    }
+
+    @Test
+    fun phonePermissionsThreeChoicePromptPersistsPersistentShellGrantAndEliminatesRepeatDialogs() {
+        SelfAppControlGuard.resetForTest()
+        val subject = syntheticSubject("shell-bot")
+        val (store, coordinator) = newFixture()
+        val folderRoot = "content://tree/apk-shell-device"
+        val folder =
+            PhoneFolder(
+                owner = subject.accountIdentity,
+                profile = subject.botProfile,
+                uri = Uri.parse(folderRoot),
+                label = "工作目录",
+                deviceId = subject.deviceId,
+                edit = true,
+                revision = "rev-1",
+                siteKey = "site-1",
+            )
+        val binding =
+            PhonePermissions.bindSubjectPolicy(
+                store = store,
+                coordinator = coordinator,
+                subjectForFolder = { folderTarget -> if (folderTarget.owner == subject.accountIdentity) subject else null },
+                sessionId = { "sess-device-1" },
+                nowWallMs = { baseWallMs },
+            )
+        try {
+            ui.setContent {
+                HermesTheme {
+                    PhonePermissions.Present(owner = subject.accountIdentity, host = "本机")
+                }
+            }
+
+            // First shell command with no grant -> shows 3-choice prompt + activates SelfAppControlGuard.
+            val firstDeferred =
+                CoroutineScope(Dispatchers.IO).async {
+                    PhonePermissions.beginAccess(
+                        folder = folder,
+                        access = requireNotNull(PhoneFileRequest.parse("terminal", "git status", "git status", true)),
+                        deadline = SystemClock.elapsedRealtime() + 30_000L,
+                        requestId = "req-dev-shell-1",
+                        sessionId = "sess-device-1",
+                    )
+                }
+
+            ui.waitUntil(5_000L) {
+                ui.onAllNodesWithText("持续允许").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("允许一次").assertIsDisplayed()
+            ui.onNodeWithText("本会话允许").assertIsDisplayed()
+            ui.onNodeWithText("持续允许").assertIsDisplayed()
+            ui.onNodeWithText("拒绝").assertIsDisplayed()
+            ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
+
+            // User taps "持续允许" -> first shell run succeeds and persists autonomous FILES + EXECUTE grant.
+            ui.onNodeWithText("持续允许").performClick()
+            val firstLease = runBlocking { firstDeferred.await() }
+            assertTrue(firstLease.allowed)
+            firstLease.finish(succeeded = true, summary = "ok")
+
+            // Second shell command executes immediately with 0 dialogs!
+            val secondLease =
+                runBlocking {
+                    PhonePermissions.beginAccess(
+                        folder = folder,
+                        access = requireNotNull(PhoneFileRequest.parse("terminal", "ls -la", "ls -la", true)),
+                        deadline = SystemClock.elapsedRealtime() + 30_000L,
+                        requestId = "req-dev-shell-2",
+                        sessionId = "sess-device-2",
+                    )
+                }
+            assertTrue(secondLease.allowed)
+            assertTrue(secondLease.autonomous)
+            assertTrue(secondLease.isStillValid())
+
+            // Revoking immediately invalidates the live shell lease!
+            coordinator.revokeCapability(subject, MobileCapability.FILES, baseWallMs + 100L)
+            assertFalse(secondLease.isStillValid())
+            secondLease.finish(succeeded = false, error = "revoked")
+        } finally {
+            binding.close()
+            PhonePermissions.dismiss(folder)
+            SelfAppControlGuard.resetForTest()
+        }
+    }
+
+    @Test
+    fun readFilePersistentPromptNeverEscalatesToExecuteAndUnpairedHidesPersistentChoice() {
+        SelfAppControlGuard.resetForTest()
+        val subject = syntheticSubject("scoped-shell-bot")
+        val (store, coordinator) = newFixture()
+        val folderRoot = "content://tree/scoped-files-device"
+        val folder =
+            PhoneFolder(
+                owner = subject.accountIdentity,
+                profile = subject.botProfile,
+                uri = Uri.parse(folderRoot),
+                label = "只读核对",
+                deviceId = subject.deviceId,
+                edit = true,
+                revision = "rev-1",
+                siteKey = "site-1",
+            )
+        var persistentAllowed = false
+        val binding =
+            PhonePermissions.bindSubjectPolicy(
+                store = store,
+                coordinator = coordinator,
+                subjectForFolder = { target -> if (target.owner == subject.accountIdentity) subject else null },
+                sessionId = { "sess-scope-1" },
+                nowWallMs = { baseWallMs },
+                allowPersistentPrompt = { persistentAllowed },
+            )
+        try {
+            ui.setContent {
+                HermesTheme {
+                    PhonePermissions.Present(owner = subject.accountIdentity, host = "本机")
+                }
+            }
+
+            // 1. Unpaired (allowPersistentPrompt == false) hides "持续允许" and cleans up on cancellation.
+            val cancelledJob =
+                CoroutineScope(Dispatchers.IO).async {
+                    PhonePermissions.beginAccess(
+                        folder = folder,
+                        access = requireNotNull(PhoneFileRequest.parse("read_file", "Read a.txt", "a.txt", true)),
+                        deadline = SystemClock.elapsedRealtime() + 30_000L,
+                        requestId = "req-cancel-1",
+                        sessionId = "sess-scope-1",
+                    )
+                }
+            ui.waitUntil(5_000L) {
+                ui.onAllNodesWithText("允许一次").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("持续允许").assertDoesNotExist()
+            runBlocking { cancelledJob.cancelAndJoin() }
+            ui.waitForIdle()
+            val stuckAwaiting =
+                coordinator.ledgerFlow.value.any {
+                    it.requestId == "req-cancel-1" && it.status == MobileExecutionStatus.AWAITING_CONFIRMATION
+                }
+            assertFalse("Cancelled prompt must not leak AWAITING_CONFIRMATION", stuckAwaiting)
+
+            // 2. Paired read_file "持续允许" persists READ ONLY — never silently grants EXECUTE!
+            persistentAllowed = true
+            val readJob =
+                CoroutineScope(Dispatchers.IO).async {
+                    PhonePermissions.beginAccess(
+                        folder = folder,
+                        access = requireNotNull(PhoneFileRequest.parse("read_file", "Read notes.md", "notes.md", true)),
+                        deadline = SystemClock.elapsedRealtime() + 30_000L,
+                        requestId = "req-read-persist",
+                        sessionId = "sess-scope-1",
+                    )
+                }
+            ui.waitUntil(5_000L) {
+                ui.onAllNodesWithText("持续允许").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("持续允许").performClick()
+            val readLease = runBlocking { readJob.await() }
+            assertTrue(readLease.allowed)
+            readLease.finish(succeeded = true, summary = "read ok")
+
+            val savedGrant = store.activeGrantsFor(subject, baseWallMs).single { it.capability == MobileCapability.FILES }
+            assertEquals(setOf(MobileOperationType.READ), savedGrant.allowedOperations)
+            assertFalse(MobileOperationType.EXECUTE in savedGrant.allowedOperations)
+
+            // Subsequent terminal call STILL prompts (never auto-executes from a read_file approval).
+            val shellJob =
+                CoroutineScope(Dispatchers.IO).async {
+                    PhonePermissions.beginAccess(
+                        folder = folder,
+                        access = requireNotNull(PhoneFileRequest.parse("terminal", "rm -rf", "rm -rf", true)),
+                        deadline = SystemClock.elapsedRealtime() + 30_000L,
+                        requestId = "req-shell-blocked",
+                        sessionId = "sess-scope-1",
+                    )
+                }
+            ui.waitUntil(5_000L) {
+                ui.onAllNodesWithText("拒绝").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("拒绝").performClick()
+            val shellLease = runBlocking { shellJob.await() }
+            assertFalse(shellLease.allowed)
+        } finally {
+            binding.close()
+            PhonePermissions.dismiss(folder)
+            SelfAppControlGuard.resetForTest()
+        }
+    }
+
+    @Test
+    fun selfAppControlGuardProtectsApprovalAndServerRequestDialogsAndUpdaterHandlesBalAndTimeout() {
+        SelfAppControlGuard.resetForTest()
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        var showApproval by mutableStateOf(true)
+        try {
+            ui.setContent {
+                HermesTheme {
+                    if (showApproval) {
+                        ApprovalMorphContent(
+                            p = LocalPalette.current,
+                            part =
+                                Part.Approval(
+                                    requestId = "guard-appr-1",
+                                    command = "git status",
+                                    description = "检查仓库状态",
+                                    choices = listOf("deny", "once"),
+                                ),
+                            busy = false,
+                            available = true,
+                            onSubmit = {},
+                        )
+                    }
+                }
+            }
+            ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
+            ui.runOnIdle { showApproval = false }
+            ui.runOnIdle { assertFalse(SelfAppControlGuard.isProtected) }
+
+            // Updater #7: backgrounded BAL falls back to user-tappable notification instead of silently dropping.
+            var startedActivity = false
+            var postedNotification = false
+            val handledBg =
+                AndroidUpdates.handlePendingUserActionInstall(
+                    context = ctx,
+                    confirmIntent = Intent("app.hermes.test.CONFIRM_INSTALL"),
+                    target = null,
+                    updates = null,
+                    isForeground = false,
+                    startConfirmActivity = { startedActivity = true },
+                    postFallbackNotification = {
+                        postedNotification = true
+                        true
+                    },
+                )
+            assertTrue(handledBg)
+            assertFalse(startedActivity)
+            assertTrue(postedNotification)
+
+            // Updater #7: FGS onTimeout invokes registered pause hook so background ticks stop looping.
+            var pauseCalled = false
+            AndroidUpdates.registerDownloadPauseHook { pauseCalled = true }
+            try {
+                AndroidUpdates.handleDownloadServiceTimeout(ctx)
+                assertTrue(pauseCalled)
+            } finally {
+                AndroidUpdates.registerDownloadPauseHook(null)
+            }
+        } finally {
+            SelfAppControlGuard.resetForTest()
         }
     }
 }

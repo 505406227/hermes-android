@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
@@ -507,12 +506,9 @@ internal fun ConversationListFrame(
     header: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
-    val reading = if (visible) rememberReadingLayer() else null
-    CompositionLocalProvider(LocalReadingLayer provides reading) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-            Column(Modifier.zIndex(1f).fillMaxWidth().foldedHeader(position, visible, behindStatusBar = true)) { header() }
-            val wallpaper = Modifier.readingWallpaper(HermesWallpaperArea.Messages)
-            Box(Modifier.fillMaxWidth().weight(1f).then(wallpaper)) { content() }
-        }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        Column(Modifier.zIndex(1f).fillMaxWidth()) { header() }
+        val wallpaper = Modifier.readingWallpaper(HermesWallpaperArea.Messages)
+        Box(Modifier.fillMaxWidth().weight(1f).then(wallpaper)) { content() }
     }
 }

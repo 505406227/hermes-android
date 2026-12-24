@@ -1,10 +1,21 @@
 package app.hermes.android
 
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -12,15 +23,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,11 +45,31 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
-import app.hermes.android.designsystem.hermesEnter
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.delay
+
+/**
+ * State & callbacks handed to [ChatComposer] so an active Approval or Clarification smoothly morphs
+ * the bottom composer surface in-place (single focal matte surface, zero stacked double boxes).
+ */
+internal data class ComposerPromptMorph(
+    val live: LiveTurn,
+    val readState: MessageReadState?,
+    val allowSessionApproval: Boolean,
+    val notices: List<MessageRequest>,
+    val busy: String?,
+    val selected: String?,
+    val onSelect: (String?) -> Unit,
+    val onApproval: (LiveTurn, Part.Approval, String) -> Unit,
+    val onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
+)
 
 /** Keep the active card outside transcript selection, scrolling and reading-position accounting. */
 @Composable
@@ -50,20 +86,32 @@ internal fun ChatWithPrompts(
     onApproval: (LiveTurn, Part.Approval, String) -> Unit,
     onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
     onJumpToBottom: (() -> Unit)?,
+    promptHorizontalPadding: Dp = 0.dp,
+    renderPromptsInline: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val reducedMotion = rememberReducedMotion()
+    var lastJumpToBottom by remember { mutableStateOf(onJumpToBottom) }
+    if (onJumpToBottom != null) lastJumpToBottom = onJumpToBottom
     Column(modifier) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            // Give the jump target its own space, outside both the selectable text and the editor.
             val showJump = maxHeight >= 96.dp
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), content = content)
-                if (onJumpToBottom != null && showJump) {
-                    JumpToLatest(onJumpToBottom, Modifier)
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().clipToBounds(), content = content)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = onJumpToBottom != null && showJump,
+                    enter = if (reducedMotion) fadeIn(snap()) else fadeIn() + slideInVertically { it / 3 },
+                    exit = if (reducedMotion) fadeOut(snap()) else fadeOut() + slideOutVertically { it / 3 },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                ) {
+                    JumpToLatest(
+                        onClick = { lastJumpToBottom?.invoke() },
+                        modifier = Modifier,
+                    )
                 }
             }
         }
-        if (live == null || live.finished) return@Column
+        if (!renderPromptsInline || live == null || live.finished) return@Column
         val requests = live.promptParts.filter(Part::pendingQuestionOrApproval)
         if (requests.isEmpty()) return@Column
         val index = requests.indexOfFirst { it.promptSection() == selected }.coerceAtLeast(0)
@@ -71,7 +119,12 @@ internal fun ChatWithPrompts(
         key(live, part.promptSection()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // maxHeight is the space left after the composer, insets, and IME are measured.
-                val limit = if (maxHeight < 320.dp) maxHeight else maxHeight * 0.8f
+                val limit =
+                    if (maxHeight >= 260.dp) {
+                        minOf(maxHeight * 0.68f, (maxHeight - 96.dp).coerceAtLeast(164.dp))
+                    } else {
+                        maxHeight
+                    }
                 val header = if (requests.size > 1) 48.dp else 0.dp
                 Column(
                     Modifier
@@ -79,7 +132,7 @@ internal fun ChatWithPrompts(
                         .heightIn(max = limit)
                         .testTag("chat-prompt-controls")
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        .padding(horizontal = promptHorizontalPadding, vertical = 4.dp),
                 ) {
                     if (requests.size > 1) {
                         TextButton(
@@ -96,21 +149,227 @@ internal fun ChatWithPrompts(
                     }
                     val notice = notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
                     TargetPromptCard(
-                        p,
-                        live,
-                        part,
-                        readState,
-                        notice,
-                        allowSessionApproval,
-                        busy,
-                        limit,
-                        header,
-                        onApproval,
-                        onClarify,
+                        p = p,
+                        live = live,
+                        part = part,
+                        readState = readState,
+                        notice = notice,
+                        allowSessionApproval = allowSessionApproval,
+                        busy = busy,
+                        limit = limit,
+                        header = header,
+                        onApproval = onApproval,
+                        onClarify = onClarify,
                     )
                 }
             }
         }
+    }
+}
+
+/**
+ * Renders the active Approval / Clarification directly on the morphed bottom composer matte surface,
+ * with a subtle top-right "收起" minimize pill and optional multi-request switcher.
+ */
+@Composable
+internal fun ComposerPromptMorphBody(
+    p: Palette,
+    morph: ComposerPromptMorph,
+    requests: List<Part>,
+    activeIndex: Int,
+    maxHeight: Dp,
+    onMinimize: () -> Unit,
+) {
+    val part = requests[activeIndex]
+    val live = morph.live
+    val header = if (requests.size > 1) 42.dp else 0.dp
+    key(live, part.promptSection()) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight)
+                    .testTag("chat-prompt-controls")
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (requests.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        modifier =
+                            Modifier
+                                .heightIn(min = 38.dp)
+                                .semantics {
+                                    contentDescription = "切换待处理请求，当前第 ${activeIndex + 1} 项，共 ${requests.size} 项"
+                                },
+                        enabled = morph.busy == null,
+                        onClick = { morph.onSelect(requests[(activeIndex + 1) % requests.size].promptSection()) },
+                    ) { Text("请求 ${activeIndex + 1} / ${requests.size} · 切换") }
+                    Spacer(Modifier.weight(1f))
+                    ComposerPromptMinimizePill(onClick = onMinimize)
+                }
+            }
+            val notice = morph.notices.singleOrNull { it.time == live.startedAt && it.section == part.promptSection() }
+            TargetPromptCard(
+                p = p,
+                live = live,
+                part = part,
+                readState = morph.readState,
+                notice = notice,
+                allowSessionApproval = morph.allowSessionApproval,
+                busy = morph.busy,
+                limit = maxHeight,
+                header = header,
+                onApproval = morph.onApproval,
+                onClarify = morph.onClarify,
+                embedded = true,
+                headerTrailing =
+                    if (requests.size <= 1) {
+                        { ComposerPromptMinimizePill(onClick = onMinimize) }
+                    } else {
+                        null
+                    },
+            )
+        }
+    }
+}
+
+/** Subtle top-right minimize pill ("收起") on the morphed Approval / Clarification surface. */
+@Composable
+internal fun ComposerPromptMinimizePill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val pillShape = RoundedCornerShape(12.dp)
+    Box(
+        modifier =
+            modifier
+                .heightIn(min = 36.dp)
+                .clip(pillShape)
+                .clickable(role = Role.Button, onClickLabel = "收起待处理请求", onClick = onClick)
+                .semantics { contentDescription = "收起待处理请求" }
+                .testTag("composer-prompt-minimize"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .clip(pillShape)
+                    .background(scheme.surfaceContainerLow, pillShape)
+                    .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.55f), pillShape)
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            AppIcon(name = AppIconName.ChevronDown, size = 12.dp, tint = scheme.onSurfaceVariant)
+            Text(
+                text = "收起",
+                style = MaterialTheme.typography.labelMedium,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Compact 1-line bar shown above the normal composer when the user minimizes a morphed Approval / Clarification. */
+@Composable
+internal fun ComposerPromptMinimizedBar(
+    live: LiveTurn,
+    part: Part,
+    requestCount: Int,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val timing = rememberPromptTiming(live, part)
+    val isApproval = part is Part.Approval
+    val accent = if (isApproval) semantic.warning else scheme.primary
+    val summary =
+        when (part) {
+            is Part.Approval -> {
+                val model = buildApprovalReviewModel(part, resolvedDevice = null)
+                "待审批 · ${model.title}"
+            }
+            is Part.Clarify -> {
+                val q =
+                    part.questions
+                        .firstOrNull()
+                        ?.question
+                        ?.trim()
+                        .orEmpty()
+                if (q.isNotBlank()) "待澄清 · $q" else "需要澄清"
+            }
+            else -> "待处理请求"
+        }
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .heightIn(min = 42.dp)
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .border(0.75.dp, accent.copy(alpha = 0.45f), shape)
+                .clickable(role = Role.Button, onClickLabel = "展开待处理请求", onClick = onExpand)
+                .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                .testTag("composer-prompt-minimized-bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HermesIconGlyph(
+            icon = if (isApproval) HermesIcon.Shield else HermesIcon.Help,
+            contentDescription = null,
+            size = 16.dp,
+            tint = accent,
+        )
+        Text(
+            text = summary,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            color = scheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (requestCount > 1) {
+            Text(
+                text = "$requestCount 项",
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (timing.label.isNotBlank()) {
+            Text(
+                text = timing.label,
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        val expandShape = RoundedCornerShape(10.dp)
+        Text(
+            text = "展开",
+            modifier =
+                Modifier
+                    .clip(expandShape)
+                    .background(scheme.primaryContainer, expandShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("composer-prompt-expand"),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = scheme.onPrimaryContainer,
+            maxLines = 1,
+        )
     }
 }
 
@@ -123,17 +382,16 @@ internal fun TargetPromptCard(
     notice: MessageRequest?,
     allowSessionApproval: Boolean,
     busy: String?,
-    limit: androidx.compose.ui.unit.Dp,
-    header: androidx.compose.ui.unit.Dp,
+    limit: Dp,
+    header: Dp,
     onApproval: (LiveTurn, Part.Approval, String) -> Unit,
     onClarify: (LiveTurn, Part.Clarify, Boolean) -> Unit,
+    embedded: Boolean = false,
+    headerTrailing: (@Composable () -> Unit)? = null,
 ) {
     val native = live.native
     val connected = native?.canAnswer(part) == true
     val timing = rememberPromptTiming(live, part)
-    if (part !is Part.Approval && timing.label.isNotEmpty()) {
-        Text(timing.label, style = MaterialTheme.typography.labelMedium)
-    }
     val guard = LocalPromptGuard.current
     val connection = native?.connection
     val generation = native?.generation
@@ -185,35 +443,57 @@ internal fun TargetPromptCard(
                             countdownText = timing.label.takeIf(String::isNotEmpty),
                         )
                     val available = connected && authorized && !timing.expired
+                    val submitWithReason: ((String, String?) -> Unit)? =
+                        if (approvalWithReason == null || !part.offersDenialReason(connection?.contract)) {
+                            null
+                        } else {
+                            { choice, reason ->
+                                if (sameQuestion()) {
+                                    approvalWithReason(live, part, choice, reason)
+                                }
+                            }
+                        }
                     CompositionLocalProvider(LocalApprovalReviewContext provides reviewContext) {
-                        ApprovalCard(
-                            p = p,
-                            part = part,
-                            compact = limit < 320.dp,
-                            busy = busy == part.requestId,
-                            available = available,
-                            blocked = busy != null || native?.stopping == true,
-                            feedback = live.promptFeedback[part.requestId],
-                            allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
-                            allowPermanent = part.canRespond("always", connection?.contract),
-                            onSubmitWithReason =
-                                if (approvalWithReason == null ||
-                                    !part.offersDenialReason(connection?.contract)
-                                ) {
-                                    null
-                                } else {
-                                    { choice, reason ->
-                                        if (sameQuestion()) {
-                                            approvalWithReason(live, part, choice, reason)
-                                        }
+                        if (embedded) {
+                            ApprovalMorphContent(
+                                p = p,
+                                part = part,
+                                compact = limit < 320.dp,
+                                busy = busy == part.requestId,
+                                available = available,
+                                blocked = busy != null || native?.stopping == true,
+                                feedback = live.promptFeedback[part.requestId],
+                                allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
+                                allowPermanent = part.canRespond("always", connection?.contract),
+                                showSessionContext = false,
+                                onSubmitWithReason = submitWithReason,
+                                headerTrailing = headerTrailing,
+                                onSubmit = { choice ->
+                                    if (sameQuestion()) {
+                                        onApproval(live, part, choice)
                                     }
                                 },
-                            onSubmit = { choice ->
-                                if (sameQuestion()) {
-                                    onApproval(live, part, choice)
-                                }
-                            },
-                        )
+                            )
+                        } else {
+                            ApprovalCard(
+                                p = p,
+                                part = part,
+                                compact = limit < 320.dp,
+                                busy = busy == part.requestId,
+                                available = available,
+                                blocked = busy != null || native?.stopping == true,
+                                feedback = live.promptFeedback[part.requestId],
+                                allowSession = allowSessionApproval && part.canRespond("session", connection?.contract),
+                                allowPermanent = part.canRespond("always", connection?.contract),
+                                showSessionContext = false,
+                                onSubmitWithReason = submitWithReason,
+                                onSubmit = { choice ->
+                                    if (sameQuestion()) {
+                                        onApproval(live, part, choice)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             is Part.Clarify -> {
@@ -233,6 +513,7 @@ internal fun TargetPromptCard(
                             else -> live.promptFeedback[id]
                         },
                     bodyLimit = (limit - header - 148.dp).coerceAtLeast(118.dp),
+                    countdownText = timing.label.takeIf(String::isNotEmpty),
                     initialQuestion = live.clarifyPositions[id],
                     onPage = { qid -> if (sameQuestion()) live.clarifyPositions[id] = qid },
                     onDraft = { qid, draft ->
@@ -241,6 +522,8 @@ internal fun TargetPromptCard(
                             if (live.promptFeedback[id] == CLARIFY_REVIEW_FEEDBACK) live.promptFeedback.remove(id)
                         }
                     },
+                    embedded = embedded,
+                    headerTrailing = headerTrailing,
                     onSubmit = { skip -> if (enabled && sameQuestion()) onClarify(live, part, skip) },
                 )
             }
@@ -300,11 +583,14 @@ private fun JumpToLatest(
     val scheme = MaterialTheme.colorScheme
     Box(
         modifier
-            .hermesEnter(true, rise = 5.dp)
             .size(HandTarget)
-            .clip(CircleShape)
             .semantics { contentDescription = "回到底部" }
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = false, radius = 24.dp),
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(

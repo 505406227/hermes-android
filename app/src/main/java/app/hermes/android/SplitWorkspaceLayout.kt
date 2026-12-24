@@ -640,7 +640,7 @@ private fun SplitSecondaryCarouselContainer(
     Column(
         modifier =
             modifier
-                .background(scheme.surfaceContainerLowest)
+                .background(scheme.surface)
                 .testTag("split-secondary")
                 .then(swipeModifier)
                 .semantics {
@@ -814,7 +814,7 @@ private fun SplitDividerHandle(
             } else {
                 Modifier.align(Alignment.CenterEnd).fillMaxHeight().width((SPLIT_DIVIDER_DP / 2).dp)
             }
-        Box(secondarySide.background(scheme.surfaceContainerLowest))
+        Box(secondarySide.background(scheme.surface))
         val handleColor = if (focused) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.6f)
         if (horizontal) {
             Box(

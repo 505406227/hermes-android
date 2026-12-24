@@ -7,6 +7,10 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -27,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesBubbleShapeStyle
 import app.hermes.android.designsystem.HermesDarkBase
 import app.hermes.android.designsystem.HermesDensity
@@ -358,7 +363,7 @@ internal fun ThemeModeControls(
         }
         if (!effectiveDark) {
             Text(
-                text = "当前为浅色画面，切换至深色或系统深色时生效",
+                text = "深色模式下生效",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -395,14 +400,23 @@ internal fun ThemeReadingControls(
             apply(spec.copy(bubbleShapeStyle = it))
         }
     }
-    ProfileSettingSwitch(
-        title = "为助手回复显示气泡",
-        checked = spec.botBubbleEnabled,
-        onCheckedChange = { apply(spec.copy(botBubbleEnabled = it)) },
-    )
-    ProfileSettingSwitch(
-        title = "减少动态效果",
-        checked = spec.reduceMotion,
-        onCheckedChange = { apply(spec.copy(reduceMotion = it)) },
-    )
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .hermesSegmentedCard(index = 0, count = 1)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        ProfileSettingSwitch(
+            title = "为助手回复显示气泡",
+            checked = spec.botBubbleEnabled,
+            onCheckedChange = { apply(spec.copy(botBubbleEnabled = it)) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        ProfileSettingSwitch(
+            title = "减少动态效果",
+            checked = spec.reduceMotion,
+            onCheckedChange = { apply(spec.copy(reduceMotion = it)) },
+        )
+    }
 }

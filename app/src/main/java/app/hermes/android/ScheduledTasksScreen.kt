@@ -1267,8 +1267,13 @@ internal fun ScheduledTasksScreen(
             modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
-                .readingWallpaper(HermesWallpaperArea.Workbench)
-                .imePadding(),
+                .then(
+                    if (isSplitSecondary || inWorkbench) {
+                        Modifier
+                    } else {
+                        Modifier.readingWallpaper(HermesWallpaperArea.Workbench)
+                    },
+                ).imePadding(),
     ) {
         Column(Modifier.fillMaxSize()) {
             if (!isSplitSecondary && (!inWorkbench || selected != null || editing)) {

@@ -5,11 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -100,7 +98,12 @@ private fun PromptPreferencesContent(
             SettingsSectionHeader("@$profile")
         }
         if (chatContract == NativeChatContract.PlainDesktop) {
-            SettingsNoticeCard(DESKTOP_PHONE_PROMPT_NOTICE)
+            Text(
+                text = DESKTOP_PHONE_PROMPT_NOTICE,
+                modifier = Modifier.padding(horizontal = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (profile != null && previous != PhonePrompts() && !preferences.hasPromptAssignment(profile)) {
             HermesButton("沿用旧版提示词", onClick = { assign = true }, style = HermesButtonStyle.Tonal)
@@ -210,22 +213,24 @@ private fun PromptPreferencesContent(
         }
     }
     if (assign && profile != null && !preferences.hasPromptAssignment(profile)) {
-        AlertDialog(
-            onDismissRequest = { assign = false },
-            title = { Text("将旧版提示词用于 @$profile？") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("保留原文和开关，位置共享需重新开启。其他 Bot 不变。")
-                    if (previous.firstTurn.isNotBlank()) Text(previous.firstTurn, maxLines = 5)
-                    if (previous.everyTurn.isNotBlank()) Text(previous.everyTurn, maxLines = 5)
-                }
+        SettingsConfirmDialog(
+            title = "将旧版提示词用于 @$profile？",
+            confirmLabel = "使用",
+            onConfirm = {
+                assign = false
+                if (!preferences.hasPromptAssignment(profile)) value = preferences.assignAccountPrompts(profile)
             },
-            dismissButton = { TextButton(onClick = { assign = false }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    assign = false
-                    if (!preferences.hasPromptAssignment(profile)) value = preferences.assignAccountPrompts(profile)
-                }) { Text("使用") }
+            onDismiss = { assign = false },
+            body = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "保留原文和开关，位置共享需重新开启，其他 Bot 不受影响。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (previous.firstTurn.isNotBlank()) Text(previous.firstTurn, maxLines = 4, style = MaterialTheme.typography.bodySmall)
+                    if (previous.everyTurn.isNotBlank()) Text(previous.everyTurn, maxLines = 4, style = MaterialTheme.typography.bodySmall)
+                }
             },
         )
     }

@@ -124,6 +124,11 @@ internal fun transcriptNotice(
     }
 }
 
+private val HTTP_429_REGEX = Regex("""\b(?:http\s*)?429\b""", RegexOption.IGNORE_CASE)
+private val HTTP_401_REGEX = Regex("""\b(?:http\s*)?401\b""", RegexOption.IGNORE_CASE)
+private val HTTP_413_REGEX = Regex("""\b(?:http\s*)?413\b""", RegexOption.IGNORE_CASE)
+private val HTTP_404_REGEX = Regex("""\b(?:http\s*)?404\b""", RegexOption.IGNORE_CASE)
+
 /** Called only for confirmed failure payloads. Never rewrite an ordinary technical answer. */
 internal fun conversationFailure(detail: String): String {
     val value = detail.trim()
@@ -134,10 +139,10 @@ internal fun conversationFailure(detail: String): String {
         value == NOT_PROCESSED -> NOT_PROCESSED_LABEL
         value == PARTIAL || value == INTERRUPTED_TASK -> INTERRUPTED_LABEL
         "context_overflow" in value -> TOO_LONG_LABEL
-        "rate_limit" in value || "429" in value || "限流" in value -> RATE_LIMIT_LABEL
-        "401" in value || "invalid_api_key" in value || "密钥" in value -> KEY_LABEL
-        "413" in value || "内容过大" in value -> TOO_LARGE_LABEL
-        "model_not_found" in value || "404" in value -> MODEL_LABEL
+        "rate_limit" in value || HTTP_429_REGEX.containsMatchIn(value) || "限流" in value -> RATE_LIMIT_LABEL
+        HTTP_401_REGEX.containsMatchIn(value) || "invalid_api_key" in value || "密钥" in value -> KEY_LABEL
+        HTTP_413_REGEX.containsMatchIn(value) || "内容过大" in value -> TOO_LARGE_LABEL
+        "model_not_found" in value || HTTP_404_REGEX.containsMatchIn(value) -> MODEL_LABEL
         "session_busy" in value -> BUSY_LABEL
         else -> FAILURE_LABEL
     }
