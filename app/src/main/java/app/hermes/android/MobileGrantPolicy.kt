@@ -16,6 +16,7 @@ internal const val UPSTREAM_LEASE_SECONDS = 35L
 internal const val MAX_EXECUTION_LEDGER_ENTRIES = 250
 internal const val REVOKED_REQUEST_TOMBSTONE_TTL_MS = 48L * 3_600_000L
 internal const val MAX_REVOKED_REQUEST_TOMBSTONES = 512
+internal const val SESSION_BOUND_TASK_PREFIX = "session:"
 
 internal val UPSTREAM_CONNECTOR_GRANTS =
     setOf(
@@ -129,6 +130,9 @@ internal enum class MobileCapabilityChannel {
     /** Independent WebSocket device bridge (PhoneBridge / PhoneFolder: 1 folder, 6 MiB, unlocked-only) & local SAF. */
     LOCAL_FILES_BRIDGE,
 
+    /** Local Accessibility + WebSocket device bridge (PhoneAssistService / ScreenGuideSession; unlocked-only). */
+    LOCAL_SCREEN_BRIDGE,
+
     /** Not exposed by connector v2.0.4 and has no active grant consumer on Android in this build. */
     UNAVAILABLE_IN_CURRENT_BUILD,
 }
@@ -159,9 +163,9 @@ internal enum class MobileCapability(
     LOCATION("location", "位置", "按授权精度提供城市或精确位置"),
     CONTACTS("contacts", "联系人", "按指定字段查询联系人信息"),
     HEALTH("health", "健康与运动", "读取健康汇总或记录健康指标"),
-    FILES("files", "手机文件", "在授权文件夹或文件范围内读写与执行"),
+    FILES("files", "手机文件与 Shell", "在授权文件夹内读写文件并运行终端命令"),
     NOTIFICATIONS("notifications", "通知与投递", "当前版本未开放此能力策略"),
-    DEVICE_EXECUTION("device_execution", "设备执行", "当前版本未开放此能力策略"),
+    DEVICE_EXECUTION("device_execution", "屏幕与界面操控", "通过无障碍查看屏幕并在授权范围内点击、滑动与输入"),
     ;
 
     fun channel(): MobileCapabilityChannel =
@@ -173,9 +177,8 @@ internal enum class MobileCapability(
             HEALTH,
             -> MobileCapabilityChannel.CONNECTOR_V2
             FILES -> MobileCapabilityChannel.LOCAL_FILES_BRIDGE
-            NOTIFICATIONS,
-            DEVICE_EXECUTION,
-            -> MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD
+            DEVICE_EXECUTION -> MobileCapabilityChannel.LOCAL_SCREEN_BRIDGE
+            NOTIFICATIONS -> MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD
         }
 
     fun supportsConnectorWire(): Boolean = channel() == MobileCapabilityChannel.CONNECTOR_V2
@@ -184,6 +187,8 @@ internal enum class MobileCapability(
         fun fromWireKey(key: String): MobileCapability? = entries.firstOrNull { it.wireKey == key }
     }
 }
+
+internal fun isScreenControlOsPermissionGranted(): Boolean = PhoneAssistService.active != null
 
 internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapabilityBackgroundPolicy =
     when (capability) {
@@ -235,9 +240,15 @@ internal fun backgroundPolicyFor(capability: MobileCapability): MobileCapability
                 backgroundNote = "手机文件走本机 WebSocket 通道（单文件夹、单文件 ≤ 6 MiB），不通过连接器后台服务运行。",
                 lockScreenNote = "手机文件通道在锁屏时立即中断并撤销临时许可，不支持锁屏执行。",
             )
-        MobileCapability.NOTIFICATIONS,
-        MobileCapability.DEVICE_EXECUTION,
-        ->
+        MobileCapability.DEVICE_EXECUTION ->
+            MobileCapabilityBackgroundPolicy(
+                supportsBackground = false,
+                supportsScreenLocked = false,
+                isSensitive = true,
+                backgroundNote = "屏幕操控通过系统无障碍在屏幕解锁期间随当前前台应用生效，无需独立后台服务；锁屏或撤权后立即停止。",
+                lockScreenNote = "屏幕操控在锁屏时立即中断并停止，不支持锁屏执行。",
+            )
+        MobileCapability.NOTIFICATIONS ->
             MobileCapabilityBackgroundPolicy(
                 supportsBackground = false,
                 supportsScreenLocked = false,
@@ -258,7 +269,10 @@ internal fun supportsDuringTaskDuration(
     hostProvidesTaskLifecycle: Boolean = false,
 ): Boolean =
     hostProvidesTaskLifecycle &&
-        capability.channel() == MobileCapabilityChannel.LOCAL_FILES_BRIDGE &&
+        (
+            capability.channel() == MobileCapabilityChannel.LOCAL_FILES_BRIDGE ||
+                capability.channel() == MobileCapabilityChannel.LOCAL_SCREEN_BRIDGE
+        ) &&
         !verifiedTaskId.isNullOrBlank()
 
 internal fun resolveCapabilityAvailability(
@@ -268,7 +282,9 @@ internal fun resolveCapabilityAvailability(
     when (capability.channel()) {
         MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD ->
             CapabilityAvailabilityState.NOT_OPEN_IN_BUILD
-        MobileCapabilityChannel.LOCAL_FILES_BRIDGE ->
+        MobileCapabilityChannel.LOCAL_FILES_BRIDGE,
+        MobileCapabilityChannel.LOCAL_SCREEN_BRIDGE,
+        ->
             when (connectorAvailability) {
                 null,
                 SharingAvailability.Ready,
@@ -302,7 +318,7 @@ internal fun resolveCapabilityAvailability(
 
 /**
  * Produces a sanitized [MobileCapabilityGrant] from editor inputs:
- * - Refuses permitting grants for unavailable capabilities (`NOTIFICATIONS`, `DEVICE_EXECUTION`).
+ * - Refuses permitting grants for unavailable capabilities (`NOTIFICATIONS`).
  * - Strips all operations, data scope, overrides, confirmation mode, and background/lockscreen
  *   flags when saving `DENY` so rejected rules never retain or pass on stale selections.
  * - Refuses `DURING_TASK` unless [supportsDuringTaskDuration] is true (never silently substitutes
@@ -349,6 +365,9 @@ internal fun buildSanitizedEditorGrant(
         )
     }
     if (selectedOperations.isEmpty()) return null
+    if (capability == MobileCapability.DEVICE_EXECUTION && duration == MobileGrantDuration.ONCE) {
+        return null
+    }
     if (duration == MobileGrantDuration.DURING_TASK &&
         !supportsDuringTaskDuration(capability, boundTaskId, hostProvidesTaskLifecycle)
     ) {
@@ -402,10 +421,38 @@ internal fun buildSanitizedEditorGrant(
                             emptySet()
                         },
                 )
-            MobileCapability.NOTIFICATIONS,
-            MobileCapability.DEVICE_EXECUTION,
-            -> MobileDataScope()
+            MobileCapability.DEVICE_EXECUTION -> {
+                val hasExecute = MobileOperationType.EXECUTE in selectedOperations
+                val cleanedApps =
+                    dataScope.screenAllowedApps
+                        .map(String::trim)
+                        .filter { it.isNotBlank() && it !in phoneAssistHardSecurityPackages() }
+                        .toSet()
+                val controlAll = hasExecute && dataScope.screenReadAll && dataScope.screenControlAll
+                dataScope.copy(
+                    screenReadAll = dataScope.screenReadAll,
+                    screenControlAll = controlAll,
+                    screenAllowedApps =
+                        if (dataScope.screenReadAll && (controlAll || !hasExecute)) {
+                            emptySet()
+                        } else {
+                            cleanedApps
+                        },
+                    allowSelfAppControl = dataScope.allowSelfAppControl,
+                    allowSystemUiControl = dataScope.allowSystemUiControl,
+                    screenAllowTextInput = hasExecute && dataScope.screenAllowTextInput,
+                )
+            }
+            MobileCapability.NOTIFICATIONS -> MobileDataScope()
         }
+    if (capability == MobileCapability.DEVICE_EXECUTION &&
+        !sanitizedScope.screenReadAll &&
+        sanitizedScope.screenAllowedApps.isEmpty() &&
+        !sanitizedScope.allowSelfAppControl &&
+        !sanitizedScope.allowSystemUiControl
+    ) {
+        return null
+    }
     val effectiveCustomDurationMs =
         if (duration == MobileGrantDuration.TIMED_CUSTOM) customDurationMs else null
     val expiresAt = effectiveCustomDurationMs?.let { nowWallMs + it }
@@ -579,6 +626,12 @@ internal data class MobileDataScope(
     val maxFileBytes: Long? = null,
     val allowMultiFileWrite: Boolean = false,
     val extraConstraints: Map<String, String> = emptyMap(),
+    val screenReadAll: Boolean = false,
+    val screenControlAll: Boolean = false,
+    val screenAllowedApps: Set<String> = emptySet(),
+    val allowSelfAppControl: Boolean = false,
+    val allowSystemUiControl: Boolean = false,
+    val screenAllowTextInput: Boolean = true,
 ) {
     init {
         require(calendarMaxWindowDays == null || calendarMaxWindowDays > 0) {
@@ -600,7 +653,8 @@ internal data class MobileDataScope(
             MobileCapability.CONTACTS -> matchContacts(request)
             MobileCapability.HEALTH -> matchHealth(request)
             MobileCapability.FILES -> matchFiles(request)
-            MobileCapability.NOTIFICATIONS, MobileCapability.DEVICE_EXECUTION -> matchConstraints(request)
+            MobileCapability.DEVICE_EXECUTION -> matchDeviceExecution(request)
+            MobileCapability.NOTIFICATIONS -> matchConstraints(request)
         }
 
     private fun matchCalendar(request: MobileActionAccessRequest): ScopeMatchResult {
@@ -724,6 +778,44 @@ internal data class MobileDataScope(
         return matchConstraints(request)
     }
 
+    private fun matchDeviceExecution(request: MobileActionAccessRequest): ScopeMatchResult {
+        val pkg = request.requestedPackageName?.trim().orEmpty()
+        if (pkg.isNotEmpty() && pkg in phoneAssistHardSecurityPackages()) {
+            return ScopeMatchResult.OutOfScope("系统权限与安装确认界面受安全保护，不允许自动操控")
+        }
+        if (request.requestedSelfApp && !allowSelfAppControl) {
+            return ScopeMatchResult.OutOfScope("当前授权未开启操控本应用自身界面")
+        }
+        if (request.requestedSystemUi && !allowSystemUiControl) {
+            return ScopeMatchResult.OutOfScope("当前授权未开启查看或操作桌面与系统设置")
+        }
+        if (request.requestedTextInput && !screenAllowTextInput) {
+            return ScopeMatchResult.OutOfScope("当前授权未开启自动输入文字")
+        }
+        val hasAnyScope =
+            screenReadAll || screenAllowedApps.isNotEmpty() || allowSelfAppControl || allowSystemUiControl
+        if (!hasAnyScope) {
+            return ScopeMatchResult.OutOfScope("未配置允许查看或操控的应用范围")
+        }
+        if (!request.requestedSelfApp && !request.requestedSystemUi) {
+            if (pkg.isNotEmpty() && !screenReadAll && pkg !in screenAllowedApps) {
+                return ScopeMatchResult.OutOfScope("目标应用不在已授权的应用范围内")
+            }
+            if (request.operation == MobileOperationType.EXECUTE) {
+                val canControlTarget =
+                    when {
+                        screenReadAll && screenControlAll -> true
+                        pkg.isNotEmpty() -> pkg in screenAllowedApps
+                        else -> screenControlAll || screenAllowedApps.isNotEmpty()
+                    }
+                if (!canControlTarget) {
+                    return ScopeMatchResult.OutOfScope("当前授权仅允许查看该应用，不允许自动操作")
+                }
+            }
+        }
+        return matchConstraints(request)
+    }
+
     private fun matchConstraints(request: MobileActionAccessRequest): ScopeMatchResult {
         for ((key, expected) in extraConstraints) {
             val actual = request.extraAttributes[key]
@@ -761,6 +853,12 @@ internal data class MobileDataScope(
                 extraConstraints.toSortedMap().forEach { (k, v) -> obj.put(k, v) }
                 put("extra_constraints", obj)
             }
+            put("screen_read_all", screenReadAll)
+            put("screen_control_all", screenControlAll)
+            put("screen_allowed_apps", JSONArray(screenAllowedApps.sorted()))
+            put("allow_self_app_control", allowSelfAppControl)
+            put("allow_system_ui_control", allowSystemUiControl)
+            put("screen_allow_text_input", screenAllowTextInput)
         }
 
     companion object {
@@ -804,6 +902,12 @@ internal data class MobileDataScope(
                 maxFileBytes = json.optPositiveLong("max_file_bytes"),
                 allowMultiFileWrite = json.optBoolean("allow_multi_file_write", false),
                 extraConstraints = extra,
+                screenReadAll = json.optBoolean("screen_read_all", false),
+                screenControlAll = json.optBoolean("screen_control_all", false),
+                screenAllowedApps = json.optStringSet("screen_allowed_apps"),
+                allowSelfAppControl = json.optBoolean("allow_self_app_control", false),
+                allowSystemUiControl = json.optBoolean("allow_system_ui_control", false),
+                screenAllowTextInput = json.optBoolean("screen_allow_text_input", true),
             )
         }
     }
@@ -878,7 +982,11 @@ internal data class MobileCapabilityGrant(
         sessionId: String?,
     ): Boolean {
         if (duration != MobileGrantDuration.DURING_TASK) return true
-        if (boundTaskId == null || taskId != boundTaskId) return false
+        if (boundTaskId == null) return false
+        if (boundTaskId.startsWith(SESSION_BOUND_TASK_PREFIX) && boundSessionId != null) {
+            return sessionId == boundSessionId
+        }
+        if (taskId != boundTaskId) return false
         return boundSessionId == null || sessionId == boundSessionId
     }
 
@@ -985,6 +1093,10 @@ internal data class MobileActionAccessRequest(
     val osPermissionGranted: Boolean = true,
     val osMandatesInteractiveConsent: Boolean = false,
     val substantiveAmbiguity: String? = null,
+    val requestedPackageName: String? = null,
+    val requestedSelfApp: Boolean = false,
+    val requestedSystemUi: Boolean = false,
+    val requestedTextInput: Boolean = false,
 )
 
 internal enum class ConfirmationReason {

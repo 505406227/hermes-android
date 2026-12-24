@@ -142,6 +142,7 @@ internal class PhoneFolders(
             if (folder(value.owner, value.profile) == value) {
                 check(prefs.edit().remove(key(value.owner, value.profile)).commit())
                 releaseUnused(value.uri)
+                revokeLegacyFolderSubjectGrants(phoneTextDigest(value.owner), value.profile, value.deviceId)
             }
         }
 
@@ -217,15 +218,41 @@ internal class PhoneFolders(
             val removed =
                 prefs.all.mapNotNull { (id, raw) ->
                     val value = runCatching { JSONObject(raw as String) }.getOrNull() ?: return@mapNotNull null
-                    if (matches(id, value)) id to Uri.parse(value.getString("tree")) else null
+                    if (matches(id, value)) Triple(id, Uri.parse(value.getString("tree")), value) else null
                 }
             if (removed.isNotEmpty()) {
                 val editor = prefs.edit()
-                removed.forEach { (id, _) -> editor.remove(id) }
+                removed.forEach { (id, _, _) -> editor.remove(id) }
                 check(editor.commit())
                 removed.map { it.second }.distinct().forEach(::releaseUnused)
+                removed.forEach { (_, _, value) ->
+                    val ownerHash = value.optString("owner")
+                    val profile = value.optString("profile")
+                    val deviceId = value.optString("id")
+                    if (ownerHash.isNotBlank() && deviceId.isNotBlank()) {
+                        revokeLegacyFolderSubjectGrants(ownerHash, profile, deviceId)
+                    }
+                }
             }
         }
+
+    private fun revokeLegacyFolderSubjectGrants(
+        ownerHash: String,
+        profile: String,
+        deviceId: String,
+    ) {
+        runCatching {
+            val store = MobileGrantStore.forContext(app)
+            val coordinator = MobileExecutionCoordinator(store)
+            store
+                .registeredSubjects()
+                .filter { subject ->
+                    subject.deviceId == deviceId &&
+                        phoneTextDigest(subject.accountIdentity) == ownerHash &&
+                        (profile.isBlank() || subject.botProfile == profile)
+                }.forEach { subject -> coordinator.revokeSubject(subject) }
+        }
+    }
 
     /** One persisted Android grant can back both single-folder and multi-folder access for different Bots. */
     internal fun releaseUnused(uri: Uri) {

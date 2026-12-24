@@ -56,8 +56,14 @@ internal data class PhoneProtocol(
             put("home", PHONE_HOME)
             put("cwd", PHONE_HOME)
             put("temp_dir", "/tmp")
-            put("shell", if (access.folder != null) "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
-                else "Android screen driver only")
+            put(
+                "shell",
+                if (access.folder != null) {
+                    "just-bash 3.6.5 (virtual Bash, selected folder only, no host execution or network)"
+                } else {
+                    "Android screen driver only"
+                },
+            )
             put("shell_available", access.folder != null)
             put("computer_use", access.computer != null)
             if (connections) put("connection_id", access.deviceId)
@@ -65,15 +71,20 @@ internal data class PhoneProtocol(
     }
 
     companion object {
-        fun read(result: JSONObject) = PhoneProtocol(
-            result.opt("device_bridge") == true,
-            result.opt("device_bridge_profiles") == true,
-            result.opt("device_bridge_connections") == true,
-        )
+        fun read(result: JSONObject) =
+            PhoneProtocol(
+                result.opt("device_bridge") == true,
+                result.opt("device_bridge_profiles") == true,
+                result.opt("device_bridge_connections") == true,
+            )
     }
 }
 
-internal data class PhoneCallScope(val session: String, val epoch: String, val run: NativeAdmission)
+internal data class PhoneCallScope(
+    val session: String,
+    val epoch: String,
+    val run: NativeAdmission,
+)
 
 internal data class PhoneBridgeAccess(
     val folder: PhoneFolder?,
@@ -82,8 +93,15 @@ internal data class PhoneBridgeAccess(
 ) {
     val deviceId = folder?.deviceId ?: requireNotNull(computer).deviceId
 }
+
 internal interface PhoneExecution {
-    suspend fun execute(command: String, cwd: String?, input: String?, seconds: Int): JSONObject
+    suspend fun execute(
+        command: String,
+        cwd: String?,
+        input: String?,
+        seconds: Int,
+    ): JSONObject
+
     suspend fun dispose()
 }
 
@@ -96,6 +114,7 @@ internal class PhoneEndpoint(
     val onlyProfile: () -> Boolean,
 ) {
     val folders = PhoneFolders(context)
+
     fun access(): PhoneBridgeAccess? {
         val period = profileAccess()
         if (!selected() || !period.current) return null
@@ -150,6 +169,84 @@ internal class PhoneEndpoint(
             },
             replyLock = replyLock,
             send = send,
+            authorizeLease = { callScope, requestId, request, deadline, onRevoked ->
+                val folder = access.folder ?: return@PhoneBridge null
+                PhonePermissions.beginAccess(
+                    folder = folder,
+                    access = request,
+                    deadline = deadline,
+                    requestId = requestId,
+                    onRevoked = onRevoked,
+                    sessionId = callScope.session,
+                )
+            },
+            createExecution = { callScope, request, deadline, allowed, onRevoked ->
+                val folder = requireNotNull(access.folder)
+                var activeSaveLease: PhoneFileExecutionLease? = null
+                val shell =
+                    PhoneShell(
+                        context = context,
+                        folder = folder,
+                        request = request,
+                        allowed = { allowed() && activeSaveLease?.isStillValid() != false },
+                    ) { write ->
+                        val saveLease =
+                            PhonePermissions.beginSave(
+                                folder = folder,
+                                write = write,
+                                deadline = deadline,
+                                onRevoked = onRevoked,
+                                sessionId = callScope.session,
+                            )
+                        if (!saveLease.allowed) {
+                            false
+                        } else {
+                            activeSaveLease = saveLease
+                            saveLease.isStillValid()
+                        }
+                    }
+                object : PhoneExecution {
+                    override suspend fun execute(
+                        command: String,
+                        cwd: String?,
+                        input: String?,
+                        seconds: Int,
+                    ): JSONObject {
+                        var succeeded = false
+                        var failureMessage: String? = null
+                        try {
+                            val output = shell.exec(command, cwd, input, seconds)
+                            succeeded = true
+                            return output
+                        } catch (error: Throwable) {
+                            failureMessage = error.message
+                            throw error
+                        } finally {
+                            activeSaveLease?.let { lease ->
+                                activeSaveLease = null
+                                PhonePermissions.completeExecution(
+                                    requestId = lease.requestId,
+                                    succeeded = succeeded,
+                                    summary = if (succeeded) "已保存手机文件" else "",
+                                    error = if (succeeded) null else (failureMessage ?: "文件保存未完成"),
+                                )
+                            }
+                        }
+                    }
+
+                    override suspend fun dispose() {
+                        activeSaveLease?.let { lease ->
+                            activeSaveLease = null
+                            PhonePermissions.completeExecution(
+                                requestId = lease.requestId,
+                                succeeded = false,
+                                error = "文件操作已结束或被撤销",
+                            )
+                        }
+                        shell.dispose()
+                    }
+                }
+            },
         )
 }
 
@@ -173,6 +270,8 @@ internal class PhoneBridge(
     private val computer: ((PhoneCallScope, String, () -> Boolean) -> PhoneExecution?)? = null,
     private val replyLock: Any = Any(),
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val authorizeLease: (suspend (PhoneCallScope, String, PhoneFileRequest, Long, () -> Unit) -> PhoneFileExecutionLease?)? = null,
+    private val createExecution: ((PhoneCallScope, PhoneFileRequest, Long, () -> Boolean, () -> Unit) -> PhoneExecution)? = null,
 ) {
     private val supervisor = SupervisorJob(parent.coroutineContext[Job])
     private val tasks = CoroutineScope(supervisor + dispatcher)
@@ -234,6 +333,11 @@ internal class PhoneBridge(
         lateinit var execution: PhoneExecution
         val executions = ConcurrentHashMap.newKeySet<String>()
 
+        @Volatile
+        var fileLease: PhoneFileExecutionLease? = null
+
+        val completedSuccessfully = AtomicBoolean(false)
+
         fun valid() =
             period.current &&
                 supervisor.isActive &&
@@ -241,12 +345,26 @@ internal class PhoneBridge(
                 clock() < deadline &&
                 scope(owner.session) == owner &&
                 live(generation) &&
+                (fileLease?.isStillValid() != false) &&
                 (protocol.profiles || onlyProfile())
 
         fun revoke(except: Job? = null) {
             if (!grants.remove(key, this)) return
+            val lease = fileLease
+            fileLease = null
+            if (lease != null) {
+                val ok = completedSuccessfully.get()
+                PhonePermissions.completeExecution(
+                    requestId = lease.requestId,
+                    succeeded = ok,
+                    summary = if (ok) "$tool 执行完成" else "",
+                    error = if (ok) null else "文件操作已结束或被撤销",
+                )
+            }
             pending.values.filter { it.execution?.grant === this && it.job !== except }.forEach { it.job.cancel() }
-            CoroutineScope(Dispatchers.IO).launch { execution.dispose() }
+            if (::execution.isInitialized) {
+                CoroutineScope(Dispatchers.IO).launch { execution.dispose() }
+            }
         }
     }
 
@@ -397,10 +515,33 @@ internal class PhoneBridge(
             grant.execution = computer?.invoke(owner, detail, grant::valid) ?: return denied
         } else {
             val request = PhoneFileRequest.parse(tool, summary, detail, canWrite) ?: return denied
-            if (withTimeoutOrNull(120_000L) { approve(request, grant.deadline) } != true) return denied
-            currentCoroutineContext().ensureActive()
-            if (!live(ticket) || scope(owner.session) != owner || clock() >= grant.deadline) return denied
-            grant.execution = create(request, grant.deadline, grant::valid)
+            if (authorizeLease != null) {
+                val lease =
+                    withTimeoutOrNull(120_000L) {
+                        authorizeLease.invoke(owner, requestId, request, grant.deadline) {
+                            grant.revoke()
+                        }
+                    } ?: return denied
+                if (!lease.allowed) return denied
+                grant.fileLease = lease
+                if (currentCoroutineContext()[Job]?.isActive != true ||
+                    !live(ticket) ||
+                    scope(owner.session) != owner ||
+                    clock() >= grant.deadline ||
+                    !lease.isStillValid()
+                ) {
+                    grant.fileLease = null
+                    PhonePermissions.completeExecution(lease.requestId, succeeded = false, error = "文件授权窗口已失效")
+                    return denied
+                }
+            } else {
+                if (withTimeoutOrNull(120_000L) { approve(request, grant.deadline) } != true) return denied
+                currentCoroutineContext().ensureActive()
+                if (!live(ticket) || scope(owner.session) != owner || clock() >= grant.deadline) return denied
+            }
+            grant.execution =
+                createExecution?.invoke(owner, request, grant.deadline, grant::valid) { grant.revoke() }
+                    ?: create(request, grant.deadline, grant::valid)
         }
         grants[grant.key] = grant
         if (currentCoroutineContext()[Job]?.isActive != true || !grant.valid()) {
@@ -441,29 +582,37 @@ internal class PhoneBridge(
                 currentCoroutineContext().ensureActive()
                 if (!grant.valid()) throw SecurityException()
                 completed = true
+                grant.completedSuccessfully.set(true)
                 return result
             } finally {
                 end?.invoke(completed)
             }
         } catch (e: Throwable) {
+            grant.completedSuccessfully.set(false)
             grant.revoke(currentCoroutineContext()[Job])
             throw e
         }
     }
 
-    private fun error(id: String, code: Int, why: String? = null) {
-        val message = why ?: when (code) {
-            4403 -> "Phone access denied"
-            4404 -> "Not this device"
-            -32601 -> "Method not found"
-            else -> "Could not complete the operation in the phone folder"
-        }
+    private fun error(
+        id: String,
+        code: Int,
+        why: String? = null,
+    ) {
+        val message =
+            why ?: when (code) {
+                4403 -> "Phone access denied"
+                4404 -> "Not this device"
+                -32601 -> "Method not found"
+                else -> "Could not complete the operation in the phone folder"
+            }
         send(envelope(id).put("error", JSONObject().put("code", code).put("message", message)))
     }
 
     private fun envelope(id: String) = JSONObject().put("jsonrpc", "2.0").put("id", id)
 }
 
-internal fun deviceRequestId(frame: JSONObject) = (frame.opt("id") as? String)?.takeIf {
-    it.startsWith("srq-") && it.length in 5..96 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' }
-}
+internal fun deviceRequestId(frame: JSONObject) =
+    (frame.opt("id") as? String)?.takeIf {
+        it.startsWith("srq-") && it.length in 5..96 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' }
+    }

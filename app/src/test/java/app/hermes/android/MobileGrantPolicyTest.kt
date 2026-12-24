@@ -2016,8 +2016,12 @@ class MobileGrantPolicyTest {
             resolveCapabilityAvailability(MobileCapability.NOTIFICATIONS, SharingAvailability.Ready),
         )
         assertEquals(
-            CapabilityAvailabilityState.NOT_OPEN_IN_BUILD,
+            CapabilityAvailabilityState.AVAILABLE,
             resolveCapabilityAvailability(MobileCapability.DEVICE_EXECUTION, SharingAvailability.Ready),
+        )
+        assertEquals(
+            CapabilityAvailabilityState.LOCAL_ONLY_WITHOUT_V2,
+            resolveCapabilityAvailability(MobileCapability.DEVICE_EXECUTION, SharingAvailability.NotSupported),
         )
     }
 

@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 internal fun MobileSharingPanel(profile: String?) {
+    SelfAppControlGuard.ProtectScreen()
     val account = DashboardSessions.get(LocalContext.current).account
     if (account == null || profile == null) {
         Text("请先登录并选择 Bot")

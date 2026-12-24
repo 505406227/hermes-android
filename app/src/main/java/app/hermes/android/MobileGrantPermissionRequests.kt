@@ -20,8 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -117,6 +117,7 @@ internal data class MobileGrantOsPermissionSnapshot(
     val reminderChannelEnabled: Boolean = true,
     val exactAlarmGranted: Boolean = false,
     val allFilesAccessGranted: Boolean = false,
+    val accessibilityServiceEnabled: Boolean = false,
     val healthConnectAvailability: HealthConnectAvailability = HealthConnectAvailability.Unavailable,
     val healthConnectGrantedPermissions: Set<String> = emptySet(),
     val healthConnectPermissionsLoaded: Boolean = false,
@@ -188,10 +189,37 @@ internal fun evaluateCapabilityPermissionItems(
         MobileCapability.REMINDERS -> evaluateRemindersPermissions(snapshot)
         MobileCapability.HEALTH -> evaluateHealthPermissions(selectedOperations, dataScope, allowBackground, snapshot)
         MobileCapability.FILES -> evaluateFilesPermissions(dataScope, snapshot, availableFolderRootsCount)
-        MobileCapability.NOTIFICATIONS,
-        MobileCapability.DEVICE_EXECUTION,
-        -> emptyList()
+        MobileCapability.DEVICE_EXECUTION -> evaluateScreenControlPermissions(snapshot)
+        MobileCapability.NOTIFICATIONS -> emptyList()
     }
+
+private fun evaluateScreenControlPermissions(snapshot: MobileGrantOsPermissionSnapshot): List<GrantPermissionItem> {
+    val granted = snapshot.accessibilityServiceEnabled
+    val state = if (granted) RuntimePermissionState.GRANTED else RuntimePermissionState.DENIED_RETRYABLE
+    return listOf(
+        GrantPermissionItem(
+            id = "screen.accessibility",
+            title = "无障碍服务",
+            state = state,
+            statusLabel = if (granted) "已开启" else "未开启",
+            detail =
+                if (granted) {
+                    "已连接系统无障碍服务，可按授权范围查看与操作屏幕。"
+                } else {
+                    "需在系统「无障碍」中开启 Hermes 屏幕操控服务，返回后自动检测。"
+                },
+            actionLabel = if (granted) null else "去开启无障碍服务",
+            action =
+                if (granted) {
+                    GrantPermissionActionKind.None
+                } else {
+                    GrantPermissionActionKind.OpenSystemSettings(
+                        SystemPermissionRequest(SystemPermissionDestination.ACCESSIBILITY),
+                    )
+                },
+        ),
+    )
+}
 
 private fun evaluateCalendarPermissions(
     selectedOperations: Set<MobileOperationType>,
@@ -1030,6 +1058,8 @@ internal fun readAndroidGrantOsPermissionSnapshot(
         }.getOrDefault(false)
     val allFiles =
         runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+    val accessibilityEnabled =
+        runCatching { isScreenControlOsPermissionGranted() }.getOrDefault(false)
     val hcAvailability =
         runCatching {
             when (HealthConnectClient.getSdkStatus(app)) {
@@ -1083,6 +1113,7 @@ internal fun readAndroidGrantOsPermissionSnapshot(
         reminderChannelEnabled = reminderChannelEnabled,
         exactAlarmGranted = exactAlarm,
         allFilesAccessGranted = allFiles,
+        accessibilityServiceEnabled = accessibilityEnabled,
         healthConnectAvailability = hcAvailability,
         healthConnectGrantedPermissions = healthGrantedPermissions,
         healthConnectPermissionsLoaded = healthPermissionsLoaded,
@@ -1309,45 +1340,47 @@ internal fun CapabilitySystemPermissionsSection(
     notice: String? = null,
 ) {
     if (items.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(14.dp)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Android 系统许可（按需单项申请）", style = MaterialTheme.typography.labelLarge)
+        Text("系统权限", style = MaterialTheme.typography.labelLarge)
         notice?.takeIf { it.isNotBlank() }?.let { msg ->
             Text(
                 msg,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = scheme.primary,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
         for (item in items) {
             val containerColor =
                 when (item.state) {
-                    RuntimePermissionState.GRANTED -> MaterialTheme.colorScheme.surfaceVariant
+                    RuntimePermissionState.GRANTED -> scheme.surfaceContainer
                     RuntimePermissionState.UNAVAILABLE,
                     RuntimePermissionState.PERMANENTLY_DENIED,
-                    -> MaterialTheme.colorScheme.errorContainer
+                    -> scheme.errorContainer
                     RuntimePermissionState.NOT_REQUESTED,
                     RuntimePermissionState.DENIED_RETRYABLE,
-                    -> MaterialTheme.colorScheme.secondaryContainer
+                    -> scheme.secondaryContainer
                 }
             val contentColor =
                 when (item.state) {
-                    RuntimePermissionState.GRANTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    RuntimePermissionState.GRANTED -> scheme.onSurfaceVariant
                     RuntimePermissionState.UNAVAILABLE,
                     RuntimePermissionState.PERMANENTLY_DENIED,
-                    -> MaterialTheme.colorScheme.onErrorContainer
+                    -> scheme.onErrorContainer
                     RuntimePermissionState.NOT_REQUESTED,
                     RuntimePermissionState.DENIED_RETRYABLE,
-                    -> MaterialTheme.colorScheme.onSecondaryContainer
+                    -> scheme.onSecondaryContainer
                 }
             Surface(
                 color = containerColor,
-                shape = MaterialTheme.shapes.small,
+                shape = cardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1356,7 +1389,7 @@ internal fun CapabilitySystemPermissionsSection(
                     ) {
                         Text(
                             item.title,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             color = contentColor,
                             modifier = Modifier.weight(1f),
                         )
@@ -1371,24 +1404,26 @@ internal fun CapabilitySystemPermissionsSection(
                         style = MaterialTheme.typography.bodySmall,
                         color = contentColor,
                     )
-                    item.fallbackGuidance?.takeIf { it.isNotBlank() }?.let { fallback ->
-                        Text(
-                            fallback,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = contentColor,
-                        )
+                    if (item.state == RuntimePermissionState.UNAVAILABLE) {
+                        item.fallbackGuidance?.takeIf { it.isNotBlank() }?.let { fallback ->
+                            Text(
+                                fallback,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = contentColor,
+                            )
+                        }
                     }
                     val label = item.actionLabel
                     if (label != null && item.action != GrantPermissionActionKind.None) {
-                        OutlinedButton(
+                        HermesButton(
+                            text = label,
                             onClick = { onAction(item) },
+                            style = HermesButtonStyle.Tonal,
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
                                     .semantics { contentDescription = "${item.title}：$label" },
-                        ) {
-                            Text(label)
-                        }
+                        )
                     }
                 }
             }
