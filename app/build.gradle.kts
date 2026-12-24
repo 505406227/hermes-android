@@ -249,7 +249,7 @@ android {
         applicationId = "app.hermes.android"
         minSdk = 34
         targetSdk = 36
-        versionCode = 48
+        versionCode = 49
         versionName = "1.0.8"
         ndk { abiFilters += abi }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -261,6 +261,8 @@ android {
             storePassword = releaseKeystorePass
             keyAlias = releaseKeyAlias
             keyPassword = releaseKeystorePass
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
