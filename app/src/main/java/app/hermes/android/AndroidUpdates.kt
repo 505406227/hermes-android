@@ -1,15 +1,30 @@
 package app.hermes.android
 
+import android.Manifest
+import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okio.ByteString.Companion.toByteString
 import java.io.File
+import java.util.Locale
 
 internal object AndroidUpdates {
     @Suppress("ktlint:standard:property-naming")
@@ -27,10 +43,27 @@ internal object AndroidUpdates {
 
     @Suppress("ktlint:standard:property-naming")
     const val Fetch = 710283
+    internal const val ACTION_INSTALL_STATUS = "app.hermes.android.action.UPDATE_INSTALL_STATUS"
+    internal const val ACTION_PAUSE_DOWNLOAD = "app.hermes.android.action.UPDATE_PAUSE_DOWNLOAD"
+    internal const val EXTRA_FILE_ID = "update_file_id"
+    internal const val EXTRA_VERSION_LABEL = "update_version_label"
+    internal const val EXTRA_DOWNLOADED_BYTES = "update_downloaded_bytes"
+    internal const val EXTRA_TOTAL_BYTES = "update_total_bytes"
+    internal const val EXTRA_BYTES_PER_SECOND = "update_bytes_per_second"
+    internal const val DOWNLOAD_CHANNEL_ID = "app_update_download"
+    internal const val DOWNLOAD_NOTIFICATION_ID = 710284
+    internal const val INSTALL_CHANNEL_ID = "app_update_install"
+    internal const val INSTALL_NOTIFICATION_ID = 710285
+
     private const val PUBLISHER = "7c84b412aabafe29b9adc2e5f26ffbd8365b68ae062ae66a98a8cde019c57d80"
+    private const val PREFS_NAME = "app_updates"
+    private const val PREFERENCE = "auto_updates_opt_in"
+    private const val PENDING_INSTALL_KEY = "pending_install_after_permission"
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     @Volatile private var instance: AppUpdates? = null
+
+    @Volatile private var log: UpdateJournal? = null
 
     internal fun resolveReleaseAbi(supportedAbis: Array<String> = Build.SUPPORTED_ABIS): ReleaseAbi? =
         ReleaseAbi.fromSupportedAbis(supportedAbis)
@@ -45,6 +78,39 @@ internal object AndroidUpdates {
             packageName == "app.hermes.android" &&
             resolveReleaseAbi(supportedAbis) != null &&
             repository == ClientProject
+
+    internal fun formatTransferBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1_000_000L -> String.format(Locale.US, "%.1f MB", safe / 1_000_000.0)
+            safe >= 1_000L -> String.format(Locale.US, "%.0f KB", safe / 1_000.0)
+            else -> "$safe B"
+        }
+    }
+
+    internal fun formatTransferSpeed(bytesPerSecond: Long): String {
+        if (bytesPerSecond <= 0L) return ""
+        return when {
+            bytesPerSecond >= 1_000_000L -> String.format(Locale.US, "%.1f MB/s", bytesPerSecond / 1_000_000.0)
+            bytesPerSecond >= 1_000L -> String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1_000.0)
+            else -> "$bytesPerSecond B/s"
+        }
+    }
+
+    internal fun installSessionErrorMessage(
+        status: Int,
+        legacyMessage: String? = null,
+    ): String? =
+        when (status) {
+            PackageInstaller.STATUS_SUCCESS -> null
+            PackageInstaller.STATUS_FAILURE_ABORTED -> "已取消安装"
+            PackageInstaller.STATUS_FAILURE_STORAGE -> "手机存储空间不足，无法完成安装"
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> "与已安装应用的签名或版本冲突，请先核对来源"
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "此安装包与当前设备或系统版本不兼容"
+            PackageInstaller.STATUS_FAILURE_INVALID -> "安装包解析失败或已损坏，请重新下载"
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "系统阻止了安装，请检查安全设置"
+            else -> legacyMessage?.takeIf { it.isNotBlank() }?.let { "安装未完成：$it" } ?: "安装未完成，请重试"
+        }
 
     fun get(context: Context): AppUpdates? {
         val abi = resolveReleaseAbi(Build.SUPPORTED_ABIS) ?: return null
@@ -64,9 +130,10 @@ internal object AndroidUpdates {
         }
     }
 
-    private const val PREFERENCE = "auto_updates_opt_in"
-
-    @Volatile private var log: UpdateJournal? = null
+    fun hasPendingInstallAfterPermission(context: Context): Boolean {
+        val updates = get(context) ?: return false
+        return updates.pendingInstallFileId() != null
+    }
 
     fun journal(context: Context): UpdateJournal =
         log ?: synchronized(this) {
@@ -80,16 +147,19 @@ internal object AndroidUpdates {
         app: Context,
         abi: ReleaseAbi,
     ): AppUpdates {
-        val settings = app.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
+        val settings = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val services = ServiceAvailability()
         val transport by lazy { GitHubUpdates(abi = abi, services = services) }
+        val storeRoot = File(app.filesDir, "client-update")
+        val legacyCacheDir = File(app.cacheDir, "client-update")
         val store =
             AppUpdateStore(
-                File(app.cacheDir, "client-update"),
+                storeRoot,
                 { item, offset, operation -> transport.download(item, offset, operation) },
             ) { file, target ->
                 accepts(app, file, target)
             }
+        scope.launch { store.migrateLegacyCache(legacyCacheDir) }
         val publisher by lazy { signedByPublisher(app) }
         return AppUpdates(
             scope,
@@ -109,7 +179,220 @@ internal object AndroidUpdates {
             cancelDownloadJob = { cancelLegacyJob(app) },
             journal = journal(app),
             services = services,
+            onDownloadProgress = { active, target, downloaded, total, bps ->
+                updateDownloadNotificationService(app, active, target, downloaded, total, bps)
+            },
+            initialPendingInstallFileId = settings.getString(PENDING_INSTALL_KEY, null),
+            persistPendingInstallFileId = { fileId ->
+                settings
+                    .edit()
+                    .apply {
+                        if (fileId == null) remove(PENDING_INSTALL_KEY) else putString(PENDING_INSTALL_KEY, fileId)
+                    }.apply()
+            },
         )
+    }
+
+    @Volatile
+    private var downloadServiceActive = false
+
+    @Volatile
+    private var lastDownloadNotifyMs = 0L
+
+    @Volatile
+    private var activeDownloadPauseHook: (() -> Unit)? = null
+
+    internal fun markDownloadServiceStopped() {
+        downloadServiceActive = false
+        lastDownloadNotifyMs = 0L
+    }
+
+    internal fun registerDownloadPauseHook(hook: (() -> Unit)?) {
+        activeDownloadPauseHook = hook
+    }
+
+    internal fun handleDownloadServiceTimeout(context: Context) {
+        markDownloadServiceStopped()
+        val hook = activeDownloadPauseHook
+        if (hook != null) {
+            runCatching { hook() }
+        } else {
+            runCatching { get(context)?.pauseManualDownload() }
+        }
+    }
+
+    internal fun isAppProcessForeground(context: Context): Boolean =
+        runCatching {
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return@runCatching false
+            val pid = android.os.Process.myPid()
+            manager.runningAppProcesses
+                ?.any { info ->
+                    info.pid == pid && info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                } == true
+        }.getOrDefault(false)
+
+    internal fun postInstallConfirmationNotification(
+        context: Context,
+        confirmIntent: Intent,
+        target: ClientRelease?,
+    ): Boolean {
+        val app = context.applicationContext
+        if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        val manager = app.getSystemService(NotificationManager::class.java) ?: return false
+        if (!manager.areNotificationsEnabled()) return false
+        manager.createNotificationChannel(
+            NotificationChannel(
+                INSTALL_CHANNEL_ID,
+                "应用更新安装确认",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "安装包准备就绪后点击打开系统安装确认界面"
+            },
+        )
+        val pending =
+            PendingIntent.getActivity(
+                app,
+                INSTALL_NOTIFICATION_ID,
+                confirmIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val versionSuffix =
+            target
+                ?.version
+                ?.takeIf(String::isNotBlank)
+                ?.let { " v$it" }
+                .orEmpty()
+        val notification =
+            NotificationCompat
+                .Builder(app, INSTALL_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_download)
+                .setContentTitle("Hermes 更新$versionSuffix 已就绪")
+                .setContentText("点击打开系统安装确认界面")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+        return runCatching {
+            manager.notify(INSTALL_NOTIFICATION_ID, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun handlePendingUserActionInstall(
+        context: Context,
+        confirmIntent: Intent?,
+        target: ClientRelease?,
+        updates: AppUpdates?,
+        isForeground: Boolean = isAppProcessForeground(context),
+        startConfirmActivity: (Intent) -> Unit = { intent -> context.startActivity(intent) },
+        postFallbackNotification: (Intent) -> Boolean = { intent ->
+            postInstallConfirmationNotification(context, intent, target)
+        },
+    ): Boolean {
+        if (updates != null && target != null) updates.setPreparingInstall(target, false)
+        if (confirmIntent == null) {
+            updates?.reportInstallOutcome(target, "系统未返回安装确认页面，请重试")
+            return false
+        }
+        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (isForeground) {
+            val launched = runCatching { startConfirmActivity(confirmIntent) }
+            if (launched.isSuccess) return true
+            if (postFallbackNotification(confirmIntent)) return true
+            updates?.reportInstallOutcome(
+                target,
+                "未能打开系统安装确认界面，请返回应用重试",
+                launched.exceptionOrNull() as? Exception,
+            )
+            return false
+        }
+        if (postFallbackNotification(confirmIntent)) return true
+        updates?.reportInstallOutcome(target, "应用处于后台，请返回应用再次点击「立即安装」")
+        return false
+    }
+
+    internal fun buildDownloadNotification(
+        context: Context,
+        version: String,
+        downloaded: Long,
+        total: Long,
+        bps: Long,
+    ): Notification {
+        val percent = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+        val speed = formatTransferSpeed(bps)
+        val detail =
+            buildString {
+                if (total > 0L) {
+                    append("${formatTransferBytes(downloaded)} / ${formatTransferBytes(total)}")
+                } else {
+                    append("准备下载…")
+                }
+                if (speed.isNotEmpty()) append(" · $speed")
+            }
+        val pauseIntent =
+            PendingIntent.getService(
+                context,
+                0,
+                Intent(context, AppUpdateDownloadService::class.java).setAction(ACTION_PAUSE_DOWNLOAD),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val openApp =
+            PendingIntent.getActivity(
+                context,
+                1,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        return NotificationCompat
+            .Builder(context, DOWNLOAD_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_download)
+            .setContentTitle(if (version.isNotEmpty()) "正在下载更新 $version" else "正在下载更新")
+            .setContentText(detail)
+            .setProgress(100, percent, total <= 0L)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp)
+            .addAction(0, "暂停", pauseIntent)
+            .build()
+    }
+
+    private fun updateDownloadNotificationService(
+        app: Context,
+        active: Boolean,
+        target: ClientRelease?,
+        downloaded: Long,
+        total: Long,
+        bps: Long,
+    ) {
+        if (!active || target == null) {
+            markDownloadServiceStopped()
+            runCatching { app.stopService(Intent(app, AppUpdateDownloadService::class.java)) }
+            return
+        }
+        val version = "${target.version}（${target.code}）"
+        val now = SystemClock.elapsedRealtime()
+        if (!downloadServiceActive) {
+            downloadServiceActive = true
+            lastDownloadNotifyMs = now
+            val intent =
+                Intent(app, AppUpdateDownloadService::class.java)
+                    .putExtra(EXTRA_VERSION_LABEL, version)
+                    .putExtra(EXTRA_DOWNLOADED_BYTES, downloaded)
+                    .putExtra(EXTRA_TOTAL_BYTES, total)
+                    .putExtra(EXTRA_BYTES_PER_SECOND, bps)
+            runCatching { app.startForegroundService(intent) }.onFailure { markDownloadServiceStopped() }
+            return
+        }
+        val done = total > 0L && downloaded >= total
+        if (!done && now - lastDownloadNotifyMs < 1000L) return
+        lastDownloadNotifyMs = now
+        runCatching {
+            app
+                .getSystemService(NotificationManager::class.java)
+                ?.notify(DOWNLOAD_NOTIFICATION_ID, buildDownloadNotification(app, version, downloaded, total, bps))
+        }
     }
 
     fun canRun(
@@ -195,6 +478,55 @@ internal object AndroidUpdates {
         return signature == PUBLISHER
     }
 
+    /** Primary Android 14+ install path via PackageInstaller.Session for reliable overwrite updates and status codes. */
+    fun installViaSession(
+        app: Context,
+        file: File,
+        target: ClientRelease,
+    ) {
+        val installer = app.packageManager.packageInstaller
+        runCatching {
+            installer.mySessions.forEach { info ->
+                runCatching { installer.abandonSession(info.sessionId) }
+            }
+        }
+        val params =
+            PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(app.packageName)
+                setSize(file.length())
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            }
+        val sessionId = installer.createSession(params)
+        var committed = false
+        try {
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("base.apk", 0L, file.length()).use { out ->
+                    file.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 128 * 1024)
+                    }
+                    session.fsync(out)
+                }
+                val statusIntent =
+                    Intent(ACTION_INSTALL_STATUS)
+                        .setComponent(ComponentName(app, AppUpdateInstallReceiver::class.java))
+                        .putExtra(EXTRA_FILE_ID, target.fileId)
+                val pending =
+                    PendingIntent.getBroadcast(
+                        app,
+                        sessionId,
+                        statusIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                    )
+                session.commit(pending.intentSender)
+                committed = true
+            }
+        } finally {
+            if (!committed) {
+                runCatching { installer.abandonSession(sessionId) }
+            }
+        }
+    }
+
     fun installation(
         app: Context,
         file: File,
@@ -202,11 +534,116 @@ internal object AndroidUpdates {
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.updates", file)
         return Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            .apply {
+                clipData = ClipData.newRawUri("Hermes Android APK", uri)
+            }
     }
 }
 
 class ClientApkProvider : FileProvider()
+
+/** Receives PackageInstaller.Session confirmation prompts and final status/error codes. */
+class AppUpdateInstallReceiver : BroadcastReceiver() {
+    override fun onReceive(
+        context: Context,
+        intent: Intent,
+    ) {
+        if (intent.action != AndroidUpdates.ACTION_INSTALL_STATUS) return
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val fileId = intent.getStringExtra(AndroidUpdates.EXTRA_FILE_ID)
+        val updates = AndroidUpdates.get(context)
+        val target =
+            updates
+                ?.state
+                ?.value
+                ?.release
+                ?.takeIf { fileId == null || it.fileId == fileId }
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            AndroidUpdates.handlePendingUserActionInstall(
+                context = context,
+                confirmIntent = confirmIntent,
+                target = target,
+                updates = updates,
+            )
+            return
+        }
+        val message = AndroidUpdates.installSessionErrorMessage(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+        updates?.reportInstallOutcome(
+            target,
+            message,
+            if (message != null) UpdateFailure(UpdateIssue.Unavailable) else null,
+        )
+    }
+}
+
+/** Keeps manual 275 MB APK downloads running smoothly with live notification progress and pause support. */
+class AppUpdateDownloadService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
+        if (intent?.action == AndroidUpdates.ACTION_PAUSE_DOWNLOAD) {
+            AndroidUpdates.get(applicationContext)?.pauseManualDownload()
+            AndroidUpdates.markDownloadServiceStopped()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.createNotificationChannel(
+            NotificationChannel(
+                AndroidUpdates.DOWNLOAD_CHANNEL_ID,
+                "应用更新下载",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                setShowBadge(false)
+                description = "手动下载新版 Hermes Android 安装包时显示进度"
+            },
+        )
+        val version = intent?.getStringExtra(AndroidUpdates.EXTRA_VERSION_LABEL).orEmpty()
+        val downloaded = intent?.getLongExtra(AndroidUpdates.EXTRA_DOWNLOADED_BYTES, 0L) ?: 0L
+        val total = intent?.getLongExtra(AndroidUpdates.EXTRA_TOTAL_BYTES, 0L) ?: 0L
+        val bps = intent?.getLongExtra(AndroidUpdates.EXTRA_BYTES_PER_SECOND, 0L) ?: 0L
+        val notification = AndroidUpdates.buildDownloadNotification(this, version, downloaded, total, bps)
+        runCatching {
+            startForeground(
+                AndroidUpdates.DOWNLOAD_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        }.onFailure {
+            AndroidUpdates.markDownloadServiceStopped()
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        AndroidUpdates.handleDownloadServiceTimeout(applicationContext)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onTimeout(
+        startId: Int,
+        fgsType: Int,
+    ) {
+        AndroidUpdates.handleDownloadServiceTimeout(applicationContext)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        AndroidUpdates.markDownloadServiceStopped()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}
 
 /** Shared with the foreground coordinator. The job can run while there is no UI or Hermes account. */
 class AppUpdateService : JobService() {

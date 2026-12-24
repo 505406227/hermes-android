@@ -22,7 +22,20 @@ internal data class AppUpdateState(
     val progress: Int = 0,
     val checking: Boolean = false,
     val issue: UpdateIssue? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val bytesPerSecond: Long = 0L,
+    val preparingInstall: Boolean = false,
+    val installError: String? = null,
 )
+
+internal typealias DownloadProgressListener = (
+    active: Boolean,
+    target: ClientRelease?,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    bytesPerSecond: Long,
+) -> Unit
 
 /** Everyone gets release notices. Only downloading an APK without a tap requires opt-in. */
 internal class AppUpdates(
@@ -37,6 +50,9 @@ internal class AppUpdates(
     private val cancelDownloadJob: () -> Unit = {},
     private val journal: UpdateJournal? = null,
     val services: ServiceAvailability = ServiceAvailability(),
+    private val onDownloadProgress: DownloadProgressListener = { _, _, _, _, _ -> },
+    initialPendingInstallFileId: String? = null,
+    private val persistPendingInstallFileId: (String?) -> Unit = {},
 ) {
     private val enabled = MutableStateFlow(initialAutomatic)
     val automatic = enabled.asStateFlow()
@@ -53,12 +69,69 @@ internal class AppUpdates(
         if (!initialAutomatic) clearDownloadJob()
     }
 
+    @Volatile private var pendingInstallFileId: String? = initialPendingInstallFileId
+
+    fun pendingInstallFileId(): String? = pendingInstallFileId
+
+    fun markPendingInstallAfterPermission(fileId: String?) {
+        pendingInstallFileId = fileId
+        persistPendingInstallFileId(fileId)
+    }
+
+    fun consumePendingInstallIfMatches(fileId: String): Boolean {
+        if (pendingInstallFileId != fileId) return false
+        pendingInstallFileId = null
+        persistPendingInstallFileId(null)
+        return true
+    }
+
+    fun setPreparingInstall(
+        target: ClientRelease,
+        preparing: Boolean,
+    ) {
+        mutable.update {
+            if (it.release?.fileId == target.fileId) {
+                it.copy(
+                    preparingInstall = preparing,
+                    installError = if (preparing) null else it.installError,
+                )
+            } else {
+                it
+            }
+        }
+    }
+
+    fun reportInstallOutcome(
+        target: ClientRelease?,
+        error: String?,
+        failure: Exception? = null,
+    ) {
+        if (target != null && (error != null || failure != null)) {
+            installEvent(UpdateStep.Installer, target, failure)
+        } else if (target != null) {
+            installEvent(UpdateStep.Installer, target)
+        }
+        mutable.update {
+            if (target == null || it.release?.fileId == target.fileId) {
+                it.copy(preparingInstall = false, installError = error)
+            } else {
+                it
+            }
+        }
+    }
+
+    fun pauseManualDownload() {
+        val active = synchronized(this) { transfer } ?: return
+        active.stop()
+    }
+
     private val restored =
         scope.async(Dispatchers.IO) {
             val cached = store.cached(installed)
             store.prune(cached)
             if (cached == null) {
                 store.save(null)
+                markPendingInstallAfterPermission(null)
             } else {
                 var issue = store.pauseReason(cached)
                 val ready =
@@ -70,6 +143,7 @@ internal class AppUpdates(
                         store.pause(cached, issue)
                         false
                     }
+                val bytes = store.received(cached)
                 mutable.value =
                     AppUpdateState(
                         cached,
@@ -83,6 +157,8 @@ internal class AppUpdates(
                         },
                         store.progress(cached),
                         issue = issue.takeUnless { ready },
+                        downloadedBytes = bytes,
+                        totalBytes = cached.bytes,
                     )
             }
         }
@@ -242,9 +318,35 @@ internal class AppUpdates(
                         else -> UpdateStep.ManualDownload
                     }
                 val offset = store.received(target)
-                change(target, UpdateStage.Downloading, if (local) 100 else store.progress(target))
+                change(
+                    target,
+                    UpdateStage.Downloading,
+                    if (local) 100 else store.progress(target),
+                    downloadedBytes = offset,
+                    totalBytes = target.bytes,
+                    bytesPerSecond = 0L,
+                )
+                val trackForeground = !local && !auto
+                if (trackForeground) {
+                    onDownloadProgress(true, target, offset, target.bytes, 0L)
+                }
                 try {
-                    store.fetch(target, { current(target) && (allowMetered || unmetered()) }, operation, local) {
+                    store.fetch(
+                        target,
+                        { current(target) && !operation.stopped && (allowMetered || unmetered()) },
+                        operation,
+                        local,
+                        onTransfer = { done, total, bps ->
+                            mutable.update {
+                                if (it.release?.fileId == target.fileId) {
+                                    it.copy(downloadedBytes = done, totalBytes = total, bytesPerSecond = bps)
+                                } else {
+                                    it
+                                }
+                            }
+                            if (trackForeground) onDownloadProgress(true, target, done, total, bps)
+                        },
+                    ) {
                         change(target, UpdateStage.Downloading, it)
                     }
                     if (!current(target)) {
@@ -252,19 +354,38 @@ internal class AppUpdates(
                         return@withLock false
                     }
                     journal?.record(step, target, offset = offset, completed = target.bytes)
-                    change(target, UpdateStage.Ready, 100)
+                    change(target, UpdateStage.Ready, 100, downloadedBytes = target.bytes, totalBytes = target.bytes, bytesPerSecond = 0L)
                     true
                 } catch (cancelled: CancellationException) {
-                    change(target, UpdateStage.Available, store.progress(target))
+                    val saved = store.received(target)
+                    change(
+                        target,
+                        UpdateStage.Available,
+                        store.progress(target),
+                        downloadedBytes = saved,
+                        totalBytes = target.bytes,
+                        bytesPerSecond = 0L,
+                    )
                     throw cancelled
                 } catch (failure: Exception) {
+                    val saved = store.received(target)
                     if (operation.stopped || (failure !is UpdateFailure && !local && !allowMetered && !unmetered())) {
-                        change(target, UpdateStage.Available, store.progress(target))
+                        change(
+                            target,
+                            UpdateStage.Available,
+                            store.progress(target),
+                            downloadedBytes = saved,
+                            totalBytes = target.bytes,
+                            bytesPerSecond = 0L,
+                        )
                     } else if (current(target)) {
                         failed(target, failure, step, offset)
                     }
                     false
                 } finally {
+                    if (trackForeground) {
+                        onDownloadProgress(false, target, store.received(target), target.bytes, 0L)
+                    }
                     synchronized(this@AppUpdates) { transfer = null }
                 }
             }
@@ -320,7 +441,25 @@ internal class AppUpdates(
         stage: UpdateStage,
         progress: Int = 0,
         issue: UpdateIssue? = null,
+        downloadedBytes: Long? = null,
+        totalBytes: Long? = null,
+        bytesPerSecond: Long? = null,
     ) {
-        mutable.update { if (it.release?.fileId == target.fileId) it.copy(stage = stage, progress = progress, issue = issue) else it }
+        mutable.update {
+            if (it.release?.fileId == target.fileId) {
+                it.copy(
+                    stage = stage,
+                    progress = progress,
+                    issue = issue,
+                    downloadedBytes = downloadedBytes ?: it.downloadedBytes,
+                    totalBytes = totalBytes ?: target.bytes,
+                    bytesPerSecond = bytesPerSecond ?: it.bytesPerSecond,
+                    preparingInstall = if (stage != UpdateStage.Ready) false else it.preparingInstall,
+                    installError = if (stage == UpdateStage.Downloading) null else it.installError,
+                )
+            } else {
+                it
+            }
+        }
     }
 }
