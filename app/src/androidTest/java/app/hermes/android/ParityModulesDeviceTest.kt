@@ -748,7 +748,7 @@ class ParityModulesDeviceTest {
                 }
             }
 
-            ui.onNodeWithText("能力授权与自主执行 · default").assertIsDisplayed()
+            ui.onNodeWithTag("mobile-grants-available-section").assertIsDisplayed()
             ui.onNodeWithText(MobileCapability.CALENDAR.label).performScrollTo().performClick()
 
             // Configure autonomous in-scope calendar grant with CREATE + background execution
@@ -768,11 +768,11 @@ class ParityModulesDeviceTest {
                 assertTrue(grant.allowBackground)
             }
 
-            // Clarify capability-only revoke boundary (never silently revokes folders or other Bots)
-            ui.onNodeWithText("不会自动收回共享文件夹", substring = true).performScrollTo().assertIsDisplayed()
-
-            // Revoke all grants immediately from overview without touching other Bots
-            ui.onNodeWithText("全部撤销并立即停止", substring = true).performScrollTo().performClick()
+            // Two-stage in-place red revoke button revokes all grants for this Bot without touching other Bots
+            ui.onNodeWithTag("mobile-grants-revoke-all").performScrollTo().performClick()
+            ui.onNodeWithText("确定撤销全部？").assertIsDisplayed()
+            ui.runOnIdle { assertEquals(1, store.activeGrantsFor(subject).size) }
+            ui.onNodeWithTag("mobile-grants-revoke-all").performClick()
             ui.runOnIdle {
                 assertTrue(store.activeGrantsFor(subject).isEmpty())
                 assertTrue(store.subjectGenerationFor(subject) > 0L)
@@ -846,13 +846,12 @@ class ParityModulesDeviceTest {
         }
 
         ui.onNodeWithContentDescription("停止 default 的日历 新增日程").assertExists()
-        ui.onNodeWithContentDescription("撤销 default 的全部能力授权").assertExists()
         ui.onNodeWithContentDescription("停止 日历 新增日程").assertExists()
         ui.onNodeWithContentDescription("撤权 日历 新增日程").assertExists()
 
         val liveRegionNodes =
             ui
-                .onAllNodes(hasText("工作日程", substring = true))
+                .onAllNodes(hasText("日历", substring = true))
                 .fetchSemanticsNodes()
                 .filter { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite }
         assertTrue("Expected Polite liveRegion on active mobile execution banner", liveRegionNodes.isNotEmpty())

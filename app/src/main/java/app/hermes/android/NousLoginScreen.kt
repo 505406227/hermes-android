@@ -551,7 +551,7 @@ internal fun NousLoginScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                 ) {
                     if (pending && !reducedMotion) {
-                        LoadingIndicator(modifier = Modifier.size(18.dp))
+                        LoadingIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
@@ -567,7 +567,7 @@ internal fun NousLoginScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                 ) {
                     if (pending && !reducedMotion) {
-                        LoadingIndicator(modifier = Modifier.size(18.dp))
+                        LoadingIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(

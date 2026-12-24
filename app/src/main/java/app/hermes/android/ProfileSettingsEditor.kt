@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -30,8 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -84,7 +81,10 @@ internal fun ProfileSettingsEditor(
         store.stageDraft(owner, field, grant, next)
     }
 
-    fun edit(text: String = value, vendor: String = provider) {
+    fun edit(
+        text: String = value,
+        vendor: String = provider,
+    ) {
         feedback = ""
         val original = draft ?: BotFieldDraft(value, if (model) provider else "", signature)
         val same = text == initial?.fieldText(field).orEmpty() && (!model || vendor == initial?.provider.orEmpty())
@@ -99,9 +99,10 @@ internal fun ProfileSettingsEditor(
         feedback = ""
         scope.launch {
             try {
-                val confirmation = store.save(owner, initial, field, value, provider, confirmed, grant) {
-                    stage(current.copy(pending = true))
-                }
+                val confirmation =
+                    store.save(owner, initial, field, value, provider, confirmed, grant) {
+                        stage(current.copy(pending = true))
+                    }
                 if (confirmation == null) {
                     stage(null)
                     onSaved()
@@ -272,16 +273,32 @@ internal fun ProfileSettingsEditor(
         }
         if (draft?.reviewed == true && initial != null && !conflict) {
             val serverValue = if (model) "${initial.provider} / ${initial.model}" else initial.fieldText(field)
-            SettingsNoticeCard(text = "当前内容　" + serverValue.ifEmpty { "（空）" }, tone = HermesBadgeTone.Neutral)
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesSegmentedCard(index = 0, count = 1)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text("当前已保存内容", style = typography.labelMedium, color = scheme.onSurfaceVariant)
+                Text(serverValue.ifEmpty { "（空）" }, style = typography.bodyMedium, color = scheme.onSurface)
+            }
         }
     }
 
     if (discard) {
-        AlertDialog(
-            onDismissRequest = { discard = false },
-            title = { Text("放弃未保存的更改？") },
-            confirmButton = { TextButton(onClick = { stage(null); discard = false }) { Text("放弃") } },
-            dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } },
+        SettingsConfirmDialog(
+            title = "放弃未保存的更改？",
+            impact = "当前编辑的草稿将被清除。",
+            confirmLabel = "放弃",
+            cancelLabel = "继续编辑",
+            destructive = true,
+            onConfirm = {
+                stage(null)
+                discard = false
+            },
+            onDismiss = { discard = false },
         )
     }
 
@@ -319,13 +336,12 @@ internal fun ProfileSettingsEditor(
 
     val message = warning
     if (message != null) {
-        AlertDialog(
-            onDismissRequest = { warning = null },
-            containerColor = scheme.surfaceContainerHigh,
-            title = { Text("确认更改模型") },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = { save(true) }) { Text("确认更改") } },
-            dismissButton = { TextButton(onClick = { warning = null }) { Text("取消") } },
+        SettingsConfirmDialog(
+            title = "确认更改模型",
+            impact = message,
+            confirmLabel = "确认更改",
+            onConfirm = { save(true) },
+            onDismiss = { warning = null },
         )
     }
 }

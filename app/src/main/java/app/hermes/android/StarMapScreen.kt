@@ -259,7 +259,7 @@ internal fun StarMapScreen(
                     .weight(1f)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             if (loading && liveGraph == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

@@ -263,12 +263,12 @@ class ProjectIntroductionDeviceTest {
                 }
             }
             dragFromLocal(true)
-            ui.onNodeWithText("远端").assertIsSelected()
+            ui.onNodeWithText("服务器").assertIsSelected()
             dragFromLocal(false)
-            ui.onNodeWithText("本机").assertIsSelected()
+            ui.onNodeWithText("本地").assertIsSelected()
             ui.runOnIdle { enabled.value = false }
             dragFromLocal(true)
-            ui.onNodeWithText("本机").assertIsSelected()
+            ui.onNodeWithText("本地").assertIsSelected()
         }
         ui.runOnIdle { assertEquals(listOf(false, true, false, true), choices) }
     }
@@ -765,7 +765,7 @@ class ProjectIntroductionDeviceTest {
         assertTextWhole("Hermes Android")
         assertTextWhole("非官方客户端")
         ui.onAllNodesWithTag("connection-about").assertCountEquals(1)
-        ui.onAllNodesWithText("关于 Hermes").assertCountEquals(1)
+        ui.onAllNodesWithText("关于").assertCountEquals(1)
         ui.onNodeWithTag("login-address").performScrollTo().performTextReplacement("https://hermes.example.com")
         ui
             .onNodeWithTag("connection-about")

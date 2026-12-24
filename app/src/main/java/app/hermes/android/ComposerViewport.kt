@@ -45,9 +45,9 @@ internal fun composerViewport(
         // the IME, so removing the anchor would destroy the focused window and
         // silently clear the query. Resume compact layout after it is dismissed.
         !recording && !modelPickerOpen && (compact || height < 290.dp || lineHeight >= 32.dp && height < 420.dp)
-    val bar = if (inline) 10.dp else 66.dp
+    val bar = if (inline) 10.dp else 56.dp
     val line = lineHeight.coerceAtLeast(22.dp)
-    val field = if (inline) maxOf(56.dp, line + bar) else maxOf(110.dp, line + bar)
+    val field = if (inline) maxOf(56.dp, line + bar) else maxOf(96.dp, line + bar)
     val reserved = if (needsAnswer) maxOf(104.dp, height * .47f) else maxOf(60.dp, height * .40f)
     val pickerFloor = minOf(84.dp, (height - field).coerceAtLeast(0.dp))
     val dockLimit = maxOf(pickerFloor, height - field - 48.dp - if (needsAnswer) 96.dp else 60.dp)

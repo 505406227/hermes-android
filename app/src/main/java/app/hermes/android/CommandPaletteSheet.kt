@@ -1,8 +1,17 @@
 package app.hermes.android
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,14 +19,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,17 +45,17 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,8 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,10 +80,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+
+internal enum class TopSearchQuestionFilter(
+    val label: String,
+) {
+    All("全部"),
+    QuestionsOnly("仅看提问"),
+    Bookmarked("重点标记"),
+}
 
 internal sealed interface CommandPaletteDispatchResult {
     data class Executed(
@@ -84,8 +115,8 @@ internal sealed interface CommandPaletteDispatchResult {
 
 /**
  * Stateful controller for Section G Global Search & Command Palette.
- * Ready for direct wiring into `MainActivity.kt` / `ChatScreen.kt` (pull-down, search icon,
- * long-press shortcut, or external keyboard Ctrl/Cmd+K).
+ * Drives the Top-Bar Inline Expanding Search (in-chat search, question/bookmark filters,
+ * cross-session search, and quick commands) with top-down results flow.
  */
 internal class CommandPaletteController(
     private val usageTracker: CommandPaletteUsageTracker,
@@ -102,10 +133,13 @@ internal class CommandPaletteController(
     var selectedCategory by mutableStateOf<CommandPaletteCategory?>(null)
         private set
 
+    var questionFilter by mutableStateOf(TopSearchQuestionFilter.All)
+        private set
+
     var pendingConfirmation by mutableStateOf<CommandPaletteItem?>(null)
         private set
 
-    var confirmationNumber by androidx.compose.runtime.mutableLongStateOf(0L)
+    var confirmationNumber by mutableLongStateOf(0L)
         private set
 
     var blockedNotice by mutableStateOf<String?>(null)
@@ -113,6 +147,9 @@ internal class CommandPaletteController(
 
     var revision by mutableIntStateOf(0)
         private set
+
+    var visibleResultCount by mutableStateOf<Int?>(null)
+        internal set
 
     private var currentSnapshot by mutableStateOf(CommandPaletteDataSourceSnapshot())
     private var indexedItems by mutableStateOf<List<CommandPaletteItem>>(emptyList())
@@ -149,6 +186,7 @@ internal class CommandPaletteController(
         if (scopeChanged && currentSnapshot.scope.accountId.isNotBlank()) {
             query = ""
             selectedCategory = null
+            questionFilter = TopSearchQuestionFilter.All
             position = 0 to 0
             resumeQuery = false
         }
@@ -174,10 +212,16 @@ internal class CommandPaletteController(
     fun open(
         initialQuery: String = "",
         initialCategory: CommandPaletteCategory? = null,
+        initialQuestionFilter: TopSearchQuestionFilter = TopSearchQuestionFilter.All,
     ) {
-        if (!resumeQuery || initialQuery.isNotEmpty() || initialCategory != null) {
+        if (!resumeQuery ||
+            initialQuery.isNotEmpty() ||
+            initialCategory != null ||
+            initialQuestionFilter != TopSearchQuestionFilter.All
+        ) {
             query = initialQuery
-            selectedCategory = initialCategory
+            selectedCategory = if (initialQuestionFilter == TopSearchQuestionFilter.All) initialCategory else null
+            questionFilter = initialQuestionFilter
             position = 0 to 0
         }
         resumeQuery = false
@@ -191,6 +235,7 @@ internal class CommandPaletteController(
         visible = false
         pendingConfirmation = null
         blockedNotice = null
+        visibleResultCount = null
     }
 
     fun onQueryChange(next: String) {
@@ -203,12 +248,32 @@ internal class CommandPaletteController(
     }
 
     fun selectCategory(category: CommandPaletteCategory?) {
-        if (selectedCategory != category) {
+        if (selectedCategory != category || questionFilter != TopSearchQuestionFilter.All) {
             pendingConfirmation = null
             position = 0 to 0
         }
         selectedCategory = category
+        questionFilter = TopSearchQuestionFilter.All
         blockedNotice = null
+    }
+
+    fun selectQuestionFilter(next: TopSearchQuestionFilter) {
+        if (questionFilter != next || (next != TopSearchQuestionFilter.All && selectedCategory != null)) {
+            pendingConfirmation = null
+            position = 0 to 0
+        }
+        questionFilter = next
+        if (next != TopSearchQuestionFilter.All) {
+            selectedCategory = null
+        }
+        blockedNotice = null
+    }
+
+    fun submitFirstAvailable() {
+        if (!visible || pendingConfirmation != null || query.isBlank()) return
+        if (questionFilter != TopSearchQuestionFilter.All) return
+        val first = currentHits().firstOrNull { it.item.isAvailable } ?: return
+        submit(first.item)
     }
 
     fun currentHits(limit: Int = Int.MAX_VALUE): List<CommandPaletteSearchHit> =
@@ -361,11 +426,198 @@ internal fun groupCommandPaletteHits(
 }
 
 /**
- * Modal bottom sheet presenting the Section G unified Global Search & Command Palette.
- * Uses touch-first chips, edge-peeking horizontal categories (no persistent scrollbar),
- * bilingual highlight matching, safe direct execution, and explicit confirmation dialogs.
+ * Top-Bar inline search header bar matching [HermesTopBar] height & cutout insets:
+ * Back arrow + auto-focused search input pill + optional hit count + clear button.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TopBarInlineSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    onSubmitFirst: () -> Unit,
+    modifier: Modifier = Modifier,
+    compactHeight: Boolean = HermesDesign.windowProfile.metrics.isShortHeight,
+    resultCount: Int? = null,
+    focusRequester: FocusRequester = remember { FocusRequester() },
+    autoFocus: Boolean = true,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val sizes = HermesDesign.dimens.sizes
+    val pillShape = RoundedCornerShape(22.dp)
+
+    if (autoFocus) {
+        LaunchedEffect(focusRequester) {
+            focusRequester.requestFocus()
+        }
+    }
+
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .background(scheme.surface)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .heightIn(min = if (compactHeight) sizes.minTouchTarget else sizes.topBarHeight)
+                .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        HermesIconButton(
+            icon = AppIconName.Back,
+            contentDescription = "关闭搜索",
+            onClick = onClose,
+            modifier = Modifier.testTag("topbar-search-back"),
+        )
+        Row(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 42.dp)
+                    .clip(pillShape)
+                    .background(scheme.surfaceContainerHighest, pillShape)
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AppIcon(name = AppIconName.Search, size = 18.dp, tint = scheme.onSurfaceVariant)
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "搜索对话、提问和功能",
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                    cursorBrush = SolidColor(scheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmitFirst() }, onGo = { onSubmitFirst() }),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .semantics { contentDescription = "搜索对话、提问和功能" }
+                            .testTag("command-palette-input"),
+                )
+            }
+            if (query.isNotEmpty()) {
+                if (resultCount != null) {
+                    HermesTonalBadge(text = "$resultCount", tone = HermesBadgeTone.Primary)
+                }
+                HermesIconButton(
+                    icon = AppIconName.Close,
+                    contentDescription = "清除搜索内容",
+                    onClick = { onQueryChange("") },
+                    compact = true,
+                    glyphSize = 18.dp,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Downward-flowing search & timeline-filter dropdown anchored directly below an inline-morphed
+ * [TopBar]. Never pops from the bottom of the screen.
+ */
+@Composable
+internal fun TopSearchDropdownPanel(
+    controller: CommandPaletteController,
+    modifier: Modifier = Modifier,
+    onSearchHistory: ((String) -> Boolean)? = null,
+    scopeLabel: String? = null,
+    onRefresh: (() -> Unit)? = null,
+    timelineNodes: List<ConversationTimelineNode> = emptyList(),
+    questionsOnlyReadingMode: Boolean = false,
+    onToggleQuestionsOnly: ((Boolean) -> Unit)? = null,
+    onJumpToTimelineNode: ((ConversationTimelineNode) -> Unit)? = null,
+    onToggleTimelineBookmark: ((ConversationTimelineNode) -> Unit)? = null,
+) {
+    val reducedMotion = rememberReducedMotion()
+    val scheme = MaterialTheme.colorScheme
+    val sheetShape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+
+    if (controller.visible) {
+        BackHandler { controller.close() }
+    }
+
+    AnimatedVisibility(
+        visible = controller.visible,
+        modifier = modifier.fillMaxSize().zIndex(20f),
+        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(140)),
+        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(120)),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = controller::close,
+                    ),
+        ) {
+            AnimatedVisibility(
+                visible = controller.visible,
+                modifier = Modifier.align(Alignment.TopCenter),
+                enter =
+                    if (reducedMotion) {
+                        fadeIn(snap())
+                    } else {
+                        expandVertically(tween(200), expandFrom = Alignment.Top) + fadeIn(tween(150))
+                    },
+                exit =
+                    if (reducedMotion) {
+                        fadeOut(snap())
+                    } else {
+                        shrinkVertically(tween(150), shrinkTowards = Alignment.Top) + fadeOut(tween(120))
+                    },
+            ) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(sheetShape)
+                            .background(scheme.surface, sheetShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            ).imePadding()
+                            .testTag("command-palette-sheet"),
+                ) {
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                    TopSearchResultsBody(
+                        controller = controller,
+                        onSearchHistory = onSearchHistory,
+                        scopeLabel = scopeLabel,
+                        onRefresh = onRefresh,
+                        timelineNodes = timelineNodes,
+                        questionsOnlyReadingMode = questionsOnlyReadingMode,
+                        onToggleQuestionsOnly = onToggleQuestionsOnly,
+                        onJumpToTimelineNode = onJumpToTimelineNode,
+                        onToggleTimelineBookmark = onToggleTimelineBookmark,
+                    )
+                }
+            }
+        }
+    }
+
+    CommandPaletteConfirmDialog(controller)
+}
+
+/**
+ * Top-anchored inline expanding search overlay uniting in-chat search, timeline filters
+ * (`全部` / `仅看提问` / `重点标记`), cross-session search, and quick commands.
+ * Flows downward directly from the top bar — NEVER uses a bottom sheet.
+ */
 @Composable
 internal fun CommandPaletteSheet(
     controller: CommandPaletteController,
@@ -373,13 +625,98 @@ internal fun CommandPaletteSheet(
     onSearchHistory: ((String) -> Boolean)? = null,
     scopeLabel: String? = null,
     onRefresh: (() -> Unit)? = null,
+    timelineNodes: List<ConversationTimelineNode> = emptyList(),
+    questionsOnlyReadingMode: Boolean = false,
+    onToggleQuestionsOnly: ((Boolean) -> Unit)? = null,
+    onJumpToTimelineNode: ((ConversationTimelineNode) -> Unit)? = null,
+    onToggleTimelineBookmark: ((ConversationTimelineNode) -> Unit)? = null,
+    includeTopBar: Boolean = true,
+    applyStatusBarsPadding: Boolean = true,
 ) {
     if (!controller.visible) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scheme = MaterialTheme.colorScheme
+    val sheetShape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
     val focusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = controller.visible) { controller.close() }
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .zIndex(30f)
+                .background(Color.Black.copy(alpha = 0.28f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = controller::close,
+                ),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .clip(sheetShape)
+                    .background(scheme.surface, sheetShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ).then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .testTag("command-palette-sheet"),
+        ) {
+            if (includeTopBar) {
+                TopBarInlineSearchBar(
+                    query = controller.query,
+                    onQueryChange = controller::onQueryChange,
+                    onClose = controller::close,
+                    onSubmitFirst = controller::submitFirstAvailable,
+                    resultCount = controller.visibleResultCount,
+                    focusRequester = focusRequester,
+                    autoFocus = true,
+                )
+            }
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+            TopSearchResultsBody(
+                controller = controller,
+                onSearchHistory = onSearchHistory,
+                scopeLabel = scopeLabel,
+                onRefresh = onRefresh,
+                timelineNodes = timelineNodes,
+                questionsOnlyReadingMode = questionsOnlyReadingMode,
+                onToggleQuestionsOnly = onToggleQuestionsOnly,
+                onJumpToTimelineNode = onJumpToTimelineNode,
+                onToggleTimelineBookmark = onToggleTimelineBookmark,
+            )
+        }
+    }
+
+    CommandPaletteConfirmDialog(controller)
+}
+
+@Composable
+private fun TopSearchResultsBody(
+    controller: CommandPaletteController,
+    onSearchHistory: ((String) -> Boolean)?,
+    scopeLabel: String?,
+    onRefresh: (() -> Unit)?,
+    timelineNodes: List<ConversationTimelineNode>,
+    questionsOnlyReadingMode: Boolean,
+    onToggleQuestionsOnly: ((Boolean) -> Unit)?,
+    onJumpToTimelineNode: ((ConversationTimelineNode) -> Unit)?,
+    onToggleTimelineBookmark: ((ConversationTimelineNode) -> Unit)?,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val today = remember { LocalDate.now() }
     val query = controller.query
     val revision = controller.revision
     val category = controller.selectedCategory
+    val questionFilter = controller.questionFilter
+
     var ranked by remember(controller, query, revision) {
         mutableStateOf<List<CommandPaletteSearchHit>?>(null)
     }
@@ -392,12 +729,40 @@ internal fun CommandPaletteSheet(
         }
     val categoryCounts = remember(ranked) { ranked.orEmpty().groupingBy { it.item.category }.eachCount() }
     LaunchedEffect(ranked, category) {
-        if (category != null && !ranked.isNullOrEmpty() && category !in categoryCounts) controller.selectCategory(null)
+        if (category != null && !ranked.isNullOrEmpty() && category !in categoryCounts) {
+            controller.selectCategory(null)
+        }
     }
-    val results = androidx.compose.runtime.key(query, category) { rememberLazyListState() }
-    LaunchedEffect(query, category, ranked != null) {
+
+    val bookmarkedCount = remember(timelineNodes) { timelineNodes.count { it.bookmarked } }
+    val filteredTimelineNodes =
+        remember(timelineNodes, query, questionFilter) {
+            if (questionFilter == TopSearchQuestionFilter.All) {
+                emptyList()
+            } else {
+                filterTimelineNodes(
+                    timelineNodes,
+                    TimelineFilter(
+                        query = query,
+                        bookmarkedOnly = questionFilter == TopSearchQuestionFilter.Bookmarked,
+                    ),
+                )
+            }
+        }
+
+    LaunchedEffect(questionFilter, hits.size, ranked, filteredTimelineNodes.size) {
+        controller.visibleResultCount =
+            if (questionFilter == TopSearchQuestionFilter.All) {
+                ranked?.let { hits.size }
+            } else {
+                filteredTimelineNodes.size
+            }
+    }
+
+    val results = key(query, category, questionFilter) { rememberLazyListState() }
+    LaunchedEffect(query, category, questionFilter, ranked != null) {
         val (index, offset) = controller.position
-        if (ranked != null && results.firstVisibleItemIndex == 0 && index > 0) {
+        if (questionFilter == TopSearchQuestionFilter.All && ranked != null && results.firstVisibleItemIndex == 0 && index > 0) {
             results.scrollToItem(index, offset)
         }
     }
@@ -420,97 +785,209 @@ internal fun CommandPaletteSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = controller::close,
-        sheetState = sheetState,
-        dragHandle = { HermesBottomSheetHandle() },
-        containerColor = hermesSurfaceColor(HermesSurfaceLevel.Low),
-        modifier = modifier.testTag("command-palette-sheet"),
-    ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-            val enlarged = LocalDensity.current.fontScale >= 1.4f
-            val dense = enlarged || maxWidth < 360.dp
-            val scrollFilters = maxHeight < (if (enlarged) 300.dp else 220.dp)
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = if (dense) 12.dp else 16.dp),
-                verticalArrangement = Arrangement.spacedBy(if (dense) 6.dp else 10.dp),
-            ) {
-                CommandPaletteSearchInput(
-                    query = query,
-                    onQueryChange = controller::onQueryChange,
-                    onSubmitFirst = {
-                        if (query.isNotBlank()) {
-                            groups
-                                .asSequence()
-                                .flatMap { it.hits.asSequence() }
-                                .firstOrNull { it.item.isAvailable }
-                                ?.let { submitVisible(it.item) }
-                        }
-                    },
-                    focusRequester = focusRequester,
-                    resultCount = if (dense) null else ranked?.let { hits.size },
-                )
-                // This effect belongs to the sheet window that owns the field.
-                LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val enlarged = LocalDensity.current.fontScale >= 1.4f
+        val dense = enlarged || maxWidth < 360.dp
+        val scrollFilters = maxHeight < (if (enlarged) 260.dp else 190.dp)
+        val listHeight =
+            if (maxHeight.value.isFinite()) {
+                (maxHeight * 0.72f).coerceIn(140.dp, 460.dp)
+            } else {
+                420.dp
+            }
 
-                if (!scrollFilters) {
-                    CommandPaletteCategoryStrip(
-                        selected = controller.selectedCategory,
-                        counts = categoryCounts,
-                        onSelect = controller::selectCategory,
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = if (dense) 12.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (dense) 6.dp else 8.dp),
+        ) {
+            if (!scrollFilters) {
+                Spacer(Modifier.height(2.dp))
+                TopSearchFilterChipStrip(
+                    questionFilter = questionFilter,
+                    selectedCategory = category,
+                    categoryCounts = categoryCounts,
+                    questionCount = timelineNodes.size,
+                    bookmarkedCount = bookmarkedCount,
+                    onSelectQuestionFilter = controller::selectQuestionFilter,
+                    onSelectCategory = controller::selectCategory,
+                )
+            }
+
+            val notice = controller.blockedNotice
+            if (notice != null && !scrollFilters) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(LocalHermesSemanticColors.current.warningContainer)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = notice,
+                        color = LocalHermesSemanticColors.current.onWarningContainer,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-                val notice = controller.blockedNotice
-                if (notice != null && !scrollFilters) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(LocalHermesSemanticColors.current.warningContainer)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = notice,
-                            color = LocalHermesSemanticColors.current.onWarningContainer,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+            }
 
-                // Keep one bounded viewport through loading, no match and ready.
-                // Otherwise the sheet collapses to one line between keystrokes
-                // and its anchor moves under the keyboard and the user's finger.
-                androidx.compose.runtime.key(query, category) {
-                    LazyColumn(
-                        state = results,
-                        modifier = Modifier.fillMaxWidth().height(460.dp).testTag("command-palette-results"),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (scrollFilters) {
-                            item("filters") {
-                                CommandPaletteCategoryStrip(
-                                    selected = controller.selectedCategory,
-                                    counts = categoryCounts,
-                                    onSelect = controller::selectCategory,
+            // Keep one bounded downward-flowing viewport through loading, no match and ready.
+            key(query, category, questionFilter) {
+                LazyColumn(
+                    state = results,
+                    modifier = Modifier.fillMaxWidth().height(listHeight).testTag("command-palette-results"),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (scrollFilters) {
+                        item("filters") {
+                            TopSearchFilterChipStrip(
+                                questionFilter = questionFilter,
+                                selectedCategory = category,
+                                categoryCounts = categoryCounts,
+                                questionCount = timelineNodes.size,
+                                bookmarkedCount = bookmarkedCount,
+                                onSelectQuestionFilter = controller::selectQuestionFilter,
+                                onSelectCategory = controller::selectCategory,
+                            )
+                        }
+                    }
+                    if (notice != null && scrollFilters) {
+                        item("notice") {
+                            SettingsNoticeCard(text = notice, tone = HermesBadgeTone.Warning)
+                        }
+                    }
+
+                    if (questionFilter != TopSearchQuestionFilter.All) {
+                        if (questionFilter == TopSearchQuestionFilter.QuestionsOnly && onToggleQuestionsOnly != null) {
+                            item("questions-only-toggle") {
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 6.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                if (questionsOnlyReadingMode) {
+                                                    scheme.primaryContainer
+                                                } else {
+                                                    scheme.surfaceContainerLow
+                                                },
+                                            ).clickable(role = Role.Button) {
+                                                onToggleQuestionsOnly(!questionsOnlyReadingMode)
+                                                controller.close()
+                                            }.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (questionsOnlyReadingMode) "正在仅看提问 · 点击恢复全部" else "在对话中仅看提问",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color =
+                                            if (questionsOnlyReadingMode) {
+                                                scheme.onPrimaryContainer
+                                            } else {
+                                                scheme.onSurface
+                                            },
+                                    )
+                                    AppIcon(
+                                        name = if (questionsOnlyReadingMode) AppIconName.Check else AppIconName.ChevronRight,
+                                        size = 16.dp,
+                                        tint =
+                                            if (questionsOnlyReadingMode) {
+                                                scheme.onPrimaryContainer
+                                            } else {
+                                                scheme.onSurfaceVariant
+                                            },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (filteredTimelineNodes.isEmpty()) {
+                            item("timeline-empty") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text =
+                                            when {
+                                                timelineNodes.isEmpty() -> "当前对话还没有提问"
+                                                questionFilter == TopSearchQuestionFilter.Bookmarked -> "还没有重点标记的提问"
+                                                query.isNotBlank() -> "没有与「$query」匹配的提问"
+                                                else -> "当前筛选下暂无提问"
+                                            },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = scheme.onSurface,
+                                    )
+                                    if (questionFilter == TopSearchQuestionFilter.Bookmarked && timelineNodes.isNotEmpty()) {
+                                        Text(
+                                            text = "在「仅看提问」中点击星标，即可加入重点标记",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = scheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            item("timeline-header") {
+                                Text(
+                                    text =
+                                        if (questionFilter == TopSearchQuestionFilter.Bookmarked) {
+                                            "重点标记 · ${filteredTimelineNodes.size} 问"
+                                        } else {
+                                            "当前对话提问 · ${filteredTimelineNodes.size} 问"
+                                        },
+                                    color = scheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp, start = 4.dp),
+                                )
+                            }
+                            itemsIndexed(
+                                items = filteredTimelineNodes,
+                                key = { _, node -> "timeline:${node.id}" },
+                            ) { index, node ->
+                                TopSearchTimelineNodeRow(
+                                    node = node,
+                                    index = index,
+                                    groupSize = filteredTimelineNodes.size,
+                                    today = today,
+                                    onJump =
+                                        if (onJumpToTimelineNode != null) {
+                                            {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onJumpToTimelineNode(node)
+                                                controller.close()
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    onToggleBookmark =
+                                        if (onToggleTimelineBookmark != null) {
+                                            {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleTimelineBookmark(node)
+                                            }
+                                        } else {
+                                            null
+                                        },
                                 )
                             }
                         }
-                        if (notice != null && scrollFilters) {
-                            item("notice") {
-                                SettingsNoticeCard(text = notice, tone = HermesBadgeTone.Warning)
-                            }
-                        }
+                    } else {
                         if (scopeLabel != null) {
                             item("scope") {
                                 Text(
                                     scopeLabel,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
                             }
                         }
@@ -554,7 +1031,7 @@ internal fun CommandPaletteSheet(
                             item(key = "header:${group.title}") {
                                 Text(
                                     text = group.title,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = scheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(top = 10.dp, bottom = 4.dp, start = 4.dp),
@@ -578,135 +1055,196 @@ internal fun CommandPaletteSheet(
             }
         }
     }
+}
 
-    val confirmItem = controller.pendingConfirmation
-    if (confirmItem != null) {
-        val reviewNumber = controller.confirmationNumber
-        AlertDialog(
-            onDismissRequest = { controller.dismissPendingConfirmation(reviewNumber) },
-            title = {
-                Text(if (confirmItem.target is CommandPaletteTarget.SelectModel) "切换当前模型？" else confirmItem.title)
-            },
-            text = {
+@Composable
+private fun CommandPaletteConfirmDialog(controller: CommandPaletteController) {
+    val confirmItem = controller.pendingConfirmation ?: return
+    val reviewNumber = controller.confirmationNumber
+    AlertDialog(
+        onDismissRequest = { controller.dismissPendingConfirmation(reviewNumber) },
+        title = {
+            Text(if (confirmItem.target is CommandPaletteTarget.SelectModel) "切换当前模型？" else confirmItem.title)
+        },
+        text = {
+            Text(
+                confirmItem.confirmationMessage ?: "确认执行「${confirmItem.title}」吗？",
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = { controller.dismissPendingConfirmation(reviewNumber) }) {
+                Text("取消")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { controller.confirmPending(confirmItem, reviewNumber) }) {
                 Text(
-                    confirmItem.confirmationMessage ?: "确认执行「${confirmItem.title}」吗？",
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    style = MaterialTheme.typography.bodyMedium,
+                    when (confirmItem.target) {
+                        is CommandPaletteTarget.SelectModel -> "确认切换"
+                        is CommandPaletteTarget.RunSystemAction -> "打开"
+                        else -> "确认执行"
+                    },
                 )
-            },
-            dismissButton = {
-                TextButton(onClick = { controller.dismissPendingConfirmation(reviewNumber) }) {
-                    Text("取消")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { controller.confirmPending(confirmItem, reviewNumber) }) {
-                    Text(
-                        when (confirmItem.target) {
-                            is CommandPaletteTarget.SelectModel -> "确认切换"
-                            is CommandPaletteTarget.RunSystemAction -> "打开"
-                            else -> "确认执行"
-                        },
-                    )
-                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun TopSearchFilterChipStrip(
+    questionFilter: TopSearchQuestionFilter,
+    selectedCategory: CommandPaletteCategory?,
+    categoryCounts: Map<CommandPaletteCategory, Int>,
+    questionCount: Int,
+    bookmarkedCount: Int,
+    onSelectQuestionFilter: (TopSearchQuestionFilter) -> Unit,
+    onSelectCategory: (CommandPaletteCategory?) -> Unit,
+) {
+    val visibleCategories =
+        remember(categoryCounts, selectedCategory) {
+            CommandPaletteCategory.entries.filter { it == selectedCategory || (categoryCounts[it] ?: 0) > 0 }
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("top-search-filter-chips"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HermesFilterChip(
+            label = TopSearchQuestionFilter.All.label,
+            selected = questionFilter == TopSearchQuestionFilter.All && selectedCategory == null,
+            count = categoryCounts.values.sum().takeIf { it > 0 },
+            onClick = {
+                onSelectQuestionFilter(TopSearchQuestionFilter.All)
+                onSelectCategory(null)
             },
         )
+        HermesFilterChip(
+            label = TopSearchQuestionFilter.QuestionsOnly.label,
+            selected = questionFilter == TopSearchQuestionFilter.QuestionsOnly,
+            count = questionCount.takeIf { it > 0 },
+            onClick = {
+                onSelectQuestionFilter(
+                    if (questionFilter == TopSearchQuestionFilter.QuestionsOnly) {
+                        TopSearchQuestionFilter.All
+                    } else {
+                        TopSearchQuestionFilter.QuestionsOnly
+                    },
+                )
+            },
+        )
+        HermesFilterChip(
+            label = TopSearchQuestionFilter.Bookmarked.label,
+            selected = questionFilter == TopSearchQuestionFilter.Bookmarked,
+            count = bookmarkedCount.takeIf { it > 0 },
+            onClick = {
+                onSelectQuestionFilter(
+                    if (questionFilter == TopSearchQuestionFilter.Bookmarked) {
+                        TopSearchQuestionFilter.All
+                    } else {
+                        TopSearchQuestionFilter.Bookmarked
+                    },
+                )
+            },
+        )
+        visibleCategories.forEach { category ->
+            HermesFilterChip(
+                label = category.labelZh,
+                selected = questionFilter == TopSearchQuestionFilter.All && selectedCategory == category,
+                count = categoryCounts[category],
+                onClick = {
+                    onSelectCategory(if (selectedCategory == category) null else category)
+                },
+            )
+        }
+        Spacer(Modifier.width(8.dp))
     }
 }
 
 @Composable
-private fun CommandPaletteSearchInput(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onSubmitFirst: () -> Unit,
-    focusRequester: FocusRequester,
-    resultCount: Int?,
+private fun TopSearchTimelineNodeRow(
+    node: ConversationTimelineNode,
+    index: Int,
+    groupSize: Int,
+    today: LocalDate,
+    onJump: (() -> Unit)?,
+    onToggleBookmark: (() -> Unit)?,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(20.dp)
+    val shape = hermesSegmentedShape(index, groupSize)
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = HandTarget)
                 .clip(shape)
-                .background(scheme.surfaceContainerHighest, shape)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .background(scheme.surfaceContainer, shape)
+                .then(if (onJump != null) Modifier.clickable(role = Role.Button, onClick = onJump) else Modifier)
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                .testTag("top-search-question:${node.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AppIcon(name = AppIconName.Search, size = 18.dp, tint = scheme.onSurfaceVariant)
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = "搜索对话和功能",
-                    color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = "第 ${node.turnNumber} 问",
+                    style = MaterialTheme.typography.labelMedium.tabular(),
+                    color = scheme.primary,
+                    fontWeight = FontWeight.SemiBold,
                 )
+                if (node.dateKey != null) {
+                    Text(
+                        text =
+                            buildString {
+                                append(formatTimelineDateLabel(node.dateKey, today))
+                                if (node.timeLabel.isNotEmpty()) {
+                                    append(" · ")
+                                    append(node.timeLabel)
+                                }
+                            },
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (!node.loadedInTranscript) {
+                    HermesTonalBadge(
+                        text = "更早历史",
+                        tone = HermesBadgeTone.Waiting,
+                        tabular = false,
+                    )
+                }
             }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
-                cursorBrush = SolidColor(scheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { onSubmitFirst() }),
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                        .semantics { contentDescription = "搜索本机已载入的对话和功能" }
-                        .testTag("command-palette-input"),
+            Text(
+                text = node.preview,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        if (query.isNotEmpty()) {
-            if (resultCount != null) HermesTonalBadge(text = "$resultCount", tone = HermesBadgeTone.Primary)
+        if (onToggleBookmark != null) {
             HermesIconButton(
-                icon = AppIconName.Close,
-                contentDescription = "清除搜索内容",
-                onClick = { onQueryChange("") },
+                icon = if (node.bookmarked) AppIconName.Star else AppIconName.StarOff,
+                contentDescription = if (node.bookmarked) "取消重点标记" else "标记为重点提问",
                 compact = true,
+                selected = node.bookmarked,
+                tint = if (node.bookmarked) scheme.tertiary else scheme.onSurfaceVariant,
                 glyphSize = 18.dp,
+                onClick = onToggleBookmark,
             )
         }
-    }
-}
-
-@Composable
-private fun CommandPaletteCategoryStrip(
-    selected: CommandPaletteCategory?,
-    counts: Map<CommandPaletteCategory, Int>,
-    onSelect: (CommandPaletteCategory?) -> Unit,
-) {
-    val visibleCategories =
-        remember(counts, selected) {
-            CommandPaletteCategory.entries.filter { it == selected || (counts[it] ?: 0) > 0 }
-        }
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        HermesFilterChip(
-            label = "全部",
-            selected = selected == null,
-            count = counts.values.sum().takeIf { it > 0 },
-            onClick = { onSelect(null) },
-        )
-        visibleCategories.forEach { category ->
-            HermesFilterChip(
-                label = category.labelZh,
-                selected = selected == category,
-                count = counts[category],
-                onClick = { onSelect(if (selected == category) null else category) },
-            )
-        }
-        Spacer(Modifier.width(8.dp))
     }
 }
 
@@ -725,7 +1263,7 @@ private fun CommandPaletteHitRow(
         if (item.isAvailable) {
             scheme.surfaceContainer
         } else {
-            scheme.surfaceContainerLow.copy(alpha = 0.72f)
+            scheme.surfaceContainerLow
         }
     val titleColor = if (item.isAvailable) scheme.onSurface else scheme.onSurfaceVariant
     val subtitleColor = scheme.onSurfaceVariant

@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -63,7 +62,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -155,7 +153,7 @@ fun resolveHermesStateTonePalette(tone: HermesStateTone): HermesTonePalette {
                 onContainer = semantic.offline.onContainer,
                 accent = semantic.offline.accent,
                 border = colors.outlineVariant,
-                badgeContainer = colors.surfaceContainerLowest,
+                badgeContainer = colors.surfaceContainerHigh,
                 badgeContent = colors.onSurface,
             )
         HermesStateTone.Warn ->
@@ -191,7 +189,7 @@ fun resolveHermesStateTonePalette(tone: HermesStateTone): HermesTonePalette {
                 onContainer = colors.onPrimaryContainer,
                 accent = colors.primary,
                 border = Color.Transparent,
-                badgeContainer = colors.surfaceContainerLowest,
+                badgeContainer = colors.surfaceContainerHigh,
                 badgeContent = colors.primary,
             )
     }
@@ -205,22 +203,6 @@ data class HermesBannerAction(
     val enabled: Boolean = true,
     val icon: HermesIcon? = null,
     val onClick: () -> Unit,
-)
-
-enum class HermesBatchItemStatus {
-    Succeeded,
-    Failed,
-    Retrying,
-    Pending,
-}
-
-@Immutable
-data class HermesPartialBatchItem(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val status: HermesBatchItemStatus,
-    val statusLabel: String? = null,
 )
 
 /** 6 表情回应白名单（单用户每条消息仅允许单选，count == 1 时不显示数字）。 */
@@ -751,7 +733,7 @@ private fun HermesBannerActionChip(
     val styles = HermesDesign.textStyles
     val bgColor =
         when {
-            action.destructive -> colors.surfaceContainerLowest
+            action.destructive -> colors.surfaceContainerHigh
             action.emphasized -> colors.primary
             tone == HermesStateTone.Neutral -> colors.surfaceContainer
             else -> palette.onContainer.copy(alpha = 0.10f)
@@ -776,13 +758,14 @@ private fun HermesBannerActionChip(
                 ),
         contentAlignment = Alignment.Center,
     ) {
+        val chipShape = RoundedCornerShape(12.dp)
         Row(
             modifier =
                 Modifier
                     .graphicsLayer { alpha = if (action.enabled) 1f else 0.48f }
                     .heightIn(min = 32.dp)
-                    .clip(CircleShape)
-                    .background(bgColor, CircleShape)
+                    .clip(chipShape)
+                    .background(bgColor, chipShape)
                     .padding(horizontal = 12.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -842,54 +825,6 @@ private fun HermesLivePulseDot(
     )
 }
 
-/**
- * 骨架屏闪烁占位（`1450ms` 线性扫光，`LocalHermesReducedMotion = true` 自动退化为静态表面色）。
- */
-@Composable
-fun HermesSkeletonShimmer(
-    modifier: Modifier = Modifier,
-    cornerRadius: Dp = 8.dp,
-) {
-    val colors = HermesDesign.colors
-    val reducedMotion = rememberHermesReducedMotion()
-    val shape = RoundedCornerShape(cornerRadius)
-
-    if (reducedMotion) {
-        Box(
-            modifier =
-                modifier
-                    .clip(shape)
-                    .background(colors.surfaceContainer, shape),
-        )
-        return
-    }
-
-    val transition = rememberInfiniteTransition(label = "hermesShimmer")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = HermesMotionTokens.ShimmerMotion.infiniteSweepSpec(),
-        label = "hermesShimmerShift",
-    )
-    val brush =
-        Brush.linearGradient(
-            colors =
-                listOf(
-                    colors.surfaceContainer,
-                    colors.surfaceContainerHigh,
-                    colors.surfaceContainer,
-                ),
-            start = Offset(shift - 300f, 0f),
-            end = Offset(shift, 0f),
-        )
-    Box(
-        modifier =
-            modifier
-                .clip(shape)
-                .background(brush = brush, shape = shape),
-    )
-}
-
 /** Art remains decorative when the parent already names the empty object. */
 @Composable
 fun HermesEmptyStateArt(
@@ -906,13 +841,7 @@ fun HermesEmptyStateArt(
             .size(diameter)
             .testTag("hermes-empty-state-art")
             .background(
-                Brush.radialGradient(
-                    listOf(
-                        colors.primaryContainer.copy(alpha = .76f),
-                        colors.tertiaryContainer.copy(alpha = .14f),
-                        Color.Transparent,
-                    ),
-                ),
+                colors.primaryContainer.copy(alpha = 0.55f),
                 CircleShape,
             ),
         contentAlignment = Alignment.Center,
@@ -992,381 +921,6 @@ fun HermesEmptyState(
                     )
                 }
             }
-        }
-    }
-}
-
-/**
- * 部分成功分项重试卡片（多附件 / 多 Bot 局部失败：仅重试失败项，绝不重传或重复触发已成功项）。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun HermesPartialBatchCard(
-    title: String,
-    items: List<HermesPartialBatchItem>,
-    onRetryItem: (HermesPartialBatchItem) -> Unit,
-    onRetryAllFailed: () -> Unit,
-    modifier: Modifier = Modifier,
-    subtitle: String? = "已成功的项目无需重传，可仅重试失败项。",
-    retryingBatch: Boolean = false,
-    onIgnoreFailed: (() -> Unit)? = null,
-) {
-    val colors = HermesDesign.colors
-    val semantic = HermesDesign.semanticColors
-    val dimens = HermesDesign.dimens
-    val styles = HermesDesign.textStyles
-
-    val succeededCount = items.count { it.status == HermesBatchItemStatus.Succeeded }
-    val failedCount = items.count { it.status == HermesBatchItemStatus.Failed }
-    val allSucceeded = items.isNotEmpty() && succeededCount == items.size
-    val cardTone = if (allSucceeded) HermesStateTone.Ok else HermesStateTone.Neutral
-    val palette = resolveHermesStateTonePalette(cardTone)
-    val shape = RoundedCornerShape(dimens.radii.cardLarge)
-
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(if (allSucceeded) palette.container else colors.surfaceContainerLow, shape)
-                .border(
-                    width = 1.dp,
-                    color = if (allSucceeded) Color.Transparent else colors.outlineVariant,
-                    shape = shape,
-                ).padding(horizontal = 13.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HermesIconGlyph(
-                icon = if (allSucceeded) HermesIcon.Check else HermesIcon.Folder,
-                contentDescription = null,
-                size = dimens.sizes.iconMedium,
-                tint = if (allSucceeded) palette.onContainer else colors.onSurface,
-            )
-            Text(
-                text = title,
-                style = styles.bannerTitle,
-                color = if (allSucceeded) palette.onContainer else colors.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                modifier =
-                    Modifier
-                        .clip(CircleShape)
-                        .background(palette.badgeContainer, CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = "$succeededCount/${items.size}",
-                    style = styles.badgeTabular,
-                    color = palette.badgeContent,
-                )
-            }
-        }
-
-        if (!allSucceeded && !subtitle.isNullOrBlank()) {
-            Text(
-                text = subtitle,
-                style = styles.bannerBody,
-                color = colors.onSurfaceVariant,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(dimens.spacing.tight)) {
-            items.forEach { item ->
-                val isFailed = item.status == HermesBatchItemStatus.Failed
-                val rowShape = RoundedCornerShape(dimens.radii.md)
-                val dotColor =
-                    when (item.status) {
-                        HermesBatchItemStatus.Succeeded -> semantic.success
-                        HermesBatchItemStatus.Failed -> semantic.danger
-                        HermesBatchItemStatus.Retrying -> colors.primary
-                        HermesBatchItemStatus.Pending -> colors.outline
-                    }
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(rowShape)
-                            .background(if (isFailed) colors.surface else colors.surfaceContainerLowest, rowShape)
-                            .border(
-                                width = 1.dp,
-                                color = if (isFailed) semantic.danger else colors.outlineVariant,
-                                shape = rowShape,
-                            ).padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        HermesMiddleEllipsisText(
-                            filename = item.title,
-                            style = styles.bannerBody.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onSurface,
-                            maxDisplayWeight = 24f,
-                        )
-                        Text(
-                            text = item.subtitle,
-                            style = styles.messageMeta,
-                            color = if (isFailed) semantic.danger else colors.onSurfaceVariant,
-                        )
-                    }
-                    if (isFailed) {
-                        HermesBannerActionChip(
-                            action =
-                                HermesBannerAction(
-                                    label = "重试",
-                                    destructive = true,
-                                    onClick = { onRetryItem(item) },
-                                ),
-                            tone = HermesStateTone.Error,
-                            palette = resolveHermesStateTonePalette(HermesStateTone.Error),
-                        )
-                    } else {
-                        val pillBg =
-                            when (item.status) {
-                                HermesBatchItemStatus.Succeeded -> semantic.successContainer
-                                HermesBatchItemStatus.Retrying -> colors.primaryContainer
-                                else -> colors.surfaceContainerHigh
-                            }
-                        val pillFg =
-                            when (item.status) {
-                                HermesBatchItemStatus.Succeeded -> semantic.onSuccessContainer
-                                HermesBatchItemStatus.Retrying -> colors.onPrimaryContainer
-                                else -> colors.onSurfaceVariant
-                            }
-                        val defaultStatus =
-                            when (item.status) {
-                                HermesBatchItemStatus.Succeeded -> "已完成"
-                                HermesBatchItemStatus.Retrying -> "重试中…"
-                                HermesBatchItemStatus.Pending -> "等待中"
-                                HermesBatchItemStatus.Failed -> "失败"
-                            }
-                        Box(
-                            modifier =
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(pillBg, CircleShape)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = item.statusLabel ?: defaultStatus,
-                                style = styles.badgeTabular,
-                                color = pillFg,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!allSucceeded && failedCount > 0) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                HermesBannerActionChip(
-                    action =
-                        HermesBannerAction(
-                            label = if (retryingBatch) "正在重试失败项…" else "仅重试失败项（$failedCount）",
-                            emphasized = true,
-                            enabled = !retryingBatch,
-                            icon = HermesIcon.Refresh,
-                            onClick = onRetryAllFailed,
-                        ),
-                    tone = HermesStateTone.Neutral,
-                    palette = palette,
-                )
-                if (onIgnoreFailed != null) {
-                    HermesBannerActionChip(
-                        action =
-                            HermesBannerAction(
-                                label = "忽略失败项继续",
-                                onClick = onIgnoreFailed,
-                            ),
-                        tone = HermesStateTone.Neutral,
-                        palette = palette,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** 将秒数格式化为等宽中文耗时（如 `12 分 48 秒` 或 `1 小时 02 分 15 秒`）。 */
-fun formatHermesElapsedChinese(elapsedSeconds: Long): String {
-    val s = elapsedSeconds.coerceAtLeast(0L)
-    val h = s / 3600L
-    val m = (s % 3600L) / 60L
-    val r = s % 60L
-    val rStr = r.toString().padStart(2, '0')
-    return if (h > 0L) {
-        val mStr = m.toString().padStart(2, '0')
-        "$h 小时 $mStr 分 $rStr 秒"
-    } else {
-        "$m 分 $rStr 秒"
-    }
-}
-
-/**
- * 长时运行顶部状态头（实时计时、不劫持用户上翻阅读位置，支持一键转悬浮气泡与查看进度）。
- */
-@Composable
-fun HermesLongRunningHeader(
-    elapsedSeconds: Long,
-    stepCurrent: Int,
-    stepTotal: Int,
-    activeSubagentCount: Int,
-    onSwitchToBubble: () -> Unit,
-    onOpenProgress: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val subText =
-        buildString {
-            append("步骤 $stepCurrent/$stepTotal")
-            if (activeSubagentCount > 0) append(" · $activeSubagentCount 个子任务进行中")
-            append(" · 可自由上翻阅读")
-        }
-    HermesStateBanner(
-        title = "任务持续运行中",
-        subtitle = subText,
-        badgeText = formatHermesElapsedChinese(elapsedSeconds),
-        tone = HermesStateTone.Live,
-        showLivePulseDot = true,
-        actions =
-            listOf(
-                HermesBannerAction(
-                    label = "转悬浮气泡",
-                    emphasized = true,
-                    icon = HermesIcon.Spark,
-                    onClick = onSwitchToBubble,
-                ),
-                HermesBannerAction(
-                    label = "查看进度",
-                    onClick = onOpenProgress,
-                ),
-            ),
-        modifier = modifier,
-    )
-}
-
-/**
- * 用户主动中断后的底部恢复条（保留已生成正文，支持继续/重新生成，及 R04 手机操作已停止与远端核对卡）。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun HermesStoppedReplyFooter(
-    onContinue: () -> Unit,
-    onRegenerate: () -> Unit,
-    modifier: Modifier = Modifier,
-    continuing: Boolean = false,
-    regenerating: Boolean = false,
-    stoppedPhoneActionName: String? = null,
-    remoteChecked: Boolean = false,
-    remoteChecking: Boolean = false,
-    onCheckRemoteState: (() -> Unit)? = null,
-) {
-    val colors = HermesDesign.colors
-    val styles = HermesDesign.textStyles
-    val neutralPalette = resolveHermesStateTonePalette(HermesStateTone.Neutral)
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier =
-                    Modifier
-                        .clip(CircleShape)
-                        .background(colors.surfaceContainerHigh, CircleShape)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                HermesIconGlyph(
-                    icon = HermesIcon.Stop,
-                    contentDescription = null,
-                    size = HermesDesign.dimens.sizes.iconSmall,
-                    tint = colors.onSurfaceVariant,
-                )
-                Text(
-                    text = "已停止生成",
-                    style = styles.badgeTabular,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HermesBannerActionChip(
-                    action =
-                        HermesBannerAction(
-                            label = if (continuing) "正在继续…" else "继续",
-                            emphasized = true,
-                            enabled = !continuing && !regenerating,
-                            icon = HermesIcon.Play,
-                            onClick = onContinue,
-                        ),
-                    tone = HermesStateTone.Neutral,
-                    palette = neutralPalette,
-                )
-                HermesBannerActionChip(
-                    action =
-                        HermesBannerAction(
-                            label = "重新生成",
-                            enabled = !continuing && !regenerating,
-                            icon = HermesIcon.Refresh,
-                            onClick = onRegenerate,
-                        ),
-                    tone = HermesStateTone.Neutral,
-                    palette = neutralPalette,
-                )
-            }
-        }
-
-        if (!stoppedPhoneActionName.isNullOrBlank()) {
-            HermesStateBanner(
-                title = if (remoteChecked) "远端任务已确认停止" else "本机手机操作已停止",
-                subtitle =
-                    if (remoteChecked) {
-                        "已收到回执确认，本机与远端均无遗留写入；暂停的待发消息仍保留供你核对。"
-                    } else {
-                        "已阻断「$stoppedPhoneActionName」后续动作；已交给系统的动作无法撤回，远端状态可另行核对。"
-                    },
-                tone = if (remoteChecked) HermesStateTone.Ok else HermesStateTone.Warn,
-                icon = if (remoteChecked) HermesIcon.Check else HermesIcon.Shield,
-                actions =
-                    if (!remoteChecked && onCheckRemoteState != null) {
-                        listOf(
-                            HermesBannerAction(
-                                label = if (remoteChecking) "正在核对…" else "核对远端状态",
-                                enabled = !remoteChecking,
-                                icon = HermesIcon.Refresh,
-                                onClick = onCheckRemoteState,
-                            ),
-                        )
-                    } else {
-                        emptyList()
-                    },
-            )
         }
     }
 }
@@ -1734,20 +1288,6 @@ fun HermesBoundedCodeBlock(
                     }
                 }
             }
-            if (foldable && !expanded) {
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, syntax.container),
-                                ),
-                            ),
-                )
-            }
         }
 
         if (foldable) {
@@ -1779,29 +1319,37 @@ private fun HermesCodeHeaderPill(
     contentColor: Color,
     onClick: () -> Unit,
 ) {
-    Row(
+    val minTouch = HermesDesign.dimens.sizes.minTouchTarget
+    Box(
         modifier =
             Modifier
-                .heightIn(min = 28.dp)
-                .clip(CircleShape)
-                .background(containerColor, CircleShape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 9.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+                .defaultMinSize(minWidth = minTouch, minHeight = minTouch)
+                .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        HermesIconGlyph(
-            icon = icon,
-            contentDescription = null,
-            size = HermesDesign.dimens.sizes.iconSmall,
-            tint = contentColor,
-        )
-        Text(
-            text = label,
-            style = HermesDesign.textStyles.badgeTabular,
-            color = contentColor,
-            maxLines = 1,
-        )
+        Row(
+            modifier =
+                Modifier
+                    .heightIn(min = 28.dp)
+                    .clip(CircleShape)
+                    .background(containerColor, CircleShape)
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HermesIconGlyph(
+                icon = icon,
+                contentDescription = null,
+                size = HermesDesign.dimens.sizes.iconSmall,
+                tint = contentColor,
+            )
+            Text(
+                text = label,
+                style = HermesDesign.textStyles.badgeTabular,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1830,12 +1378,6 @@ fun HermesWideTableContainer(
     val scrollState = rememberScrollState()
     val shape = RoundedCornerShape(dimens.radii.codeBlock)
     val isScrolledX = scrollState.value > 4
-    val atScrollEnd = scrollState.maxValue <= 2 || scrollState.value >= scrollState.maxValue - 3
-    val fadeAlpha by animateFloatAsState(
-        targetValue = peek.wideTableTrailingFadeAlpha(atScrollEnd),
-        animationSpec = HermesDesign.motion.tweenOrSnap(HermesMotionTokens.Durations.TableEdgeFadeMs),
-        label = "hermesWideTableFade",
-    )
 
     val numericColumns =
         remember(headers, rows) {
@@ -1967,29 +1509,6 @@ fun HermesWideTableContainer(
                         HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
                     }
                 }
-            }
-        }
-
-        // 右侧边缘渐隐提示（滚至最右自动隐去）
-        if (fadeAlpha > 0.01f && headers.size > 2) {
-            Box(
-                modifier =
-                    Modifier
-                        .matchParentSize()
-                        .graphicsLayer { alpha = fadeAlpha },
-            ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .width(peek.wideTableEdgeFadeWidth)
-                            .fillMaxHeight()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(Color.Transparent, colors.surfaceContainerLow),
-                                ),
-                            ),
-                )
             }
         }
     }

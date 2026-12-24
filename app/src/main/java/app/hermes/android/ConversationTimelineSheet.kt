@@ -12,20 +12,26 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -33,9 +39,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -49,87 +53,145 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.tabular
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
 /**
- * Single-hand edge node scrubber + on-demand timeline trigger (replaces any traditional scrollbar).
- * Displays discrete user-question nodes with a localized focus curve, subtle bookmark dots,
- * drag-to-preview bubble, and snap-on-release jump.
+ * Single-hand auto-hiding edge node scrubber (replaces any traditional scrollbar).
+ * Completely hidden and non-touch-intercepting when idle; fades in while scrolling or scrubbing,
+ * shows a floating drag-to-preview bubble, and snaps on release. Purely a fast-scrub scrollbar
+ * (tapping never opens a bottom sheet).
  */
 @Composable
 internal fun ConversationTimelineEdgeRail(
     nodes: List<ConversationTimelineNode>,
     activeIndex: Int,
     onJumpToNode: (ConversationTimelineNode) -> Unit,
-    onOpenSheet: () -> Unit,
     modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    onScrubbingChanged: (Boolean) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenSheet: (() -> Unit)? = null,
     questionsOnlyActive: Boolean = false,
 ) {
     if (nodes.isEmpty()) return
+    val reducedMotion = rememberReducedMotion()
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(150)),
+        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(220)),
+    ) {
+        ConversationTimelineEdgeRailContent(
+            nodes = nodes,
+            activeIndex = activeIndex,
+            interactive = visible,
+            onJumpToNode = onJumpToNode,
+            onScrubbingChanged = onScrubbingChanged,
+            questionsOnlyActive = questionsOnlyActive,
+        )
+    }
+}
+
+@Composable
+private fun ConversationTimelineEdgeRailContent(
+    nodes: List<ConversationTimelineNode>,
+    activeIndex: Int,
+    interactive: Boolean,
+    onJumpToNode: (ConversationTimelineNode) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit,
+    questionsOnlyActive: Boolean,
+) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val safeActive = activeIndex.coerceIn(0, nodes.lastIndex)
     val reducedMotion = rememberReducedMotion()
-    val compact = nodes.size > 99 || LocalDensity.current.fontScale > 1.35f
+    val currentNodes by rememberUpdatedState(nodes)
+    val currentOnJumpToNode by rememberUpdatedState(onJumpToNode)
+    val currentOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
     var railHeightPx by remember { mutableFloatStateOf(1f) }
+    var bubbleHeightPx by remember { mutableIntStateOf(0) }
     var scrubbingIndex by remember { mutableStateOf<Int?>(null) }
+    var lastScrubbed by remember { mutableStateOf<ConversationTimelineNode?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
 
     // Keep visible ticks bounded on ultra-long chats while preserving exact index mapping during scrub.
     val visibleSlots = remember(nodes.size) { minOf(nodes.size, 24) }
-
-    fun indexForOffset(yPx: Float): Int {
-        if (nodes.size <= 1 || railHeightPx <= 1f) return 0
-        val fraction = (yPx / railHeightPx).coerceIn(0f, 1f)
-        return (fraction * nodes.lastIndex).roundToInt().coerceIn(0, nodes.lastIndex)
+    val activeScrubNode = scrubbingIndex?.let { nodes.getOrNull(it) }
+    LaunchedEffect(activeScrubNode) {
+        if (activeScrubNode != null) lastScrubbed = activeScrubNode
     }
 
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    fun indexForOffset(
+        yPx: Float,
+        nodeCount: Int,
+        heightPx: Float,
+        insetPx: Float,
+    ): Int {
+        if (nodeCount <= 1 || heightPx <= 1f) return 0
+        val usable = (heightPx - insetPx * 2f).coerceAtLeast(1f)
+        val fraction = ((yPx - insetPx) / usable).coerceIn(0f, 1f)
+        return (fraction * (nodeCount - 1)).roundToInt().coerceIn(0, nodeCount - 1)
+    }
+
+    Box(
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        val scrubbed = scrubbingIndex?.let { nodes.getOrNull(it) }
+        val displayNode = activeScrubNode ?: lastScrubbed
         AnimatedVisibility(
-            visible = scrubbed != null,
+            visible = activeScrubNode != null && displayNode != null,
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 38.dp)
+                    .offset {
+                        val maxTop = (railHeightPx - bubbleHeightPx).roundToInt()
+                        val targetY =
+                            if (maxTop >= 0) {
+                                (dragY - bubbleHeightPx / 2f).roundToInt().coerceIn(0, maxTop)
+                            } else {
+                                maxTop / 2
+                            }
+                        IntOffset(0, targetY)
+                    },
             enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(120)),
             exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(120)),
         ) {
-            if (scrubbed != null) {
+            if (displayNode != null) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = scheme.surfaceContainerHigh,
-                    tonalElevation = 3.dp,
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.widthIn(min = 160.dp, max = 236.dp),
+                    color = scheme.surfaceContainerHighest,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.65f)),
+                    modifier =
+                        Modifier
+                            .widthIn(min = 160.dp, max = 236.dp)
+                            .onSizeChanged { bubbleHeightPx = it.height },
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -140,31 +202,31 @@ internal fun ConversationTimelineEdgeRail(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "第 ${scrubbed.turnNumber} / ${nodes.size} 问",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "第 ${displayNode.turnNumber} / ${nodes.size} 问",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
                                 color = scheme.primary,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            if (scrubbed.bookmarked) {
+                            if (displayNode.bookmarked) {
                                 AppIcon(AppIconName.Star, size = 13.dp, tint = scheme.tertiary)
                             }
-                            val time = scrubbed.timeLabel
+                            val time = displayNode.timeLabel
                             if (time.isNotEmpty()) {
                                 Text(
                                     text = time,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.tabular(),
                                     color = scheme.onSurfaceVariant,
                                 )
                             }
                         }
                         Text(
-                            text = scrubbed.preview,
+                            text = displayNode.preview,
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (!scrubbed.loadedInTranscript) {
+                        if (!displayNode.loadedInTranscript) {
                             Text(
                                 text = "松手加载更早历史",
                                 style = MaterialTheme.typography.labelSmall,
@@ -176,125 +238,124 @@ internal fun ConversationTimelineEdgeRail(
             }
         }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = if (questionsOnlyActive) scheme.primaryContainer else scheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                border = BorderStroke(0.5.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
-                modifier =
-                    Modifier
-                        .testTag("timeline-rail-trigger")
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onOpenSheet)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "打开对话提问时间轴，当前第 ${safeActive + 1} 问，共 ${nodes.size} 问"
-                        },
-            ) {
-                Box(
-                    modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val ink = if (questionsOnlyActive) scheme.onPrimaryContainer else scheme.onSurfaceVariant
-                    if (compact) {
-                        AppIcon(AppIconName.Comment, size = 18.dp, tint = ink)
-                    } else {
-                        Text(
-                            text = "${safeActive + 1}/${nodes.size}",
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = ink,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier =
-                    Modifier
-                        .width(48.dp)
-                        .heightIn(min = 56.dp, max = 188.dp)
-                        .height((visibleSlots * 9).coerceIn(56, 188).dp)
-                        .onSizeChanged { railHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                        .pointerInput(nodes) {
-                            detectVerticalDragGestures(
-                                onDragStart = { offset ->
-                                    dragY = offset.y
-                                    val next = indexForOffset(dragY)
-                                    scrubbingIndex = next
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                },
-                                onVerticalDrag = { change, dragAmount ->
+        val scrubGesture =
+            if (interactive) {
+                Modifier.pointerInput(Unit) {
+                    val insetPx = 6.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        try {
+                            val dragStart =
+                                awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
                                     change.consume()
-                                    dragY = (dragY + dragAmount).coerceIn(0f, railHeightPx)
-                                    val next = indexForOffset(dragY)
-                                    if (next != scrubbingIndex) {
+                                    currentOnScrubbingChanged(true)
+                                    val activeNodes = currentNodes
+                                    if (activeNodes.isNotEmpty()) {
+                                        dragY = change.position.y.coerceIn(0f, railHeightPx)
+                                        val next = indexForOffset(dragY, activeNodes.size, railHeightPx, insetPx)
                                         scrubbingIndex = next
+                                        lastScrubbed = activeNodes.getOrNull(next)
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
-                                },
-                                onDragEnd = {
-                                    val target = scrubbingIndex?.let { nodes.getOrNull(it) }
-                                    scrubbingIndex = null
+                                }
+                            if (dragStart != null) {
+                                val completed =
+                                    verticalDrag(dragStart.id) { change ->
+                                        change.consume()
+                                        val activeNodes = currentNodes
+                                        if (activeNodes.isNotEmpty()) {
+                                            dragY = change.position.y.coerceIn(0f, railHeightPx)
+                                            val next = indexForOffset(dragY, activeNodes.size, railHeightPx, insetPx)
+                                            if (next != scrubbingIndex) {
+                                                scrubbingIndex = next
+                                                lastScrubbed = activeNodes.getOrNull(next)
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    }
+                                if (completed) {
+                                    val target = scrubbingIndex?.let { currentNodes.getOrNull(it) }
                                     if (target != null) {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onJumpToNode(target)
+                                        currentOnJumpToNode(target)
                                     }
-                                },
-                                onDragCancel = {
-                                    scrubbingIndex = null
-                                },
-                            )
-                        }.clickable(role = Role.Button, onClick = onOpenSheet)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "拖动定位提问节点或点按展开时间轴"
-                        },
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                val activeColor = scheme.primary
-                val bookmarkColor = scheme.tertiary
-                val mutedColor = scheme.onSurfaceVariant.copy(alpha = 0.36f)
-                Canvas(
-                    modifier =
-                        Modifier
-                            .fillMaxHeight()
-                            .width(22.dp)
-                            .padding(vertical = 6.dp),
-                ) {
-                    val slotCount = visibleSlots.coerceAtLeast(1)
-                    val stepY = if (slotCount == 1) 0f else size.height / (slotCount - 1)
-                    val mappedActiveSlot =
-                        if (nodes.size <= 1) 0 else ((safeActive.toFloat() / nodes.lastIndex) * (slotCount - 1)).roundToInt()
-                    val mappedScrubSlot =
-                        scrubbingIndex?.let { idx ->
-                            if (nodes.size <= 1) 0 else ((idx.toFloat() / nodes.lastIndex) * (slotCount - 1)).roundToInt()
-                        }
-                    for (slot in 0 until slotCount) {
-                        val nodeIdx =
-                            if (slotCount == 1) 0 else ((slot.toFloat() / (slotCount - 1)) * nodes.lastIndex).roundToInt()
-                        val node = nodes[nodeIdx]
-                        val weight = timelineNodeFocusWeight(slot, mappedActiveSlot, mappedScrubSlot)
-                        val barWidth = (6.dp.toPx() + 12.dp.toPx() * ((weight - 0.5f) * 2f).coerceIn(0f, 1f))
-                        val y = if (slotCount == 1) size.height / 2f else slot * stepY
-                        val isFocused = slot == mappedScrubSlot || (mappedScrubSlot == null && slot == mappedActiveSlot)
-                        val color =
-                            when {
-                                isFocused -> activeColor
-                                node.bookmarked -> bookmarkColor
-                                else -> mutedColor
+                                }
                             }
-                        drawLine(
-                            color = color,
-                            start = Offset(size.width - barWidth, y),
-                            end = Offset(size.width, y),
-                            strokeWidth = if (isFocused) 3.dp.toPx() else 2.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
+                        } finally {
+                            scrubbingIndex = null
+                            currentOnScrubbingChanged(false)
+                        }
                     }
+                }
+            } else {
+                Modifier
+            }
+
+        Box(
+            modifier =
+                Modifier
+                    .testTag("timeline-rail-trigger")
+                    .width(28.dp)
+                    .padding(end = 2.dp)
+                    .heightIn(min = 56.dp, max = 200.dp)
+                    .height((visibleSlots * 10).coerceIn(56, 200).dp)
+                    .onSizeChanged { railHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .then(scrubGesture)
+                    .semantics {
+                        contentDescription = "对话提问快速定位滑块，当前第 ${safeActive + 1} 问，共 ${nodes.size} 问"
+                    },
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            val activeColor = if (questionsOnlyActive) scheme.tertiary else scheme.primary
+            val bookmarkColor = scheme.tertiary
+            val mutedColor = scheme.onSurfaceVariant.copy(alpha = 0.34f)
+            Canvas(
+                modifier =
+                    Modifier
+                        .fillMaxHeight()
+                        .width(16.dp)
+                        .padding(vertical = 6.dp),
+            ) {
+                val slotCount = visibleSlots.coerceAtLeast(1)
+                val stepY = if (slotCount == 1) 0f else size.height / (slotCount - 1)
+                val mappedActiveSlot =
+                    if (nodes.size <= 1) 0 else ((safeActive.toFloat() / nodes.lastIndex) * (slotCount - 1)).roundToInt()
+                val mappedScrubSlot =
+                    scrubbingIndex?.let { idx ->
+                        val clamped = idx.coerceIn(0, nodes.lastIndex)
+                        if (nodes.size <= 1) 0 else ((clamped.toFloat() / nodes.lastIndex) * (slotCount - 1)).roundToInt()
+                    }
+                for (slot in 0 until slotCount) {
+                    val bucketStart =
+                        if (slotCount == 1) 0 else ((slot.toFloat() / slotCount) * nodes.size).toInt().coerceIn(0, nodes.lastIndex)
+                    val bucketEnd =
+                        if (slotCount == 1) {
+                            nodes.lastIndex
+                        } else {
+                            ((((slot + 1).toFloat() / slotCount) * nodes.size).toInt() - 1).coerceIn(bucketStart, nodes.lastIndex)
+                        }
+                    val hasBookmark = (bucketStart..bucketEnd).any { nodes[it].bookmarked }
+                    val weight = timelineNodeFocusWeight(slot, mappedActiveSlot, mappedScrubSlot)
+                    val focusT = ((weight - 0.5f) * 2f).coerceIn(0f, 1f)
+                    val barWidth = 4.dp.toPx() + 7.dp.toPx() * focusT
+                    val y = if (slotCount == 1) size.height / 2f else slot * stepY
+                    val isFocused = slot == mappedScrubSlot || (mappedScrubSlot == null && slot == mappedActiveSlot)
+                    val strokeWidth = if (isFocused) 3.dp.toPx() else 2.dp.toPx()
+                    val endX = size.width - strokeWidth / 2f
+                    val startX = (endX - barWidth).coerceAtLeast(strokeWidth / 2f)
+                    val color =
+                        when {
+                            isFocused -> activeColor
+                            hasBookmark -> bookmarkColor
+                            else -> mutedColor
+                        }
+                    drawLine(
+                        color = color,
+                        start = Offset(startX, y),
+                        end = Offset(endX, y),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round,
+                    )
                 }
             }
         }
@@ -302,11 +363,10 @@ internal fun ConversationTimelineEdgeRail(
 }
 
 /**
- * Full single-hand bottom sheet for Section F — Conversation Question Timeline.
- * Supports on-demand node expansion/preview, jump with upward pagination, date jump,
- * "questions only" reading mode toggle, key-question bookmarking, branch-from-node,
- * search linkage, and one-tap return to the pre-jump reading position.
+ * Legacy timeline bottom sheet; timeline filters (`仅看提问` / `重点标记`) are now folded into
+ * the Top-Bar Inline Expanding Search (`CommandPaletteSheet.kt`).
  */
+@Deprecated("Timeline filters are folded into top-bar inline search.")
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationTimelineSheet(
@@ -386,7 +446,7 @@ internal fun ConversationTimelineSheet(
                 Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
+                    .imePadding()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -443,26 +503,12 @@ internal fun ConversationTimelineSheet(
                 modifier = Modifier.fillMaxWidth().testTag("timeline-search-field"),
             )
 
-            // Edge-faded horizontal filter & date-jump chip rail (no traditional scrollbar).
-            val chipScroll = rememberScrollState()
+            // Matte horizontal filter & date-jump chip rail (no gradient fade or scrollbar).
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .drawWithContent {
-                            drawContent()
-                            val fadeWidth = 18.dp.toPx()
-                            if (chipScroll.canScrollForward) {
-                                drawRect(
-                                    brush =
-                                        Brush.horizontalGradient(
-                                            colors = listOf(Color.Transparent, scheme.surfaceContainer),
-                                            startX = size.width - fadeWidth,
-                                            endX = size.width,
-                                        ),
-                                )
-                            }
-                        }.horizontalScroll(chipScroll),
+                        .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -500,7 +546,10 @@ internal fun ConversationTimelineSheet(
             }
 
             if (timelineError != null) {
-                Text(timelineError, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                SettingsNoticeCard(
+                    text = timelineError,
+                    tone = HermesBadgeTone.Danger,
+                )
             }
             if (hasMoreTimelineHistory && onLoadMoreTimelineHistory != null) {
                 Row(
@@ -557,7 +606,11 @@ internal fun ConversationTimelineSheet(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("timeline-questions"),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .testTag("timeline-questions"),
                     contentPadding = PaddingValues(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -651,6 +704,7 @@ private fun TimelineNodeRow(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .clip(RoundedCornerShape(16.dp))
                 .background(containerColor)
                 .then(sizeAnim)
@@ -658,14 +712,14 @@ private fun TimelineNodeRow(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        // Left vertical timeline rail + node dot
+        // Left vertical timeline rail + node dot anchored to top header row
         Box(
-            modifier = Modifier.width(24.dp).height(44.dp),
-            contentAlignment = Alignment.Center,
+            modifier = Modifier.width(24.dp).fillMaxHeight(),
+            contentAlignment = Alignment.TopCenter,
         ) {
             Canvas(modifier = Modifier.fillMaxHeight().width(24.dp)) {
                 val centerX = size.width / 2f
-                val centerY = size.height / 2f
+                val centerY = 16.dp.toPx().coerceAtMost(size.height / 2f)
                 if (!isFirst) {
                     drawLine(railColor, Offset(centerX, 0f), Offset(centerX, centerY - 6.dp.toPx()), strokeWidth = 1.5.dp.toPx())
                 }
@@ -767,10 +821,11 @@ private fun TimelineNodeRow(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         HermesButton(
                             text = if (node.loadedInTranscript) "跳到此提问" else "加载并跳转",

@@ -47,7 +47,7 @@ internal fun PhotoDragChatColumn(
 ) {
     var origin by remember { mutableStateOf(Offset.Zero) }
     Box(modifier.fillMaxSize().onGloballyPositioned { origin = it.localToRoot(Offset.Zero) }) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), content = content)
+        Column(Modifier.fillMaxSize(), content = content)
         val photo = drag.photo ?: return@Box
         if (drag.sourceBounds.isEmpty) return@Box
         val lift = remember(photo) { Animatable(1f) }

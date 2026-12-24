@@ -303,7 +303,7 @@ class SessionApprovalTest {
         assertTrue(modelA.commandText.endsWith(tailA))
         assertTrue(modelB.commandText.endsWith(tailB))
         assertTrue(modelA.contextFacts.all { it.value == APPROVAL_UNSPECIFIED })
-        assertTrue(modelA.scopeFacts.any { it.label == "目标" && it.value == APPROVAL_UNSPECIFIED })
+        assertTrue(modelA.scopeFacts.none { it.label == "目标" && it.value == APPROVAL_UNSPECIFIED })
         assertNull(partA.device)
     }
 }

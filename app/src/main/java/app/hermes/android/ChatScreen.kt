@@ -14,17 +14,20 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,10 +61,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -180,6 +184,7 @@ internal fun ChatScreen(
     onDismissPendingRewind: (() -> Unit)? = null,
     serverQueueHeld: Boolean = false,
     serverQueueCount: Int = 0,
+    serverQueueUnconfirmed: Boolean = false,
     serverQueueResuming: Boolean = false,
     serverQueueError: String? = null,
     onResumeServerQueue: (() -> Unit)? = null,
@@ -214,6 +219,7 @@ internal fun ChatScreen(
     onOpenBranches: (() -> Unit)? = null,
     onOpenTimelineSheet: (() -> Unit)? = null,
     onTimelineJumpToNode: ((ConversationTimelineNode) -> Unit)? = null,
+    timelineRemoteEntries: List<RemoteTimelineEntry> = emptyList(),
     timelineBookmarkedIds: Set<String> = emptySet(),
     questionsOnlyReadingMode: Boolean = false,
     onExitQuestionsOnly: (() -> Unit)? = null,
@@ -222,8 +228,22 @@ internal fun ChatScreen(
     liveMetrics: SessionLiveMetrics? = null,
     onOpenAnalytics: (() -> Unit)? = null,
     onConversationDisplayed: (@Composable (Boolean) -> Unit)? = null,
+    composerLayoutVariant: ComposerLayoutVariant = ComposerLayoutVariant.UnifiedTwoRow,
+    serverQueueRows: List<ServerQueueRow> = emptyList(),
+    onDiscardLost: ((ServerQueueRow) -> Unit)? = null,
+    onCancelServerRow: ((ServerQueueRow) -> Unit)? = null,
+    detachedHold: InlineDetachedHold? = null,
+    onRecheckDetachedHold: (() -> Unit)? = null,
+    onInspectDetachedProgress: (() -> Unit)? = null,
+    onKeepDetachedPaused: (() -> Unit)? = null,
+    goalSnapshot: SessionGoalSnapshot? = null,
+    goalBusy: Boolean = false,
+    onPauseGoal: (() -> Unit)? = null,
+    onResumeGoal: (() -> Unit)? = null,
+    onDismissGoal: (() -> Unit)? = null,
+    compactingContext: Boolean = false,
+    contextCompacted: Boolean = false,
 ) {
-    val fillReply = PhoneAssist.rememberReplyFiller(phoneAssistAccount.takeUnless { minimal || !allowHistory || !allowChat })
     val editing = session.rewrite?.takeIf { allowHistory && !session.previewUnavailable }
     val savedRewrite =
         session.rewriteText?.takeIf {
@@ -252,8 +272,12 @@ internal fun ChatScreen(
     val messages = if (allowHistory) session.displayHistory else emptyList()
     val messageGap = HermesDesign.dimens.spacing.messageGap
     val timelineNodes =
-        remember(messages, timelineBookmarkedIds) {
-            deriveLoadedTimelineNodes(messages, timelineBookmarkedIds)
+        remember(messages, timelineRemoteEntries, timelineBookmarkedIds) {
+            mergeTimelineWithServerIndex(
+                deriveLoadedTimelineNodes(messages, timelineBookmarkedIds),
+                timelineRemoteEntries,
+                timelineBookmarkedIds,
+            )
         }
     val live = if (allowHistory && !session.previewUnavailable) session.live else null
     val forkPreview = if (allowHistory) session.forkPreview else emptyList()
@@ -352,7 +376,31 @@ internal fun ChatScreen(
     var pendingRetry by remember(session, allowHistory, allowChat) { mutableStateOf<ComposerRetry?>(null) }
     var statusDialog by remember(session, allowHistory) { mutableStateOf(false) }
     var showMessageTime by remember(session) { mutableStateOf(false) }
-    var moaSheetTarget by remember(session.key) { mutableStateOf<Pair<List<MoaReferenceOutput>, String>?>(null) }
+
+    val isCompactingContext = compactingContext || sessionChoices?.compacting == true
+    var recentlyCompacted by remember(session.key) { mutableStateOf(false) }
+    var wasCompacting by remember(session.key) { mutableStateOf(isCompactingContext) }
+    LaunchedEffect(isCompactingContext) {
+        if (wasCompacting && !isCompactingContext) {
+            recentlyCompacted = true
+        }
+        wasCompacting = isCompactingContext
+    }
+    LaunchedEffect(live != null) {
+        if (live != null) recentlyCompacted = false
+    }
+    val showCompactedDivider = !isCompactingContext && (contextCompacted || recentlyCompacted)
+
+    var railScrubbing by remember(session) { mutableStateOf(false) }
+    var railVisible by remember(session) { mutableStateOf(false) }
+    LaunchedEffect(scrollState.isScrollInProgress, railScrubbing) {
+        if (scrollState.isScrollInProgress || railScrubbing) {
+            railVisible = true
+        } else if (railVisible) {
+            kotlinx.coroutines.delay(1_200L)
+            railVisible = false
+        }
+    }
 
     val openContextSheet: (() -> Unit)? =
         when {
@@ -825,9 +873,14 @@ internal fun ChatScreen(
         clearPromptRequest()
     }
 
-    val showJump by remember(session, scrollState, nearBottomPx) {
+    val jumpThresholdPx = with(density) { 140.dp.roundToPx() }
+    val showJump by remember(session, scrollState, jumpThresholdPx) {
         derivedStateOf {
-            !following.value && (scrollState.maxValue - scrollState.value) > nearBottomPx
+            val max = scrollState.maxValue
+            !following.value &&
+                scrollState.viewportSize > 0 &&
+                max != Int.MAX_VALUE &&
+                (max - scrollState.value) > jumpThresholdPx
         }
     }
 
@@ -1052,7 +1105,6 @@ internal fun ChatScreen(
                 pendingRetry == null &&
                 !statusDialog &&
                 pendingRewind == null &&
-                moaSheetTarget == null &&
                 previewTurn == null &&
                 sessionChoices?.menu == null &&
                 sessionChoices?.confirmation == null
@@ -1068,6 +1120,22 @@ internal fun ChatScreen(
         onConversationDisplayed?.invoke(conversationDisplayed)
         val readerVisible = conversationDisplayed && groupTimeline == null
         if (readerVisible) ResultReading(resultInbox, unreadResults, reading, scrollState, session)
+        val activePromptMorph =
+            if (editing == null && live != null && !live.finished && live.promptParts.any(Part::pendingQuestionOrApproval)) {
+                ComposerPromptMorph(
+                    live = live,
+                    readState = readState.takeIf { readerVisible },
+                    allowSessionApproval = allowSessionApproval,
+                    notices = session.messageRequests(),
+                    busy = session.approvalBusy,
+                    selected = pendingSection ?: selectedPrompt,
+                    onSelect = { selectedPrompt = it },
+                    onApproval = onApproval,
+                    onClarify = onClarify,
+                )
+            } else {
+                null
+            }
         val messageArea =
             Modifier
                 .weight(1f)
@@ -1079,12 +1147,24 @@ internal fun ChatScreen(
                 .readingWallpaper(HermesWallpaperArea.Chat)
         val scheme = MaterialTheme.colorScheme
         val typography = MaterialTheme.typography
+        val sidePad = HermesDesign.windowProfile.metrics.composerHorizontalPadding
+        val timelineJump = onTimelineJumpToNode
+        val showTimelineRail =
+            !minimal &&
+                locationSharingRoom == null &&
+                allowHistory &&
+                timelineNodes.size >= 2 &&
+                timelineJump != null
+        val transcriptStartPad = maxOf(sidePad, 16.dp)
+        val transcriptEndPad = maxOf(sidePad, 16.dp)
+        val rowPad = Modifier.padding(start = transcriptStartPad, end = transcriptEndPad)
 
         val opening = session.projectStart?.takeIf { allowHistory && !session.previewUnavailable }
         if (opening != null) {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .padding(start = sidePad, end = sidePad, top = 6.dp)
                     .background(scheme.surfaceContainerLow, RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 9.dp),
             ) {
@@ -1095,15 +1175,43 @@ internal fun ChatScreen(
                         style = typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         maxLines = 3,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 session.projectIssue?.let { Text(it, style = typography.bodySmall, color = scheme.error) }
             }
         }
+        if (questionsOnlyReadingMode && onExitQuestionsOnly != null && locationSharingRoom == null && editing == null) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = HandTarget)
+                        .clickable(role = Role.Button, onClick = onExitQuestionsOnly)
+                        .padding(horizontal = sidePad)
+                        .testTag("questions-only-mode-banner"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(scheme.primaryContainer)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "仅看提问模式 · 点击显示全部回复",
+                        style = typography.labelMedium,
+                        color = scheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
 
         if (locationSharingRoom != null && groupTimeline == null) {
-            Box(messageArea, contentAlignment = Alignment.Center) {
+            Box(messageArea.padding(horizontal = sidePad), contentAlignment = Alignment.Center) {
                 Text("群聊已不可访问", color = scheme.onSurfaceVariant, style = typography.bodyMedium)
             }
         } else if (groupTimeline != null) {
@@ -1128,7 +1236,7 @@ internal fun ChatScreen(
             Box(messageArea)
         } else if (timeline.isEmpty() && live == null) {
             Column(
-                messageArea,
+                messageArea.verticalScroll(rememberScrollState()).padding(horizontal = sidePad, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -1136,33 +1244,23 @@ internal fun ChatScreen(
                     !allowHistory -> Text(REVOKED_BOT_HISTORY_ERROR, color = scheme.onSurfaceVariant)
                     session.sessionId != null && (session.directoryOpening || session.historyRetrying || waitingForSubagentHistory) ->
                         ResponseWaitingDots(p, description = "读取消息")
-                    historyError != null -> HistoryErrorBlock(historyError, onRetryHistory)
+                    historyError != null ->
+                        if (recoveryActions != null) {
+                            recoveryActions { focusAfterQuote++ }
+                        } else {
+                            HistoryErrorBlock(historyError, onRetryHistory)
+                        }
                     session.stale -> Text("找不到这段对话", color = scheme.onSurfaceVariant)
                     session.sessionId != null && session.directoryViewOnly ->
                         HermesEmptyStateArt(size = 128.dp, contentDescription = "暂无消息")
                     canSend -> HermesEmptyStateArt(size = if (opening == null) 148.dp else 106.dp)
                 }
-                if (btwExchanges.isNotEmpty()) {
+                if (isCompactingContext) {
                     Spacer(Modifier.height(12.dp))
-                    btwExchanges.forEach { exchange ->
-                        BtwExchangeCard(
-                            p = p,
-                            exchange = exchange,
-                            onDismiss = { onDismissBtw?.invoke(exchange.cardId) },
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
-                }
-                if (backgroundTasks.isNotEmpty()) {
+                    ContextCompactingIndicator(p)
+                } else if (showCompactedDivider) {
                     Spacer(Modifier.height(12.dp))
-                    backgroundTasks.forEach { bg ->
-                        BackgroundTaskResultCard(
-                            p = p,
-                            item = bg,
-                            onDismiss = { onDismissBackgroundTask?.invoke(bg.taskId) },
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
+                    ContextCompactedDivider()
                 }
                 if (teammateWaits.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
@@ -1186,6 +1284,8 @@ internal fun ChatScreen(
                 onApproval = onApproval,
                 onClarify = onClarify,
                 onJumpToBottom = if (showJump) ::jumpToBottom else null,
+                promptHorizontalPadding = sidePad,
+                renderPromptsInline = editing != null,
             ) {
                 RefreshableContent(
                     refreshing = pullingHistory || session.historyRetrying || session.loadingMore,
@@ -1360,6 +1460,7 @@ internal fun ChatScreen(
                                         Column(
                                             Modifier
                                                 .fillMaxWidth()
+                                                .then(rowPad)
                                                 .hermesEnter(local != null && m.role == "user")
                                                 .then(if (canReply) Modifier.trackReplySelection(replySelection, m) else Modifier),
                                         ) {
@@ -1521,22 +1622,12 @@ internal fun ChatScreen(
                                                     },
                                                 listeningProfile = assistantProfile,
                                                 onSpeakReply = onSpeakReply?.let { speak -> { text -> speak(m, text) } },
-                                                onFillReply =
-                                                    fillReply?.takeIf {
-                                                        row.historyIndex != null &&
-                                                            m !== visibleCachedMatch &&
-                                                            !session.directoryViewOnly &&
-                                                            !session.directoryLegacy &&
-                                                            !session.showingPreview &&
-                                                            !session.previewUnavailable &&
-                                                            locationSharingRoom == null &&
-                                                            session.hostedRoomKey == null
-                                                    },
                                                 onBranch = if (branchable) ({ onBranch(m) }) else null,
                                                 forkBusy = forking,
                                                 onOpenBranches = if (minimal) null else onOpenBranches,
+                                                regenerateBusy = regenerateBusy,
                                                 onRegenerate =
-                                                    if (showRegenerate && !regenerateBusy && inHistory) {
+                                                    if (showRegenerate && inHistory) {
                                                         {
                                                             val draft = ComposerCommandDraft(session, commandAllowed)
                                                             val review = ComposerRetry(draft)
@@ -1580,12 +1671,7 @@ internal fun ChatScreen(
                                                         null
                                                     },
                                                 moaReferences = rowMoaRefs,
-                                                onOpenMoaReferences =
-                                                    if (rowMoaRefs.isNotEmpty()) {
-                                                        ({ moaSheetTarget = rowMoaRefs to rowMoaAgg })
-                                                    } else {
-                                                        null
-                                                    },
+                                                moaAggregator = rowMoaAgg,
                                             )
                                             if (subagentReply != null && m.serverId == subagentReply) renderSubagents()
                                         }
@@ -1607,102 +1693,68 @@ internal fun ChatScreen(
                                         live.startedAt,
                                     )
                                 ReadingMessage(reading, position) {
-                                    LiveItem(
-                                        p = p,
-                                        live = live,
-                                        files = replyFiles[timeline.size],
-                                        projected = projection,
-                                        fold = fold,
-                                        moaProgress = moaProgress,
-                                        onRetry = onRetry,
-                                        onReviewRunning = onReviewRunning,
-                                        onTakeOver = onTakeOver,
-                                        onStop = onStop.takeIf { allowChat && session.canRequestStop(live) },
-                                        pendingStop = session.feedback.pendingStop()?.text,
-                                        onDeviceEngine = onDeviceEngine,
-                                        hasRecoveryActions = recoveryActions != null,
-                                        toolFullOutputs = toolFullOutputs,
-                                        onLoadToolFullOutput = onLoadToolFullOutput,
-                                        externalPreviews = linkPreviews?.states.orEmpty(),
-                                        onRequestExternalPreview =
-                                            linkPreviews?.let { links ->
-                                                { ref -> links.request(ref) { session.live === live } }
-                                            },
-                                    )
+                                    Box(rowPad) {
+                                        LiveItem(
+                                            p = p,
+                                            live = live,
+                                            files = replyFiles[timeline.size],
+                                            projected = projection,
+                                            fold = fold,
+                                            moaProgress = moaProgress,
+                                            onRetry = onRetry,
+                                            onReviewRunning = onReviewRunning,
+                                            onTakeOver = onTakeOver,
+                                            onStop = onStop.takeIf { allowChat && session.canRequestStop(live) },
+                                            pendingStop = session.feedback.pendingStop()?.text,
+                                            onDeviceEngine = onDeviceEngine,
+                                            hasRecoveryActions = recoveryActions != null,
+                                            toolFullOutputs = toolFullOutputs,
+                                            onLoadToolFullOutput = onLoadToolFullOutput,
+                                            externalPreviews = linkPreviews?.states.orEmpty(),
+                                            onRequestExternalPreview =
+                                                linkPreviews?.let { links ->
+                                                    { ref -> links.request(ref) { session.live === live } }
+                                                },
+                                        )
+                                    }
                                 }
                             }
 
-                            recoveryActions?.invoke { focusAfterQuote++ }
-
-                            if (bottomRoundSubagentState.visible && subagentReply == null) renderSubagents()
-
-                            if (btwExchanges.isNotEmpty()) {
-                                Spacer(Modifier.height(12.dp))
-                                btwExchanges.forEach { exchange ->
-                                    BtwExchangeCard(
-                                        p = p,
-                                        exchange = exchange,
-                                        onDismiss = { onDismissBtw?.invoke(exchange.cardId) },
-                                        modifier = Modifier.padding(vertical = 4.dp),
-                                    )
-                                }
+                            if (recoveryActions != null) {
+                                Box(rowPad) { recoveryActions { focusAfterQuote++ } }
                             }
 
-                            if (backgroundTasks.isNotEmpty()) {
-                                Spacer(Modifier.height(12.dp))
-                                backgroundTasks.forEach { bg ->
-                                    BackgroundTaskResultCard(
-                                        p = p,
-                                        item = bg,
-                                        onDismiss = { onDismissBackgroundTask?.invoke(bg.taskId) },
-                                        modifier = Modifier.padding(vertical = 4.dp),
-                                    )
-                                }
+                            if (bottomRoundSubagentState.visible && subagentReply == null) {
+                                Box(rowPad) { renderSubagents() }
+                            }
+
+                            if (isCompactingContext) {
+                                Spacer(Modifier.height(8.dp))
+                                Box(rowPad) { ContextCompactingIndicator(p) }
+                            } else if (showCompactedDivider) {
+                                Spacer(Modifier.height(8.dp))
+                                Box(rowPad) { ContextCompactedDivider() }
                             }
 
                             if (teammateWaits.isNotEmpty()) {
                                 Spacer(Modifier.height(12.dp))
-                                TeammateDeliveryWaitCard(
-                                    waits = teammateWaits,
-                                    onOpenTarget = onOpenTeammateTarget,
-                                )
+                                Box(rowPad) {
+                                    TeammateDeliveryWaitCard(
+                                        waits = teammateWaits,
+                                        onOpenTarget = onOpenTeammateTarget,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                if (questionsOnlyReadingMode && onExitQuestionsOnly != null) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 8.dp)
-                                .clip(CircleShape)
-                                .background(scheme.primaryContainer)
-                                .clickable(onClick = onExitQuestionsOnly)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("questions-only-mode-banner"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "仅看提问模式 · 点击显示全部回复",
-                            style = typography.labelMedium,
-                            color = scheme.onPrimaryContainer,
-                        )
-                    }
-                }
-                if (!minimal &&
-                    locationSharingRoom == null &&
-                    allowHistory &&
-                    timelineNodes.size >= 2 &&
-                    onOpenTimelineSheet != null &&
-                    onTimelineJumpToNode != null
-                ) {
+                if (showTimelineRail && timelineJump != null) {
                     ConversationTimelineEdgeRail(
                         nodes = timelineNodes,
                         activeIndex = session.activeQuestion(timelineNodes),
-                        onJumpToNode = onTimelineJumpToNode,
-                        onOpenSheet = onOpenTimelineSheet,
+                        onJumpToNode = timelineJump,
+                        visible = railVisible,
+                        onScrubbingChanged = { railScrubbing = it },
                         questionsOnlyActive = questionsOnlyReadingMode,
                         modifier =
                             Modifier
@@ -1726,7 +1778,50 @@ internal fun ChatScreen(
             sessionChoices?.takeIf {
                 canShowFeedback && !minimal && !it.state.applying && pendingNotice == null && hint == null
             }
-        val visibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: choice?.pending?.hint
+        val imeOpen = WindowInsets.ime.getBottom(density) > 0
+        val imeCoversFeed = availableHeight < 220.dp && imeOpen
+        val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
+        val needsAnswer = live != null && !live.finished && live.promptParts.any(Part::pendingQuestionOrApproval)
+        val compactComposer =
+            imeCoversFeed ||
+                imeOpen &&
+                needsAnswer &&
+                availableHeight < 580.dp ||
+                availableHeight < 380.dp &&
+                (needsAnswer || (session.running && live?.native != null) || queue.entries.isNotEmpty())
+        val lineHeightDp = with(density) { maxOf(23.sp.toDp(), typography.bodyLarge.lineHeight.toDp()) }
+        val composerInline =
+            composerViewport(
+                available = availableHeight,
+                lineHeight = lineHeightDp,
+                dock = 0.dp,
+                needsAnswer = needsAnswer,
+                compact = compactComposer,
+                recording = voiceState is VoiceDictationState.Recording || voiceState is VoiceDictationState.Transcribing,
+                modelPickerOpen = sessionChoices?.menu != null,
+            ).inline
+        val choiceBarVisible =
+            !minimal &&
+                !composerInline &&
+                locationSharingRoom == null &&
+                !session.directoryViewOnly &&
+                sessionChoices != null
+        val pendingHint = choice?.pending?.hint?.takeUnless { choiceBarVisible }
+        val rawVisibleHint = pendingNotice?.text ?: hint ?: choice?.notice ?: pendingHint
+        val queueOwnedIssue =
+            pendingNotice?.issue == null ||
+                pendingNotice.issue in setOf(SessionIssue.Receipt, SessionIssue.Sending, SessionIssue.Interjection)
+        val queueOwnsPausedOrUnconfirmedNotice =
+            rawVisibleHint != null &&
+                queueOwnedIssue &&
+                !foldQueue &&
+                (queue.paused || serverQueueHeld) &&
+                (
+                    rawVisibleHint.contains("已暂停") ||
+                        rawVisibleHint.contains("查看队列") ||
+                        rawVisibleHint.contains("尚未确认")
+                )
+        val visibleHint = rawVisibleHint?.takeUnless { queueOwnsPausedOrUnconfirmedNotice }
         val status: @Composable () -> Unit = {
             if (allowHistory && allowChat && onReopenHistory != null && session.canReviewInterruptedSession()) {
                 HermesButton(
@@ -1786,14 +1881,33 @@ internal fun ChatScreen(
                 }
             }
             if (savedRewrite != null && allowChat && !session.directoryViewOnly) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("未提交的修改 · $savedRewrite", maxLines = 1, modifier = Modifier.weight(1f))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(scheme.surfaceContainerLow)
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "未提交的修改 · $savedRewrite",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
                     androidx.compose.material3.TextButton(
+                        modifier = Modifier.heightIn(min = HandTarget),
                         onClick = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
                     ) { Text(if (session.rewriteReply == null) "取回文字" else "取回草稿") }
-                    androidx.compose.material3.TextButton(onClick = {
-                        if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
-                    }) { Text("丢弃") }
+                    androidx.compose.material3.TextButton(
+                        modifier = Modifier.heightIn(min = HandTarget),
+                        onClick = {
+                            if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
+                        },
+                    ) { Text("丢弃") }
                 }
             }
         }
@@ -1895,7 +2009,7 @@ internal fun ChatScreen(
                         Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 3.dp)
+                            .padding(horizontal = sidePad, vertical = 2.dp)
                             .testTag("chat-custom-status-bar"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1905,24 +2019,32 @@ internal fun ChatScreen(
                         Box(
                             modifier =
                                 Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(scheme.surfaceContainerHigh)
+                                    .heightIn(min = if (onOpenAnalytics != null) 40.dp else 0.dp)
                                     .then(
                                         if (onOpenAnalytics != null) {
                                             Modifier.clickable(onClick = onOpenAnalytics)
                                         } else {
                                             Modifier
                                         },
-                                    ).heightIn(min = if (onOpenAnalytics != null) 48.dp else 0.dp)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.CenterStart,
+                                    ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = chipText,
-                                style = typography.labelSmall.tabular(),
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .heightIn(min = 28.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(scheme.surfaceContainerHigh)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = chipText,
+                                    style = typography.labelSmall.tabular(),
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -1931,9 +2053,9 @@ internal fun ChatScreen(
 
         if (editing == null) {
             if (attachmentNotice != null && session.draftAttachments.isNotEmpty()) {
-                SettingsNoticeCard(attachmentNotice, tone = HermesBadgeTone.Warning)
+                SettingsNoticeCard(attachmentNotice, Modifier.padding(horizontal = sidePad), tone = HermesBadgeTone.Warning)
             }
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = sidePad)) {
                 ChatComposer(
                     p = p,
                     session = session,
@@ -1968,6 +2090,7 @@ internal fun ChatScreen(
                     onDismissPendingRewind = onDismissPendingRewind,
                     serverQueueHeld = serverQueueHeld,
                     serverQueueCount = serverQueueCount,
+                    serverQueueUnconfirmed = serverQueueUnconfirmed,
                     serverQueueResuming = serverQueueResuming,
                     serverQueueError = serverQueueError,
                     onResumeServerQueue = onResumeServerQueue,
@@ -1987,6 +2110,20 @@ internal fun ChatScreen(
                     onDiscardVoiceFailed = onDiscardVoiceFailed,
                     mentionCandidates = mentionCandidates,
                     onConfirmWorkflowTurn = onConfirmWorkflowTurn,
+                    layoutVariant = composerLayoutVariant,
+                    serverQueueRows = serverQueueRows,
+                    onDiscardLost = onDiscardLost,
+                    onCancelServerRow = onCancelServerRow,
+                    detachedHold = detachedHold,
+                    onRecheckDetachedHold = onRecheckDetachedHold,
+                    onInspectDetachedProgress = onInspectDetachedProgress,
+                    onKeepDetachedPaused = onKeepDetachedPaused,
+                    goalSnapshot = goalSnapshot,
+                    goalBusy = goalBusy,
+                    onPauseGoal = onPauseGoal,
+                    onResumeGoal = onResumeGoal,
+                    onDismissGoal = onDismissGoal,
+                    promptMorph = activePromptMorph,
                 )
             }
         } else {
@@ -2012,53 +2149,46 @@ internal fun ChatScreen(
                                     ?.sameRewriteSource(editing.message) == true &&
                                 (if (editing.rewind) canEditResend && onEditResend != null else onRewriteAsNew != null)
                     }
-            InlineRewriteComposer(
-                draft = editing,
-                valid = valid,
-                branch =
-                    if (editing.rewind && editing.message != null && onBranchWithDraft != null && forkingRow == null) {
-                        { text ->
-                            if (valid && !editing.submitting && session.saveRewrite(editing, sync = true)) {
-                                onBranchWithDraft(editing.message, text)
-                            } else {
-                                session.queueNotice = "请先核对原提问。修改已保留。"
+            Box(Modifier.fillMaxWidth().padding(horizontal = sidePad)) {
+                InlineRewriteComposer(
+                    draft = editing,
+                    valid = valid,
+                    branch =
+                        if (editing.rewind && editing.message != null && onBranchWithDraft != null && forkingRow == null) {
+                            { text ->
+                                if (valid && !editing.submitting && session.saveRewrite(editing, sync = true)) {
+                                    onBranchWithDraft(editing.message, text)
+                                } else {
+                                    session.queueNotice = "请先核对原提问。修改已保留。"
+                                }
                             }
-                        }
-                    } else {
-                        null
+                        } else {
+                            null
+                        },
+                    onCancel = {
+                        if (session.leaveRewrite(editing)) onComposerFocusChanged?.invoke(false)
                     },
-                onCancel = {
-                    if (session.leaveRewrite(editing)) onComposerFocusChanged?.invoke(false)
-                },
-                onFocusChanged = onComposerFocusChanged,
-            ) { text ->
-                if (!valid || editing.submitting || !session.saveRewrite(editing, sync = true)) {
-                    false
-                } else {
-                    editing.submitting = true
-                    editing.failed = false
-                    val complete: (Boolean) -> Unit = { accepted ->
-                        session.finishRewrite(editing, handedOff = accepted)
-                    }
-                    onComposerFocusChanged?.invoke(false)
-                    if (editing.rewind && editing.message != null && onEditResend != null) {
-                        onEditResend(editing.message, text, complete)
+                    onFocusChanged = onComposerFocusChanged,
+                ) { text ->
+                    if (!valid || editing.submitting || !session.saveRewrite(editing, sync = true)) {
+                        false
                     } else {
-                        if (onRewriteAsNew?.invoke(text, complete) != true) complete(false)
+                        editing.submitting = true
+                        editing.failed = false
+                        val complete: (Boolean) -> Unit = { accepted ->
+                            session.finishRewrite(editing, handedOff = accepted)
+                        }
+                        onComposerFocusChanged?.invoke(false)
+                        if (editing.rewind && editing.message != null && onEditResend != null) {
+                            onEditResend(editing.message, text, complete)
+                        } else {
+                            if (onRewriteAsNew?.invoke(text, complete) != true) complete(false)
+                        }
+                        !editing.failed
                     }
-                    !editing.failed
                 }
             }
         }
-    }
-
-    val activeMoaSheet = moaSheetTarget
-    if (activeMoaSheet != null) {
-        MoaReferencesBottomSheet(
-            references = activeMoaSheet.first,
-            aggregator = activeMoaSheet.second,
-            onDismiss = { moaSheetTarget = null },
-        )
     }
 
     if (localContextSheetOpen && contextSummary != null) {
@@ -2262,22 +2392,23 @@ private fun MinimalMessageContainer(
     listeningSession: String? = null,
     listeningProfile: String? = null,
     onSpeakReply: ((String) -> Unit)? = null,
-    onFillReply: ((String) -> Unit)? = null,
     onBranch: (() -> Unit)? = null,
     forkBusy: Boolean = false,
     onOpenBranches: (() -> Unit)? = null,
+    regenerateBusy: Boolean = false,
     onRegenerate: (() -> Unit)? = null,
     reactions: List<MessageReactionItem> = emptyList(),
     pendingReaction: String? = null,
     allowReactions: Boolean = false,
     onToggleReaction: ((String) -> Unit)? = null,
     moaReferences: List<MoaReferenceOutput> = emptyList(),
-    onOpenMoaReferences: (() -> Unit)? = null,
+    moaAggregator: String = "",
     externalPreviews: Map<String, LinkPreviewState> = emptyMap(),
     onRequestExternalPreview: ((ExternalPreviewRef) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    var readerText by remember(m) { mutableStateOf<String?>(null) }
 
     fun quoteMessage(text: String): (() -> Unit)? =
         if (onQuoteMessage != null && m.selectedReply(text) != null) ({ onQuoteMessage(text) }) else null
@@ -2287,6 +2418,13 @@ private fun MinimalMessageContainer(
 
     val myReaction = reactions.singleOrNull { it.author == "user" }?.emoji
     val react = onToggleReaction?.takeIf { allowReactions && pendingReaction == null }
+
+    readerText?.let { activeReaderText ->
+        SingleMessageReaderDialog(
+            text = activeReaderText,
+            onDismiss = { readerText = null },
+        )
+    }
 
     @Composable
     fun Marks() {
@@ -2364,16 +2502,28 @@ private fun MinimalMessageContainer(
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                OwnMessageActions(copyText, editCallback)
-                if (onForkQuestion != null) {
-                    HermesIconButton(
-                        AppIconName.Branch,
-                        "从这次提问创建分支",
-                        compact = true,
-                        onClick = onForkQuestion,
+                if (copyText.isNotBlank()) {
+                    OwnMessageActions(
+                        text = copyText,
+                        onRewrite = editCallback,
+                        onShare = onShare,
+                        showShare = true,
                     )
+                } else if (onShare != null) {
+                    ShareMessageButton(text = "", reply = false, onShare = onShare)
                 }
-                TranscriptItemActions(m, retainText(copyText), onShare, quoteMessage(copyText), myReaction = myReaction, onReact = react)
+                TranscriptItemActions(
+                    message = m,
+                    keep = retainText(copyText),
+                    share = onShare,
+                    quote = quoteMessage(copyText),
+                    branch = onForkQuestion,
+                    forkBusy = forkBusy,
+                    readAlone = if (copyText.isNotBlank()) ({ readerText = copyText }) else null,
+                    myReaction = myReaction,
+                    onReact = react,
+                    modifier = Modifier.testTag("user-more-${m.serverId ?: "local"}"),
+                )
                 Marks()
             }
         }
@@ -2397,23 +2547,9 @@ private fun MinimalMessageContainer(
         remember(listeningSession, listeningProfile, m.serverId, m.sentAt, speakableBody) {
             m.speechMessageKey(listeningSession, listeningProfile, speakableBody)
         }
-    val fillAction: (() -> Unit)? =
-        if (onFillReply != null && replyBody != null && speakableBody.isNotBlank()) {
-            { onFillReply(speakableBody) }
-        } else {
-            null
-        }
     val assistantA11yActions =
         buildList {
-            if (fillAction != null) {
-                add(
-                    CustomAccessibilityAction("填入其他应用") {
-                        fillAction()
-                        true
-                    },
-                )
-            }
-            if (onRegenerate != null) {
+            if (onRegenerate != null && !regenerateBusy) {
                 add(
                     CustomAccessibilityAction("重新生成回答") {
                         onRegenerate()
@@ -2438,6 +2574,13 @@ private fun MinimalMessageContainer(
                 .semantics { if (assistantA11yActions.isNotEmpty()) customActions = assistantA11yActions },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (moaReferences.isNotEmpty()) {
+            MoaReferencesBlock(
+                p = p,
+                references = moaReferences,
+                aggregator = moaAggregator,
+            )
+        }
         ReadableMessage(speakableBody, onTapMessage) {
             Column(
                 Modifier.fillMaxWidth().assistantReadingSurface(),
@@ -2473,7 +2616,7 @@ private fun MinimalMessageContainer(
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth().replyActionLine(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2491,55 +2634,91 @@ private fun MinimalMessageContainer(
                         modifier = Modifier.testTag("reply-speak-${m.serverId ?: "local"}"),
                         onSpeak = onSpeakReply,
                     )
-
-                    if (fillAction != null) {
-                        HermesIconButton(AppIconName.FillApp, "填入其他应用", fillAction, compact = true)
-                    }
-                    if (onBranch != null && (m.serverId ?: 0L) > 0L) {
+                    ShareMessageButton(
+                        text = speakableBody,
+                        reply = true,
+                        onShare = onShare,
+                        modifier = Modifier.testTag("reply-share-${m.serverId ?: "local"}"),
+                    )
+                    if (onRegenerate != null) {
                         HermesIconButton(
-                            icon = AppIconName.Branch,
-                            contentDescription = if (forkBusy) "正在创建分支" else "从此回复创建分支",
+                            icon = AppIconName.Refresh,
+                            contentDescription = if (regenerateBusy) "正在重新生成" else "重新生成回答",
                             compact = true,
-                            enabled = !forkBusy,
-                            selected = forkBusy,
-                            onClick = onBranch,
-                            modifier = Modifier.testTag("reply-fork-${m.serverId}"),
+                            enabled = !regenerateBusy,
+                            onClick = onRegenerate,
+                            modifier = Modifier.testTag("reply-regenerate-${m.serverId ?: "local"}"),
                         )
                     }
-
                     TranscriptItemActions(
-                        m,
-                        retainText(speakableBody),
-                        onShare,
-                        quoteMessage(speakableBody),
-                        onRegenerate,
-                        onOpenBranches,
+                        message = m,
+                        keep = retainText(speakableBody),
+                        share = onShare,
+                        quote = quoteMessage(speakableBody),
+                        branches = onOpenBranches,
+                        branch = if (onBranch != null && (m.serverId ?: 0L) > 0L) onBranch else null,
+                        forkBusy = forkBusy,
+                        readAlone = if (speakableBody.isNotBlank()) ({ readerText = speakableBody }) else null,
                         myReaction = myReaction,
                         onReact = react,
+                        modifier = Modifier.testTag("reply-more-${m.serverId ?: "local"}"),
                     )
                     Marks()
-
-                    val moaLabel = formatMoaLinkLabel(moaReferences)
-                    if (moaLabel.isNotEmpty() && onOpenMoaReferences != null) {
-                        Text(
-                            text = moaLabel,
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier =
-                                Modifier
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = "查看多模型参考稿",
-                                        onClick = onOpenMoaReferences,
-                                    ).padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
-                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun ContextCompactingIndicator(
+    p: Palette,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
+                .testTag("chat-compacting-indicator"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ResponseWaitingDots(p, description = "正在压缩上下文")
+        Text(
+            text = "正在压缩上下文…",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+@Composable
+internal fun ContextCompactedDivider(modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp)
+                .testTag("chat-compacted-divider")
+                .semantics(mergeDescendants = true) { contentDescription = "当前会话已压缩" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = scheme.outlineVariant.copy(alpha = 0.65f),
+        )
+        Text(
+            text = "当前会话已压缩",
+            color = scheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall,
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            color = scheme.outlineVariant.copy(alpha = 0.65f),
+        )
     }
 }
 
@@ -2716,32 +2895,39 @@ private fun LiveItem(
         live.native?.let { native ->
             native.notice?.let { notice ->
                 when (native.recoveryAction) {
-                    NativeRecoveryAction.RetryMessage -> {
-                        var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
-                        ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
-                        if (confirm) {
-                            androidx.compose.material3.AlertDialog(
-                                onDismissRequest = { confirm = false },
-                                title = { Text("再次提交原消息？") },
-                                text = { Text("Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。") },
-                                confirmButton = {
-                                    androidx.compose.material3.TextButton(onClick = {
-                                        confirm = false
-                                        onRetry()
-                                    }) { Text("重试原消息") }
-                                },
-                                dismissButton = {
-                                    androidx.compose.material3.TextButton(onClick = { confirm = false }) { Text("返回核对") }
-                                },
-                            )
+                    NativeRecoveryAction.RetryMessage ->
+                        if (!hasRecoveryActions) {
+                            var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
+                            ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
+                            if (confirm) {
+                                androidx.compose.material3.AlertDialog(
+                                    onDismissRequest = { confirm = false },
+                                    title = { Text("再次提交原消息？") },
+                                    text = { Text("Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。") },
+                                    confirmButton = {
+                                        androidx.compose.material3.TextButton(onClick = {
+                                            confirm = false
+                                            onRetry()
+                                        }) { Text("重试原消息") }
+                                    },
+                                    dismissButton = {
+                                        androidx.compose.material3.TextButton(onClick = { confirm = false }) { Text("返回核对") }
+                                    },
+                                )
+                            }
                         }
-                    }
                     NativeRecoveryAction.BeforeAdmission ->
                         if (!hasRecoveryActions) {
                             ErrorRetryRow(p, notice, onRetry, actionLabel = "重试原消息")
                         }
-                    NativeRecoveryAction.Reconnect -> ErrorRetryRow(p, notice, onRetry, actionLabel = "核对结果")
-                    null -> NoteLine(notice)
+                    NativeRecoveryAction.Reconnect ->
+                        if (!hasRecoveryActions) {
+                            ErrorRetryRow(p, notice, onRetry, actionLabel = "核对结果")
+                        }
+                    null ->
+                        if (!hasRecoveryActions) {
+                            NoteLine(notice)
+                        }
                 }
                 if (onTakeOver != null) {
                     androidx.compose.material3.TextButton(onClick = { onTakeOver(live) }) { Text("接管会话") }

@@ -2,16 +2,28 @@ package app.hermes.android
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.AlertDialog
@@ -50,8 +63,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,10 +76,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -73,7 +93,6 @@ import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
-import kotlinx.coroutines.launch
 
 private const val PREVENT_SECOND_SEND_MS = 500L
 
@@ -137,6 +156,7 @@ internal fun ChatComposer(
     onDismissPendingRewind: (() -> Unit)? = null,
     serverQueueHeld: Boolean = false,
     serverQueueCount: Int = 0,
+    serverQueueUnconfirmed: Boolean = false,
     serverQueueResuming: Boolean = false,
     serverQueueError: String? = null,
     onResumeServerQueue: (() -> Unit)? = null,
@@ -157,6 +177,20 @@ internal fun ChatComposer(
     externalChannelLabel: String? = null,
     keyboardOwnerCurrent: () -> Boolean = { true },
     keyboardSubmissionAllowed: () -> Boolean = { false },
+    layoutVariant: ComposerLayoutVariant = ComposerLayoutVariant.UnifiedTwoRow,
+    serverQueueRows: List<ServerQueueRow> = emptyList(),
+    onDiscardLost: ((ServerQueueRow) -> Unit)? = null,
+    onCancelServerRow: ((ServerQueueRow) -> Unit)? = null,
+    detachedHold: InlineDetachedHold? = null,
+    onRecheckDetachedHold: (() -> Unit)? = null,
+    onInspectDetachedProgress: (() -> Unit)? = null,
+    onKeepDetachedPaused: (() -> Unit)? = null,
+    goalSnapshot: SessionGoalSnapshot? = null,
+    goalBusy: Boolean = false,
+    onPauseGoal: (() -> Unit)? = null,
+    onResumeGoal: (() -> Unit)? = null,
+    onDismissGoal: (() -> Unit)? = null,
+    promptMorph: ComposerPromptMorph? = null,
 ) {
     val edit = session.composerEditor.text
     val input = edit.toString()
@@ -223,6 +257,7 @@ internal fun ChatComposer(
     var blockedNotice by remember(session.key, input, slashCapabilities, btwModeActive, queue.hasSources, hasAttachments) {
         mutableStateOf<String?>(null)
     }
+    var dismissedBlockedNotice by remember(blockedNotice) { mutableStateOf(false) }
 
     val slashOverlayVisible =
         writable &&
@@ -296,7 +331,41 @@ internal fun ChatComposer(
     }
     val imeCoversFeed = availableHeight < 220.dp && imeOpen
     val showReview = imeCoversFeed && needsAnswer
-    val foldQueue = imeCoversFeed && queue.entries.isNotEmpty() && !serverQueueHeld
+    val foldQueue =
+        imeCoversFeed &&
+            queue.entries.isNotEmpty() &&
+            !serverQueueHeld &&
+            serverQueueRows.isEmpty() &&
+            detachedHold == null
+    val pendingPromptRequests =
+        promptMorph
+            ?.live
+            ?.takeIf { !it.finished }
+            ?.promptParts
+            ?.filter(Part::pendingQuestionOrApproval)
+            .orEmpty()
+    val activePromptIndex =
+        if (pendingPromptRequests.isNotEmpty()) {
+            pendingPromptRequests.indexOfFirst { it.promptSection() == promptMorph?.selected }.coerceAtLeast(0)
+        } else {
+            -1
+        }
+    val activePromptPart = if (activePromptIndex >= 0) pendingPromptRequests[activePromptIndex] else null
+    var promptMinimized by remember(promptMorph?.live, activePromptPart?.promptSection()) { mutableStateOf(false) }
+    val isPromptMorphed = promptMorph != null && activePromptPart != null && !promptMinimized
+    var minimalSheetOpen by remember(session, layoutVariant) { mutableStateOf(false) }
+    var returnedRewindKey by remember(session) { mutableStateOf<String?>(null) }
+    var rewindDraftReturned by remember(session, pendingRewindRecovery) { mutableStateOf(false) }
+    LaunchedEffect(session, pendingRewindRecovery, allowDraft) {
+        val recovery = pendingRewindRecovery ?: return@LaunchedEffect
+        if (!allowDraft || recovery.canCheckProgressOnly || recovery.draftText.isBlank()) return@LaunchedEffect
+        val key = "${recovery.sessionId}:${recovery.targetMessageId}:${recovery.draftText}"
+        if (returnedRewindKey == key) return@LaunchedEffect
+        if (returnFailedDraftToComposer(session, recovery.draftText)) {
+            returnedRewindKey = key
+            rewindDraftReturned = true
+        }
+    }
     val viewport =
         composerViewport(
             available = availableHeight,
@@ -384,26 +453,12 @@ internal fun ChatComposer(
         animationSpec = HermesMotionTokens.spatialFastSpec(),
         label = "收回消息",
     )
-    val split = remember { Animatable(1f) }
-    val currentEntries by rememberUpdatedState(queue.entries)
     val returnToEditor by rememberUpdatedState(dock.edit)
     val scheme = MaterialTheme.colorScheme
-    val composerShape = MaterialTheme.shapes.large
+    val semantic = LocalHermesSemanticColors.current
+    val isDark = scheme.surface.luminance() < 0.5f
+    val composerShape = RoundedCornerShape(22.dp)
     val reduced = rememberReducedMotion()
-    LaunchedEffect(session, session.composerSlot, reduced) {
-        split.snapTo(1f)
-        if (reduced) return@LaunchedEffect
-        var previous = currentEntries.mapTo(mutableSetOf()) { it.id }
-        snapshotFlow { currentEntries.map { it.id } }.collect { ids ->
-            if (ids.any { it !in previous }) {
-                launch {
-                    split.snapTo(0f)
-                    split.animateTo(1f, tween(380))
-                }
-            }
-            previous = ids.toMutableSet()
-        }
-    }
 
     fun holdUnsettledInput(): Boolean {
         if (!session.keyboardEdits.awaitingInput) return false
@@ -535,12 +590,42 @@ internal fun ChatComposer(
                     !inline,
         )
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
+    val visibleBlockedNotice = blockedNotice?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
     ComposerViewportLayout(
         viewport = viewport,
-        priority = priorityNotice ?: blockedNotice,
+        priority = priorityNotice ?: visibleBlockedNotice,
         lastFile = session.draftAttachments.lastOrNull()?.id,
         overlay = { QueueCardPreview(p, queue, dragging, reduced) },
         details = { detailLimit ->
+            if (visibleBlockedNotice != null) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(scheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
+                            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = visibleBlockedNotice,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    HermesIconButton(
+                        icon = AppIconName.Close,
+                        contentDescription = "关闭提示",
+                        compact = true,
+                        tint = scheme.onSurfaceVariant,
+                        onClick = { dismissedBlockedNotice = true },
+                    )
+                }
+            }
             status()
             if (historyPreview != null) HistoryCompletion(historyPreview)
             if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
@@ -602,22 +687,8 @@ internal fun ChatComposer(
                     onBringBackDraftOnly = onBringBackPendingRewindDraft,
                     onCheckProgress = onCheckPendingRewindProgress,
                     onDismiss = onDismissPendingRewind,
+                    draftReturnedToComposer = rewindDraftReturned,
                 )
-            }
-
-            if (serverQueueHeld && onResumeServerQueue != null && !slashOverlayVisible) {
-                ServerQueueHeldBanner(
-                    queuedCount = serverQueueCount,
-                    resuming = serverQueueResuming,
-                    error = serverQueueError,
-                    onResume = onResumeServerQueue,
-                )
-            }
-
-            if (!blockedNotice.isNullOrBlank()) {
-                Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                    SettingsNoticeCard(text = blockedNotice.orEmpty(), tone = HermesBadgeTone.Secondary)
-                }
             }
 
             if (voiceState is VoiceDictationState.Failed) {
@@ -626,6 +697,23 @@ internal fun ChatComposer(
                     canRetry = voiceState.canRetry && onRetryVoiceTranscribe != null,
                     onRetry = { onRetryVoiceTranscribe?.invoke() },
                     onDiscard = { onDiscardVoiceFailed?.invoke() },
+                )
+            }
+
+            ComposerGoalStrip(
+                snapshot = goalSnapshot,
+                onPause = onPauseGoal,
+                onResume = onResumeGoal,
+                onDismiss = onDismissGoal,
+                busy = goalBusy,
+            )
+
+            if (promptMorph != null && activePromptPart != null && promptMinimized) {
+                ComposerPromptMinimizedBar(
+                    live = promptMorph.live,
+                    part = activePromptPart,
+                    requestCount = pendingPromptRequests.size,
+                    onExpand = { promptMinimized = false },
                 )
             }
 
@@ -723,7 +811,7 @@ internal fun ChatComposer(
                     cursorIndex = mentionCursorIndex,
                     modifier = Modifier.zIndex(2f),
                 )
-            } else if (!serverQueueHeld && !foldQueue) {
+            } else if (!foldQueue) {
                 QueueCards(
                     p = p,
                     queue = queue,
@@ -734,6 +822,19 @@ internal fun ChatComposer(
                     drag = dragging,
                     collapseSignal = collapse,
                     canSteer = canSteer,
+                    serverQueueHeld = serverQueueHeld,
+                    serverQueueCount = serverQueueCount,
+                    serverQueueUnconfirmed = serverQueueUnconfirmed,
+                    serverQueueResuming = serverQueueResuming,
+                    serverQueueError = serverQueueError,
+                    onResumeServerQueue = onResumeServerQueue,
+                    serverQueueRows = serverQueueRows,
+                    onDiscardLost = onDiscardLost,
+                    onCancelServerRow = onCancelServerRow,
+                    detachedHold = detachedHold,
+                    onRecheckDetachedHold = onRecheckDetachedHold,
+                    onInspectDetachedProgress = onInspectDetachedProgress,
+                    onKeepDetachedPaused = onKeepDetachedPaused,
                     modifier = Modifier.heightIn(max = detailLimit),
                 )
             }
@@ -770,9 +871,43 @@ internal fun ChatComposer(
             }
         },
     ) {
-        Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 2.dp else 4.dp)) {
-            when (voiceState) {
-                is VoiceDictationState.Recording -> {
+        Box(Modifier.fillMaxWidth().padding(bottom = if (inline) 4.dp else 8.dp)) {
+            when {
+                session.directoryViewOnly -> {
+                    val stripShape = RoundedCornerShape(16.dp)
+                    val channelLabel = externalChannelLabel?.takeIf { it.isNotBlank() } ?: "外部频道"
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = HandTarget)
+                                .onGloballyPositioned {
+                                    frame = it.boundsInRoot()
+                                    photoDrag?.composerBounds = frame
+                                }.clip(stripShape)
+                                .background(scheme.surfaceContainerLow, stripShape)
+                                .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.55f), stripShape)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("composer-surface"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HermesIconGlyph(
+                            HermesIcon.Lock,
+                            contentDescription = null,
+                            size = 16.dp,
+                            tint = scheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "$channelLabel · 只读会话",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                voiceState is VoiceDictationState.Recording -> {
                     Column(Modifier.fillMaxWidth()) {
                         voiceState.partial?.let { transcript ->
                             Text(
@@ -804,14 +939,15 @@ internal fun ChatComposer(
                         )
                     }
                 }
-                is VoiceDictationState.Transcribing -> {
+                voiceState is VoiceDictationState.Transcribing -> {
+                    val capsuleShape = RoundedCornerShape(22.dp)
                     Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .clip(CircleShape)
-                                .background(scheme.surfaceContainerHigh, CircleShape)
+                                .clip(capsuleShape)
+                                .background(scheme.surfaceContainerHigh, capsuleShape)
                                 .padding(horizontal = 16.dp)
                                 .testTag("composer-surface"),
                         horizontalArrangement = Arrangement.Center,
@@ -833,218 +969,344 @@ internal fun ChatComposer(
                     }
                 }
                 else -> {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned {
-                                frame = it.boundsInRoot()
-                                photoDrag?.composerBounds = frame
-                            }.hermesFloat(p, composerShape)
-                            .testTag("composer-surface"),
-                    ) {
-                        Column(
+                    val showChoiceControls =
+                        locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null
+                    val singleRowCard =
+                        inline ||
+                            layoutVariant == ComposerLayoutVariant.CompactWithFooterStrip ||
+                            layoutVariant == ComposerLayoutVariant.MinimalWithSheet
+                    val morphBorderColor by animateColorAsState(
+                        targetValue =
+                            when {
+                                isPromptMorphed && activePromptPart is Part.Approval -> semantic.warning.copy(alpha = 0.72f)
+                                isPromptMorphed && activePromptPart is Part.Clarify -> scheme.primary.copy(alpha = 0.55f)
+                                else -> scheme.outlineVariant.copy(alpha = 0.45f)
+                            },
+                        animationSpec = if (reduced) snap() else tween(180),
+                        label = "composerMorphBorder",
+                    )
+                    val morphBorderWidth = if (isPromptMorphed) 1.25.dp else 0.75.dp
+                    val morphTargetKey =
+                        if (isPromptMorphed && activePromptPart != null) {
+                            "prompt:${activePromptPart.promptSection()}"
+                        } else {
+                            "composer:${layoutVariant.name}"
+                        }
+                    val capturedFiles = session.draftAttachments
+                    val capturedAccess = session.accessRevision
+                    val capturedSlot = session.composerSlot
+                    val ownsEditor = {
+                        session.accessRevision == capturedAccess &&
+                            session.composerSlot == capturedSlot &&
+                            !session.stale &&
+                            !session.directoryViewOnly &&
+                            !session.previewUnavailable &&
+                            keyboardOwnerCurrent()
+                    }
+                    Column(Modifier.fillMaxWidth()) {
+                        Box(
                             Modifier
                                 .fillMaxWidth()
-                                .graphicsLayer {
+                                .onGloballyPositioned {
+                                    frame = it.boundsInRoot()
+                                    photoDrag?.composerBounds = frame
+                                }.graphicsLayer {
                                     scaleX = scale
                                     scaleY = scale
-                                }.composerMembrane(scheme.surfaceContainerHigh) { split.value },
+                                    shadowElevation = if (isDark) 0f else 1.dp.toPx()
+                                    shape = composerShape
+                                    clip = true
+                                    ambientShadowColor = p.shadow.copy(alpha = 0.16f)
+                                    spotShadowColor = p.shadow.copy(alpha = 0.22f)
+                                }.background(scheme.surfaceContainerHigh, composerShape)
+                                .border(morphBorderWidth, morphBorderColor, composerShape)
+                                .testTag("composer-surface"),
                         ) {
-                            // Tap and hardware submission share every queue, authorization,
-                            // command-review, attachment and draft check below.
-                            val capturedFiles = session.draftAttachments
-                            val capturedAccess = session.accessRevision
-                            val capturedSlot = session.composerSlot
-                            val ownsEditor = {
-                                session.accessRevision == capturedAccess &&
-                                    session.composerSlot == capturedSlot &&
-                                    !session.stale &&
-                                    !session.directoryViewOnly &&
-                                    !session.previewUnavailable &&
-                                    keyboardOwnerCurrent()
-                            }
-                            val performComposerAction: () -> Unit = dispatch@{
-                                val now = SystemClock.uptimeMillis()
-                                val sendsInput = action.isDraftSubmission
-                                if (sendsInput && holdUnsettledInput()) return@dispatch
-                                if (!enabled ||
-                                    now - lastSend < PREVENT_SECOND_SEND_MS ||
-                                    session.live !== live ||
-                                    queue !== session.queue ||
-                                    session.composerEditor.text !== edit ||
-                                    session.draftAttachments !== capturedFiles ||
-                                    session.accessRevision != capturedAccess ||
-                                    session.composerSlot != capturedSlot
-                                ) {
-                                    return@dispatch
-                                }
-                                val trimmed = input.trim()
-                                if (sendsInput && locationSharingRoom == null) {
-                                    blockedCommandNotice(trimmed)?.let {
-                                        blockedNotice = it
-                                        return@dispatch
-                                    }
-                                    if (typedCommand != null) {
-                                        command(typedCommand, selected = false)
-                                        return@dispatch
-                                    }
-                                }
-                                if (action == ComposerAction.Mic) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    voiceAction?.start?.invoke()
-                                    return@dispatch
-                                }
-                                if (sendsInput) lastSend = now
-                                when (action) {
-                                    ComposerAction.Queue -> actions.enqueue(input)
-                                    ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
-                                    ComposerAction.ImageChoice ->
-                                        live?.let {
-                                            reviewImages =
-                                                ImageSteerRequest.capture(session, it, nativeActions?.access?.locate(session))
+                            val morphSizeSpec: FiniteAnimationSpec<IntSize> =
+                                if (reduced) snap() else HermesMotionTokens.spatialDefaultSpec()
+                            AnimatedContent(
+                                targetState = morphTargetKey,
+                                transitionSpec = {
+                                    val fade =
+                                        if (reduced) {
+                                            fadeIn(snap()) togetherWith fadeOut(snap())
+                                        } else {
+                                            fadeIn(tween(170)) togetherWith fadeOut(tween(120))
                                         }
-                                    ComposerAction.AttachmentsQueue -> {
-                                        actions.enqueue(input)
-                                        dock.close()
-                                    }
-                                    ComposerAction.Stop -> live?.let(onStop)
-                                    ComposerAction.Clear -> clearQueue = queue
-                                    ComposerAction.Send -> {
-                                        onSend(trimmed)
-                                        dock.close()
-                                    }
-                                    ComposerAction.Mic -> Unit
-                                }
-                            }
-                            ComposerInputRows(
-                                inline = inline,
-                                editor = {
-                                    BasicTextField(
-                                        state = session.composerEditor,
-                                        inputTransformation = session.keyboardEdits,
-                                        enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
-                                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
-                                        modifier =
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 8.dp)
-                                                .padding(top = if (inline) 0.dp else 4.dp, bottom = 0.dp)
-                                                .focusRequester(editorFocus)
-                                                .keepKeyboardOrder(
-                                                    session.keyboardEdits,
-                                                    allowed = { ownsEditor() && allowDraft && (!needsAnswer || native != null) },
-                                                    onUnsettledSend = { holdUnsettledInput() },
-                                                ).historyKeys(historyPreview)
-                                                .hermesExternalKeyboardShortcuts(composerFocused = editorFocused) {
-                                                    if (it != ExternalShortcutAction.SendMessage ||
-                                                        !editorFocused ||
-                                                        session.composerEditor.composition != null
-                                                    ) {
-                                                        return@hermesExternalKeyboardShortcuts false
-                                                    }
-                                                    if (enabled &&
-                                                        action.isDraftSubmission &&
-                                                        keyboardSubmissionAllowed() &&
-                                                        !session.stale &&
-                                                        !session.directoryViewOnly &&
-                                                        !session.previewUnavailable &&
-                                                        session.composerSlot == capturedSlot &&
-                                                        session.accessRevision == capturedAccess &&
-                                                        input == session.input &&
-                                                        capturedFiles === session.draftAttachments &&
-                                                        session.live === live &&
-                                                        running == (live != null && !live.finished) &&
-                                                        SystemClock.uptimeMillis() - lastSend >= PREVENT_SECOND_SEND_MS
-                                                    ) {
-                                                        performComposerAction()
-                                                    }
-                                                    true
-                                                }.onFocusChanged {
-                                                    editorFocused = it.isFocused
-                                                    onComposerFocusChanged?.invoke(it.isFocused)
-                                                    if (it.isFocused) returnToEditor()
-                                                }.pointerInput(Unit) {
-                                                    awaitEachGesture {
-                                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                                        collapse++
-                                                        returnToEditor()
-                                                    }
-                                                }.testTag("composer-text"),
-                                        textStyle = inputStyle,
-                                        cursorBrush = SolidColor(scheme.primary),
-                                        decorator = { inner ->
-                                            Box(
-                                                modifier = Modifier.fillMaxWidth().heightIn(min = if (inline) 36.dp else 46.dp),
-                                                contentAlignment = Alignment.CenterStart,
+                                    fade.using(
+                                        SizeTransform(
+                                            clip = true,
+                                            sizeAnimationSpec = { _, _ -> morphSizeSpec },
+                                        ),
+                                    )
+                                },
+                                label = "composerSurfaceMorph",
+                            ) { targetKey ->
+                                if (targetKey.startsWith("prompt:") && promptMorph != null && activePromptPart != null) {
+                                    val desiredMax =
+                                        if (availableHeight != Dp.Infinity) {
+                                            (availableHeight * 0.68f).coerceAtLeast(180.dp)
+                                        } else {
+                                            480.dp
+                                        }
+                                    val morphHeightLimit =
+                                        minOf(
+                                            desiredMax,
+                                            (viewport.height - 12.dp).coerceAtLeast(140.dp),
+                                        )
+                                    ComposerPromptMorphBody(
+                                        p = p,
+                                        morph = promptMorph,
+                                        requests = pendingPromptRequests,
+                                        activeIndex = activePromptIndex,
+                                        maxHeight = morphHeightLimit,
+                                        onMinimize = { promptMinimized = true },
+                                    )
+                                } else {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        // Tap and hardware submission share every queue, authorization,
+                                        // command-review, attachment and draft check below.
+                                        val performComposerAction: () -> Unit = dispatch@{
+                                            val now = SystemClock.uptimeMillis()
+                                            val sendsInput = action.isDraftSubmission
+                                            if (sendsInput && holdUnsettledInput()) return@dispatch
+                                            if (!enabled ||
+                                                now - lastSend < PREVENT_SECOND_SEND_MS ||
+                                                session.live !== live ||
+                                                queue !== session.queue ||
+                                                session.composerEditor.text !== edit ||
+                                                session.draftAttachments !== capturedFiles ||
+                                                session.accessRevision != capturedAccess ||
+                                                session.composerSlot != capturedSlot
                                             ) {
-                                                if (input.isEmpty()) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        if (session.directoryViewOnly) {
-                                                            HermesIconGlyph(
-                                                                HermesIcon.Lock,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.padding(end = 6.dp),
-                                                                tint = p.ink2,
+                                                return@dispatch
+                                            }
+                                            val trimmed = input.trim()
+                                            if (sendsInput && locationSharingRoom == null) {
+                                                blockedCommandNotice(trimmed)?.let {
+                                                    blockedNotice = it
+                                                    return@dispatch
+                                                }
+                                                if (typedCommand != null) {
+                                                    command(typedCommand, selected = false)
+                                                    return@dispatch
+                                                }
+                                            }
+                                            if (action == ComposerAction.Mic) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                voiceAction?.start?.invoke()
+                                                return@dispatch
+                                            }
+                                            if (sendsInput) lastSend = now
+                                            when (action) {
+                                                ComposerAction.Queue -> actions.enqueue(input)
+                                                ComposerAction.Interject -> live?.let { actions.steerInput(input, it) }
+                                                ComposerAction.ImageChoice ->
+                                                    live?.let {
+                                                        reviewImages =
+                                                            ImageSteerRequest.capture(session, it, nativeActions?.access?.locate(session))
+                                                    }
+                                                ComposerAction.AttachmentsQueue -> {
+                                                    actions.enqueue(input)
+                                                    dock.close()
+                                                }
+                                                ComposerAction.Stop -> live?.let(onStop)
+                                                ComposerAction.Clear -> clearQueue = queue
+                                                ComposerAction.Send -> {
+                                                    onSend(trimmed)
+                                                    dock.close()
+                                                }
+                                                ComposerAction.Mic -> Unit
+                                            }
+                                        }
+                                        ComposerInputRows(
+                                            inline = singleRowCard,
+                                            editor = {
+                                                BasicTextField(
+                                                    state = session.composerEditor,
+                                                    inputTransformation = session.keyboardEdits,
+                                                    enabled = allowDraft && !session.directoryViewOnly && (!needsAnswer || native != null),
+                                                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxEditorLines),
+                                                    modifier =
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = if (singleRowCard) 6.dp else 10.dp)
+                                                            .padding(
+                                                                top = if (singleRowCard) 2.dp else 8.dp,
+                                                                bottom = 2.dp,
+                                                            ).focusRequester(editorFocus)
+                                                            .keepKeyboardOrder(
+                                                                session.keyboardEdits,
+                                                                allowed = {
+                                                                    ownsEditor() && allowDraft && (!needsAnswer || native != null)
+                                                                },
+                                                                onUnsettledSend = { holdUnsettledInput() },
+                                                            ).historyKeys(historyPreview)
+                                                            .hermesExternalKeyboardShortcuts(composerFocused = editorFocused) {
+                                                                if (it != ExternalShortcutAction.SendMessage ||
+                                                                    !editorFocused ||
+                                                                    session.composerEditor.composition != null
+                                                                ) {
+                                                                    return@hermesExternalKeyboardShortcuts false
+                                                                }
+                                                                if (enabled &&
+                                                                    action.isDraftSubmission &&
+                                                                    keyboardSubmissionAllowed() &&
+                                                                    !session.stale &&
+                                                                    !session.directoryViewOnly &&
+                                                                    !session.previewUnavailable &&
+                                                                    session.composerSlot == capturedSlot &&
+                                                                    session.accessRevision == capturedAccess &&
+                                                                    input == session.input &&
+                                                                    capturedFiles === session.draftAttachments &&
+                                                                    session.live === live &&
+                                                                    running == (live != null && !live.finished) &&
+                                                                    SystemClock.uptimeMillis() - lastSend >= PREVENT_SECOND_SEND_MS
+                                                                ) {
+                                                                    performComposerAction()
+                                                                }
+                                                                true
+                                                            }.onFocusChanged {
+                                                                editorFocused = it.isFocused
+                                                                onComposerFocusChanged?.invoke(it.isFocused)
+                                                                if (it.isFocused) returnToEditor()
+                                                            }.pointerInput(Unit) {
+                                                                awaitEachGesture {
+                                                                    awaitFirstDown(
+                                                                        requireUnconsumed = false,
+                                                                        pass = PointerEventPass.Initial,
+                                                                    )
+                                                                    collapse++
+                                                                    returnToEditor()
+                                                                }
+                                                            }.testTag("composer-text"),
+                                                    textStyle = inputStyle,
+                                                    cursorBrush = SolidColor(scheme.primary),
+                                                    decorator = { inner ->
+                                                        val minEditorHeight = if (singleRowCard) 36.dp else 28.dp
+                                                        Box(
+                                                            modifier = Modifier.fillMaxWidth().heightIn(min = minEditorHeight),
+                                                            contentAlignment = Alignment.CenterStart,
+                                                        ) {
+                                                            if (input.isEmpty()) {
+                                                                Text(placeholder, style = inputStyle, color = p.ink2)
+                                                            }
+                                                            inner()
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                            leading = {
+                                                if (showReview) {
+                                                    HermesIconButton(
+                                                        icon = if (pendingApproval) AppIconName.Shield else AppIconName.Help,
+                                                        contentDescription = if (pendingApproval) "收起键盘，查看审批" else "收起键盘，查看问题",
+                                                        onClick = onReviewPrompt,
+                                                    )
+                                                } else if (foldQueue) {
+                                                    HermesIconButton(
+                                                        icon = AppIconName.Inbox,
+                                                        contentDescription = "收起键盘，查看 ${queue.entries.size} 条待发",
+                                                        onClick = { keyboard?.hide() },
+                                                    )
+                                                } else if (attachmentIntake != null) {
+                                                    HermesIconButton(
+                                                        icon = AppIconName.Attach,
+                                                        contentDescription = if (dock.open) "收起附件面板" else "添加附件",
+                                                        selected = dock.open,
+                                                        enabled = attachmentEnabled,
+                                                        onClick = dock.toggle,
+                                                        modifier = Modifier.testTag("attachment-toggle"),
+                                                    )
+                                                }
+                                            },
+                                            choices =
+                                                if (layoutVariant == ComposerLayoutVariant.UnifiedTwoRow &&
+                                                    !inline &&
+                                                    showChoiceControls &&
+                                                    sessionChoices != null
+                                                ) {
+                                                    {
+                                                        androidx.compose.runtime.key(session, capturedSlot, capturedAccess) {
+                                                            SessionChoiceBar(
+                                                                controls = sessionChoices,
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                keyboardOwnerCurrent = ownsEditor,
+                                                                style = ChoiceBarStyle.InlineMatte,
                                                             )
                                                         }
-                                                        Text(placeholder, style = inputStyle, color = p.ink2)
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            trailing = {
+                                                if (layoutVariant == ComposerLayoutVariant.MinimalWithSheet &&
+                                                    showChoiceControls &&
+                                                    sessionChoices != null
+                                                ) {
+                                                    MinimalComposerTuneButton(
+                                                        controls = sessionChoices,
+                                                        onOpenSheet = { minimalSheetOpen = true },
+                                                    )
+                                                }
+                                                if (separateStop) {
+                                                    ComposerStopButton(canStop) {
+                                                        if (live != null &&
+                                                            session.live === live &&
+                                                            session.canRequestStop(live)
+                                                        ) {
+                                                            onStop(live)
+                                                        }
                                                     }
                                                 }
-                                                inner()
-                                            }
-                                        },
-                                    )
-                                },
-                                leading = {
-                                    if (showReview) {
-                                        HermesIconButton(
-                                            icon = if (pendingApproval) AppIconName.Shield else AppIconName.Help,
-                                            contentDescription = if (pendingApproval) "收起键盘，查看审批" else "收起键盘，查看问题",
-                                            onClick = onReviewPrompt,
-                                        )
-                                    } else if (foldQueue) {
-                                        HermesIconButton(
-                                            icon = AppIconName.Inbox,
-                                            contentDescription = "收起键盘，查看 ${queue.entries.size} 条待发",
-                                            onClick = { keyboard?.hide() },
-                                        )
-                                    } else if (attachmentIntake != null) {
-                                        HermesIconButton(
-                                            icon = AppIconName.Attach,
-                                            contentDescription = if (dock.open) "收起附件面板" else "添加附件",
-                                            selected = dock.open,
-                                            enabled = attachmentEnabled,
-                                            onClick = dock.toggle,
-                                            modifier = Modifier.testTag("attachment-toggle"),
+                                                ComposerRightActionButton(
+                                                    action = action,
+                                                    sendVoice = voiceAction?.sendFinal == true,
+                                                    command = typedCommand,
+                                                    enabled = enabled,
+                                                    onClick = performComposerAction,
+                                                )
+                                            },
                                         )
                                     }
-                                },
-                                choices =
-                                    if (!inline && locationSharingRoom == null && !session.directoryViewOnly && sessionChoices != null) {
-                                        {
-                                            androidx.compose.runtime.key(session, capturedSlot, capturedAccess) {
-                                                SessionChoiceBar(sessionChoices, Modifier.fillMaxWidth(), ownsEditor)
-                                            }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                trailing = {
-                                    if (separateStop) {
-                                        ComposerStopButton(canStop) {
-                                            if (live != null && session.live === live && session.canRequestStop(live)) onStop(live)
-                                        }
-                                    }
-                                    ComposerRightActionButton(
-                                        action = action,
-                                        sendVoice = voiceAction?.sendFinal == true,
-                                        command = typedCommand,
-                                        enabled = enabled,
-                                        onClick = performComposerAction,
-                                    )
-                                },
-                            )
+                                }
+                            }
                         }
+
+                        if (!isPromptMorphed &&
+                            !inline &&
+                            layoutVariant == ComposerLayoutVariant.CompactWithFooterStrip &&
+                            showChoiceControls &&
+                            sessionChoices != null
+                        ) {
+                            androidx.compose.runtime.key(session, capturedSlot, capturedAccess) {
+                                SessionChoiceBar(
+                                    controls = sessionChoices,
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                                            .testTag("composer-footer-strip"),
+                                    keyboardOwnerCurrent = ownsEditor,
+                                    style = ChoiceBarStyle.FooterTextOnly,
+                                )
+                            }
+                        }
+                    }
+
+                    if (layoutVariant == ComposerLayoutVariant.MinimalWithSheet &&
+                        showChoiceControls &&
+                        sessionChoices != null &&
+                        (minimalSheetOpen || sessionChoices.menu != null)
+                    ) {
+                        ComposerParameterBottomSheet(
+                            controls = sessionChoices,
+                            keyboardOwnerCurrent = ownsEditor,
+                            onDismiss = {
+                                minimalSheetOpen = false
+                                sessionChoices.dismiss()
+                            },
+                        )
                     }
                 }
             }
@@ -1082,13 +1344,43 @@ private fun ComposerStopButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    HermesIconButton(
-        icon = AppIconName.Stop,
-        contentDescription = "停止当前任务",
-        enabled = enabled,
-        onClick = onClick,
-        modifier = Modifier.testTag("stop-current-turn"),
-    )
+    val scheme = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val circleColor = scheme.errorContainer.copy(alpha = if (enabled) 1f else 0.38f)
+    val iconTint = scheme.onErrorContainer.copy(alpha = if (enabled) 1f else 0.38f)
+    Box(
+        modifier =
+            Modifier
+                .size(HandTarget)
+                .testTag("stop-current-turn")
+                .semantics {
+                    contentDescription = "停止当前任务"
+                    role = Role.Button
+                }.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(circleColor, CircleShape)
+                    .indication(interactionSource, LocalIndication.current),
+            contentAlignment = Alignment.Center,
+        ) {
+            AppIcon(
+                name = AppIconName.Stop,
+                size = 18.dp,
+                tint = iconTint,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1162,16 +1454,16 @@ private fun VoiceRecordingCapsule(
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
-    val actionAccent = LocalActionAccent.current
     val reducedMotion = rememberReducedMotion()
     val clockColor = if (state.nearDurationLimit) semantic.warning else scheme.onPrimaryContainer
+    val capsuleShape = RoundedCornerShape(22.dp)
 
     Row(
         modifier =
             modifier
                 .heightIn(min = 56.dp)
-                .clip(CircleShape)
-                .background(scheme.primaryContainer.copy(alpha = 0.72f), CircleShape)
+                .clip(capsuleShape)
+                .background(scheme.primaryContainer, capsuleShape)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1198,7 +1490,7 @@ private fun VoiceRecordingCapsule(
                 VoiceWaveformIndicator(
                     amplitude = state.amplitudeNormalized,
                     reducedMotion = reducedMotion,
-                    barColor = actionAccent,
+                    barColor = scheme.primary,
                 )
             }
             Text(
@@ -1210,13 +1502,7 @@ private fun VoiceRecordingCapsule(
         }
 
         HermesButton(
-            text =
-                when {
-                    state.partial != null && state.sendFinal -> "完成发送"
-                    state.partial != null -> "完成"
-                    state.sendFinal -> "转写发送"
-                    else -> "转文字"
-                },
+            text = if (state.sendFinal) "发送" else "转文字",
             style = HermesButtonStyle.Primary,
             onClick = onFinish,
         )
@@ -1227,7 +1513,7 @@ private fun VoiceRecordingCapsule(
 private fun VoiceWaveformIndicator(
     amplitude: Float,
     reducedMotion: Boolean,
-    barColor: androidx.compose.ui.graphics.Color,
+    barColor: Color,
 ) {
     if (reducedMotion) {
         AppIcon(name = AppIconName.Mic, size = 18.dp, tint = barColor)

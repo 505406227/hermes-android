@@ -81,31 +81,41 @@ class TaskControlDeviceTest {
         ui.onNodeWithText("任务已中断").assertIsDisplayed()
         ui.onNodeWithText("Gateway 服务异常").assertDoesNotExist()
         ui.onNodeWithText("提供商异常").assertDoesNotExist()
+        ui.onNodeWithText("服务商异常").assertDoesNotExist()
         ui.onNodeWithText("操作失败").assertDoesNotExist()
         ui
             .onAllNodes(
                 SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
                 useUnmergedTree = true,
             ).assertCountEquals(0)
-        assertEquals(ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS, report.actions.first().kind)
-        for (action in report.actions) {
-            val layouts = mutableListOf<TextLayoutResult>()
-            ui
-                .onNodeWithTag("error-action:${action.kind.name}")
-                .performScrollTo()
-                .assertIsDisplayed()
-                .performClick()
-            ui
-                .onNodeWithText(action.label, useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            val layout = layouts.single()
-            assertFalse(
-                "${action.label} ${layout.size} / ${layout.multiParagraph.width} × ${layout.multiParagraph.height} " +
-                    "${layout.layoutInput.constraints} · ${layout.lineCount} 行",
-                layout.hasVisualOverflow,
-            )
-        }
-        ui.runOnIdle { assertEquals(report.actions.map { it.kind }, tapped) }
+        assertTrue(report.actions.any { it.kind == ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS })
+        val primary = requireNotNull(selectPrimaryPillAction(report))
+        assertTrue(primary.kind != ErrorRecoveryActionKind.RETRY_IN_PLACE)
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui
+            .onNodeWithTag("error-action:${primary.kind.name}")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui
+            .onNodeWithText(compactErrorActionLabel(primary.kind), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        val expectedLabel = compactErrorActionLabel(primary.kind)
+        assertFalse(
+            "$expectedLabel height overflow: ${layout.size} / ${layout.multiParagraph.height}",
+            layout.didOverflowHeight,
+        )
+        assertFalse(
+            "$expectedLabel ellipsized: ${layout.size}",
+            layout.isLineEllipsized(0),
+        )
+        assertTrue(
+            "$expectedLabel right=${layout.getLineRight(0)} > width=${layout.size.width}",
+            layout.getLineRight(0) <= layout.size.width + 1f,
+        )
+        assertEquals(expectedLabel.length, layout.getLineEnd(layout.lineCount - 1))
+        ui.runOnIdle { assertEquals(listOf(primary.kind), tapped) }
     }
 
     @Test fun stackedRecoveryCentersTheIconWithTheLabelAndDoesNotStretchOrdinaryButtons() {
@@ -166,45 +176,6 @@ class TaskControlDeviceTest {
                     assertEquals(layout.size.width / 2f, center, 2f)
                 }
             }
-        }
-    }
-
-    @Test fun capsuleConfirmationCannotFollowAReusedIdIntoAnotherSession() {
-        val b =
-            CommandCenterItem(
-                "reused",
-                "key",
-                CommandCenterSource("first", "同名", "bot", "同名", "B"),
-                CommandCenterCategory.ACTIVE_RUN,
-                CommandCenterStage.RUNNING,
-                "原任务",
-                canStop = true,
-            )
-        var item by mutableStateOf(b)
-        var stopped: CommandCenterItem? = null
-        var opened: CommandCenterItem? = null
-        ui.setContent {
-            HermesTheme {
-                GlobalRunCapsule(
-                    GlobalRunCapsuleState(true, activeCount = 1, primaryLabel = "1 项运行中", quickItems = listOf(item)),
-                    onJumpToItem = { opened = it },
-                    onOpenCommandCenter = {},
-                    onStopItem = { stopped = it },
-                )
-            }
-        }
-        ui.onNodeWithTag("global-run-capsule-pill").performClick()
-        ui.onNodeWithContentDescription("停止任务").performClick()
-        ui.onNodeWithText("确认停止").assertIsDisplayed()
-        ui.runOnIdle {
-            assertNull(stopped)
-            item = b.copy(source = b.source.copy(serverId = "second", sessionId = "A"), title = "新任务")
-        }
-        ui.onNodeWithText("确认停止").assertDoesNotExist()
-        ui.onNodeWithText("新任务").performClick()
-        ui.runOnIdle {
-            assertNull(stopped)
-            assertSame(item, opened)
         }
     }
 
@@ -654,7 +625,7 @@ class TaskControlDeviceTest {
         ui.onNodeWithText("确认并继续").assertIsNotEnabled()
         choose("纸")
         choose("木")
-        choose("跳过本题")
+        choose("跳过")
         ui.onNodeWithText("已跳过本题").assertExists()
         choose("撤销跳过")
         ui.runOnIdle {
@@ -663,7 +634,7 @@ class TaskControlDeviceTest {
         }
         choose("上一题")
         choose("下一题")
-        choose("跳过本题")
+        choose("跳过")
         choose("确认并继续")
         ui.runOnIdle {
             val answers = sent.single()

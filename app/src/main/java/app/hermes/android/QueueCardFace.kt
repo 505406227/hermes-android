@@ -2,20 +2,24 @@ package app.hermes.android
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,21 +39,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
 
@@ -66,8 +70,12 @@ internal fun QueueCardFace(
     onResume: (() -> Unit)? = null,
     alternatives: List<CustomAccessibilityAction> = emptyList(),
     dragHint: String? = null,
+    flat: Boolean = false,
+    lostCaption: String? = null,
+    onDiscardLost: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
     val typography = MaterialTheme.typography
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -78,8 +86,16 @@ internal fun QueueCardFace(
         bounceSpec,
         label = "队列卡按压",
     )
-    val shape = RoundedCornerShape(18.dp)
-    val cardBg = if (dragHint == null) p.surface else p.raised
+    val useFlat = flat && dragHint == null
+    val shape = RoundedCornerShape(if (useFlat) 12.dp else 16.dp)
+    val isDark = scheme.surface.luminance() < 0.5f
+    val frontBg = if (isDark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest
+    val cardBg =
+        when {
+            useFlat -> Color.Transparent
+            dragHint == null -> frontBg
+            else -> p.raised
+        }
     val edge = if (dragHint == null) p.line.copy(alpha = 0.55f) else p.accent
     val edgeWidth = if (dragHint == null) 0.5.dp else 1.5.dp
     val release = remember { Animatable(1f) }
@@ -102,7 +118,7 @@ internal fun QueueCardFace(
                 .testTag("queue-card-${entry.id}")
                 .clickable(
                     interactionSource = interaction,
-                    indication = null,
+                    indication = LocalIndication.current,
                     role = Role.Button,
                     onClickLabel = if (stacked > 0) "展开队列" else "查看全文",
                     onClick = { bounce(onClick) },
@@ -113,17 +129,23 @@ internal fun QueueCardFace(
         modifier
             .fillMaxWidth()
             .height(height)
-            .padding(vertical = 2.dp)
+            .padding(vertical = if (useFlat) 0.dp else 2.dp)
             .graphicsLayer {
                 scaleX = scale * release.value
                 scaleY = scale * release.value
             }.clip(shape)
             .background(cardBg, shape)
-            .border(edgeWidth, edge, shape)
+            .then(if (useFlat) Modifier else Modifier.border(edgeWidth, edge, shape))
             .then(hit),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        var numberHit = Modifier.width(if (onResume == null) 48.dp else 68.dp).fillMaxHeight()
+        val numberBase =
+            if (onResume == null) {
+                Modifier.width(if (useFlat) 40.dp else 48.dp)
+            } else {
+                Modifier.widthIn(min = 68.dp).padding(horizontal = 6.dp)
+            }
+        var numberHit = numberBase.fillMaxHeight()
         if (onClick != null) numberHit = numberHit.testTag("queue-number-${entry.id}")
         if (onResume != null) {
             numberHit =
@@ -145,10 +167,10 @@ internal fun QueueCardFace(
                 )
             } else {
                 Box(
-                    Modifier.size(26.dp).clip(CircleShape).background(scheme.surfaceContainerHighest),
+                    Modifier.size(if (useFlat) 22.dp else 26.dp).clip(CircleShape).background(scheme.surfaceContainerHighest),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(number.toString(), color = scheme.onSurfaceVariant, style = typography.labelMedium.tabular())
+                    Text(number.toString(), color = scheme.onSurfaceVariant, style = typography.labelSmall.tabular())
                 }
             }
         }
@@ -161,8 +183,15 @@ internal fun QueueCardFace(
                 maxLines = 1,
             )
         }
-        FadingQueueText(
+        val primaryText =
             dragHint ?: when {
+                lostCaption != null ->
+                    entry.text.ifBlank {
+                        entry.attachments
+                            .firstOrNull()
+                            ?.name
+                            .orEmpty()
+                    }
                 entry.uncertain && entry.draftOnly -> "追问待核对 · ${entry.text}"
                 entry.uncertain -> "插话待核对 · ${entry.text}"
                 entry.draftOnly -> "独立草稿 · ${entry.text.ifBlank {
@@ -178,16 +207,70 @@ internal fun QueueCardFace(
                             ?.name
                             .orEmpty()
                     }
-            },
-            if (dragHint == null) scheme.onSurface else scheme.primary,
-            cardBg,
-            Modifier.weight(1f).padding(end = if (stacked > 0) 6.dp else 14.dp),
-        )
-        if (entry.reply != null) Text("原文引用", style = MaterialTheme.typography.labelSmall)
+            }
+        val endPad =
+            if (stacked > 0 || entry.reply != null || entry.references != null || onDiscardLost != null) 6.dp else 12.dp
+        Column(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .padding(end = endPad),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            FadingQueueText(
+                text = primaryText,
+                ink = if (dragHint == null) scheme.onSurface else scheme.primary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!lostCaption.isNullOrBlank() && dragHint == null) {
+                Text(
+                    text = lostCaption,
+                    style = typography.labelSmall,
+                    color = semantic.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onDiscardLost != null && dragHint == null) {
+            val pillShape = RoundedCornerShape(10.dp)
+            Box(
+                modifier =
+                    Modifier
+                        .heightIn(min = 38.dp)
+                        .padding(end = 8.dp)
+                        .clip(pillShape)
+                        .clickable(role = Role.Button, onClickLabel = "丢弃丢失轮次", onClick = onDiscardLost)
+                        .testTag("queue-discard-lost-${entry.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "丢弃",
+                    modifier =
+                        Modifier
+                            .clip(pillShape)
+                            .background(semantic.dangerContainer, pillShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = semantic.onDangerContainer,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (entry.reply != null) {
+            HermesTonalBadge(
+                text = "原文引用",
+                modifier = Modifier.padding(end = 6.dp),
+                tone = HermesBadgeTone.Secondary,
+                tabular = false,
+            )
+        }
         if (entry.references != null) {
-            Text(
+            HermesTonalBadge(
                 text = if (entry.references.valid) "引用 ${entry.references.items.size}" else "引用待核实",
-                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(end = 6.dp),
+                tone = if (entry.references.valid) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
             )
         }
         if (entry.attachments.isNotEmpty()) {
@@ -211,37 +294,14 @@ internal fun QueueCardFace(
 private fun FadingQueueText(
     text: String,
     ink: Color,
-    background: Color,
     modifier: Modifier,
 ) {
-    var clipped by remember(text) { mutableStateOf(false) }
     Text(
-        remember(text) { text.replace('\r', ' ').replace('\n', ' ') },
-        modifier.drawWithCache {
-            val width = 30.dp.toPx().coerceAtMost(size.width)
-            val rtl = layoutDirection == LayoutDirection.Rtl
-            val fade =
-                Brush.horizontalGradient(
-                    if (rtl) {
-                        listOf(
-                            background,
-                            background.copy(alpha = 0f),
-                        )
-                    } else {
-                        listOf(background.copy(alpha = 0f), background)
-                    },
-                    startX = if (rtl) 0f else size.width - width,
-                    endX = if (rtl) width else size.width,
-                )
-            onDrawWithContent {
-                drawContent()
-                if (clipped) drawRect(fade)
-            }
-        },
-        onTextLayout = { clipped = it.hasVisualOverflow },
+        text = remember(text) { text.replace('\r', ' ').replace('\n', ' ') },
+        modifier = modifier,
         maxLines = 1,
         softWrap = false,
-        overflow = TextOverflow.Clip,
+        overflow = TextOverflow.Ellipsis,
         color = ink,
         style = MaterialTheme.typography.bodyMedium,
     )

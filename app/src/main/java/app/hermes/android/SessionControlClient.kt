@@ -603,6 +603,14 @@ internal fun projectDesensitizedModelCatalog(
                             }
                         }
                     }.distinct()
+                val rowAliases =
+                    buildList {
+                        if (names != null) {
+                            for (aIndex in 0 until names.length()) {
+                                (names.opt(aIndex) as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                            }
+                        }
+                    }.distinct()
                 // Project model-specific effort choices only for the corresponding listed IDs.
                 // api_url, key_env, auth_type, source, headers, credentials and all unknown fields are dropped.
                 add(
@@ -614,6 +622,8 @@ internal fun projectDesensitizedModelCatalog(
                         authenticated = authenticated,
                         efforts = row.declaredEfforts(models),
                         quota = if (authenticated) row.providerQuota() else null,
+                        aliases = rowAliases,
+                        reasoningDisabledModels = row.declaredReasoningDisabled(models),
                     ),
                 )
             }
@@ -2181,7 +2191,7 @@ internal class SessionControlClient(
                 val catalog = resolve(read(handle, generation, null))
                 if (onFirstTurnModels == null ||
                     handle.contract != NativeChatContract.SessionAuthority ||
-                    catalog.effortsFor(catalog.currentProvider, catalog.currentModel).isEmpty()
+                    catalog.effortsFor(catalog.currentProvider, catalog.currentModel, defaultWhenSilent = true).isEmpty()
                 ) {
                     return@withProfileWorkspace catalog
                 }

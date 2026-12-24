@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
@@ -33,6 +35,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
@@ -82,7 +85,7 @@ internal fun SettingsSectionHeader(
 ) {
     Text(
         text = title,
-        modifier = modifier.padding(start = 8.dp, top = 4.dp, bottom = 2.dp),
+        modifier = modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp),
         color = MaterialTheme.colorScheme.primary,
         style = MaterialTheme.typography.labelLargeEmphasized,
     )
@@ -107,9 +110,74 @@ internal fun SettingsControlSection(
 ) {
     SettingsSectionHeader(title)
     Column(
-        Modifier.fillMaxWidth().hermesSegmentedCard(index = 0, count = 1).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        Modifier.fillMaxWidth().hermesSegmentedCard(index = 0, count = 1).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         content = content,
+    )
+}
+
+/** Standardized matte confirmation dialog for Settings actions (28dp radius, clear danger CTA, concise impact). */
+@Composable
+internal fun SettingsConfirmDialog(
+    title: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    impact: String? = null,
+    cancelLabel: String = "取消",
+    destructive: Boolean = false,
+    confirmEnabled: Boolean = true,
+    body: (@Composable () -> Unit)? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+            )
+        },
+        text =
+            if (body != null || !impact.isNullOrBlank()) {
+                {
+                    if (body != null) {
+                        body()
+                    } else {
+                        Text(
+                            text = impact.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+        confirmButton = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HermesButton(
+                    text = cancelLabel,
+                    onClick = onDismiss,
+                    style = HermesButtonStyle.Tonal,
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = confirmLabel,
+                    onClick = onConfirm,
+                    style = if (destructive) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
+                    enabled = confirmEnabled,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
     )
 }
 
@@ -148,21 +216,37 @@ internal fun SettingsProgress(modifier: Modifier = Modifier.fillMaxWidth()) {
     }
 }
 
+@DrawableRes
+internal fun defaultSettingsNoticeIcon(tone: HermesBadgeTone): Int =
+    when (tone) {
+        HermesBadgeTone.Danger,
+        HermesBadgeTone.Warning,
+        -> R.drawable.ic_shield
+        HermesBadgeTone.Success -> R.drawable.ic_check
+        HermesBadgeTone.Neutral,
+        HermesBadgeTone.Primary,
+        HermesBadgeTone.Secondary,
+        HermesBadgeTone.Tertiary,
+        HermesBadgeTone.Waiting,
+        -> R.drawable.ic_info
+    }
+
 @Composable
 internal fun SettingsNoticeCard(
     text: String,
     modifier: Modifier = Modifier,
     tone: HermesBadgeTone = HermesBadgeTone.Neutral,
-    @DrawableRes iconRes: Int? = R.drawable.ic_info,
+    @DrawableRes iconRes: Int? = defaultSettingsNoticeIcon(tone),
 ) {
     val colors = hermesToneColors(tone)
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.medium)
-                .background(colors.container)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .clip(shape)
+                .background(colors.container, shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -227,6 +311,7 @@ internal fun ProfileSettingsRow(
     destructive: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     showChevron: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -261,7 +346,7 @@ internal fun ProfileSettingsRow(
             Modifier
         }
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .hermesSegmentedCard(index = index, count = count, containerColor = containerColor)
             .heightIn(min = 58.dp)
@@ -278,7 +363,7 @@ internal fun ProfileSettingsRow(
                 Icon(
                     painter = painterResource(iconRes),
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                     tint = iconTint,
                 )
             }
@@ -297,7 +382,7 @@ internal fun ProfileSettingsRow(
                     text = value,
                     color = valueColor,
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

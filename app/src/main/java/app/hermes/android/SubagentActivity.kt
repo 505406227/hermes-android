@@ -14,8 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -627,6 +633,8 @@ internal class SubagentPaneControlController(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun SubagentHistoryPane(
     session: SessionState,
@@ -771,10 +779,11 @@ internal fun SubagentHistoryPane(
             focus = null
         }
     }
-    LaunchedEffect(paneControl, rosterStamp, eventStamp) {
+    val sidePanelOpenEpoch = LocalSidePanelOpenEpoch.current
+    LaunchedEffect(paneControl, sidePanelOpenEpoch, rosterStamp, eventStamp) {
         paneControl?.refreshChildren()
     }
-    LaunchedEffect(paneControl, activities.size, roster.size) {
+    LaunchedEffect(paneControl, sidePanelOpenEpoch, activities.size, roster.size) {
         paneControl?.refreshProcesses()
     }
     if (selection != null) {
@@ -844,217 +853,257 @@ internal fun SubagentHistoryPane(
     }
     val processes = paneControl?.processes.orEmpty()
     val hasProcessFeedback = !paneControl?.processFeedback.isNullOrBlank()
-    if (sessionActions == null &&
-        paneControl == null &&
+    val hasRosterFeedback = !paneControl?.rosterFeedback.isNullOrBlank()
+    val isEmptyList =
         activities.isEmpty() &&
-        worktrees.isEmpty() &&
-        processes.isEmpty() &&
-        !hasProcessFeedback &&
-        waits.isEmpty()
-    ) {
+            worktrees.isEmpty() &&
+            processes.isEmpty() &&
+            !hasProcessFeedback &&
+            !hasRosterFeedback &&
+            waits.isEmpty() &&
+            paneControl?.detachedDrafts.orEmpty().isEmpty()
+    if (paneControl == null && isEmptyList && !stale) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("本会话还没有子代理记录", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
         return
     }
-    LazyColumn(
-        state = list,
-        modifier = Modifier.fillMaxSize().testTag("agent-history").padding(horizontal = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        if (stale) {
-            item(key = "request-changed") { Text("子任务已变化。请重新选择。", style = MaterialTheme.typography.bodyMedium) }
-        }
-        if (sessionActions != null) {
-            item(key = "session-actions") { sessionActions() }
-            if (activities.isEmpty() && worktrees.isEmpty() && processes.isEmpty() && waits.isEmpty()) {
-                item { Text("本会话还没有子代理记录", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    val pullState = rememberPullToRefreshState()
+    var manualRefreshing by remember(paneControl) { mutableStateOf(false) }
+
+    fun triggerManualRefresh(): Boolean {
+        val control = paneControl ?: return false
+        if (manualRefreshing) return false
+        manualRefreshing = true
+        scope.launch {
+            try {
+                control.refreshChildren()
+                control.refreshProcesses()
+            } finally {
+                manualRefreshing = false
             }
         }
-        if (paneControl != null) {
-            item(key = "subagent-refresh") {
-                Column(Modifier.fillMaxWidth()) {
-                    paneControl.rosterFeedback?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    HermesButton(
-                        text = if (paneControl.refreshing) "正在核对任务" else "刷新子代理和进程",
-                        style = HermesButtonStyle.Text,
-                        enabled = !paneControl.refreshing && !paneControl.processesLoading,
-                        onClick = {
-                            scope.launch {
-                                paneControl.refreshChildren()
-                                paneControl.refreshProcesses()
+        return true
+    }
+
+    PullToRefreshBox(
+        isRefreshing = manualRefreshing,
+        onRefresh = { triggerManualRefresh() },
+        state = pullState,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            state = list,
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .testTag("agent-history")
+                    .padding(horizontal = 14.dp)
+                    .then(
+                        if (paneControl != null) {
+                            Modifier.semantics {
+                                customActions =
+                                    listOf(
+                                        CustomAccessibilityAction("刷新子代理和进程", ::triggerManualRefresh),
+                                    )
                             }
+                        } else {
+                            Modifier
                         },
+                    ),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (stale) {
+                item(key = "request-changed") { Text("子任务已变化。请重新选择。", style = MaterialTheme.typography.bodyMedium) }
+            }
+            paneControl?.rosterFeedback?.takeIf(String::isNotBlank)?.let { feedback ->
+                item(key = "roster-feedback") {
+                    Text(
+                        text = feedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
-            items(paneControl.detachedDrafts) { original ->
-                Column(Modifier.fillMaxWidth().padding(6.dp)) {
-                    Text("原任务的指令草稿 · ${original.row.goal}", style = MaterialTheme.typography.labelMedium)
-                    androidx.compose.foundation.text.selection
-                        .SelectionContainer { Text(original.draft) }
+            if (isEmptyList) {
+                item(key = "empty-subagents") {
+                    Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "本会话还没有子代理记录",
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
-        }
-        if (waits.isNotEmpty()) {
-            item(key = "teammate-waits") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().testTag("teammate-waits-section"),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+            if (paneControl != null) {
+                items(paneControl.detachedDrafts) { original ->
+                    Column(Modifier.fillMaxWidth().padding(6.dp)) {
+                        Text("原任务的指令草稿 · ${original.row.goal}", style = MaterialTheme.typography.labelMedium)
+                        androidx.compose.foundation.text.selection
+                            .SelectionContainer { Text(original.draft) }
+                    }
+                }
+            }
+            if (waits.isNotEmpty()) {
+                item(key = "teammate-waits") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().testTag("teammate-waits-section"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "队友回复等待  ${waits.size}",
+                            Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                        )
+                        TeammateDeliveryWaitCard(
+                            waits = waits,
+                            onOpenTarget = onOpenTeammateTarget,
+                        )
+                    }
+                }
+            }
+            for (active in listOf(true, false)) {
+                val section = activities.filter { it.active == active }
+                if (section.isEmpty()) continue
+                item(key = "section-$active") {
                     Text(
-                        "队友回复等待  ${waits.size}",
-                        Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+                        (if (active) "子代理 · 进行中" else "子代理 · 历史记录") + "  ${section.size}",
+                        Modifier.padding(start = 6.dp, top = 9.dp, bottom = 3.dp),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
                     )
-                    TeammateDeliveryWaitCard(
-                        waits = waits,
-                        onOpenTarget = onOpenTeammateTarget,
-                    )
+                }
+                items(section, key = { it.id }) { row ->
+                    val target = paneControl?.resolve(row)
+                    val canInlineIntervene = row.active && target?.row?.controlEligible == true
+                    val interventionExpanded = canInlineIntervene && expanded === target
+                    val inlineFeedback = target?.feedback
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(colors.surfaceContainerLow),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = HandTarget)
+                                    .clickable(role = Role.Button, onClickLabel = "查看过程") {
+                                        stale = false
+                                        focus = row.focus()
+                                    }.padding(horizontal = 8.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                AgentStatusLine(row.title, row.status)
+                                val meta =
+                                    listOfNotNull(
+                                        (row.task?.model ?: row.roster?.model)?.takeIf(String::isNotBlank)?.let(::shortModelDisplayName),
+                                        row.task
+                                            ?.toolCount
+                                            ?.takeIf { it > 0 }
+                                            ?.let { "$it 次工具调用" },
+                                        row.task
+                                            ?.durationSeconds
+                                            ?.takeIf { it > 0 }
+                                            ?.let { "${it.toInt()} 秒" }
+                                            ?: row.roster
+                                                ?.elapsedMs
+                                                ?.takeIf { it > 0 }
+                                                ?.let { "${it / 1000} 秒" },
+                                        row.roster
+                                            ?.worktreeBranch
+                                            ?.takeIf(String::isNotBlank)
+                                            ?.let(::sanitizeWorktreeBranch),
+                                    )
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        meta.joinToString(" · "),
+                                        Modifier.padding(horizontal = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (!interventionExpanded && !inlineFeedback.isNullOrBlank()) {
+                                    Text(
+                                        inlineFeedback,
+                                        Modifier.padding(horizontal = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary,
+                                    )
+                                }
+                            }
+                            if (canInlineIntervene) {
+                                HermesButton(
+                                    text = if (interventionExpanded) "收起" else "干预",
+                                    style = HermesButtonStyle.Text,
+                                    onClick = {
+                                        expanded = if (interventionExpanded) null else target
+                                    },
+                                    modifier = Modifier.padding(end = 4.dp).testTag("subagent-inline-control-${row.id}"),
+                                )
+                            }
+                        }
+                        if (interventionExpanded && paneControl != null && target != null) {
+                            SubagentInterventionBar(
+                                paneControl,
+                                target,
+                                scope,
+                                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
-        }
-        for (active in listOf(true, false)) {
-            val section = activities.filter { it.active == active }
-            if (section.isEmpty()) continue
-            item(key = "section-$active") {
-                Text(
-                    (if (active) "子代理 · 进行中" else "子代理 · 历史记录") + "  ${section.size}",
-                    Modifier.padding(start = 6.dp, top = 9.dp, bottom = 3.dp),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.primary,
+            if (paneControl != null &&
+                !paneControl.processesUnsupported &&
+                (processes.isNotEmpty() || hasProcessFeedback)
+            ) {
+                item(key = "background-processes") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        paneControl.processFeedback?.takeIf(String::isNotBlank)?.let { feedback ->
+                            Text(
+                                text = feedback,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.primary,
+                            )
+                        }
+                        if (processes.isNotEmpty()) {
+                            key(paneControl) {
+                                BackgroundProcessControlList(
+                                    processes = processes,
+                                    busy = paneControl.processBusy || paneControl.processesLoading,
+                                    onKillProcess = { entry -> scope.launch { paneControl.killProcess(entry) } },
+                                    onStopAllProcesses = { reviewed -> scope.launch { paneControl.stopAllProcesses(reviewed) } },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            items(worktrees) { wt ->
+                HermesListRow(
+                    title = sanitizeWorktreeBranch(wt.branch),
+                    subtitle =
+                        listOfNotNull(sanitizeWorktreeShortName(wt.repoShortName), wt.goal?.takeIf(String::isNotBlank))
+                            .joinToString(" · ")
+                            .ifBlank { "工作分支" },
+                    icon = AppIconName.Tool,
                 )
             }
-            items(section, key = { it.id }) { row ->
-                val target = paneControl?.resolve(row)
-                val canInlineIntervene = row.active && target?.row?.controlEligible == true
-                val interventionExpanded = canInlineIntervene && expanded === target
-                val inlineFeedback = target?.feedback
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.medium)
-                        .background(colors.surfaceContainerLow),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = HandTarget)
-                                .clickable(role = Role.Button, onClickLabel = "查看过程") {
-                                    stale = false
-                                    focus = row.focus()
-                                }.padding(horizontal = 8.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            AgentStatusLine(row.title, row.status)
-                            val meta =
-                                listOfNotNull(
-                                    (row.task?.model ?: row.roster?.model)?.takeIf(String::isNotBlank)?.let(::shortModelDisplayName),
-                                    row.task
-                                        ?.toolCount
-                                        ?.takeIf { it > 0 }
-                                        ?.let { "$it 次工具调用" },
-                                    row.task
-                                        ?.durationSeconds
-                                        ?.takeIf { it > 0 }
-                                        ?.let { "${it.toInt()} 秒" }
-                                        ?: row.roster
-                                            ?.elapsedMs
-                                            ?.takeIf { it > 0 }
-                                            ?.let { "${it / 1000} 秒" },
-                                    row.roster
-                                        ?.worktreeBranch
-                                        ?.takeIf(String::isNotBlank)
-                                        ?.let(::sanitizeWorktreeBranch),
-                                )
-                            if (meta.isNotEmpty()) {
-                                Text(
-                                    meta.joinToString(" · "),
-                                    Modifier.padding(horizontal = 6.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                            if (!interventionExpanded && !inlineFeedback.isNullOrBlank()) {
-                                Text(
-                                    inlineFeedback,
-                                    Modifier.padding(horizontal = 6.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary,
-                                )
-                            }
-                        }
-                        if (canInlineIntervene) {
-                            HermesButton(
-                                text = if (interventionExpanded) "收起" else "干预",
-                                style = HermesButtonStyle.Text,
-                                onClick = {
-                                    expanded = if (interventionExpanded) null else target
-                                },
-                                modifier = Modifier.padding(end = 4.dp).testTag("subagent-inline-control-${row.id}"),
-                            )
-                        }
-                    }
-                    if (interventionExpanded && paneControl != null && target != null) {
-                        SubagentInterventionBar(
-                            paneControl,
-                            target,
-                            scope,
-                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                        )
-                    }
-                }
-            }
-        }
-        if (paneControl != null &&
-            !paneControl.processesUnsupported &&
-            (processes.isNotEmpty() || hasProcessFeedback)
-        ) {
-            item(key = "background-processes") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    paneControl.processFeedback?.takeIf(String::isNotBlank)?.let { feedback ->
-                        Text(
-                            text = feedback,
-                            modifier = Modifier.padding(horizontal = 6.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.primary,
-                        )
-                    }
-                    if (processes.isNotEmpty()) {
-                        key(paneControl) {
-                            BackgroundProcessControlList(
-                                processes = processes,
-                                busy = paneControl.processBusy || paneControl.processesLoading,
-                                onKillProcess = { entry -> scope.launch { paneControl.killProcess(entry) } },
-                                onStopAllProcesses = { reviewed -> scope.launch { paneControl.stopAllProcesses(reviewed) } },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        items(worktrees) { wt ->
-            HermesListRow(
-                title = sanitizeWorktreeBranch(wt.branch),
-                subtitle =
-                    listOfNotNull(sanitizeWorktreeShortName(wt.repoShortName), wt.goal?.takeIf(String::isNotBlank))
-                        .joinToString(" · ")
-                        .ifBlank { "工作分支" },
-                icon = AppIconName.Tool,
-            )
         }
     }
 }

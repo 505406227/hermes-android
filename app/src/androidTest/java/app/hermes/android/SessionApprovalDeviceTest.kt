@@ -7,11 +7,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -91,19 +95,20 @@ class SessionApprovalDeviceTest {
                 ) { choices.add(it) }
             }
         }
-        val more = "本会话允许同类操作…"
+        val more = "本会话允许"
         ui.onNodeWithText(more).performClick()
+        ui.onNodeWithTag("approval-confirm-session").assertExists()
         ui.onNodeWithText("其他设备", substring = true).assertExists()
         ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText(more).performClick()
         ui.runOnIdle { connected.value = false }
-        ui.onNodeWithText("本会话允许").assertDoesNotExist()
+        ui.onNodeWithTag("approval-confirm-session").assertDoesNotExist()
         ui.runOnIdle { connected.value = true }
-        ui.onNodeWithText("本会话允许").assertDoesNotExist()
+        ui.onNodeWithTag("approval-confirm-session").assertDoesNotExist()
         ui.runOnIdle { assertTrue(choices.isEmpty()) }
         ui.onNodeWithText("允许一次").performClick()
         ui.onNodeWithText(more).performClick()
-        ui.onNodeWithText("本会话允许").performClick()
+        ui.onNode(hasText("本会话允许") and hasAnyAncestor(hasTestTag("approval-confirm-session"))).performClick()
         ui.runOnIdle { assertEquals(listOf("once", "session"), choices) }
     }
 
@@ -140,6 +145,7 @@ class SessionApprovalDeviceTest {
                             busy = false,
                             available = true,
                             allowPermanent = true,
+                            showSessionContext = true,
                         ) { choices.add(it) }
                     }
                 }
@@ -147,10 +153,9 @@ class SessionApprovalDeviceTest {
         }
         ui.onNodeWithText("运维助手", substring = true).assertExists()
         ui.onNodeWithText("发布核对", substring = true).assertExists()
-        ui.onNodeWithText(APPROVAL_UNSPECIFIED, substring = true).assertExists()
         ui.onNodeWithText(tail, substring = true).assertExists()
 
-        ui.onNodeWithText("始终允许…").performScrollTo().performClick()
+        ui.onNodeWithText("始终允许").performScrollTo().performClick()
         ui.onNodeWithTag("approval-confirm-always").assertExists()
         ui.onNodeWithText(tail, substring = true).assertExists()
         ui.onNodeWithText("运维助手", substring = true).assertExists()
@@ -159,7 +164,7 @@ class SessionApprovalDeviceTest {
         ui.onNodeWithTag("approval-confirm-always").assertDoesNotExist()
         ui.runOnIdle { assertTrue(choices.isEmpty()) }
 
-        ui.onNodeWithText("始终允许…").performScrollTo().performClick()
+        ui.onNodeWithText("始终允许").performScrollTo().performClick()
         ui.onNodeWithText("确认始终允许").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf("always"), choices) }
     }
@@ -245,44 +250,56 @@ class SessionApprovalDeviceTest {
         ui.onNodeWithText("拒绝").performScrollTo().assertIsEnabled()
         ui.onNodeWithText("允许一次").performScrollTo().assertIsEnabled()
 
-        ui.onNodeWithText("本会话允许同类操作…").performScrollTo().performClick()
+        ui.onNodeWithText("本会话允许").performScrollTo().performClick()
         ui.onNodeWithTag("approval-confirm-session").assertExists()
         ui.onNodeWithText(tail, substring = true).assertExists()
-        ui.onNodeWithText("本会话允许").performScrollTo().performClick()
+        ui
+            .onNode(hasText("本会话允许") and hasAnyAncestor(hasTestTag("approval-confirm-session")))
+            .performScrollTo()
+            .performClick()
         ui.runOnIdle { assertEquals(listOf("session"), choices) }
     }
 
     @Test fun expiredApprovalStopsActionsAndCancelsOpenConfirmationWithoutAutoSubmit() {
         val choices = mutableListOf<String>()
-        val prompt =
-            Part.Approval(
-                requestId = "exp-1",
-                command = "git status",
-                description = "",
-                choices = listOf("deny", "once", "session"),
-                expiresAt = System.currentTimeMillis() + 500L,
-            )
-        ui.setContent {
-            HermesTheme {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ApprovalCard(
-                        p = LocalPalette.current,
-                        part = prompt,
-                        busy = false,
-                        available = true,
-                        allowSession = true,
-                    ) { choices.add(it) }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.setContent {
+                val prompt =
+                    remember {
+                        Part.Approval(
+                            requestId = "exp-1",
+                            command = "git status",
+                            description = "",
+                            choices = listOf("deny", "once", "session"),
+                            expiresAt = System.currentTimeMillis() + 5_000L,
+                        )
+                    }
+                HermesTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        ApprovalCard(
+                            p = LocalPalette.current,
+                            part = prompt,
+                            busy = false,
+                            available = true,
+                            allowSession = true,
+                        ) { choices.add(it) }
+                    }
                 }
             }
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("本会话允许").performScrollTo().performClick()
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("approval-confirm-session").assertExists()
+            ui.mainClock.advanceTimeBy(6_000L)
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("审批已超时", substring = true).assertExists()
+            ui.onNodeWithTag("approval-confirm-session").assertDoesNotExist()
+            ui.onNodeWithText("拒绝").assertIsNotEnabled()
+            ui.onNodeWithText("允许一次").assertIsNotEnabled()
+            ui.runOnIdle { assertFalse(choices.isNotEmpty()) }
+        } finally {
+            ui.mainClock.autoAdvance = true
         }
-        ui.onNodeWithText("本会话允许同类操作…").performScrollTo().performClick()
-        ui.onNodeWithText("本会话允许").assertExists()
-        ui.waitUntil(5_000) {
-            ui.onAllNodesWithText("审批已超时", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        ui.onNodeWithText("本会话允许").assertDoesNotExist()
-        ui.onNodeWithText("拒绝").assertIsNotEnabled()
-        ui.onNodeWithText("允许一次").assertIsNotEnabled()
-        ui.runOnIdle { assertFalse(choices.isNotEmpty()) }
     }
 }

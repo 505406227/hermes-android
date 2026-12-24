@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -34,9 +37,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.tabular
 import app.hermes.android.gateway.AccountChallenge
 import app.hermes.android.gateway.AccountProvider
 import kotlinx.coroutines.CancellationException
@@ -60,11 +68,10 @@ internal fun PhoneAccountMenu(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("模型服务", style = MaterialTheme.typography.titleMedium)
+        Text("订阅账号授权", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Box {
             TextButton(onClick = { show = true }, modifier = Modifier.testTag("account-menu")) {
-                AppIcon(AppIconName.Shield, size = 18.dp)
-                Text(if (selected == null) "用账号登录" else "登录账号", Modifier.padding(horizontal = 6.dp))
+                Text(if (selected == null) "选择订阅账号" else selected.label, Modifier.padding(end = 4.dp))
                 AppIcon(AppIconName.ChevronDown, size = 16.dp)
             }
             DropdownMenu(expanded = show, onDismissRequest = { show = false }, shape = MaterialTheme.shapes.large) {
@@ -84,6 +91,92 @@ internal fun PhoneAccountMenu(
 }
 
 @Composable
+internal fun PhoneAccountProviderList(
+    selected: AccountProvider?,
+    savedAccounts: Map<AccountProvider, SavedService>,
+    onSelectSaved: (SavedService) -> Unit,
+    onAuthorize: (AccountProvider) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val providers = AccountProvider.entries
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        providers.forEach { provider ->
+            val saved = savedAccounts[provider]
+            val active = provider == selected
+            val rowShape = RoundedCornerShape(12.dp)
+            val containerColor = if (active) scheme.primaryContainer.copy(alpha = 0.72f) else scheme.surfaceContainer
+            val titleColor = if (active) scheme.onPrimaryContainer else scheme.onSurface
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = HandTarget)
+                        .clip(rowShape)
+                        .background(containerColor, rowShape)
+                        .testTag("account-${provider.slug}")
+                        .clickable(role = Role.Button) {
+                            if (saved != null && !active) {
+                                onSelectSaved(saved)
+                            } else {
+                                onAuthorize(provider)
+                            }
+                        }.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = provider.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val savedModel = saved?.model?.takeIf(String::isNotBlank)
+                    if (savedModel != null) {
+                        Text(
+                            text = savedModel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (active) scheme.onPrimaryContainer.copy(alpha = 0.78f) else scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                when {
+                    active -> {
+                        HermesTonalBadge(text = "已登录", tone = HermesBadgeTone.Primary, tabular = false)
+                        Text(
+                            text = "重登",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.primary,
+                        )
+                    }
+                    saved != null -> {
+                        HermesTonalBadge(text = "已授权", tone = HermesBadgeTone.Neutral, tabular = false)
+                    }
+                    else -> {
+                        Text(
+                            text = "授权",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.primary,
+                        )
+                        AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PhoneAccountLogin(
     provider: AccountProvider,
     signIn: suspend (AccountProvider, (AccountChallenge) -> Unit) -> String,
@@ -93,6 +186,7 @@ internal fun PhoneAccountLogin(
     browser: LoginBrowser? = (LocalActivity.current as? MainActivity)?.loginTabs,
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
     var challenge by remember(provider) { mutableStateOf<AccountChallenge?>(null) }
     var browserError by remember(provider) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -173,15 +267,22 @@ internal fun PhoneAccountLogin(
             window = null
         }
     }
+    val cardShape = RoundedCornerShape(16.dp)
     Column(
-        Modifier.fillMaxWidth(),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(scheme.surfaceContainerLow, cardShape)
+                .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(provider.label, style = MaterialTheme.typography.titleLarge)
+        Text(provider.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
             if (challenge == null) "正在申请授权码…" else "请在授权页核对账号和授权码。",
             style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
         )
         val pending = challenge
         if (pending == null) {
@@ -189,12 +290,16 @@ internal fun PhoneAccountLogin(
                 CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
             }
         } else {
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Surface(shape = RoundedCornerShape(14.dp), color = scheme.surfaceContainer) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("account-challenge"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(pending.code, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        pending.code,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.headlineSmall.tabular(),
+                    )
                     HermesIconButton(AppIconName.Copy, "复制授权码", {
                         val clip = ClipData.newPlainText("授权码", pending.code)
                         clip.description.extras =
@@ -209,9 +314,10 @@ internal fun PhoneAccountLogin(
             Button(
                 onClick = { open(pending) },
                 enabled = opening == null && window?.inApp != true,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("account-open"),
             ) { Text("打开授权页") }
-            browserError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            browserError?.let { SettingsNoticeCard(text = it, tone = HermesBadgeTone.Danger) }
         }
         TextButton(onClick = ::stop, modifier = Modifier.testTag("account-cancel")) { Text("取消") }
     }

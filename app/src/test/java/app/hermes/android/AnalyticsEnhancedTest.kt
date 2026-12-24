@@ -56,85 +56,98 @@ class AnalyticsEnhancedTest {
     }
 
     @Test
-    fun enhancedAnalyticsDistinguishesEstimatedVsSettledComputesCacheHitRateAndBreakdowns() = runTest {
-        val loopback = InetAddress.getLoopbackAddress()
-        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
-        val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
-        val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
-        val http =
-            OkHttpClient
-                .Builder()
-                .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
-                .proxy(Proxy.NO_PROXY)
-                .dns(
-                    object : Dns {
-                        override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
-                    },
-                ).build()
-        MockWebServer().use { server ->
-            server.useHttps(serverKeys.sslSocketFactory(), false)
-            server.start(loopback, 0)
-            val origin = server.url("/").newBuilder().host("localhost").build()
-            val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache())
-            try {
-                server.enqueue(
-                    MockResponse().setBody(
-                        """{"period_days":7,"totals":{"total_input":6000,"total_output":2000,"total_cache_read":4000,"total_reasoning":500,"total_estimated_cost":1.25,"total_actual_cost":1.10,"total_sessions":4,"total_api_calls":12,"tokens_per_second":64.5},
-                            "daily":[{"day":"2026-12-20","input_tokens":6000,"output_tokens":2000,"cache_read_tokens":4000,"reasoning_tokens":500,"estimated_cost":1.25,"actual_cost":1.10}],
-                            "by_task":[{"task":"compression","input_tokens":500,"output_tokens":100,"estimated_cost":0.02,"api_calls":2}]}""",
-                    ),
-                )
-                server.enqueue(
-                    MockResponse().setBody(
-                        """{"period_days":7,"totals":{"distinct_models":2},"models":[
-                            {"model":"claude-sonnet-4","provider":"anthropic","input_tokens":4000,"output_tokens":1500,"cache_read_tokens":3000,"reasoning_tokens":500,"estimated_cost":1.00,"actual_cost":0.90,"api_calls":8,"tool_calls":10,"sessions":3,"avg_tokens_per_session":1833.3,"last_used_at":1766000000.0,"capabilities":{"context_window":200000,"supports_reasoning":true,"supports_vision":true,"supports_tools":true}},
-                            {"model":"gpt-5","provider":"openai-api","input_tokens":2000,"output_tokens":500,"cache_read_tokens":1000,"estimated_cost":0.25,"actual_cost":0.20,"api_calls":4,"tool_calls":2,"sessions":1}
-                        ]}""",
-                    ),
-                )
+    fun enhancedAnalyticsDistinguishesEstimatedVsSettledComputesCacheHitRateAndBreakdowns() =
+        runTest {
+            val loopback = InetAddress.getLoopbackAddress()
+            val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            val serverKeys = HandshakeCertificates.Builder().heldCertificate(cert).build()
+            val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns(
+                        object : Dns {
+                            override fun lookup(hostname: String): List<InetAddress> = listOf(loopback)
+                        },
+                    ).build()
+            MockWebServer().use { server ->
+                server.useHttps(serverKeys.sslSocketFactory(), false)
+                server.start(loopback, 0)
+                val origin =
+                    server
+                        .url("/")
+                        .newBuilder()
+                        .host("localhost")
+                        .build()
+                val client = AnalyticsAndPreviewClient(origin, http, "acct-1", GatewayCapabilityCache())
+                try {
+                    server.enqueue(
+                        MockResponse().setBody(
+                            """{"period_days":7,"totals":{"total_input":6000,"total_output":2000,"total_cache_read":4000,"total_reasoning":500,"total_estimated_cost":1.25,"total_actual_cost":1.10,"total_sessions":4,"total_api_calls":12,"tokens_per_second":64.5},
+                                "daily":[{"day":"2026-12-20","input_tokens":6000,"output_tokens":2000,"cache_read_tokens":4000,"reasoning_tokens":500,"estimated_cost":1.25,"actual_cost":1.10}],
+                                "by_task":[{"task":"compression","input_tokens":500,"output_tokens":100,"estimated_cost":0.02,"api_calls":2}]}""",
+                        ),
+                    )
+                    server.enqueue(
+                        MockResponse().setBody(
+                            """{"period_days":7,"totals":{"distinct_models":2},"models":[
+                                {"model":"claude-sonnet-4","provider":"anthropic","input_tokens":4000,"output_tokens":1500,"cache_read_tokens":3000,"reasoning_tokens":500,"estimated_cost":1.00,"actual_cost":0.90,"api_calls":8,"tool_calls":10,"sessions":3,"avg_tokens_per_session":1833.3,"last_used_at":1766000000.0,"capabilities":{"context_window":200000,"supports_reasoning":true,"supports_vision":true,"supports_tools":true}},
+                                {"model":"gpt-5","provider":"openai-api","input_tokens":2000,"output_tokens":500,"cache_read_tokens":1000,"estimated_cost":0.25,"actual_cost":0.20,"api_calls":4,"tool_calls":2,"sessions":1}
+                            ]}""",
+                        ),
+                    )
 
-                val result = client.fetchEnhancedAnalytics("default", 7, agentLabel = "默认助手")
-                assertTrue(result is CachedProbeResult.Available)
-                val snap = (result as CachedProbeResult.Available).value
+                    val result = client.fetchEnhancedAnalytics("default", 7, agentLabel = "默认助手")
+                    assertTrue(result is CachedProbeResult.Available)
+                    val snap = (result as CachedProbeResult.Available).value
 
-                assertEquals(6000L, snap.inputTokens)
-                assertEquals(2000L, snap.outputTokens)
-                assertEquals(4000L, snap.cacheReadTokens)
-                assertEquals(500L, snap.reasoningTokens)
-                // Cache hit rate = 4000 / (6000 + 4000) = 0.40 -> 40.0%
-                assertEquals(0.4, snap.cacheHitRate ?: -1.0, 0.0001)
-                assertEquals("40.0%", formatNullableRatePercent(snap.cacheHitRate))
-                // Distinct estimated vs settled
-                assertEquals(1.25, snap.estimatedCostUsd ?: -1.0, 0.001)
-                assertEquals(1.10, snap.actualCostUsd ?: -1.0, 0.001)
-                assertEquals(64.5, snap.avgTokensPerSecond ?: -1.0, 0.01)
-                assertEquals("64.5 tok/s", formatNullableSpeed(snap.avgTokensPerSecond))
+                    assertEquals(6000L, snap.inputTokens)
+                    assertEquals(2000L, snap.outputTokens)
+                    assertEquals(4000L, snap.cacheReadTokens)
+                    assertEquals(500L, snap.reasoningTokens)
+                    // Cache hit rate = 4000 / (6000 + 4000) = 0.40 -> 40.0%
+                    assertEquals(0.4, snap.cacheHitRate ?: -1.0, 0.0001)
+                    assertEquals("40.0%", formatNullableRatePercent(snap.cacheHitRate))
+                    // Distinct estimated vs settled
+                    assertEquals(1.25, snap.estimatedCostUsd ?: -1.0, 0.001)
+                    assertEquals(1.10, snap.actualCostUsd ?: -1.0, 0.001)
+                    assertEquals(64.5, snap.avgTokensPerSecond ?: -1.0, 0.01)
+                    assertEquals("64.5 tok/s", formatNullableSpeed(snap.avgTokensPerSecond))
 
-                // Provider breakdown
-                assertEquals(2, snap.providers.size)
-                assertEquals("anthropic", snap.providers[0].provider)
-                assertEquals(0.90, snap.providers[0].actualCostUsd ?: -1.0, 0.001)
-                assertEquals(1.00, snap.providers[0].estimatedCostUsd ?: -1.0, 0.001)
+                    // Provider breakdown
+                    assertEquals(2, snap.providers.size)
+                    assertEquals("anthropic", snap.providers[0].provider)
+                    assertEquals(0.90, snap.providers[0].actualCostUsd ?: -1.0, 0.001)
+                    assertEquals(1.00, snap.providers[0].estimatedCostUsd ?: -1.0, 0.001)
 
-                // Agent & Aux task breakdown
-                assertEquals("默认助手", snap.agents.single().label)
-                assertEquals("compression", snap.auxTasks.single().task)
-                assertEquals(200_000, snap.models.first().contextWindow)
-            } finally {
-                http.dispatcher.executorService.shutdown()
-                http.connectionPool.evictAll()
+                    // Agent & Aux task breakdown
+                    assertEquals("默认助手", snap.agents.single().label)
+                    assertEquals("compression", snap.auxTasks.single().task)
+                    assertEquals(200_000, snap.models.first().contextWindow)
+                } finally {
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
             }
         }
-    }
 
     @Test
     fun statusBarConfigReordersTogglesPersistsAndCapsPortraitSlots() {
         val initial = ChatStatusBarConfig()
-        assertEquals(4, initial.portraitDisplayedItems().size)
-        assertEquals(ChatStatusBarMetric.MODEL, initial.portraitDisplayedItems()[0])
+        assertTrue(initial.portraitDisplayedItems().isEmpty())
+        val enabled =
+            initial
+                .toggleVisibility(ChatStatusBarMetric.MODEL)
+                .toggleVisibility(ChatStatusBarMetric.CONTEXT_OCCUPANCY)
+                .toggleVisibility(ChatStatusBarMetric.GENERATION_SPEED)
+                .toggleVisibility(ChatStatusBarMetric.SESSION_COST)
+        assertEquals(4, enabled.portraitDisplayedItems().size)
+        assertEquals(ChatStatusBarMetric.MODEL, enabled.portraitDisplayedItems()[0])
 
         val updated =
-            initial
+            enabled
                 .toggleVisibility(ChatStatusBarMetric.CACHE_HIT_RATE)
                 .moveUp(ChatStatusBarMetric.CACHE_HIT_RATE)
                 .moveUp(ChatStatusBarMetric.CACHE_HIT_RATE)

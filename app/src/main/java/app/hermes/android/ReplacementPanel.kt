@@ -116,18 +116,18 @@ internal fun ReplacementPanel(
                         session.sideImageDispatch == null &&
                         !session.preparingPhonePrompt,
             )
-        TextButton(
-            enabled = reason == null && target != null,
-            onClick = {
-                val captured = ReplacementReview.capture(actions)
-                if (target != null && captured?.request?.target == target) {
-                    confirm = captured
-                } else {
-                    session.queueNotice = "原任务已变化，未提交"
-                }
-            },
-        ) { Text("停下这次，改做这条") }
-        if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall)
+        if (reason == null && target != null) {
+            TextButton(
+                onClick = {
+                    val captured = ReplacementReview.capture(actions)
+                    if (captured?.request?.target == target) {
+                        confirm = captured
+                    } else {
+                        session.queueNotice = "原任务已变化，未提交"
+                    }
+                },
+            ) { Text("停下这次，改做这条") }
+        }
     }
 
     open?.let { location ->

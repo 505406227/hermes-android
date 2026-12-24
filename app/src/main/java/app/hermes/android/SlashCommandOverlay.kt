@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -704,18 +708,19 @@ internal fun BtwModeComposerBanner(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp)
+                .height(IntrinsicSize.Min)
                 .clip(shape)
                 .background(scheme.surfaceContainerHigh, shape)
                 .padding(end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(3.dp).heightIn(min = 44.dp).background(scheme.tertiary))
+        Box(Modifier.width(3.dp).fillMaxHeight().background(scheme.tertiary))
         Text(
             text = "临时提问 · 不保存到对话",
             style = MaterialTheme.typography.bodySmall,

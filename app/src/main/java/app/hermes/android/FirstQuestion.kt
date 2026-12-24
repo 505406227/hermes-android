@@ -48,6 +48,7 @@ internal fun SharedContentLedger.reviseQuestion(
 internal fun FirstQuestion(
     inbox: SharedContentInbox?,
     modifier: Modifier = Modifier,
+    allowCreate: Boolean = false,
 ) {
     if (inbox == null) return
     val focus = LocalFocusManager.current
@@ -64,6 +65,7 @@ internal fun FirstQuestion(
     }
 
     if (!editing && saved == null) {
+        if (!allowCreate) return
         TextButton(
             onClick = { editing = true },
             modifier = modifier.fillMaxWidth().testTag("setup-write"),

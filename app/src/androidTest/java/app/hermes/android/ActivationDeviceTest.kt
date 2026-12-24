@@ -155,7 +155,7 @@ class ActivationDeviceTest {
             val received = SharedContentInbox(context, context.getSharedPreferences(owner, Context.MODE_PRIVATE), scope)
             ui.setContent {
                 HermesTheme {
-                    Column(Modifier.verticalScroll(rememberScrollState())) { FirstQuestion(pending) }
+                    Column(Modifier.verticalScroll(rememberScrollState())) { FirstQuestion(pending, allowCreate = true) }
                 }
             }
             ui.onNodeWithTag("setup-write").performScrollTo().performClick()

@@ -13,8 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import app.hermes.android.designsystem.HermesIcon
-import app.hermes.android.designsystem.HermesIconTouchButton
 
 internal fun quotedPassage(text: String): String = text.lineSequence().joinToString("\n") { "> $it" } + "\n\n"
 
@@ -55,6 +53,9 @@ internal fun TranscriptItemMenu(
     branches: (() -> Unit)? = null,
     reactionLabel: String? = null,
     onReaction: (() -> Unit)? = null,
+    branch: (() -> Unit)? = null,
+    forkBusy: Boolean = false,
+    readAlone: (() -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     DisableSelection {
@@ -71,6 +72,16 @@ internal fun TranscriptItemMenu(
                     onReaction()
                 }
             }
+            if (branch != null) {
+                ContextActionItem(
+                    label = if (forkBusy) "正在创建分支…" else "创建分支",
+                    icon = R.drawable.ic_branch,
+                    enabled = !forkBusy,
+                ) {
+                    dismiss()
+                    branch()
+                }
+            }
             if (regenerate != null) {
                 ContextActionItem("重新生成回答", R.drawable.ic_refresh) {
                     dismiss()
@@ -81,6 +92,12 @@ internal fun TranscriptItemMenu(
                 ContextActionItem("查看会话分支", R.drawable.ic_branch) {
                     dismiss()
                     branches()
+                }
+            }
+            if (readAlone != null) {
+                ContextActionItem("单独阅读", simpleIcon(AppIconName.Fullscreen)) {
+                    dismiss()
+                    readAlone()
                 }
             }
             if (share != null) {
@@ -109,8 +126,22 @@ internal fun TranscriptItemActions(
     branches: (() -> Unit)? = null,
     myReaction: String? = null,
     onReact: ((String) -> Unit)? = null,
+    branch: (() -> Unit)? = null,
+    forkBusy: Boolean = false,
+    readAlone: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
-    if (share == null && keep == null && quote == null && regenerate == null && branches == null && onReact == null) return
+    if (share == null &&
+        keep == null &&
+        quote == null &&
+        regenerate == null &&
+        branches == null &&
+        branch == null &&
+        readAlone == null &&
+        onReact == null
+    ) {
+        return
+    }
     var opened by remember(message) { mutableStateOf(false) }
     var choosing by remember(message, myReaction, onReact != null) { mutableStateOf(false) }
     val label = if (myReaction == null) "添加回应" else "更换回应"
@@ -118,17 +149,25 @@ internal fun TranscriptItemActions(
         ReactionPicker(myReaction, onReact) { choosing = false }
     }
     DisableSelection {
-        Box {
-            HermesIconTouchButton(HermesIcon.More, "更多消息操作", onClick = { opened = true })
+        Box(modifier = modifier) {
+            HermesIconButton(
+                icon = AppIconName.More,
+                contentDescription = "更多消息操作",
+                compact = true,
+                onClick = { opened = true },
+            )
             TranscriptItemMenu(
-                opened,
-                keep,
-                share,
-                quote,
-                regenerate,
-                branches,
+                open = opened,
+                keep = keep,
+                share = share,
+                quote = quote,
+                regenerate = regenerate,
+                branches = branches,
                 reactionLabel = label.takeIf { onReact != null },
                 onReaction = { choosing = true },
+                branch = branch,
+                forkBusy = forkBusy,
+                readAlone = readAlone,
             ) { opened = false }
         }
     }

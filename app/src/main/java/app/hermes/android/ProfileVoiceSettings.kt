@@ -1,13 +1,12 @@
 package app.hermes.android
 
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -15,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hermes.android.designsystem.tabular
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -117,7 +118,7 @@ internal fun ProfileVoiceSettings(
         SettingsSegmentedGroup {
             ProfileSettingsRow("转写服务", value(options.input.label, overrides.input), index = 0, count = count) { panel = VoicePanel.Input }
             if (appRecorder) {
-                VoiceSwitch("实时转写", options.streamInput, bot, overrides.streamInput, 1, count, "录音时即上传声音") { next ->
+                VoiceSwitch("实时转写", options.streamInput, bot, overrides.streamInput, 1, count) { next ->
                     update { it.copy(streamInput = next) }
                 }
                 VoiceSwitch("停顿后结束录音", options.stopOnSilence, bot, overrides.stopOnSilence, 2, count) { next ->
@@ -262,9 +263,9 @@ private fun VoicePreview(
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_PAUSE) {
-                queue.endBriefPlayback(token)
-                failure = null
-            }
+                    queue.endBriefPlayback(token)
+                    failure = null
+                }
             }
         lifecycle.addObserver(observer)
         onDispose {
@@ -414,7 +415,7 @@ private fun VoiceSlider(
             } else if (bot && number == current) {
                 Text("跟随全局", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text(label, style = MaterialTheme.typography.titleMedium.tabular(), color = MaterialTheme.colorScheme.primary)
         }
         Slider(
             state = slider,

@@ -1,5 +1,9 @@
 package app.hermes.android
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +41,31 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
+internal fun sharePlainText(
+    context: Context,
+    text: String,
+    subject: String? = null,
+): Boolean {
+    if (text.isBlank()) return false
+    return try {
+        val intent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject.take(120))
+            }
+        val chooser =
+            Intent.createChooser(intent, "分享内容").apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        context.startActivity(chooser)
+        true
+    } catch (_: RuntimeException) {
+        Toast.makeText(context, "无法打开系统分享", Toast.LENGTH_SHORT).show()
+        false
+    }
+}
+
 @Composable
 internal fun CopyMessageButton(
     text: String,
@@ -64,20 +93,78 @@ internal fun CopyMessageButton(
 }
 
 @Composable
+internal fun ShareMessageButton(
+    text: String,
+    reply: Boolean = false,
+    onShare: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    if (text.isBlank() && onShare == null) return
+    val context = LocalContext.current
+    HermesIconButton(
+        icon = AppIconName.Share,
+        contentDescription = if (reply) "分享回答" else "分享消息",
+        compact = true,
+        onClick = {
+            if (onShare != null) {
+                onShare()
+            } else {
+                sharePlainText(context, text)
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
 internal fun OwnMessageActions(
     text: String,
     onRewrite: (() -> Unit)?,
+    onShare: (() -> Unit)? = null,
+    showShare: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     if (text.isBlank()) return
     DisableSelection {
         Row(
             horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.testTag("own-message-actions"),
+            modifier = modifier.testTag("own-message-actions"),
         ) {
             CopyMessageButton(text)
             if (onRewrite != null) {
-                HermesIconButton(AppIconName.Edit, "重写", compact = true, onClick = onRewrite)
+                HermesIconButton(AppIconName.Edit, "编辑", compact = true, onClick = onRewrite)
+            }
+            if (showShare) {
+                ShareMessageButton(text = text, reply = false, onShare = onShare)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SingleMessageReaderDialog(
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    WorkspaceDialog(onClose = onDismiss) {
+        Column(Modifier.testTag("single-message")) {
+            HermesPageTopBar("消息原文", onBack = onDismiss) {
+                ExportDocument(text)
+                CopyMessageButton(text, modifier = Modifier.testTag("single-copy"))
+            }
+            val scroll = if (text.length > 8192) Modifier else Modifier.verticalScroll(rememberScrollState())
+            SelectionContainer(Modifier.fillMaxWidth().weight(1f).then(scroll)) {
+                if (text.length > 8192) {
+                    TranscriptTextReader(text, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp))
+                } else {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                }
             }
         }
     }
@@ -102,10 +189,13 @@ internal fun ReadableMessage(
     Box(
         Modifier
             .semantics {
-                customActions = listOf(CustomAccessibilityAction("单独阅读") {
-                    focused = true
-                    true
-                })
+                customActions =
+                    listOf(
+                        CustomAccessibilityAction("单独阅读") {
+                            focused = true
+                            true
+                        },
+                    )
             }.pointerInput(text) {
                 var previous = -1L
                 var previousPoint = Offset.Zero
@@ -145,26 +235,6 @@ internal fun ReadableMessage(
             },
     ) { content() }
     if (focused) {
-        WorkspaceDialog(onClose = { focused = false }) {
-            Column(Modifier.testTag("single-message")) {
-                HermesPageTopBar("消息原文", onBack = { focused = false }) {
-                    ExportDocument(text)
-                    CopyMessageButton(text, modifier = Modifier.testTag("single-copy"))
-                }
-                val scroll = if (text.length > 8192) Modifier else Modifier.verticalScroll(rememberScrollState())
-                SelectionContainer(Modifier.fillMaxWidth().weight(1f).then(scroll)) {
-                    if (text.length > 8192) {
-                        TranscriptTextReader(text, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp))
-                    } else {
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-                        )
-                    }
-                }
-            }
-        }
+        SingleMessageReaderDialog(text = text, onDismiss = { focused = false })
     }
 }

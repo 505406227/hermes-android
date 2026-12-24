@@ -651,9 +651,10 @@ internal fun handleParityExternalShortcut(
     }
 
 /**
- * Lightweight, progressive-disclosure chat header/inline surface hosting:
- * - `GlobalRunCapsule` (only visible when background/multi-agent runs or approvals exist)
+ * Lightweight, progressive-disclosure chat inline surface hosting:
  * - `MobileLiveExecutionBanner` (only visible while a mobile capability is actively running)
+ * Global cross-session status stays in global surfaces (Left Drawer & ongoing notification),
+ * never floating over the active chat message list.
  */
 @Composable
 internal fun ParityChatInlineBanners(
@@ -670,33 +671,21 @@ internal fun ParityChatInlineBanners(
 ) {
     if (minimal) return
     val context = LocalContext.current
-    val p = LocalPalette.current
-    val capsuleState = remember(commandCenterSnapshot) { deriveGlobalRunCapsuleState(commandCenterSnapshot) }
     val registrationRevision by MobileRegistration.revision.collectAsState()
     val subject =
         remember(api.origin, dashboardAccount, activeProfile, registrationRevision) {
             resolveActiveMobileGrantSubject(context, api, dashboardAccount, activeProfile)
         }
-
+    if (subject == null) return
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (capsuleState.visible) {
-            GlobalRunCapsule(
-                state = capsuleState,
-                onJumpToItem = onJumpToCommandCenterItem,
-                onOpenCommandCenter = { parity.openRoute(ParityRoute.CommandCenter) },
-                onStopItem = onRequestStop,
-            )
-        }
-        if (subject != null) {
-            MobileLiveExecutionBanner(
-                subject = subject,
-                coordinator = parity.mobileCoordinator,
-                onOpenPolicyManager = { parity.openRoute(ParityRoute.MobileGrants) },
-            )
-        }
+        MobileLiveExecutionBanner(
+            subject = subject,
+            coordinator = parity.mobileCoordinator,
+            onOpenPolicyManager = { parity.openRoute(ParityRoute.MobileGrants) },
+        )
     }
 }
 
@@ -768,6 +757,7 @@ internal fun ParityRootOverlaysHost(
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
     onUnauthorized: (Int) -> Unit,
+    suppressCommandPaletteOverlay: Boolean = false,
 ) {
     val context = LocalContext.current
     val p = LocalPalette.current
@@ -1456,30 +1446,57 @@ internal fun ParityRootOverlaysHost(
         authorizedProfiles = authorizedBots.mapTo(mutableSetOf()) { it.first },
     )
 
-    // 2. Unified Command Palette Sheet (Ctrl/Cmd+K or header trigger)
-    CommandPaletteSheet(
-        controller = parity.commandPaletteController,
-        onSearchHistory = onSearchHistory,
-        scopeLabel =
-            when {
-                refreshing -> "正在刷新目录…"
-                issue != null -> issue
-                !online -> "仅查本机已载入的对话和功能。连接后可刷新。"
-                else -> "查本机已载入的对话和功能。计划和扩展按 $activeProfileLabel 刷新。"
-            },
-        onRefresh =
-            if (!online || activeOwner == null || refreshing) {
-                null
+    // 2. Top-anchored expanding search overlay (Ctrl/Cmd+K or header trigger outside Chat inline host)
+    val paletteTimelineEntries = timelineReading.index?.entries.orEmpty()
+    val paletteTimelineVisible = if (timelineReading.current()) session.displayHistory else emptyList()
+    val paletteTimelineBookmarks = timelineReading.bookmarks
+    val paletteTimelineNodes =
+        remember(paletteTimelineVisible, paletteTimelineBookmarks, paletteTimelineEntries) {
+            if (paletteTimelineVisible.isEmpty() && paletteTimelineEntries.isEmpty()) {
+                emptyList()
             } else {
-                {
-                    if (searching && !refreshing && pageOwner(activeProfile) == activeOwner && profiles.directoryVerified) {
-                        refreshing = true
-                        onRefreshPalette(activeProfile, true)
-                        refresh++
+                mergeTimelineWithServerIndex(
+                    deriveLoadedTimelineNodes(paletteTimelineVisible, paletteTimelineBookmarks),
+                    paletteTimelineEntries,
+                    paletteTimelineBookmarks,
+                )
+            }
+        }
+    if (!suppressCommandPaletteOverlay) {
+        CommandPaletteSheet(
+            controller = parity.commandPaletteController,
+            onSearchHistory = onSearchHistory,
+            scopeLabel =
+                when {
+                    refreshing -> "正在刷新目录…"
+                    issue != null -> issue
+                    !online -> "仅查本机已载入的对话和功能。连接后可刷新。"
+                    else -> "查本机已载入的对话和功能。计划和扩展按 $activeProfileLabel 刷新。"
+                },
+            onRefresh =
+                if (!online || activeOwner == null || refreshing) {
+                    null
+                } else {
+                    {
+                        if (searching && !refreshing && pageOwner(activeProfile) == activeOwner && profiles.directoryVerified) {
+                            refreshing = true
+                            onRefreshPalette(activeProfile, true)
+                            refresh++
+                        }
                     }
-                }
+                },
+            timelineNodes = paletteTimelineNodes,
+            questionsOnlyReadingMode = timelineReading.navigator.questionsOnlyReadingMode,
+            onToggleQuestionsOnly = { enabled ->
+                if (timelineReading.current()) timelineReading.navigator.questionsOnlyReadingMode = enabled
             },
-    )
+            onJumpToTimelineNode = { node ->
+                parity.commandPaletteController.close()
+                onJumpToTimelineRow(timelineReading.locate(node))
+            },
+            onToggleTimelineBookmark = timelineReading::toggle,
+        )
+    }
 
     // 3. Multi-tab Web Preview & Live Element Comment Workspace Dialog
     val previewSource = session.previewSession(activeProfile)

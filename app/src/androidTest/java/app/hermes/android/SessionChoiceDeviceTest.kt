@@ -113,8 +113,8 @@ class SessionChoiceDeviceTest {
     fun unavailableChoicesStayVisibleAndExplainTheirState() {
         show(SessionContextSummary(0, 0, 0), restriction = ControlIssue.Unsupported)
         ui.onNodeWithTag("session-model").assertIsDisplayed().assertIsNotEnabled()
-        ui.onNodeWithTag("session-reasoning").assertIsDisplayed().assertIsNotEnabled()
-        ui.onNodeWithContentDescription("思考强度，当前服务不支持此功能").assertIsDisplayed()
+        ui.onNodeWithText("不支持", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithTag("session-reasoning").assertDoesNotExist()
         ui.onNodeWithTag("choice-popup").assertDoesNotExist()
         ui.runOnIdle { assertTrue(calls.isEmpty()) }
     }
@@ -186,13 +186,13 @@ class SessionChoiceDeviceTest {
     }
 
     @Test
-    fun missingEffortIsUnknownAndUnsupportedPersistentModeIsDisabled() {
+    fun missingEffortIsDefaultAndUnsupportedPersistentModeIsOmitted() {
         val draft = catalog.copy(currentProvider = "b", currentModel = selected)
         show(SessionContextSummary(0, 0, 0), draft = draft)
-        ui.onNodeWithContentDescription("思考强度，未知").assertIsDisplayed()
+        ui.onNodeWithContentDescription("思考强度，默认").assertIsDisplayed()
         open("session-reasoning")
-        ui.onNodeWithTag("effort-persistent").assertIsNotEnabled()
-        ui.onNodeWithText("持久 · 不支持").assertIsDisplayed()
+        ui.onNodeWithTag("effort-persistent").assertDoesNotExist()
+        ui.onNodeWithText("持久 · 不支持").assertDoesNotExist()
         ui.runOnIdle { assertTrue(calls.isEmpty()) }
     }
 
@@ -569,10 +569,10 @@ class SessionChoiceDeviceTest {
             .assertDoesNotExist()
 
         ui.runOnIdle { running.value = true }
-        ui.onNodeWithContentDescription("思考强度，中等，任务执行中，暂不可切换").assertIsDisplayed()
+        ui.onNodeWithContentDescription("思考强度，中等").assertIsDisplayed()
         ui
             .onNode(hasText("执行中") and hasAnyAncestor(hasTestTag("session-reasoning")), useUnmergedTree = true)
-            .assertIsDisplayed()
+            .assertDoesNotExist()
         open("session-reasoning")
         ui.onNodeWithTag("reasoning-status-notice").assertIsDisplayed()
         ui.onNodeWithTag("effort-max").assertIsNotEnabled()

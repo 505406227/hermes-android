@@ -4,9 +4,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -102,7 +104,7 @@ internal fun HermesButton(
     maxLines: Int = 1,
     centerWrappedLabel: Boolean = false,
 ) {
-    val shape = if (maxLines == 1) CircleShape else RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(14.dp)
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -132,7 +134,8 @@ internal fun HermesButton(
         }
 
     // 48dp accessible hit target wraps a sleek 40dp visual button per 01-foundations.md §4.2.
-    val horizontalPadding = if (style == HermesButtonStyle.Text || maxLines > 1) 10.dp else 16.dp
+    val horizontalPadding = if (style == HermesButtonStyle.Text) 10.dp else 16.dp
+    val indication = LocalIndication.current
     Box(
         modifier =
             modifier
@@ -157,6 +160,7 @@ internal fun HermesButton(
                     }.heightIn(min = 40.dp)
                     .clip(shape)
                     .background(containerColor, shape)
+                    .indication(interactionSource, indication)
                     .then(
                         if (style == HermesButtonStyle.Tonal) {
                             Modifier.border(1.dp, scheme.outlineVariant.copy(alpha = 0.45f), shape)
@@ -177,9 +181,7 @@ internal fun HermesButton(
             Text(
                 text = text,
                 color = contentColor,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelLarge,
                 maxLines = maxLines,
                 // Measure a stacked action at its natural width, capped by the space left after
                 // the icon. The paragraph and its bounds then agree, even at double text size.
@@ -427,11 +429,12 @@ internal fun HermesListRow(
             scheme.onSurfaceVariant
         }
 
+    val indication = LocalIndication.current
     val clickModifier =
         if (onClick != null) {
             Modifier.clickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = indication,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,

@@ -1,5 +1,48 @@
 package app.hermes.android
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
@@ -344,3 +387,285 @@ internal fun JSONObject.validGoalChange(): Boolean =
                     } == true
             else -> false
         }
+
+private val VISIBLE_GOAL_STATUSES =
+    setOf("active", "waiting", "needsyou", "needs_you", "paused", "blocked", "done", "completed")
+
+internal fun isGoalStripVisible(snapshot: SessionGoalSnapshot?): Boolean {
+    val status =
+        snapshot
+            ?.goal
+            ?.status
+            ?.trim()
+            ?.lowercase()
+            ?: return false
+    return status in VISIBLE_GOAL_STATUSES
+}
+
+internal fun localizedGoalStatusLabel(status: String): String =
+    when (status.trim().lowercase()) {
+        "active" -> "进行中"
+        "waiting" -> "等待中"
+        "needsyou", "needs_you" -> "需要你"
+        "paused" -> "已暂停"
+        "blocked" -> "受阻"
+        "done", "completed" -> "已完成"
+        else -> status.trim()
+    }
+
+/**
+ * Sleek single-line `/goal` status strip above the composer.
+ * Renders zero footprint when no active/tracked goal exists; tapping expands subgoals & contract in-place.
+ */
+@Composable
+internal fun ComposerGoalStrip(
+    snapshot: SessionGoalSnapshot?,
+    onPause: (() -> Unit)? = null,
+    onResume: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    busy: Boolean = false,
+) {
+    if (!isGoalStripVisible(snapshot)) return
+    val goal = snapshot?.goal ?: return
+    val normalized = goal.status.trim().lowercase()
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
+    val reducedMotion = rememberReducedMotion()
+    var expanded by remember(snapshot.epoch, goal.title) { mutableStateOf(false) }
+
+    val statusColor: Color =
+        when (normalized) {
+            "active" -> scheme.primary
+            "waiting", "needsyou", "needs_you" -> semantic.warning
+            "blocked" -> semantic.danger
+            "done", "completed" -> semantic.success
+            else -> scheme.onSurfaceVariant
+        }
+    val statusLabel = localizedGoalStatusLabel(goal.status)
+    val turnsText = if (goal.max > 0) "${goal.used}/${goal.max}" else null
+    val hasDetails =
+        goal.criteria.isNotEmpty() ||
+            goal.details.isNotEmpty() ||
+            goal.wait.isNotBlank() ||
+            goal.reason.isNotBlank() ||
+            !snapshot.loop.isNullOrBlank() ||
+            !snapshot.heartbeat.isNullOrBlank()
+    val shape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp)
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.55f), shape)
+                .animateContentSize(
+                    animationSpec = if (reducedMotion) snap() else HermesMotionTokens.spatialFastSpec(),
+                ).testTag("composer-goal-strip"),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .then(
+                        if (hasDetails) {
+                            Modifier
+                                .clickable(role = Role.Button) { expanded = !expanded }
+                                .semantics {
+                                    stateDescription = if (expanded) "已展开目标详情" else "已收起目标详情"
+                                }
+                        } else {
+                            Modifier
+                        },
+                    ).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(statusColor, CircleShape),
+            )
+            Text(
+                text = goal.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (turnsText != null) "$statusLabel · $turnsText" else statusLabel,
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = statusColor,
+                maxLines = 1,
+            )
+            when {
+                normalized == "active" && onPause != null -> {
+                    GoalStripInlineAction(
+                        label = if (busy) "处理中" else "暂停",
+                        enabled = !busy,
+                        tag = "goal-strip-pause",
+                        onClick = onPause,
+                    )
+                }
+                normalized == "paused" && onResume != null -> {
+                    GoalStripInlineAction(
+                        label = if (busy) "处理中" else "继续",
+                        enabled = !busy,
+                        emphasized = true,
+                        tag = "goal-strip-resume",
+                        onClick = onResume,
+                    )
+                }
+                normalized in setOf("done", "completed") && onDismiss != null -> {
+                    HermesIconButton(
+                        icon = AppIconName.Close,
+                        contentDescription = "关闭已完成目标",
+                        compact = true,
+                        glyphSize = 16.dp,
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("goal-strip-dismiss"),
+                    )
+                }
+            }
+            if (hasDetails) {
+                AppIcon(
+                    name = if (expanded) AppIconName.ChevronDown else AppIconName.ChevronRight,
+                    size = 14.dp,
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded && hasDetails,
+            enter = if (reducedMotion) fadeIn(snap()) else expandVertically() + fadeIn(),
+            exit = if (reducedMotion) fadeOut(snap()) else shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        .testTag("composer-goal-details"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                if (goal.wait.isNotBlank()) {
+                    Text(
+                        text = goal.wait,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusColor,
+                    )
+                }
+                if (goal.reason.isNotBlank()) {
+                    Text(
+                        text = goal.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+                if (goal.criteria.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "子目标",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        goal.criteria.forEach { item ->
+                            Text(
+                                text = "· $item",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurface,
+                            )
+                        }
+                    }
+                }
+                if (goal.details.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "约定",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        goal.details.forEach { detail ->
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                snapshot.loop?.takeIf(String::isNotBlank)?.let {
+                    Text("循环 · $it", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
+                snapshot.heartbeat?.takeIf(String::isNotBlank)?.let {
+                    Text("心跳 · $it", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
+                if (onDismiss != null && normalized !in setOf("done", "completed")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        GoalStripInlineAction(
+                            label = "收起",
+                            enabled = true,
+                            tag = "goal-strip-collapse",
+                            onClick = { expanded = false },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalStripInlineAction(
+    label: String,
+    enabled: Boolean,
+    tag: String,
+    emphasized: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val pillShape = RoundedCornerShape(10.dp)
+    Box(
+        modifier =
+            Modifier
+                .heightIn(min = 36.dp)
+                .clip(pillShape)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label }
+                .padding(horizontal = 4.dp)
+                .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            modifier =
+                Modifier
+                    .clip(pillShape)
+                    .background(if (emphasized) scheme.primaryContainer else scheme.surfaceContainerHigh, pillShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color =
+                when {
+                    !enabled -> scheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    emphasized -> scheme.onPrimaryContainer
+                    else -> scheme.onSurface
+                },
+            maxLines = 1,
+        )
+    }
+}

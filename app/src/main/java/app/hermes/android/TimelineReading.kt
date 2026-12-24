@@ -8,7 +8,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** One conversation owns its bookmarks, cursor, question mode and return position. */
 internal class TimelineReading(
@@ -31,6 +34,7 @@ internal class TimelineReading(
     private val bookmarkScope = profile?.let { TimelineBookmarkScope(account, it, session.sessionId ?: session.key) }
     private val store = ConversationTimelineBookmarkStore(context, account)
     private val client by lazy { ConversationTimelineClient(api.origin, api.authenticatedHttpClient, { api.identity }) }
+    private val loadMutex = Mutex()
     val navigator = ConversationTimelineNavigator()
     var bookmarks by mutableStateOf(bookmarkScope?.let(store::bookmarksFor).orEmpty())
         private set
@@ -39,6 +43,8 @@ internal class TimelineReading(
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
+        private set
+    var unsupported by mutableStateOf(false)
         private set
 
     fun current(): Boolean =
@@ -72,42 +78,63 @@ internal class TimelineReading(
         bookmarks = store.toggle(scope, node.id) + bookmarks.filter { it.startsWith("local:") }
     }
 
-    suspend fun load() {
-        if (busy || !current() || index?.complete == true) return
-        if (profile == null || sid == null || owner == null || !tasks.retains(owner, sid)) {
-            error = "暂时无法核对服务器对话。仍可查看已载入的提问。"
-            return
-        }
-        val service = api.services.rest("/api/sessions/$sid/timeline", profile = profile)
-        val route = api.services.epochFor(service)
-
-        fun guard() {
-            if (!current() || !tasks.retains(owner, sid) || route != api.services.epochFor(service)) {
-                throw CancellationException("时间轴来源已改变")
+    suspend fun load(manual: Boolean = true) {
+        loadMutex.withLock {
+            if (unsupported || !current() || index?.complete == true) return@withLock
+            if (profile == null || sid == null || owner == null || !tasks.retains(owner, sid)) {
+                if (manual) error = "暂时无法核对服务器对话。仍可查看已载入的提问。"
+                return@withLock
             }
-            api.services.requireRead(service, manual = true)
-        }
-        busy = true
-        error = null
-        try {
-            val page = client.fetchIndex(sid, profile, afterRowId = index?.cursor, guard = ::guard)
-            if (current() && route == api.services.epochFor(service)) index = page
-        } catch (cancelled: CancellationException) {
-            if (current()) error = "已停止读取。请重试。"
-            throw cancelled
-        } catch (failure: Exception) {
-            if (!current()) return
-            error =
-                when ((failure as? ApiException)?.httpCode) {
-                    401 -> "请重新登录。"
-                    403 -> "无权读取这条对话的提问目录。"
-                    404, 405 -> "服务未提供提问目录。可在对话中上翻。"
-                    429 -> "请求过多。请稍后重试。"
-                    else -> if (failure is ServiceReadDeferred) failure.message else "尚未读到完整目录。检查连接后重试。"
+            val service = api.services.rest("/api/sessions/$sid/timeline", profile = profile)
+            val route = api.services.epochFor(service)
+
+            fun guard() {
+                if (!current() || !tasks.retains(owner, sid) || route != api.services.epochFor(service)) {
+                    throw CancellationException("时间轴来源已改变")
                 }
-            if (failure is ApiException && failure.httpCode == 401) unauthorized(login)
-        } finally {
-            busy = false
+                api.services.requireRead(service, manual = manual)
+            }
+            busy = true
+            if (manual) error = null
+            try {
+                val page = client.fetchIndex(sid, profile, afterRowId = index?.cursor, guard = ::guard)
+                if (current() && route == api.services.epochFor(service)) {
+                    index = page
+                    error = null
+                }
+            } catch (cancelled: CancellationException) {
+                if (manual && current()) error = "已停止读取。请重试。"
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!current()) return@withLock
+                val code = (failure as? ApiException)?.httpCode
+                if (code == 404 || code == 405) unsupported = true
+                error =
+                    when (code) {
+                        401 -> "请重新登录。"
+                        403 -> "无权读取这条对话的提问目录。"
+                        404, 405 -> "服务未提供提问目录。可在对话中上翻。"
+                        429 -> "请求过多。请稍后重试。"
+                        else -> if (failure is ServiceReadDeferred) failure.message else "尚未读到完整目录。检查连接后重试。"
+                    }
+                if (code == 401) unauthorized(login)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Progressively pulls every page of `/api/sessions/{id}/timeline` so the right-edge rail covers the whole conversation. */
+    suspend fun loadAllProgressively(maxPages: Int = 20) {
+        var pages = 0
+        while (current() && !unsupported && index?.complete != true && pages < maxPages) {
+            val beforeCursor = index?.cursor
+            val beforeCount = index?.entries?.size ?: 0
+            load(manual = false)
+            pages++
+            val after = index
+            if (after == null || after.complete || (after.cursor == beforeCursor && after.entries.size == beforeCount)) break
+            delay(80L)
         }
     }
 }
@@ -139,7 +166,7 @@ internal fun SessionQuestionTimeline(
         activeIndex = session.activeQuestion(nodes),
         questionsOnlyReadingMode = reading.navigator.questionsOnlyReadingMode,
         canReturnToPreviousPosition = reading.navigator.canReturnToPreviousPosition,
-        hasMoreTimelineHistory = !session.noMore && reading.index?.complete != true,
+        hasMoreTimelineHistory = !reading.unsupported && !session.noMore && reading.index?.complete != true,
         loadingTimelineHistory = reading.busy,
         timelineError = reading.error,
         onJumpToNode = { reveal(reading.locate(it)) },

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,13 +42,13 @@ internal fun ContextualHelp(
     onDismiss: (() -> Unit)? = null,
 ) {
     val dimens = HermesDesign.dimens
-    val colors = HermesDesign.semanticColors
+    val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(dimens.radii.card)
     Surface(
-        modifier = modifier.border(1.dp, colors.coachCardBorder, shape),
+        modifier = modifier.border(1.dp, scheme.outlineVariant, shape),
         shape = shape,
-        color = colors.coachCardContainer,
-        contentColor = colors.onCoachCard,
+        color = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
     ) {
         Row(
             Modifier.padding(start = dimens.spacing.md, end = if (onDismiss == null) dimens.spacing.md else 0.dp),

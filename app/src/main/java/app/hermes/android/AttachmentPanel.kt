@@ -16,11 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -95,11 +96,40 @@ internal fun AttachmentPanel(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 } else {
-                    TextButton(onClick = intake::requestPhotoAccess, enabled = gesturesEnabled) {
-                        Text("允许访问最近照片")
-                    }
-                    TextButton(onClick = { intake.openPhotos(session) }, enabled = gesturesEnabled) {
-                        Text("系统选图")
+                    val cardShape = RoundedCornerShape(16.dp)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(cardShape)
+                            .background(colors.surfaceContainerLow, cardShape)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "允许访问可快捷选取最近照片，也可直接使用系统相册。",
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            HermesButton(
+                                text = "允许访问最近照片",
+                                style = HermesButtonStyle.Tonal,
+                                enabled = gesturesEnabled,
+                                onClick = intake::requestPhotoAccess,
+                            )
+                            HermesButton(
+                                text = "系统选图",
+                                style = HermesButtonStyle.Text,
+                                enabled = gesturesEnabled,
+                                onClick = { intake.openPhotos(session) },
+                            )
+                        }
                     }
                 }
             },
@@ -127,10 +157,14 @@ private fun PhotoAlbumHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) {
+            val canChooseAlbum = albums.isNotEmpty()
+            val albumShape = RoundedCornerShape(10.dp)
             Row(
                 Modifier
                     .heightIn(min = 48.dp)
-                    .clickable(enabled = enabled, role = Role.Button, onClick = { choose = true }),
+                    .clip(albumShape)
+                    .clickable(enabled = enabled && canChooseAlbum, role = Role.Button, onClick = { choose = true })
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -142,17 +176,28 @@ private fun PhotoAlbumHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                HermesIconGlyph(HermesIcon.ChevronDown, null, size = 18.dp, tint = colors.onSurfaceVariant)
+                if (canChooseAlbum) {
+                    HermesIconGlyph(HermesIcon.ChevronDown, null, size = 18.dp, tint = colors.onSurfaceVariant)
+                }
             }
-            DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
-                for (album in listOf(null) + albums) {
-                    DropdownMenuItem(
-                        text = { Text(album ?: "最近照片", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        onClick = {
-                            choose = false
-                            onSelect(album)
-                        },
-                    )
+            if (canChooseAlbum) {
+                DropdownMenu(expanded = choose, onDismissRequest = { choose = false }) {
+                    for (album in listOf(null) + albums) {
+                        val isSelected = album == selected
+                        DropdownMenuItem(
+                            text = { Text(album ?: "最近照片", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon =
+                                if (isSelected) {
+                                    { AppIcon(name = AppIconName.Check, size = 18.dp, tint = colors.primary) }
+                                } else {
+                                    null
+                                },
+                            onClick = {
+                                choose = false
+                                onSelect(album)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -175,7 +220,7 @@ internal fun SourceTile(
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier
             .clip(shape)
@@ -184,10 +229,16 @@ internal fun SourceTile(
             .heightIn(min = 64.dp)
             .padding(horizontal = 4.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
         HermesIconGlyph(icon, null, size = 22.dp, tint = scheme.primary, enabled = enabled)
-        Text(label, color = scheme.onSurface, style = MaterialTheme.typography.labelMedium)
+        Text(
+            text = label,
+            color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f),
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -238,7 +289,7 @@ internal fun PhotoMark(
 ) {
     val checked = order >= 0 || (importing && cancelImport)
     val label = if (checked) "取消选择$name" else "选择$name"
-    val circle = with(LocalDensity.current) { (12.sp.toDp() * 1.45f + 6.dp).coerceIn(24.dp, 38.dp) }
+    val circle = with(LocalDensity.current) { (12.sp.toDp() * 1.45f + 6.dp).coerceIn(26.dp, 38.dp) }
     Box(
         modifier
             .size(48.dp)
@@ -255,10 +306,11 @@ internal fun PhotoMark(
         contentAlignment = Alignment.TopEnd,
     ) {
         val scheme = MaterialTheme.colorScheme
+        val semantic = LocalHermesSemanticColors.current
         Box(
             Modifier
                 .size(circle)
-                .background(if (order >= 0) scheme.primary else Color.Black.copy(alpha = .4f), CircleShape)
+                .background(if (order >= 0) scheme.primary else semantic.mediaOverlayScrim, CircleShape)
                 .border(1.5.dp, Color.White, CircleShape),
             contentAlignment = Alignment.Center,
         ) {

@@ -134,7 +134,7 @@ internal fun LibraryCover(item: SafeLibraryArtifact) {
         }
     val shape = RoundedCornerShape(15.dp)
     Column(Modifier.fillMaxWidth().padding(start = 9.dp, top = 9.dp, end = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val frame = Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerLowest)
+        val frame = Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerLow)
         when (cover) {
             is ArtifactCover.Table -> TableCover(cover.cells, frame.testTag("cover-table-${item.id}"))
             is ArtifactCover.Chart ->
@@ -145,7 +145,10 @@ internal fun LibraryCover(item: SafeLibraryArtifact) {
                 )
             is ArtifactCover.Flow, is ArtifactCover.Sequence ->
                 DiagramCover(cover, frame.height(116.dp).padding(3.dp).testTag("cover-graph-${item.id}"))
-            null -> Box(frame.height(116.dp))
+            null ->
+                Box(frame.height(116.dp), contentAlignment = Alignment.Center) {
+                    ResponseWaitingDots(LocalPalette.current, description = "正在生成预览")
+                }
             ArtifactCover.Unavailable -> {
                 val excerpt =
                     when (item.kind) {
