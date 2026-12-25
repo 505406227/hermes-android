@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigDecimal
 
 class PhoneComputerTest {
     private val socket = "/tmp/hcua-0123456789.sock"
@@ -82,6 +83,110 @@ class PhoneComputerTest {
             assertEquals(listOf("ax"), modes)
             assertNull(phoneComputerExecution("""{"action":"terminal"}""", { true }) { JSONObject() })
             assertNull(phoneComputerExecution("""{"action":"capture","mode":"who"}""", { true }) { JSONObject() })
+        }
+
+    @Test fun waitActionIsReadOnlyAndBoundsSeconds() =
+        runBlocking {
+            var active = true
+            var performCalls = 0
+            val defaultWait =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"wait"}""", { active }) {
+                        performCalls++
+                        JSONObject()
+                    },
+                )
+            val zeroWait =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"wait","seconds":0}""", { active }) {
+                        performCalls++
+                        JSONObject()
+                    },
+                )
+            val maxWait =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"wait","seconds":30}""", { active }) {
+                        performCalls++
+                        JSONObject()
+                    },
+                )
+            val boundedWait =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"wait","seconds":2.5,"capture_after":true}""", { active }) {
+                        performCalls++
+                        JSONObject()
+                    },
+                )
+            val listWindows = script("list_windows", """{"session":"hermes-0123456789ab"}""")
+            val listApps = script("list_apps", """{"session":"hermes-0123456789ab"}""")
+            val getDesktop = script("get_desktop_state", """{"session":"hermes-0123456789ab"}""")
+            val bringToFront = script("bring_to_front", """{"session":"hermes-0123456789ab","app":"Chrome"}""")
+            val rightClick = script("right_click", """{"session":"hermes-0123456789ab","element_index":1}""")
+            val doubleClick = script("double_click", """{"session":"hermes-0123456789ab","element_index":1}""")
+            val scroll = script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":1}""")
+            val drag = script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":2}""")
+            val setValue = script("set_value", """{"session":"hermes-0123456789ab","element_index":1,"value":"x"}""")
+            val pressKey = script("press_key", """{"session":"hermes-0123456789ab","key":"enter"}""")
+            val typeText = script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}""")
+            for (cmd in listOf(
+                click,
+                listWindows,
+                listApps,
+                getDesktop,
+                bringToFront,
+                rightClick,
+                doubleClick,
+                scroll,
+                drag,
+                setValue,
+                pressKey,
+                typeText,
+            )) {
+                assertTrue("Expected refused for $cmd", defaultWait.run(cmd).getString("output").contains("isError"))
+            }
+            assertTrue(boundedWait.run(get).getString("output").contains("isError"))
+            assertTrue(boundedWait.run(getDesktop).getString("output").contains("isError"))
+            assertFalse(
+                zeroWait
+                    .run(script("start_session", """{"session":"hermes-0123456789ab"}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
+            assertFalse(
+                maxWait
+                    .run(script("end_session", """{"session":"hermes-0123456789ab"}"""))
+                    .getString("output")
+                    .contains("isError"),
+            )
+            assertEquals(0, performCalls)
+            for (bad in listOf(
+                """{"action":"wait","app":"Chrome"}""",
+                """{"action":"wait","app":null}""",
+                """{"action":"wait","app":""}""",
+                """{"action":"wait","seconds":-0.0}""",
+                """{"action":"wait","seconds":-1}""",
+                """{"action":"wait","seconds":31}""",
+                """{"action":"wait","seconds":1e400}""",
+                """{"action":"wait","seconds":-1e400}""",
+                """{"action":"wait","seconds":"NaN"}""",
+                """{"action":"wait","seconds":"Infinity"}""",
+                """{"action":"wait","seconds":"-Infinity"}""",
+                """{"action":"wait","seconds":{}}""",
+                """{"action":"wait","seconds":[]}""",
+                """{"action":"wait","seconds":null}""",
+                """{"action":"wait","seconds":true}""",
+                """{"action":"wait","seconds":"2"}""",
+                """{"action":"wait","seconds":1234567890123456789012345678901234567890}""",
+                """{"action":"wait","seconds":${BigDecimal("30.0000000000000000001")}}""",
+            )) {
+                assertNull("Expected wait rejected: $bad", phoneComputerExecution(bad, { true }) { JSONObject() })
+            }
+            active = false
+            assertTrue(
+                runCatching {
+                    defaultWait.run(script("start_session", """{"session":"hermes-0123456789ab"}"""))
+                }.exceptionOrNull() is SecurityException,
+            )
         }
 
     @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() =
