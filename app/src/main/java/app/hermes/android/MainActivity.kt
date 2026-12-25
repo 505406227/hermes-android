@@ -2058,6 +2058,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PhoneAssistService.initStoppedAutonomousStore(this)
         if (loginTabs.restore(savedInstanceState)) {
             Toast.makeText(this, "上次授权已中断。如未登录，请重新发起授权。", Toast.LENGTH_LONG).show()
         }
@@ -14357,6 +14358,7 @@ internal fun Root(
                 PhoneAssistService.clearAutonomousGuideGrant()
             }
         }
+        val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
         LaunchedEffect(
             assistService,
             dashboardAccount,
@@ -14368,22 +14370,62 @@ internal fun Root(
             api.nativeGateway.authenticationGeneration,
             assistRegRevision,
             grantStoreRevision,
+            stoppedRevision,
             latestTaskId,
             latestSessionId,
         ) {
+            PhoneAssistService.initStoppedAutonomousStore(ctx)
             val account = dashboardAccount
-            if (!state.logged || account == null || assistService == null) {
+            if (!state.logged || account == null) {
                 PhoneAssistService.clearAutonomousGuideGrant()
                 return@LaunchedEffect
             }
             val subjects = resolveAllScreenControlGrantSubjects(ctx, api, account, parityBot)
+            val primarySubject =
+                if (subjects.isNotEmpty()) {
+                    resolveScreenControlGrantSubject(ctx, api, account, parityBot) ?: subjects.firstOrNull()
+                } else {
+                    null
+                }
+            val reconciled =
+                if (primarySubject != null) {
+                    reconcileScreenControlGrants(
+                        store = parity.mobileGrantStore,
+                        coordinator = parity.mobileCoordinator,
+                        primarySubject = primarySubject,
+                        allSubjects = (subjects + primarySubject).distinctBy { it.storageKey() },
+                        activeTaskId = latestTaskId,
+                        activeSessionId = latestSessionId,
+                        stoppedKeyCheck = { grant, guide ->
+                            isScreenControlGrantStopped(account.storage.identity, parityBot, grant, guide)
+                        },
+                        onPreserveStopped = { _, _, newGrant, newGuide ->
+                            markScreenControlGrantStopped(account.storage.identity, parityBot, newGrant, newGuide)
+                        },
+                    )
+                } else {
+                    null
+                }
+            if (assistService == null) {
+                PhoneAssistService.clearAutonomousGuideGrant()
+                return@LaunchedEffect
+            }
             val source = GuideSource(account, parityBot, parityBotLabel)
+            val syncedPair =
+                resolveAutonomousSyncedGrant(
+                    reconciled = reconciled,
+                    stoppedKeyCheck = { grant, guide ->
+                        isScreenControlGrantStopped(account.storage.identity, parityBot, grant, guide)
+                    },
+                )
+            val syncedRecord = syncedPair?.first
+            val syncedGrant = syncedPair?.second
             PhoneAssistService.syncAutonomousGuideGrant(
                 source = source,
-                store = parity.mobileGrantStore,
-                subjects = subjects,
-                activeTaskId = latestTaskId,
-                activeSessionId = latestSessionId,
+                grant = syncedGrant,
+                grantId = syncedRecord?.grantId,
+                expiresAtWallMs = syncedRecord?.expiresAtWallMs,
+                grantCreatedAtWallMs = syncedRecord?.createdAtWallMs,
             )
         }
         ParityRootOverlaysHost(

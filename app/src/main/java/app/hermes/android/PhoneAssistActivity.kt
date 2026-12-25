@@ -17,6 +17,7 @@ class PhoneAssistActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PhoneAssistService.initStoppedAutonomousStore(this)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val page = PhoneAssist.page(intent)
         if (page !is PhoneAssistPage.Pick && page !is PhoneAssistPage.Preview) {
@@ -24,6 +25,8 @@ class PhoneAssistActivity : ComponentActivity() {
             return
         }
         setContent {
+            // Anti-self-escalation guard: block automated reads/clicks while this setup/preview screen is open.
+            SelfAppControlGuard.ProtectScreen()
             if (!permitted(page)) {
                 LaunchedEffect(Unit) { finish() }
                 return@setContent
@@ -52,8 +55,9 @@ class PhoneAssistActivity : ComponentActivity() {
                                 route = GuideRouteStatus.Checking
                                 if (!running) route = source.checkGuideRoute()
                             }
+                            val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
                             val autonomousActive =
-                                remember(source, resumeVersion) {
+                                remember(source, resumeVersion, stoppedRevision) {
                                     val store = MobileGrantStore.forContext(this@PhoneAssistActivity)
                                     val subjects =
                                         resolveAllScreenControlGrantSubjects(
@@ -62,7 +66,26 @@ class PhoneAssistActivity : ComponentActivity() {
                                             source.account,
                                             source.profile,
                                         )
-                                    hasActivePhoneControlGrant(store, subjects)
+                                    val primarySubject =
+                                        resolveScreenControlGrantSubject(
+                                            this@PhoneAssistActivity,
+                                            source.account.api,
+                                            source.account,
+                                            source.profile,
+                                        )
+                                    evaluateScreenControlHealth(
+                                        store = store,
+                                        subjects = subjects,
+                                        primarySubject = primarySubject,
+                                        stoppedKeyCheck = { grant, guide ->
+                                            isScreenControlGrantStopped(
+                                                accountIdentity = source.account.storage.identity,
+                                                profile = source.profile,
+                                                grant = grant,
+                                                guide = guide,
+                                            )
+                                        },
+                                    ).health == PhoneControlGrantHealth.FullActive
                                 }
                             GuideSetup(
                                 bot = source.displayName,
@@ -133,12 +156,31 @@ class PhoneAssistActivity : ComponentActivity() {
                 grant ?: return
                 val store = MobileGrantStore.forContext(this)
                 val subjects = resolveAllScreenControlGrantSubjects(this, source.account.api, source.account, source.profile)
-                if (hasActivePhoneControlGrant(store, subjects)) {
+                val primarySubject = resolveScreenControlGrantSubject(this, source.account.api, source.account, source.profile)
+                val isFullActive =
+                    evaluateScreenControlHealth(
+                        store = store,
+                        subjects = subjects,
+                        primarySubject = primarySubject,
+                        stoppedKeyCheck = { grant, guide ->
+                            isScreenControlGrantStopped(
+                                accountIdentity = source.account.storage.identity,
+                                profile = source.profile,
+                                grant = grant,
+                                guide = guide,
+                            )
+                        },
+                    ).health == PhoneControlGrantHealth.FullActive
+                if (isFullActive) {
                     PhoneAssist.notice(this, "已在设置中开启「允许操控手机」")
                     finish()
                     return
                 }
-                if (service.guiding || !grant.valid) return
+                if (service.guiding) {
+                    PhoneAssist.notice(this, "当前已有手机操控会话正在运行")
+                    return
+                }
+                if (!grant.valid) return
                 if (target != null && target.pkg !in grant.apps) return
                 if (!source.authorized()) {
                     PhoneAssist.notice(this, "请重新选择 Bot")

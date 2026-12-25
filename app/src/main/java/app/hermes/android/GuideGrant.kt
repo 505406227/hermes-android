@@ -160,6 +160,7 @@ internal fun activeAutonomousGuideGrant(
     nowWallMs: Long = System.currentTimeMillis(),
     activeTaskId: String? = null,
     activeSessionId: String? = null,
+    primarySubject: MobileGrantSubject? = null,
 ): Pair<MobileCapabilityGrant, GuideGrant>? =
     activeAutonomousGuideGrant(
         store = store,
@@ -167,6 +168,7 @@ internal fun activeAutonomousGuideGrant(
         nowWallMs = nowWallMs,
         activeTaskId = activeTaskId,
         activeSessionId = activeSessionId,
+        primarySubject = primarySubject,
     )
 
 internal fun activeAutonomousGuideGrant(
@@ -175,8 +177,10 @@ internal fun activeAutonomousGuideGrant(
     nowWallMs: Long = System.currentTimeMillis(),
     activeTaskId: String? = null,
     activeSessionId: String? = null,
+    primarySubject: MobileGrantSubject? = null,
 ): Pair<MobileCapabilityGrant, GuideGrant>? {
     if (subjects.isEmpty()) return null
+    if (primarySubject != null && store.isRetired(primarySubject)) return null
     val distinctSubjects = subjects.distinctBy { it.storageKey() }
     val allActive =
         distinctSubjects.flatMap { subject ->
@@ -184,16 +188,31 @@ internal fun activeAutonomousGuideGrant(
                 .activeGrantsFor(subject, nowWallMs)
                 .filter { it.capability == MobileCapability.DEVICE_EXECUTION }
         }
-    if (allActive.any { it.duration == MobileGrantDuration.DENY }) return null
-    for (grant in allActive) {
-        if (grant.duration == MobileGrantDuration.ONCE) continue
-        if (grant.duration == MobileGrantDuration.DURING_TASK &&
-            !grant.matchesTask(activeTaskId, activeSessionId)
-        ) {
-            continue
-        }
-        val mapped = GuideGrant.fromMobileGrant(grant, nowWallMs = nowWallMs)
-        if (mapped != null) return grant to mapped
-    }
-    return null
+    val activeDenies = allActive.filter { it.duration == MobileGrantDuration.DENY }
+    val deniedSubjectKeys = activeDenies.mapTo(hashSetOf()) { it.subject.storageKey() }
+    val candidates =
+        allActive
+            .mapNotNull { grant ->
+                if (grant.duration == MobileGrantDuration.DENY || grant.duration == MobileGrantDuration.ONCE) {
+                    return@mapNotNull null
+                }
+                if (grant.subject.storageKey() in deniedSubjectKeys) {
+                    return@mapNotNull null
+                }
+                if (grant.duration == MobileGrantDuration.DURING_TASK &&
+                    !grant.matchesTask(activeTaskId, activeSessionId)
+                ) {
+                    return@mapNotNull null
+                }
+                val mapped = GuideGrant.fromMobileGrant(grant, nowWallMs = nowWallMs) ?: return@mapNotNull null
+                grant to mapped
+            }.sortedWith(
+                compareByDescending<Pair<MobileCapabilityGrant, GuideGrant>> { it.first.createdAtWallMs }
+                    .thenBy { if (primarySubject != null && it.first.subject.matches(primarySubject)) 0 else 1 }
+                    .thenByDescending { it.first.grantId },
+            )
+    val best = candidates.firstOrNull() ?: return null
+    // Same-subject DENY is already excluded above; cross-subject DENY blocks equal or newer timestamps.
+    if (activeDenies.any { it.createdAtWallMs >= best.first.createdAtWallMs }) return null
+    return best
 }

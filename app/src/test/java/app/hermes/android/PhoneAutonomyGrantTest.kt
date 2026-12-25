@@ -500,9 +500,42 @@ class PhoneAutonomyGrantTest {
             approvedOperationsForAccess("patch", folderEditable = true),
         )
 
-        // #1: handOver regex blocks pairing/sharing/resume/deny/enable/skip labels.
-        for (blocked in listOf("立即配对本机手机", "共享日历", "开始接收", "恢复接收", "拒绝", "启用服务", "跳过")) {
+        // #1: handOver regex blocks truly irreversible actions (pairing, payment, delete, install, bind, withdraw, grant, reset)
+        // while allowing everyday reversible actions (skip, enable, save, share, confirm).
+        for (blocked in listOf("立即配对本机手机", "确认支付", "删除会话", "安装应用", "绑定设备", "提现到银行卡", "授权访问", "允许安装", "重置设置")) {
             assertFalse("Expected $blocked blocked by mayClickGuideLabel", mayClickGuideLabel(blocked))
+        }
+        for (allowed in listOf("启用服务", "跳过", "保存", "分享", "确认", "发送", "下一步", "完成")) {
+            assertTrue("Expected $allowed allowed by mayClickGuideLabel", mayClickGuideLabel(allowed))
+        }
+
+        // Multiple OEM Settings packages resolved via settings intents are always hard-blocked.
+        val oemSettings = "com.oem.customsettings"
+        val oemSecurity = "com.oem.securitysettings"
+        val fullGrant =
+            GuideGrant(
+                readAll = true,
+                controlAll = true,
+                fill = true,
+                allowSelfApp = true,
+                allowSelfAppControl = true,
+                allowSystemUi = true,
+                allowSystemUiControl = true,
+            )
+        for (blockedPkg in listOf(oemSettings, oemSecurity)) {
+            val oemDecision =
+                evaluateScreenPackageAccess(
+                    pkg = blockedPkg,
+                    grant = fullGrant,
+                    selfPackage = selfPkg,
+                    systemUiPackages = systemUiPkgs + oemSettings + oemSecurity,
+                    imePackage = "com.example.ime",
+                    selfAppProtectedScreenActive = false,
+                    settingsPackages = setOf(oemSettings, oemSecurity),
+                )
+            assertFalse("Expected $blockedPkg read blocked", oemDecision.canRead)
+            assertFalse("Expected $blockedPkg control blocked", oemDecision.canControl)
+            assertEquals("hard_security_package", oemDecision.blockedReason)
         }
     }
 }

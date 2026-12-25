@@ -44,6 +44,8 @@ internal data class PhoneControlSwitchState(
     val subtitle: String,
     val grantActive: Boolean,
     val accessibilityEnabled: Boolean,
+    val grantHealth: PhoneControlGrantHealth =
+        if (grantActive) PhoneControlGrantHealth.FullActive else PhoneControlGrantHealth.Inactive,
 )
 
 internal data class PhoneControlResumeAction(
@@ -56,21 +58,52 @@ internal fun computePhoneControlSwitchState(
     grantActive: Boolean,
     accessibilityEnabled: Boolean,
     returnedWithoutAccessibility: Boolean,
+    grantHealth: PhoneControlGrantHealth =
+        if (grantActive) PhoneControlGrantHealth.FullActive else PhoneControlGrantHealth.Inactive,
+    activeScopedHint: Boolean = false,
 ): PhoneControlSwitchState =
     when {
-        grantActive && accessibilityEnabled ->
+        !accessibilityEnabled &&
+            (
+                grantHealth == PhoneControlGrantHealth.FullActive ||
+                    grantHealth == PhoneControlGrantHealth.LegacyRestricted ||
+                    returnedWithoutAccessibility
+            ) ->
+            PhoneControlSwitchState(
+                checked = false,
+                subtitle = "需要开启系统无障碍",
+                grantActive = grantHealth == PhoneControlGrantHealth.FullActive,
+                accessibilityEnabled = false,
+                grantHealth = grantHealth,
+            )
+        grantHealth == PhoneControlGrantHealth.FullActive && accessibilityEnabled ->
             PhoneControlSwitchState(
                 checked = true,
                 subtitle = "已开启 · 可帮你点击和滑动屏幕",
                 grantActive = true,
                 accessibilityEnabled = true,
+                grantHealth = PhoneControlGrantHealth.FullActive,
             )
-        !accessibilityEnabled && (grantActive || returnedWithoutAccessibility) ->
+        grantHealth == PhoneControlGrantHealth.LegacyRestricted ->
             PhoneControlSwitchState(
                 checked = false,
-                subtitle = "需要开启系统无障碍",
-                grantActive = grantActive,
-                accessibilityEnabled = false,
+                subtitle =
+                    if (activeScopedHint) {
+                        "限时或指定范围授权生效中 · 重新开启可切换为完整范围"
+                    } else {
+                        "旧版受限授权 · 重新开启以应用完整范围"
+                    },
+                grantActive = false,
+                accessibilityEnabled = accessibilityEnabled,
+                grantHealth = PhoneControlGrantHealth.LegacyRestricted,
+            )
+        grantHealth == PhoneControlGrantHealth.StoppedByUser ->
+            PhoneControlSwitchState(
+                checked = false,
+                subtitle = "已暂停 · 点击重新开启",
+                grantActive = false,
+                accessibilityEnabled = accessibilityEnabled,
+                grantHealth = PhoneControlGrantHealth.StoppedByUser,
             )
         else ->
             PhoneControlSwitchState(
@@ -78,6 +111,7 @@ internal fun computePhoneControlSwitchState(
                 subtitle = "关闭 · 不会自动操作屏幕",
                 grantActive = false,
                 accessibilityEnabled = accessibilityEnabled,
+                grantHealth = PhoneControlGrantHealth.Inactive,
             )
     }
 
@@ -151,7 +185,14 @@ internal fun hasActivePhoneControlGrant(
     store: MobileGrantStore,
     subjects: List<MobileGrantSubject>,
     nowWallMs: Long = System.currentTimeMillis(),
-): Boolean = activeAutonomousGuideGrant(store, subjects, nowWallMs) != null
+    primarySubject: MobileGrantSubject? = null,
+): Boolean =
+    evaluateScreenControlHealth(
+        store = store,
+        subjects = subjects,
+        nowWallMs = nowWallMs,
+        primarySubject = primarySubject,
+    ).health == PhoneControlGrantHealth.FullActive
 
 internal fun enableUnifiedPhoneControl(
     store: MobileGrantStore,
@@ -210,9 +251,14 @@ internal fun InlinePhoneControlSwitchRow(
     leadingIcon: HermesIcon? = null,
     /** Test/capture-only override; production callers always leave this null. */
     accessibilityEnabledOverride: Boolean? = null,
+    activeTaskId: String? = null,
+    activeSessionId: String? = null,
     modifier: Modifier = Modifier,
     onPolicyChanged: () -> Unit = {},
 ) {
+    // Anti-self-escalation guard: block automated self-app reads/clicks wherever this switch is mounted.
+    SelfAppControlGuard.ProtectScreen()
+
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val account = DashboardSessions.get(context).account
@@ -273,10 +319,98 @@ internal fun InlinePhoneControlSwitchRow(
 
     val accessibilityEnabled =
         accessibilityEnabledOverride ?: remember(context, resume) { PhoneAssist.isEnabled(context) }
-    val grantActive =
-        remember(effectiveStore, allSubjects, grantRevision, resume) {
-            hasActivePhoneControlGrant(effectiveStore, allSubjects)
+    val stopAccountId = account?.storage?.identity
+    val stoppedRevision = PhoneAssistService.stoppedAutonomousRevision
+    val stoppedLoaded = PhoneAssistService.isStoppedAutonomousLoaded
+    LaunchedEffect(context) {
+        PhoneAssistService.initStoppedAutonomousStore(context)
+    }
+    val healthEvaluation =
+        remember(
+            effectiveStore,
+            primarySubject,
+            allSubjects,
+            stopAccountId,
+            effectiveProfile,
+            grantRevision,
+            stoppedRevision,
+            stoppedLoaded,
+            resume,
+            activeTaskId,
+            activeSessionId,
+        ) {
+            if (account != null && !stoppedLoaded) {
+                ScreenControlHealthEvaluation(PhoneControlGrantHealth.Inactive)
+            } else {
+                evaluateScreenControlHealth(
+                    store = effectiveStore,
+                    subjects = allSubjects,
+                    activeTaskId = activeTaskId,
+                    activeSessionId = activeSessionId,
+                    primarySubject = primarySubject,
+                    stoppedKeyCheck = { grant, guide ->
+                        isScreenControlGrantStopped(stopAccountId, effectiveProfile, grant, guide)
+                    },
+                )
+            }
         }
+    val grantHealth = healthEvaluation.health
+    val activeScopedHint =
+        grantHealth == PhoneControlGrantHealth.LegacyRestricted &&
+            healthEvaluation.activeGrant?.dataScope?.allowSystemUiControl == false &&
+            healthEvaluation.activeGuide?.let { activeGuide ->
+                healthEvaluation.activeGrant?.let { activeGrant ->
+                    !isScreenControlGrantStopped(stopAccountId, effectiveProfile, activeGrant, activeGuide)
+                }
+            } == true
+
+    LaunchedEffect(
+        effectiveStore,
+        effectiveCoordinator,
+        primarySubject,
+        allSubjects,
+        stopAccountId,
+        effectiveProfile,
+        grantRevision,
+        stoppedRevision,
+        stoppedLoaded,
+        resume,
+        canControl,
+        activeTaskId,
+        activeSessionId,
+    ) {
+        if (account != null && !stoppedLoaded) return@LaunchedEffect
+        val targetPrimary = primarySubject ?: return@LaunchedEffect
+        if (!canControl) return@LaunchedEffect
+        val targets = (allSubjects + targetPrimary).distinctBy { it.storageKey() }
+        // Never reconcile without task context while a DURING_TASK screen grant is active.
+        val hasActiveDuringTaskWithoutContext =
+            activeTaskId == null &&
+                activeSessionId == null &&
+                targets.any { subject ->
+                    effectiveStore
+                        .activeGrantsFor(subject)
+                        .any {
+                            it.capability == MobileCapability.DEVICE_EXECUTION &&
+                                it.duration == MobileGrantDuration.DURING_TASK
+                        }
+                }
+        if (hasActiveDuringTaskWithoutContext) return@LaunchedEffect
+        reconcileScreenControlGrants(
+            store = effectiveStore,
+            coordinator = effectiveCoordinator,
+            primarySubject = targetPrimary,
+            allSubjects = targets,
+            activeTaskId = activeTaskId,
+            activeSessionId = activeSessionId,
+            stoppedKeyCheck = { grant, guide ->
+                isScreenControlGrantStopped(stopAccountId, effectiveProfile, grant, guide)
+            },
+            onPreserveStopped = { _, _, newGrant, newGuide ->
+                markScreenControlGrantStopped(stopAccountId, effectiveProfile, newGrant, newGuide)
+            },
+        )
+    }
 
     fun activatePhoneControl() {
         val targetAccount = account
@@ -369,9 +503,11 @@ internal fun InlinePhoneControlSwitchRow(
 
     val switchState =
         computePhoneControlSwitchState(
-            grantActive = grantActive,
+            grantActive = grantHealth == PhoneControlGrantHealth.FullActive,
             accessibilityEnabled = accessibilityEnabled,
             returnedWithoutAccessibility = returnedWithoutAccessibility,
+            grantHealth = grantHealth,
+            activeScopedHint = activeScopedHint,
         )
 
     fun onToggle(nextChecked: Boolean) {
