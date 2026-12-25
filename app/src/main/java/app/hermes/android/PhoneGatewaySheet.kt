@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -68,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.gateway.AccountProvider
 import app.hermes.android.gateway.CatalogFailure
 import app.hermes.android.gateway.PhoneProtocol
@@ -149,6 +152,7 @@ private fun phoneFailure(reason: String) =
         "launch" -> "系统未能启动 Hermes。"
         "timeout" -> "启动时间过长，请重试。"
         "startup", "exited" -> "启动中断，请重试。"
+        "bind_cancelled" -> "已取消读取本机配置，可重新连接或切换到服务器。"
         else -> "本机服务暂时不可用，请重试。"
     }
 
@@ -283,6 +287,7 @@ internal fun PhoneGatewaySheet(
     draft: PhoneEntryDraft? = null,
     questions: SharedContentInbox? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val source = remember { dashboard.account }
     if (source?.api?.phone != null) {
         val scheme = MaterialTheme.colorScheme
@@ -485,18 +490,21 @@ internal fun PhoneGatewaySheet(
         operation = null
         phase = null
         dashboard.clearPhoneStartupHandoff()
-        if (source == null) {
-            if (openRemote) {
-                binding.close()
-                settings = null
-                dashboard.dismissPhone()
-                return
-            }
-            dashboard.cancelPhoneResume()
+        if (source != null) {
+            dashboard.dismissPhone()
+            return
         }
+        if (openRemote) {
+            binding.close()
+            settings = null
+            dashboard.dismissPhone()
+            return
+        }
+        dashboard.cancelPhoneResume()
         if (bindingOnly) {
             binding.close()
             settings = null
+            problem = "bind_cancelled"
         } else {
             phase = PhoneStartupPhase.CANCEL
             scope.launch {
@@ -576,9 +584,22 @@ internal fun PhoneGatewaySheet(
     }
 
     val standalone = source == null
+    val resuming = standalone && busy && dashboard.resumeHome != null
+    val previewHome =
+        if (source == null && busy) {
+            val expected = dashboard.resumeHome?.takeIf(PhoneProtocol.instance::matches)
+            val bound = settings?.home
+            if (expected != null && (bound == null || bound == expected)) expected else null
+        } else {
+            null
+        }
+    val freshBindingShimmer = busy && !resuming && phase == PhoneStartupPhase.BIND && settings == null
+    val fullScreenPreview = resuming && previewHome != null
     PhoneEntrySurface(
         standalone = standalone,
         showAbout = !busy && authorizing == null,
+        handleBack = !standalone || authorizing != null || phase != null,
+        scrollContent = !fullScreenPreview,
         leave = {
             when {
                 authorizing != null -> authorizing = null
@@ -587,55 +608,83 @@ internal fun PhoneGatewaySheet(
             }
         },
         footer =
-            if (showForm) {
-                {
-                    Button(
-                        onClick = {
-                            focus.clearFocus()
-                            scope.launch {
-                                guarded(PhoneStartupPhase.CONFIGURE) {
-                                    val current = settings
-                                    val targetId = phoneConfigureProfileId(active, selected, endpoint, key)
-                                    if (selected == null ||
-                                        targetId != selected.id ||
-                                        selected != current?.profiles?.firstOrNull() ||
-                                        key.isNotEmpty() ||
-                                        endpoint.toString() != selected.address ||
-                                        model.trim() != selected.model ||
-                                        name != selected.label ||
-                                        mode != selected.apiMode
-                                    ) {
-                                        binding.configure(targetId, name, base, model, key, reuse, mode)
-                                        eraseInput()
-                                        settings = binding.settings()
-                                        pick(settings?.profiles?.firstOrNull())
-                                    }
-                                    open()
-                                }
+            when {
+                showForm -> {
+                    {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (startDisabled != null) {
+                                Text(
+                                    text = startDisabled,
+                                    modifier = Modifier.fillMaxWidth().testTag("local-start-hint"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color =
+                                        if (invalidKey || (model.isNotBlank() && !PhoneProtocol.modelId.matches(model.trim()))) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    maxLines = 2,
+                                )
                             }
-                        },
-                        enabled = startDisabled == null,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
-                    ) {
-                        Text(
-                            if (problem == null) "启动 Hermes" else "重试启动",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
+                            Button(
+                                onClick = {
+                                    focus.clearFocus()
+                                    scope.launch {
+                                        guarded(PhoneStartupPhase.CONFIGURE) {
+                                            val current = settings
+                                            val targetId = phoneConfigureProfileId(active, selected, endpoint, key)
+                                            if (selected == null ||
+                                                targetId != selected.id ||
+                                                selected != current?.profiles?.firstOrNull() ||
+                                                key.isNotEmpty() ||
+                                                endpoint.toString() != selected.address ||
+                                                model.trim() != selected.model ||
+                                                name != selected.label ||
+                                                mode != selected.apiMode
+                                            ) {
+                                                binding.configure(targetId, name, base, model, key, reuse, mode)
+                                                eraseInput()
+                                                settings = binding.settings()
+                                                pick(settings?.profiles?.firstOrNull())
+                                            }
+                                            open()
+                                        }
+                                    }
+                                },
+                                enabled = startDisabled == null,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("local-start"),
+                            ) {
+                                Text(
+                                    if (problem == null) "启动 Hermes" else "重试启动",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+                freshBindingShimmer -> {
+                    {
+                        HermesShimmerBox(
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(16.dp),
                         )
                     }
                 }
-            } else {
-                null
+                else -> null
             },
     ) { openAbout ->
         val scheme = MaterialTheme.colorScheme
         val cardShape = RoundedCornerShape(16.dp)
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            (if (fullScreenPreview) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            val resuming = standalone && busy && dashboard.resumeHome != null
             if (!standalone) {
                 Text("本地运行", style = MaterialTheme.typography.headlineSmall)
             } else if (!resuming) {
@@ -697,43 +746,71 @@ internal fun PhoneGatewaySheet(
                 )
             } else if (busy) {
                 val current = phase ?: return@Column
-                PhoneStartupStatus(current, resuming, readyForChat) { cancelStart() }
-                val previewHome =
-                    if (source == null) {
-                        val expected = dashboard.resumeHome?.takeIf(PhoneProtocol.instance::matches)
-                        val bound = settings?.home
-                        if (expected != null && (bound == null || bound == expected)) expected else null
+                val enterChatAction: (() -> Unit)? =
+                    if (readyForChat) {
+                        {
+                            focus.clearFocus()
+                            editingPreview = false
+                        }
                     } else {
                         null
                     }
-                if (previewHome != null) {
-                    PhoneStartupPreview(
-                        home = previewHome,
-                        authorized = { dashboard.phoneStartupBots?.contains(it) != false },
-                        // Never stamp a provider-list head onto an arbitrary Bot or session preview.
-                        configuredModel = null,
-                        canSwitchRemote = current.canCancel,
-                        onSwitchRemote = { cancelStart(openRemote = true) },
-                        questions = questions,
-                        onHandoffChanged = { handoff ->
-                            editingPreview = handoff?.editing == true
-                            dashboard.updatePhoneStartupHandoff(handoff)
-                        },
-                        onEnterChat =
-                            if (readyForChat) {
-                                {
-                                    focus.clearFocus()
-                                    editingPreview = false
-                                }
-                            } else {
-                                null
-                            },
+                PhoneStartupStatus(
+                    phase = current,
+                    resuming = resuming,
+                    readyForChat = readyForChat,
+                    onEnterChat = enterChatAction,
+                ) { cancelStart() }
+                if (freshBindingShimmer) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(scheme.surfaceContainerLow, cardShape)
+                                .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        phase != null &&
-                            dashboard.phoneSheet &&
-                            dashboard.account == null &&
-                            dashboard.resumeHome == previewHome &&
-                            (settings == null || (settings?.home == previewHome && binding.alive))
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.36f).height(16.dp), shape = RoundedCornerShape(6.dp))
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(40.dp), shape = RoundedCornerShape(12.dp))
+                        HermesShimmerCard(lines = 2, showLeadingCircle = true)
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp))
+                    }
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(scheme.surfaceContainerLow, cardShape)
+                                .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.28f).height(16.dp), shape = RoundedCornerShape(6.dp))
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp))
+                    }
+                } else if (previewHome != null) {
+                    Box(modifier = if (fullScreenPreview) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth()) {
+                        PhoneStartupPreview(
+                            home = previewHome,
+                            authorized = { dashboard.phoneStartupBots?.contains(it) != false },
+                            // Never stamp a provider-list head onto an arbitrary Bot or session preview.
+                            configuredModel = null,
+                            canSwitchRemote = current.canCancel,
+                            onSwitchRemote = { cancelStart(openRemote = true) },
+                            questions = questions,
+                            onHandoffChanged = { handoff ->
+                                editingPreview = handoff?.editing == true
+                                dashboard.updatePhoneStartupHandoff(handoff)
+                            },
+                            onEnterChat = enterChatAction,
+                            fillHeight = fullScreenPreview,
+                        ) {
+                            phase != null &&
+                                dashboard.phoneSheet &&
+                                dashboard.account == null &&
+                                dashboard.resumeHome == previewHome &&
+                                (settings == null || (settings?.home == previewHome && binding.alive))
+                        }
                     }
                 }
             } else {
@@ -744,17 +821,34 @@ internal fun PhoneGatewaySheet(
                     SettingsNoticeCard(
                         text = error,
                         modifier = Modifier.testTag("local-error").semantics { liveRegion = LiveRegionMode.Polite },
-                        tone = HermesBadgeTone.Danger,
+                        tone = if (problem == "bind_cancelled") HermesBadgeTone.Neutral else HermesBadgeTone.Danger,
                     )
                 }
-                if (settings == null || problem in listOf("closed", "changed")) {
-                    HermesButton(
-                        text = "重新连接",
-                        onClick = { attempt++ },
-                        style = HermesButtonStyle.Tonal,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                if (settings == null || problem in listOf("closed", "changed", "bind_cancelled")) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HermesButton(
+                            text = "重新连接",
+                            onClick = { attempt++ },
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (standalone) {
+                            HermesButton(
+                                text = "连接服务器",
+                                onClick = { dashboard.dismissPhone() },
+                                style = HermesButtonStyle.Text,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 } else {
+                    if (questions != null && questions.unassignedCount > 0) {
+                        SettingsNoticeCard(
+                            text = "已收到 ${questions.unassignedCount} 项分享。启动后可加入草稿。",
+                            tone = HermesBadgeTone.Secondary,
+                            iconRes = R.drawable.ic_share,
+                        )
+                    }
                     // Card 1: 模型服务与认证
                     Column(
                         modifier =
@@ -853,6 +947,21 @@ internal fun PhoneGatewaySheet(
                                 modifier = Modifier.fillMaxWidth().testTag("local-key"),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                             )
+                            if (endpoint != null) {
+                                Text(
+                                    text =
+                                        phoneReceiverNotice(
+                                            endpoint,
+                                            account = null,
+                                            serviceLabel = name,
+                                            sendsKey =
+                                                key.isNotEmpty() || reuse,
+                                        ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().testTag("local-receiver-notice"),
+                                )
+                            }
                         } else {
                             PhoneAccountProviderList(
                                 selected = account,
@@ -867,25 +976,37 @@ internal fun PhoneGatewaySheet(
                                     authorizing = chosen
                                 },
                             )
+                            if (account != null && endpoint != null) {
+                                Text(
+                                    text = phoneReceiverNotice(endpoint, account = account, serviceLabel = name, sendsKey = false),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().testTag("local-receiver-notice"),
+                                )
+                            }
                         }
                     }
 
                     // Card 2: 默认模型
-                    androidx.compose.runtime.key(binding, active, endpoint, mode, key, reuse) {
-                        LocalModelCard(
-                            services = services,
-                            target = catalog,
-                            model = model,
-                            usable = missing == null && (authTab == 0 || account != null),
-                            onChange = {
-                                updateForm(form.editModel(it))
-                                problem = null
-                            },
-                            discover = {
-                                binding.discover(phoneDiscoverProfileId(selected, endpoint, key, reuse), base, key, reuse, mode)
-                            },
-                        )
+                    if (authTab == 0 || account != null) {
+                        androidx.compose.runtime.key(binding, active, endpoint, mode, key, reuse) {
+                            LocalModelCard(
+                                services = services,
+                                target = catalog,
+                                model = model,
+                                usable = missing == null && (authTab == 0 || account != null),
+                                onChange = {
+                                    updateForm(form.editModel(it))
+                                    problem = null
+                                },
+                                discover = {
+                                    binding.discover(phoneDiscoverProfileId(selected, endpoint, key, reuse), base, key, reuse, mode)
+                                },
+                            )
+                        }
                     }
+
+                    FirstQuestion(questions)
 
                     if (selected != null && endpoint?.toString() == selected.address) {
                         HermesButton(
@@ -1065,7 +1186,12 @@ internal fun PhoneStartupStatus(
     val space = dimens.spacing
     val sizes = dimens.sizes
     val styles = HermesDesign.typography
-    val headline = if (readyForChat) "本机已就绪" else phase.label
+    val headline =
+        when {
+            readyForChat -> "本机已就绪"
+            resuming && phase != PhoneStartupPhase.UNPACK && phase != PhoneStartupPhase.CANCEL -> "正在打开本机对话"
+            else -> phase.label
+        }
     val note = phoneStartupStatusNote(phase, resuming, readyForChat)
     val showCancel = phase.canCancel || readyForChat
     val showEnter = readyForChat && onEnterChat != null
@@ -1230,6 +1356,8 @@ internal fun PhoneEntrySurface(
     showAbout: Boolean,
     leave: () -> Unit,
     links: ProjectLinks = rememberProjectLinks(),
+    handleBack: Boolean = true,
+    scrollContent: Boolean = true,
     footer: (@Composable () -> Unit)? = null,
     content: @Composable (openAbout: (() -> Unit)?) -> Unit,
 ) {
@@ -1241,14 +1369,13 @@ internal fun PhoneEntrySurface(
                 Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
                     .displayCutoutPadding(),
             ) {
                 AboutHermes(onBack = { about = false }, signedIn = false, links = links)
             }
             return
         }
-        BackHandler(onBack = leave)
+        BackHandler(enabled = handleBack, onBack = leave)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Box(
                 Modifier
@@ -1263,9 +1390,9 @@ internal fun PhoneEntrySurface(
                         Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .then(if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                             .then(if (footer == null) Modifier.navigationBarsPadding() else Modifier)
-                            .padding(vertical = 8.dp),
+                            .padding(bottom = 8.dp),
                     ) {
                         content { if (showAbout) about = true }
                     }
@@ -1380,7 +1507,7 @@ internal fun PhoneLocalSetupPreview(
         },
     ) { openAbout ->
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             ConnectionHeader(local = true, enabled = true, onAbout = openAbout, switch = onSwitchRemote)
@@ -1434,14 +1561,16 @@ internal fun PhoneLocalSetupPreview(
                     )
                 }
             }
-            LocalModelCard(
-                services = services,
-                target = catalog,
-                model = form.model,
-                usable = missing == null && (authTab == 0 || account != null),
-                onChange = { form = form.editModel(it) },
-                discover = { emptyList() },
-            )
+            if (authTab == 0 || account != null) {
+                LocalModelCard(
+                    services = services,
+                    target = catalog,
+                    model = form.model,
+                    usable = missing == null && (authTab == 0 || account != null),
+                    onChange = { form = form.editModel(it) },
+                    discover = { emptyList() },
+                )
+            }
         }
     }
 }

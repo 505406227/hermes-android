@@ -117,28 +117,43 @@ internal fun PhoneAccountProviderList(
                         .clip(rowShape)
                         .background(containerColor, rowShape)
                         .testTag("account-${provider.slug}")
-                        .clickable(role = Role.Button) {
-                            if (saved != null && !active) {
-                                onSelectSaved(saved)
+                        .then(
+                            if (active) {
+                                Modifier
                             } else {
-                                onAuthorize(provider)
-                            }
-                        }.padding(horizontal = 14.dp, vertical = 10.dp),
+                                Modifier.clickable(role = Role.Button) {
+                                    if (saved != null) {
+                                        onSelectSaved(saved)
+                                    } else {
+                                        onAuthorize(provider)
+                                    }
+                                }
+                            },
+                        ).padding(start = 14.dp, end = if (active) 6.dp else 14.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = provider.label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = provider.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (active) {
+                            HermesTonalBadge(text = "已登录", tone = HermesBadgeTone.Primary, tabular = false)
+                        }
+                    }
                     val savedModel = saved?.model?.takeIf(String::isNotBlank)
                     if (savedModel != null) {
                         Text(
@@ -152,12 +167,19 @@ internal fun PhoneAccountProviderList(
                 }
                 when {
                     active -> {
-                        HermesTonalBadge(text = "已登录", tone = HermesBadgeTone.Primary, tabular = false)
-                        Text(
-                            text = "重登",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = scheme.primary,
-                        )
+                        TextButton(
+                            onClick = { onAuthorize(provider) },
+                            modifier =
+                                Modifier
+                                    .heightIn(min = HandTarget)
+                                    .testTag("account-reauth-${provider.slug}"),
+                        ) {
+                            Text(
+                                text = "重新授权",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.primary,
+                            )
+                        }
                     }
                     saved != null -> {
                         HermesTonalBadge(text = "已授权", tone = HermesBadgeTone.Neutral, tabular = false)
@@ -185,6 +207,7 @@ internal fun PhoneAccountLogin(
     cancel: () -> Unit,
     browser: LoginBrowser? = (LocalActivity.current as? MainActivity)?.loginTabs,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     var challenge by remember(provider) { mutableStateOf<AccountChallenge?>(null) }

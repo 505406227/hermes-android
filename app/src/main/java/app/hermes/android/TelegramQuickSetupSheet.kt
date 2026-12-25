@@ -54,6 +54,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -528,6 +530,7 @@ internal fun TelegramQuickSetupSheet(
     onDismiss: () -> Unit,
     onCompleted: (OnboardingApplyResult) -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -606,9 +609,13 @@ internal fun TelegramQuickSetupSheet(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
@@ -627,7 +634,7 @@ internal fun TelegramQuickSetupSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-            if (busy) SettingsProgress()
+            if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
 
             val applied = applyResult
             if (applied != null && applied.ok) {
@@ -901,9 +908,13 @@ internal fun WhatsAppQuickSetupSheet(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
@@ -922,7 +933,7 @@ internal fun WhatsAppQuickSetupSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-            if (busy) SettingsProgress()
+            if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
 
             val applied = applyResult
             if (applied != null && applied.ok) {
@@ -945,7 +956,7 @@ internal fun WhatsAppQuickSetupSheet(
             val current = state
             if (current == null) {
                 HermesSegmentedControl(
-                    options = listOf("独立 Bot 模式", "本人自聊模式 (self-chat)"),
+                    options = listOf("独立 Bot 模式", "本人自聊模式"),
                     selectedIndex = modeIndex,
                     onSelect = { modeIndex = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -970,7 +981,7 @@ internal fun WhatsAppQuickSetupSheet(
             } else {
                 when (current.status) {
                     "installing", "starting" -> {
-                        SettingsProgress()
+                        HermesShimmerList(count = 2, lines = 1)
                         Text(
                             text = if (current.status == "installing") "正在准备 WhatsApp 桥接环境..." else "正在请求配对二维码...",
                             style = MaterialTheme.typography.bodySmall,

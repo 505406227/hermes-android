@@ -13,17 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LoadingIndicator
@@ -45,13 +45,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -141,24 +143,13 @@ internal fun NousLoginScreen(
     signInWithPassword: (suspend (DashboardServer, provider: String, username: String, password: CharArray) -> String?)? = null,
     links: ProjectLinks = rememberProjectLinks(),
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val focus = LocalFocusManager.current
     var address by rememberSaveable(stateSaver = serverAddressSaver) { mutableStateOf(activeServer?.display.orEmpty()) }
-    var confirmedPrivateHttpAddress by rememberSaveable {
-        mutableStateOf(activeServer?.takeIf { it.isCleartextHttp }?.display)
-    }
-    val parsed =
-        remember(address, confirmedPrivateHttpAddress) {
-            enteredDashboardAddress(
-                input = address,
-                allowConfirmedPrivateHttp =
-                    !confirmedPrivateHttpAddress.isNullOrBlank() &&
-                        confirmedPrivateHttpAddress.equals(address.trim(), ignoreCase = true),
-            )
-        }
+    val parsed = remember(address) { enteredDashboardAddress(input = address, allowConfirmedPrivateHttp = false) }
     val target = (parsed as? DashboardServerInput.Valid)?.server
     val invalid = (parsed as? DashboardServerInput.Invalid)?.takeIf { address.isNotEmpty() }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -285,30 +276,32 @@ internal fun NousLoginScreen(
     }
 
     removal?.let { server ->
-        AlertDialog(
-            onDismissRequest = { removal = null },
-            title = { Text("移除这台服务器？") },
-            text = { Text(serverRemovalExplanation(server.display)) },
-            dismissButton = { TextButton(onClick = { removal = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (job != null && (server == activeServer || server == target)) cancel()
-                    if (server == target) {
-                        editAddress()
-                        address = ""
-                    }
-                    removal = null
-                    onRemoveServer(server)
-                }) { Text("确认移除", color = scheme.error) }
+        SettingsConfirmDialog(
+            title = "移除这台服务器？",
+            impact = serverRemovalExplanation(server.display),
+            confirmLabel = "确认移除",
+            destructive = true,
+            onConfirm = {
+                if (job != null && (server == activeServer || server == target)) cancel()
+                if (server == target) {
+                    editAddress()
+                    address = ""
+                }
+                removal = null
+                onRemoveServer(server)
             },
+            onDismiss = { removal = null },
         )
     }
 
+    val cardShape = RoundedCornerShape(16.dp)
+    val buttonShape = RoundedCornerShape(16.dp)
+    val fieldShape = RoundedCornerShape(14.dp)
     val page =
         Modifier
             .fillMaxSize()
             .background(scheme.surface)
-            .systemBarsPadding()
+            .statusBarsPadding()
             .displayCutoutPadding()
     if (about && !pending) {
         Box(page) { AboutHermes(onBack = { about = false }, signedIn = false, links = links) }
@@ -320,8 +313,9 @@ internal fun NousLoginScreen(
                 .widthIn(max = 584.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.Top,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             ConnectionHeader(
                 local = false,
@@ -339,17 +333,7 @@ internal fun NousLoginScreen(
                         }
                     },
             )
-            Spacer(Modifier.height(14.dp))
-            when {
-                loginSite == null -> Unit
-                discoveryError != null -> Text(discoveryError.orEmpty(), color = scheme.error)
-                providers == null -> Text("正在连接服务器…", style = MaterialTheme.typography.bodyMedium)
-                !modeState.supportsNous && !modeState.supportsPassword ->
-                    Text("此服务器不支持手机登录", color = scheme.onSurfaceVariant)
-                pending && activeTab == LoginAuthTab.NOUS -> Text("正在等待 Nous 授权，完成后将自动核对账号。", color = scheme.onSurfaceVariant)
-            }
             if (sharedCount > 0) {
-                Spacer(Modifier.height(16.dp))
                 SettingsNoticeCard(
                     "已收到 $sharedCount 项分享。登录后可加入草稿。",
                     tone = HermesBadgeTone.Secondary,
@@ -357,92 +341,152 @@ internal fun NousLoginScreen(
                 )
             }
             if (loginSite == null) {
-                Text("连接服务器", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = {
-                        address = it
-                        error = null
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("login-address"),
-                    label = { Text("服务器地址") },
-                    placeholder = { Text("https://hermes.example.com") },
-                    singleLine = true,
-                    enabled = !pending,
-                    isError = invalid != null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { connectAddress() }, onDone = { connectAddress() }),
-                    shape = MaterialTheme.shapes.large,
-                )
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = ::connectAddress,
-                    enabled = canConnect,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-continue"),
-                ) { Text("连接") }
-                if (target != null && !address.startsWith("https://", ignoreCase = true)) {
-                    Text(target.display, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (address.isEmpty()) {
-                    Text("输入自己的 Hermes 服务器地址。", style = MaterialTheme.typography.bodySmall)
-                }
-                if (target != null && target.isCleartextHttp) {
-                    Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = {
-                        address = target.display.replaceFirst("http://", "https://")
-                        confirmedPrivateHttpAddress = null
-                        confirmed = null
-                        error = null
-                    }) { Text("改用 HTTPS") }
-                    SettingsNoticeCard(
-                        text = target.transportSecurityNotice ?: "私有网络明文 HTTP 连接（未加密）",
-                        tone = HermesBadgeTone.Warning,
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(scheme.surfaceContainerLow, cardShape)
+                            .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "连接服务器",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
                     )
-                }
-                if (invalid != null) {
-                    Text(invalid.message, color = scheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                invalid?.suggestion?.let { suggestion ->
-                    if (invalid.requiresHttpConfirmation) {
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = {
+                            address = it
+                            error = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("login-address"),
+                        label = { Text("服务器地址") },
+                        placeholder = { Text("https://hermes.example.com") },
+                        singleLine = true,
+                        enabled = !pending,
+                        isError = invalid != null,
+                        supportingText =
+                            when {
+                                invalid != null -> {
+                                    { Text(invalid.message, color = scheme.error) }
+                                }
+                                target != null && !address.startsWith("https://", ignoreCase = true) -> {
+                                    { Text(target.display) }
+                                }
+                                address.isEmpty() -> {
+                                    { Text("输入自己的 Hermes 服务器地址。") }
+                                }
+                                else -> null
+                            },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { connectAddress() }, onDone = { connectAddress() }),
+                        shape = fieldShape,
+                    )
+                    if (target != null && target.isCleartextHttp) {
                         SettingsNoticeCard(
-                            text = suggestion.transportSecurityNotice ?: "私有网络明文 HTTP 连接需要显式确认",
+                            text = HTTPS_LOGIN_REQUIRED,
                             tone = HermesBadgeTone.Warning,
                         )
-                        TextButton(
+                        HermesButton(
+                            text = "改用 HTTPS",
                             onClick = {
-                                try {
-                                    if (confirmPrivateServer != null) {
-                                        confirmPrivateServer(suggestion)
-                                    } else {
-                                        DashboardServerStore(context).add(suggestion, confirmPrivateHttp = true)
-                                    }
-                                } catch (_: Exception) {
-                                    error = "无法保存服务器。请重试。"
-                                    return@TextButton
-                                }
-                                confirmedPrivateHttpAddress = suggestion.display
-                                address = suggestion.display
+                                address = target.display.replaceFirst("http://", "https://")
+                                confirmed = null
                                 error = null
                             },
-                        ) { Text("确认使用私有网络 HTTP 并保存 · ${suggestion.display}") }
-                        Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = {
-                            address = suggestion.display.replaceFirst("http://", "https://")
-                            confirmedPrivateHttpAddress = null
-                            error = null
-                        }) { Text("改用 HTTPS") }
-                    } else {
-                        TextButton(onClick = { address = suggestion.display }) { Text("采用 ${suggestion.display}") }
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
+                    invalid?.suggestion?.let { suggestion ->
+                        if (invalid.requiresHttpConfirmation) {
+                            SettingsNoticeCard(
+                                text = HTTPS_LOGIN_REQUIRED,
+                                tone = HermesBadgeTone.Warning,
+                            )
+                            HermesButton(
+                                text = "改用 HTTPS",
+                                onClick = {
+                                    address = suggestion.display.replaceFirst("http://", "https://")
+                                    error = null
+                                },
+                                style = HermesButtonStyle.Tonal,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            TextButton(onClick = { address = suggestion.display }) { Text("采用 ${suggestion.display}") }
+                        }
+                    }
+                    Button(
+                        onClick = ::connectAddress,
+                        enabled = canConnect,
+                        shape = buttonShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-continue"),
+                    ) { Text("连接", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold) }
                 }
             } else {
-                Text(loginSite.display, style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = ::editAddress, enabled = !pending) { Text("修改地址") }
+                // Connected server header bar directly below ConnectionHeader
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(scheme.surfaceContainerLow, cardShape)
+                            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        loginSite.display,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = scheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = ::editAddress,
+                        enabled = !pending,
+                        modifier = Modifier.heightIn(min = HandTarget),
+                    ) { Text("修改地址") }
+                }
+
+                when {
+                    discoveryError != null ->
+                        SettingsNoticeCard(
+                            text = discoveryError.orEmpty(),
+                            tone = HermesBadgeTone.Danger,
+                        )
+                    providers == null ->
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(cardShape)
+                                    .background(scheme.surfaceContainerLow, cardShape)
+                                    .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.45f).height(14.dp), shape = RoundedCornerShape(6.dp))
+                            HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(52.dp), shape = buttonShape)
+                        }
+                    !modeState.supportsNous && !modeState.supportsPassword ->
+                        SettingsNoticeCard(
+                            text = "此服务器不支持手机登录",
+                            tone = HermesBadgeTone.Neutral,
+                        )
+                    pending && activeTab == LoginAuthTab.NOUS ->
+                        SettingsNoticeCard(
+                            text = "正在等待 Nous 授权，完成后将自动核对账号。",
+                            tone = HermesBadgeTone.Secondary,
+                        )
+                }
             }
 
             if (modeState.showModeSwitcher && loginSite != null) {
-                Spacer(Modifier.height(14.dp))
                 HermesSegmentedControl(
                     options = LoginAuthTab.entries.map { it.label },
                     selectedIndex = if (activeTab == LoginAuthTab.PASSWORD) 1 else 0,
@@ -457,98 +501,106 @@ internal fun NousLoginScreen(
                 )
             }
             if (activeTab == LoginAuthTab.PASSWORD && loginSite != null) {
-                Text(
-                    "账号和密码只发给上方服务器。",
-                    color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = {
-                        username = it
-                        error = null
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("login-username"),
-                    label = { Text("账号") },
-                    singleLine = true,
-                    enabled = !pending,
-                    keyboardOptions =
-                        KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
-                            imeAction = ImeAction.Next,
-                        ),
-                    shape = MaterialTheme.shapes.medium,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        error = null
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("login-password"),
-                    label = { Text("密码") },
-                    singleLine = true,
-                    enabled = !pending,
-                    visualTransformation =
-                        if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        TextButton(
-                            enabled = !pending,
-                            onClick = { passwordVisible = !passwordVisible },
-                            modifier =
-                                Modifier.semantics {
-                                    stateDescription = if (passwordVisible) "密码可见" else "密码已隐藏"
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(scheme.surfaceContainerLow, cardShape)
+                            .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "账号和密码只发给上方服务器。",
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = {
+                            username = it
+                            error = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("login-username"),
+                        label = { Text("账号") },
+                        singleLine = true,
+                        enabled = !pending,
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Next,
+                            ),
+                        shape = fieldShape,
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            error = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("login-password"),
+                        label = { Text("密码") },
+                        singleLine = true,
+                        enabled = !pending,
+                        visualTransformation =
+                            if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(
+                                enabled = !pending,
+                                onClick = { passwordVisible = !passwordVisible },
+                                modifier =
+                                    Modifier.semantics {
+                                        stateDescription = if (passwordVisible) "密码可见" else "密码已隐藏"
+                                    },
+                            ) {
+                                Text(if (passwordVisible) "隐藏" else "显示")
+                            }
+                        },
+                        keyboardOptions =
+                            KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done,
+                            ),
+                        keyboardActions =
+                            KeyboardActions(
+                                onDone = {
+                                    if (canSubmitPasswordLogin(target, username, password, pending, modeState)) {
+                                        startPassword(target)
+                                    }
                                 },
-                        ) {
-                            Text(if (passwordVisible) "隐藏" else "显示")
-                        }
-                    },
-                    keyboardOptions =
-                        KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Done,
-                        ),
-                    keyboardActions =
-                        KeyboardActions(
-                            onDone = {
-                                if (canSubmitPasswordLogin(target, username, password, pending, modeState)) {
-                                    startPassword(target)
-                                }
-                            },
-                        ),
-                    shape = MaterialTheme.shapes.medium,
-                )
+                            ),
+                        shape = fieldShape,
+                    )
+                }
             }
 
             error?.let { message ->
-                Spacer(Modifier.height(14.dp))
                 SettingsNoticeCard(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, tone = HermesBadgeTone.Danger)
             }
-            Spacer(Modifier.height(10.dp))
             if (loginSite != null &&
                 (discoveryError != null || (providers != null && !modeState.supportsPassword && !modeState.supportsNous))
             ) {
                 Button(
                     onClick = { retry++ },
                     enabled = retryHint == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("login-retry"),
-                ) { Text(retryHint ?: "重试") }
+                    shape = buttonShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("login-retry"),
+                ) { Text(retryHint ?: "重试", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold) }
             } else if (loginSite != null && activeTab == LoginAuthTab.PASSWORD) {
                 val canSubmit = canSubmitPasswordLogin(target, username, password, pending, modeState)
                 if (!pending && !canSubmit && (username.isNotBlank() || password.isNotEmpty())) {
                     Text(
                         if (username.isBlank()) "请输入账号。" else "请输入密码。",
                         style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
                     )
                 }
                 Button(
                     onClick = { startPassword(loginSite) },
                     enabled = canSubmit,
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    shape = buttonShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 ) {
                     if (pending && !reducedMotion) {
                         LoadingIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
@@ -556,15 +608,16 @@ internal fun NousLoginScreen(
                     }
                     Text(
                         text = if (pending) "正在登录…" else "密码登录",
-                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             } else if (loginSite != null && modeState.supportsNous) {
                 Button(
                     onClick = { startNous(loginSite) },
                     enabled = !pending,
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    shape = buttonShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 ) {
                     if (pending && !reducedMotion) {
                         LoadingIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
@@ -572,16 +625,15 @@ internal fun NousLoginScreen(
                     }
                     Text(
                         text = if (pending) "正在登录…" else "使用 Nous 登录",
-                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
             if (pending) {
-                Spacer(Modifier.height(4.dp))
                 TextButton(onClick = ::cancel, modifier = Modifier.fillMaxWidth()) { Text("取消登录") }
             }
             if (servers.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
                 SettingsSectionHeader("已保存的服务器")
                 SettingsSegmentedGroup {
                     servers.forEachIndexed { index, server ->
@@ -593,7 +645,6 @@ internal fun NousLoginScreen(
                                 onClick = {
                                     if (job != null) cancel()
                                     address = server.display
-                                    confirmedPrivateHttpAddress = server.display.takeIf { server.isCleartextHttp }
                                     confirmed = server.originKey.takeUnless { server.isCleartextHttp }
                                     error = null
                                     password = ""

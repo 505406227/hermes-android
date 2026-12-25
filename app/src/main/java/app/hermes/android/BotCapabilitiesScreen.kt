@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesWallpaperArea
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
@@ -85,6 +87,7 @@ internal fun BotProfileCapabilities(
     initialMcp: String? = null,
     startOnMcp: Boolean = false,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     BackHandler(onBack = onBack)
     val api = LocalPhoneApi.current?.takeIf { profile == "default" && it.phone?.identity != null }
     val context = LocalContext.current
@@ -461,6 +464,7 @@ private fun RemoteSkillsManagementSection(
                             Switch(
                                 checked = skill.enabled,
                                 enabled = busySkill == null,
+                                colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
                                     scope.launch {
                                         busySkill = skill.name
@@ -479,7 +483,6 @@ private fun RemoteSkillsManagementSection(
                                         }
                                     }
                                 },
-                                colors = hermesSwitchColors(LocalPalette.current),
                             )
                         },
                     )
@@ -603,6 +606,7 @@ private fun RemoteMcpManagementSection(
                             Switch(
                                 checked = server.enabled,
                                 enabled = !busy,
+                                colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
                                     scope.launch {
                                         busy = true
@@ -619,7 +623,6 @@ private fun RemoteMcpManagementSection(
                                         }
                                     }
                                 },
-                                colors = hermesSwitchColors(LocalPalette.current),
                             )
                         },
                     )
@@ -687,9 +690,12 @@ private fun AddRemoteMcpDialog(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("添加远程 MCP 服务") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("添加远程 MCP 服务", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             SecureDialogWindowEffect()
             Column(
@@ -881,9 +887,18 @@ private fun RemoteMcpDetailDialog(
         }
     }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (confirmDelete) "删除 MCP 服务 ${server.name}？" else server.name) },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                if (confirmDelete) "删除 MCP 服务 ${server.name}？" else server.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = dialogScheme.onSurface,
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
@@ -1149,9 +1164,12 @@ private fun McpCatalogDialog(
         }
     }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("MCP 目录") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("MCP 目录", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(
                 modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -1159,12 +1177,14 @@ private fun McpCatalogDialog(
             ) {
                 error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
                 if (loading) {
-                    SettingsProgress()
+                    HermesShimmerList(count = 3, lines = 2)
                 } else {
                     val entries = result?.entries.orEmpty()
                     if (entries.isEmpty()) {
-                        SettingsNoticeCard(
-                            text = "当前服务端未提供内置 MCP 目录条目（Hermes v1.0.8 推荐使用“添加远程 MCP 服务”直接填写 URL/OAuth 或 stdio 命令）。",
+                        Text(
+                            text = "暂无内置目录条目，可使用「添加远程 MCP 服务」手动添加。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
                         entries.forEach { entry ->
@@ -1343,10 +1363,13 @@ private fun CapabilityStatus(
     empty: String? = null,
     failure: String? = null,
 ) {
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        verticalArrangement = if (loading) Arrangement.Top else Arrangement.Center,
+    ) {
         item {
             if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 4, lines = 2)
                 return@item
             }
             Text(

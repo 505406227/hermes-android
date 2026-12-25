@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -35,12 +34,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesShimmerCard
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import java.util.Locale
@@ -99,6 +100,7 @@ internal fun SystemDiagnosticsScreen(
     onOpenLogsViewer: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     BackHandler(enabled = !isSplitPane, onBack = onBack)
@@ -150,12 +152,12 @@ internal fun SystemDiagnosticsScreen(
             ) {
                 if (!state.error.isNullOrBlank()) {
                     item(key = "error") {
-                        DiagBanner(state.error, semantic.dangerContainer, semantic.onDangerContainer)
+                        HermesStateBanner(title = state.error, tone = HermesStateTone.Error)
                     }
                 }
                 if (!state.notice.isNullOrBlank()) {
                     item(key = "notice") {
-                        DiagBanner(state.notice, semantic.successContainer, semantic.onSuccessContainer)
+                        HermesStateBanner(title = state.notice, tone = HermesStateTone.Ok)
                     }
                 }
                 if (state.recoveryState !is GatewayRecoveryState.Idle) {
@@ -243,52 +245,51 @@ internal fun SystemDiagnosticsScreen(
                     else -> append("重启将短暂中断连接并自动轮询等待服务恢复就绪。")
                 }
             }
-        AlertDialog(
-            onDismissRequest = { confirmAction = null },
-            title = { Text(title) },
-            text = {
+        SettingsConfirmDialog(
+            title = title,
+            confirmLabel =
+                when (action) {
+                    "start" -> "启动"
+                    "stop" -> "确认停止"
+                    else -> "确认重启"
+                },
+            destructive = action != "start",
+            onDismiss = { confirmAction = null },
+            onConfirm = {
+                val picked = action
+                confirmAction = null
+                when (picked) {
+                    "start" -> onStartGateway()
+                    "stop" -> onStopGateway(stopInterrupt)
+                    else -> onRestartGateway()
+                }
+            },
+            body = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(description, fontSize = 13.sp)
                     if (action == "stop") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = stopInterrupt, onCheckedChange = { stopInterrupt = it })
-                            Text("强制中断活跃会话 (--interrupt)", fontSize = 12.sp)
+                            Text("强制中断活跃会话", fontSize = 12.sp)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                HermesButton(
-                    text =
-                        when (action) {
-                            "start" -> "启动"
-                            "stop" -> "确认停止"
-                            else -> "确认重启"
-                        },
-                    style = if (action == "start") HermesButtonStyle.Primary else HermesButtonStyle.Danger,
-                    onClick = {
-                        val picked = action
-                        confirmAction = null
-                        when (picked) {
-                            "start" -> onStartGateway()
-                            "stop" -> onStopGateway(stopInterrupt)
-                            else -> onRestartGateway()
-                        }
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(text = "取消", style = HermesButtonStyle.Text, onClick = { confirmAction = null })
             },
         )
     }
 
     // High-impact Import Backup confirmation
     if (showImportConfirm) {
-        AlertDialog(
-            onDismissRequest = { showImportConfirm = false },
-            title = { Text("确认导入并恢复备份") },
-            text = {
+        SettingsConfirmDialog(
+            title = "确认导入并恢复备份",
+            confirmLabel = "选择 ZIP 并恢复",
+            destructive = true,
+            onDismiss = { showImportConfirm = false },
+            onConfirm = {
+                showImportConfirm = false
+                onPickImportBackup(importKeepHost)
+            },
+            body = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "恢复备份会覆盖当前 Profile（${state.profileLabel}）的配置、技能、记忆与会话数据。操作具有高影响，建议先创建当前备份。",
@@ -299,23 +300,14 @@ internal fun SystemDiagnosticsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("保留当前宿主机部署配置 (keep_host)", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Switch(checked = importKeepHost, onCheckedChange = { importKeepHost = it })
+                        Text("保留当前宿主机部署配置", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = importKeepHost,
+                            onCheckedChange = { importKeepHost = it },
+                            colors = hermesSwitchColors(LocalPalette.current),
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "选择 ZIP 并恢复",
-                    style = HermesButtonStyle.Danger,
-                    onClick = {
-                        showImportConfirm = false
-                        onPickImportBackup(importKeepHost)
-                    },
-                )
-            },
-            dismissButton = {
-                HermesButton(text = "取消", style = HermesButtonStyle.Text, onClick = { showImportConfirm = false })
             },
         )
     }
@@ -338,6 +330,10 @@ private fun SystemStatusOverviewCard(state: SystemDiagnosticsUiState) {
     val semantic = LocalHermesSemanticColors.current
     val shape = RoundedCornerShape(16.dp)
     val status = state.status
+    if (state.loading && status == null) {
+        HermesShimmerCard(lines = 4)
+        return
+    }
 
     val (badgeText, badgeBg, badgeFg) =
         when {
@@ -402,7 +398,7 @@ private fun SystemStatusOverviewCard(state: SystemDiagnosticsUiState) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatusMetricChip(
                     "Gateway",
-                    if (status.gatewayRunning) status.gatewayState.ifBlank { "running" } else "stopped",
+                    if (status.gatewayRunning) localizeGatewayState(status.gatewayState) else "已停止",
                     Modifier.weight(1f),
                 )
                 StatusMetricChip("活跃会话", status.activeSessions.toString(), Modifier.weight(1f))
@@ -412,7 +408,7 @@ private fun SystemStatusOverviewCard(state: SystemDiagnosticsUiState) {
             if (status.gatewayPlatforms.isNotEmpty()) {
                 Text("消息渠道状态", color = scheme.onSurfaceVariant, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    status.gatewayPlatforms.entries.take(8).forEach { (platform, platState) ->
+                    status.gatewayPlatforms.entries.forEach { (platform, platState) ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(platform, color = scheme.onSurface, fontSize = 12.sp)
                             Text(platState, color = scheme.onSurfaceVariant, fontSize = 12.sp)
@@ -621,7 +617,7 @@ private fun FindingsListSection(
     val semantic = LocalHermesSemanticColors.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, color = scheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        findings.take(12).forEach { finding ->
+        findings.forEach { finding ->
             val tint =
                 when (finding.severity) {
                     DiagnosticSeverity.PASS -> semantic.success
@@ -680,8 +676,12 @@ private fun BackupRestoreCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("导出时暂停定时任务 (--routines-paused)", fontSize = 12.sp, color = scheme.onSurfaceVariant)
-                Switch(checked = routinesPaused, onCheckedChange = onToggleRoutinesPaused)
+                Text("导出时暂停定时任务", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                Switch(
+                    checked = routinesPaused,
+                    onCheckedChange = onToggleRoutinesPaused,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HermesButton(
@@ -729,9 +729,9 @@ private fun DebugShareCard(
                 .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Debug Share 知情外发诊断包", color = scheme.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+        Text("外发诊断包", color = scheme.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
         Text(
-            text = "强制 fail-closed 脱敏、单文件上限 512 KB，上传前必须阅读并逐项确认接收方与保留期限。",
+            text = "严格脱敏（失败即中止）、单文件上限 512 KB，上传前必须阅读并逐项确认接收方与保留期限。",
             color = scheme.onSurfaceVariant,
             fontSize = 12.sp,
         )
@@ -789,10 +789,24 @@ internal fun DebugShareInformedConsentDialog(
     var ackRetention by rememberSaveable { mutableStateOf(false) }
     val allChecked = ackRedaction && ackLimit && ackRecipient && ackRetention
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("外发诊断包 — 强制知情同意") },
-        text = {
+    SettingsConfirmDialog(
+        title = "外发诊断包 — 知情同意",
+        confirmLabel = "我已知情并确认上传",
+        confirmEnabled = allChecked,
+        onDismiss = onDismiss,
+        onConfirm = {
+            onConfirm(
+                DebugShareConsent(
+                    recipient = DebugShareRecipient.NOUS_PRIVATE,
+                    acknowledgedRedactionFailClosed = ackRedaction,
+                    acknowledgedFileSizeLimit512Kb = ackLimit,
+                    acknowledgedRecipient = ackRecipient,
+                    acknowledgedRetentionPolicy = ackRetention,
+                    confirmed = true,
+                ),
+            )
+        },
+        body = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -805,7 +819,7 @@ internal fun DebugShareInformedConsentDialog(
                 ConsentCheckRow(
                     checked = ackRedaction,
                     onCheckedChange = { ackRedaction = it },
-                    text = "Fail-closed 强制脱敏：上传前自动剔除密钥/令牌/凭据并附加脱敏横幅；若脱敏失败将直接中止，绝不降级发送原始日志。",
+                    text = "严格脱敏（失败即中止）：上传前自动剔除密钥/令牌/凭据并附加脱敏横幅；若脱敏失败将直接中止，绝不降级发送原始日志。",
                 )
                 ConsentCheckRow(
                     checked = ackLimit,
@@ -816,8 +830,8 @@ internal fun DebugShareInformedConsentDialog(
                     checked = ackRecipient,
                     onCheckedChange = { ackRecipient = it },
                     text =
-                        "接收方明示：通过 /api/ops/debug-share 与 diagnostics.share_nous 发送至 Nous 内部私密诊断存储（仅 Nous 支持人员经 Google 登录查看）；" +
-                            "公共 CLI 路径使用 paste.rs（备选 dpaste.com）。",
+                        "接收方明示：通过私密诊断接口发送至 Nous 内部诊断存储（仅 Nous 支持人员经 Google 登录查看）；" +
+                            "公共路径使用 paste.rs（备选 dpaste.com）。",
                 )
                 ConsentCheckRow(
                     checked = ackRetention,
@@ -825,27 +839,6 @@ internal fun DebugShareInformedConsentDialog(
                     text = "自动删除期限：paste.rs 公共链接 6 小时（21,600 秒）后自动删除（回退 dpaste.com 为 1 天且不可手动删除）；Nous 内部私密诊断包 14 天后自动删除。",
                 )
             }
-        },
-        confirmButton = {
-            HermesButton(
-                text = "我已知情并确认上传",
-                enabled = allChecked,
-                onClick = {
-                    onConfirm(
-                        DebugShareConsent(
-                            recipient = DebugShareRecipient.NOUS_PRIVATE,
-                            acknowledgedRedactionFailClosed = ackRedaction,
-                            acknowledgedFileSizeLimit512Kb = ackLimit,
-                            acknowledgedRecipient = ackRecipient,
-                            acknowledgedRetentionPolicy = ackRetention,
-                            confirmed = true,
-                        ),
-                    )
-                },
-            )
-        },
-        dismissButton = {
-            HermesButton(text = "取消", style = HermesButtonStyle.Text, onClick = onDismiss)
         },
     )
 }
@@ -862,38 +855,31 @@ private fun ConsentCheckRow(
     }
 }
 
+private fun localizeGatewayState(raw: String): String =
+    when (raw.trim().lowercase()) {
+        "", "running", "ok", "healthy", "online" -> "运行中"
+        "stopped", "offline" -> "已停止"
+        "starting" -> "启动中"
+        "stopping" -> "停止中"
+        "restarting" -> "重启中"
+        "degraded" -> "服务受限"
+        "error", "failed" -> "异常"
+        else -> raw
+    }
+
 @Composable
 private fun GatewayRecoveryBanner(state: GatewayRecoveryState) {
-    val semantic = LocalHermesSemanticColors.current
     when (state) {
         GatewayRecoveryState.Idle -> Unit
         GatewayRecoveryState.Restarting ->
-            DiagBanner("正在重启 Hermes Gateway…", semantic.warningContainer, semantic.onWarningContainer)
+            HermesStateBanner(title = "正在重启服务…", tone = HermesStateTone.Warn)
         is GatewayRecoveryState.WaitingForHealth ->
-            DiagBanner("正在等待 Hermes 恢复就绪（第 ${state.attempt} 次检查）…", semantic.warningContainer, semantic.onWarningContainer)
+            HermesStateBanner(title = "正在等待服务恢复就绪（第 ${state.attempt} 次检查）…", tone = HermesStateTone.Warn)
         is GatewayRecoveryState.Recovered ->
-            DiagBanner("Hermes Gateway 已恢复运行（v${state.status.version}）", semantic.successContainer, semantic.onSuccessContainer)
+            HermesStateBanner(title = "服务已恢复运行（v${state.status.version}）", tone = HermesStateTone.Ok)
         is GatewayRecoveryState.TimedOut ->
-            DiagBanner(state.message, semantic.dangerContainer, semantic.onDangerContainer)
+            HermesStateBanner(title = state.message, tone = HermesStateTone.Error)
         is GatewayRecoveryState.Failed ->
-            DiagBanner(state.message, semantic.dangerContainer, semantic.onDangerContainer)
-    }
-}
-
-@Composable
-private fun DiagBanner(
-    text: String,
-    containerColor: Color,
-    contentColor: Color,
-) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(containerColor)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-    ) {
-        Text(text = text, color = contentColor, fontSize = 12.sp)
+            HermesStateBanner(title = state.message, tone = HermesStateTone.Error)
     }
 }

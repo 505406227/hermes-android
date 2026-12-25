@@ -172,6 +172,16 @@ private fun AdvancedModelWorkspace.editRoute(
             ModelSettingField("适合哪些任务", purpose, writable, multi = true) { purpose = it }
             ModelSettingNote("Agent 会根据这段说明分配任务。")
             if (!canRetarget && !writing) ModelSettingNote("此路由含凭据或扩展选项。要更换服务，请新建路由。")
+            SubModelCatalogPickerButton(
+                catalog = modelCatalog,
+                provider = provider,
+                model = model,
+                enabled = canRetarget,
+                onSelect = { chosenProvider, chosenModel ->
+                    provider = chosenProvider
+                    model = chosenModel
+                },
+            )
             ModelSettingField("服务商 ID", provider, canRetarget) { provider = it }
             ModelSettingField("模型 ID", model, writable) { model = it }
             ModelSettingField("接口地址，可留空", address, canRetarget) { address = it }

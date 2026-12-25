@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -28,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import kotlinx.coroutines.CancellationException
 
@@ -147,6 +149,7 @@ internal fun ProfileSettingsPromptPreview(
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
         title = {
             val title = if (showCompositeTabs) "预览发送内容" else activeItem.title
             val off = activeItem.field != null && !activeItem.enabledIn(value) && chatContract != NativeChatContract.PlainDesktop
@@ -168,26 +171,28 @@ internal fun ProfileSettingsPromptPreview(
                 if (locationAccess != null) {
                     Text("位置可能保存在聊天记录中", style = MaterialTheme.typography.bodySmall)
                 }
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(scheme.surfaceContainerLow)
-                            .padding(14.dp),
-                ) {
-                    val current = preview
-                    if (current != null) {
-                        PromptPreviewRows(current)
-                    } else if (text == null) {
-                        SettingsProgress()
-                    } else {
-                        SelectionContainer {
-                            Text(
-                                text = text.orEmpty(),
-                                color = scheme.onSurface,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                val current = preview
+                if (current == null && text == null) {
+                    HermesShimmerCard(lines = 3)
+                } else {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(scheme.surfaceContainerLow)
+                                .padding(14.dp),
+                    ) {
+                        if (current != null) {
+                            PromptPreviewRows(current)
+                        } else {
+                            SelectionContainer {
+                                Text(
+                                    text = text.orEmpty(),
+                                    color = scheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
                 }

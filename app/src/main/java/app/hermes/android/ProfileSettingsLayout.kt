@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -30,6 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -38,6 +42,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import app.hermes.android.designsystem.HermesSegmentedControl
 import app.hermes.android.designsystem.HermesWallpaperArea
 
@@ -69,6 +74,7 @@ internal fun ProfileSettingsLayout(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
@@ -128,10 +134,20 @@ internal fun SettingsConfirmDialog(
     destructive: Boolean = false,
     confirmEnabled: Boolean = true,
     body: (@Composable () -> Unit)? = null,
+    properties: DialogProperties = DialogProperties(),
 ) {
     val scheme = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val stackVertically = LocalDensity.current.fontScale >= 1.5f
+    val confirmAction: () -> Unit = {
+        if (destructive) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        onConfirm()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = properties,
         containerColor = scheme.surfaceContainerHigh,
         shape = RoundedCornerShape(28.dp),
         title = {
@@ -159,27 +175,78 @@ internal fun SettingsConfirmDialog(
                 null
             },
         confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = cancelLabel,
-                    onClick = onDismiss,
-                    style = HermesButtonStyle.Tonal,
-                    modifier = Modifier.weight(1f),
-                )
-                HermesButton(
-                    text = confirmLabel,
-                    onClick = onConfirm,
-                    style = if (destructive) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
-                    enabled = confirmEnabled,
-                    modifier = Modifier.weight(1f),
-                )
+            if (stackVertically) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = confirmLabel,
+                        onClick = confirmAction,
+                        style = if (destructive) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
+                        enabled = confirmEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                    HermesButton(
+                        text = cancelLabel,
+                        onClick = onDismiss,
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = cancelLabel,
+                        onClick = onDismiss,
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = confirmLabel,
+                        onClick = confirmAction,
+                        style = if (destructive) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
+                        enabled = confirmEnabled,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         },
     )
 }
+
+/** Shared matte confirmation dialog alias for non-Settings screens. */
+@Composable
+internal fun HermesConfirmDialog(
+    title: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    impact: String? = null,
+    cancelLabel: String = "取消",
+    destructive: Boolean = false,
+    confirmEnabled: Boolean = true,
+    body: (@Composable () -> Unit)? = null,
+    properties: DialogProperties = DialogProperties(),
+) = SettingsConfirmDialog(
+    title = title,
+    confirmLabel = confirmLabel,
+    onConfirm = onConfirm,
+    onDismiss = onDismiss,
+    impact = impact,
+    cancelLabel = cancelLabel,
+    destructive = destructive,
+    confirmEnabled = confirmEnabled,
+    body = body,
+    properties = properties,
+)
 
 @Composable
 internal fun <T> SettingsChoiceLine(

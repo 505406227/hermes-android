@@ -67,7 +67,9 @@ internal fun mobileProjects(
             row.projectRows("folders", optional = true).mapNotNull { folder ->
                 val label = folder.nativeText("label")
                 val path = folder.nativeText("path")
-                label.ifBlank { path }.takeIf { it.isNotBlank() && it.length <= 4096 && it.none(Char::isISOControl) }
+                label
+                    .ifBlank { sanitizeWorktreeShortName(path).orEmpty() }
+                    .takeIf { it.isNotBlank() && it.length <= 4096 && it.none(Char::isISOControl) }
             }
         val archived = row.opt("archived") as? Boolean ?: invalidProject()
         val record = row.projectRecord(profile)?.let { if (whole) it else it.copy(agents = null) }

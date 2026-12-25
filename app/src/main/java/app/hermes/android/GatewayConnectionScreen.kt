@@ -7,17 +7,19 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -39,8 +41,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import app.hermes.android.designsystem.LocalHermesSemanticColors
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.hermes.android.designsystem.HermesShimmerCard
+import app.hermes.android.designsystem.HermesShimmerList
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -105,6 +111,7 @@ internal fun GatewayConnectionScreen(
     modifier: Modifier = Modifier,
     onOpenOAuthUrl: ((GatewayOAuthStartResult) -> Unit)? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var editingDraft by remember { mutableStateOf<GatewayConnectionDraft?>(null) }
@@ -113,51 +120,30 @@ internal fun GatewayConnectionScreen(
     var actionError by remember { mutableStateOf<String?>(null) }
     var dialogSubmitting by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
+    var awaitingOAuthResume by remember { mutableStateOf(false) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (awaitingOAuthResume) {
+            awaitingOAuthResume = false
+            scope.launch {
+                actions.refreshAll().onFailure { actionError = it.message ?: "刷新失败" }
+            }
+        }
+    }
 
     Column(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(scheme.background)
-                .systemBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+                .background(scheme.surface)
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .imePadding(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "返回",
-                    onClick = onBack,
-                    style = HermesButtonStyle.Text,
-                    leadingIcon = AppIconName.Back,
-                )
-                Text(
-                    text = "服务器与 Gateway",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = scheme.onBackground,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HermesButton(
-                    text = "刷新",
-                    onClick = {
-                        actionError = null
-                        scope.launch {
-                            actions.refreshAll().onFailure { actionError = it.message ?: "刷新失败" }
-                        }
-                    },
-                    style = HermesButtonStyle.Tonal,
-                    enabled = !state.loading,
-                    leadingIcon = AppIconName.Refresh,
-                )
+        HermesPageTopBar(
+            title = "服务器与 Gateway",
+            onBack = onBack,
+            action = {
                 HermesButton(
                     text = "新增",
                     onClick = {
@@ -171,111 +157,140 @@ internal fun GatewayConnectionScreen(
                     style = HermesButtonStyle.Primary,
                     leadingIcon = AppIconName.Add,
                 )
-            }
-        }
-
-        IdentityBoundaryNoticeCard()
-
-        (actionError ?: state.error)?.let { err ->
-            GatewayStatusBanner(text = err, isError = true)
-        }
-        state.notice?.let { info ->
-            GatewayStatusBanner(text = info, isError = false)
-        }
-
-        LaunchPolicyCard(
-            current = state.registry.launchMode,
-            enabled = !state.loading,
-            onSelect = { mode ->
-                actionError = null
-                scope.launch {
-                    actions.setLaunchMode(mode).onFailure { actionError = it.message ?: "未能更新启动策略" }
-                }
             },
         )
-
-        SavedGatewaysSection(
-            registry = state.registry,
-            activeConnectionId = state.activeConnectionId,
-            probes = state.probes,
-            probingIds = state.probingIds,
-            onTest = { conn ->
-                actionError = null
-                scope.launch {
-                    actions.testConnection(conn.id).onFailure { actionError = it.message ?: "连接检测失败" }
-                }
-            },
-            onSetPrimary = { conn ->
-                actionError = null
-                scope.launch {
-                    actions.setPrimary(conn.id).onFailure { actionError = it.message ?: "未能设为主服务器" }
-                }
-            },
-            onSwitch = { conn ->
-                actionError = null
-                scope.launch {
-                    actions.switchConnection(conn).onFailure { actionError = it.message ?: "切换服务器失败" }
-                }
-            },
-            onEdit = { conn ->
-                dialogError = null
-                editingDraft =
-                    GatewayConnectionDraft(
-                        id = conn.id,
-                        label = conn.label,
-                        kind = conn.kind,
-                        url = conn.url,
-                        ssh = conn.ssh,
-                        keepExistingToken = conn.hasToken,
-                    )
-            },
-            onEditSsh = { conn ->
-                dialogError = null
-                editingSshFor = conn
-            },
-            onStartOAuth = { conn ->
-                actionError = null
-                scope.launch {
-                    actions
-                        .startOAuth(conn.id)
-                        .onSuccess { started -> onOpenOAuthUrl?.invoke(started) }
-                        .onFailure { actionError = it.message ?: "无法发起 OAuth 授权" }
-                }
-            },
-            onRevokeOAuth = { conn ->
-                actionError = null
-                scope.launch {
-                    actions.revokeOAuth(conn.id).onFailure { actionError = it.message ?: "解除 OAuth 失败" }
-                }
-            },
-            onRequestDelete = { conn -> pendingDelete = conn },
-        )
-
-        HostedCloudSection(
-            machines = state.cloudMachines,
-            agents = state.cloudAgents,
-            busyAgentIds = state.busyAgentIds,
+        RefreshableContent(
+            refreshing = state.loading,
             onRefresh = {
                 actionError = null
                 scope.launch {
-                    actions.refreshCloud(force = true).onFailure { actionError = it.message ?: "刷新云主机失败" }
+                    actions.refreshAll().onFailure { actionError = it.message ?: "刷新失败" }
                 }
             },
-            onWake = { id, accountId ->
-                actionError = null
-                scope.launch {
-                    actions.wakeCloudAgent(id, accountId).onFailure { actionError = it.message ?: "唤醒云端实例失败" }
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                (actionError ?: state.error)?.let { err ->
+                    HermesStateBanner(title = err, tone = HermesStateTone.Error)
                 }
-            },
-            onConnect = { id, accountId ->
-                actionError = null
-                scope.launch {
-                    actions.connectCloudAgent(id, accountId).onFailure { actionError = it.message ?: "连接云端实例失败" }
+                state.notice?.let { info ->
+                    HermesStateBanner(title = info, tone = HermesStateTone.Ok)
                 }
-            },
-        )
 
-        Spacer(modifier = Modifier.height(16.dp))
+                LaunchPolicyCard(
+                    current = state.registry.launchMode,
+                    enabled = !state.loading,
+                    onSelect = { mode ->
+                        actionError = null
+                        scope.launch {
+                            actions.setLaunchMode(mode).onFailure { actionError = it.message ?: "未能更新启动策略" }
+                        }
+                    },
+                )
+
+                SavedGatewaysSection(
+                    registry = state.registry,
+                    loading = state.loading,
+                    activeConnectionId = state.activeConnectionId,
+                    probes = state.probes,
+                    probingIds = state.probingIds,
+                    onTest = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions.testConnection(conn.id).onFailure { actionError = it.message ?: "连接检测失败" }
+                        }
+                    },
+                    onSetPrimary = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions.setPrimary(conn.id).onFailure { actionError = it.message ?: "未能设为主服务器" }
+                        }
+                    },
+                    onSwitch = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions.switchConnection(conn).onFailure { actionError = it.message ?: "切换服务器失败" }
+                        }
+                    },
+                    onEdit = { conn ->
+                        dialogError = null
+                        val confirmedHttp =
+                            conn.url?.takeIf { url ->
+                                (enteredDashboardAddress(url, allowConfirmedPrivateHttp = true) as? DashboardServerInput.Valid)
+                                    ?.server
+                                    ?.isCleartextHttp == true
+                            } != null
+                        editingDraft =
+                            GatewayConnectionDraft(
+                                id = conn.id,
+                                label = conn.label,
+                                kind = conn.kind,
+                                url = conn.url,
+                                ssh = conn.ssh,
+                                keepExistingToken = conn.hasToken,
+                                allowConfirmedPrivateHttp = confirmedHttp,
+                            )
+                    },
+                    onEditSsh = { conn ->
+                        dialogError = null
+                        editingSshFor = conn
+                    },
+                    onStartOAuth = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions
+                                .startOAuth(conn.id)
+                                .onSuccess { started ->
+                                    awaitingOAuthResume = true
+                                    onOpenOAuthUrl?.invoke(started)
+                                }.onFailure { actionError = it.message ?: "无法发起 OAuth 授权" }
+                        }
+                    },
+                    onRevokeOAuth = { conn ->
+                        actionError = null
+                        scope.launch {
+                            actions.revokeOAuth(conn.id).onFailure { actionError = it.message ?: "解除 OAuth 失败" }
+                        }
+                    },
+                    onRequestDelete = { conn -> pendingDelete = conn },
+                )
+
+                HostedCloudSection(
+                    machines = state.cloudMachines,
+                    agents = state.cloudAgents,
+                    loading = state.loading,
+                    busyAgentIds = state.busyAgentIds,
+                    onRefresh = {
+                        actionError = null
+                        scope.launch {
+                            actions.refreshCloud(force = true).onFailure { actionError = it.message ?: "刷新云主机失败" }
+                        }
+                    },
+                    onWake = { id, accountId ->
+                        actionError = null
+                        scope.launch {
+                            actions.wakeCloudAgent(id, accountId).onFailure { actionError = it.message ?: "唤醒云端实例失败" }
+                        }
+                    },
+                    onConnect = { id, accountId ->
+                        actionError = null
+                        scope.launch {
+                            actions.connectCloudAgent(id, accountId).onFailure { actionError = it.message ?: "连接云端实例失败" }
+                        }
+                    },
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
     }
 
     editingDraft?.let { draft ->
@@ -366,83 +381,44 @@ internal fun GatewayConnectionScreen(
     }
 
     pendingDelete?.let { conn ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("移除连接？") },
-            text = {
-                Text(
-                    "将从当前已保存 Gateway 列表中移除「${conn.label}」。" +
-                        "服务端凭证与本机草稿相互隔离，移除连接不会跨服务器删除远端会话。",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = conn
-                        pendingDelete = null
-                        scope.launch {
-                            actions.deleteConnection(target.id).onFailure {
-                                actionError = it.message ?: "移除连接失败"
-                            }
-                        }
-                    },
-                ) {
-                    Text("确认移除", color = scheme.error)
+        SettingsConfirmDialog(
+            title = "移除连接？",
+            impact = "将从已保存列表中移除「${conn.label}」，不会删除远端会话。",
+            confirmLabel = "确认移除",
+            destructive = true,
+            onConfirm = {
+                val target = conn
+                pendingDelete = null
+                scope.launch {
+                    actions.deleteConnection(target.id).onFailure {
+                        actionError = it.message ?: "移除连接失败"
+                    }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
-            },
+            onDismiss = { pendingDelete = null },
         )
     }
 }
 
-@Composable
-private fun IdentityBoundaryNoticeCard() {
-    val scheme = MaterialTheme.colorScheme
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainerLow)
-                .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = "独立作用域保护",
-            style = MaterialTheme.typography.titleSmall,
-            color = scheme.onSurface,
-        )
-        Text(
-            text = "每个 Gateway 的会话、配置、SSH 隧道、OAuth 身份与手机设备配对完全独立；令牌保存在服务端，不会明文回传客户端。",
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-        )
+private fun humanizeGatewayCapability(slug: String): String =
+    when (slug.trim().lowercase()) {
+        "chat", "messages" -> "对话"
+        "files", "workspace" -> "文件"
+        "mcp" -> "MCP 工具"
+        "skills" -> "技能"
+        "plugins" -> "插件"
+        "cron", "schedules", "routines" -> "定时任务"
+        "ssh", "ssh_tunnel" -> "SSH 隧道"
+        "oauth" -> "OAuth 授权"
+        "cloud", "hosted" -> "云端托管"
+        "terminal", "shell" -> "终端"
+        "browser", "web" -> "浏览器"
+        "voice", "audio" -> "语音"
+        "memory" -> "记忆"
+        "multi_gateway", "gateway_connections" -> "多节点管理"
+        "relay", "push" -> "远程提醒"
+        else -> slug.trim()
     }
-}
-
-@Composable
-private fun GatewayStatusBanner(
-    text: String,
-    isError: Boolean,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val semantic = LocalHermesSemanticColors.current
-    val bg = if (isError) semantic.dangerContainer else scheme.secondaryContainer
-    val fg = if (isError) semantic.onDangerContainer else scheme.onSecondaryContainer
-    Text(
-        text = text,
-        color = fg,
-        style = MaterialTheme.typography.bodySmall,
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(bg)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-    )
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -468,14 +444,14 @@ private fun LaunchPolicyCard(
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             GatewayLaunchMode.entries.forEach { mode ->
-                FilterChip(
+                HermesFilterChip(
+                    label = mode.label,
                     selected = mode == current,
-                    onClick = { if (enabled && mode != current) onSelect(mode) },
-                    label = { Text(mode.label) },
                     enabled = enabled,
+                    onClick = { if (enabled && mode != current) onSelect(mode) },
                 )
             }
         }
@@ -491,6 +467,7 @@ private fun LaunchPolicyCard(
 @Composable
 private fun SavedGatewaysSection(
     registry: GatewayConnectionsRegistry,
+    loading: Boolean,
     activeConnectionId: String?,
     probes: Map<String, GatewayProbeResult>,
     probingIds: Set<String>,
@@ -506,10 +483,14 @@ private fun SavedGatewaysSection(
     val scheme = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            text = "已保存的 Gateway (${registry.connections.size})",
+            text = if (loading && registry.connections.isEmpty()) "已保存的 Gateway" else "已保存的 Gateway (${registry.connections.size})",
             style = MaterialTheme.typography.titleMedium,
             color = scheme.onBackground,
         )
+        if (loading && registry.connections.isEmpty()) {
+            HermesShimmerList(count = 2, lines = 3)
+            return
+        }
         if (registry.connections.isEmpty()) {
             Text(
                 text = "尚未登记远端或 SSH Gateway，可点击右上角「新增」添加，或直接继续使用本机自托管运行时。",
@@ -614,9 +595,14 @@ private fun SavedGatewaysSection(
                 }
 
                 if (probe != null && probe.capabilities.isNotEmpty()) {
+                    val readableCaps =
+                        probe.capabilities
+                            .map(::humanizeGatewayCapability)
+                            .distinct()
+                            .sorted()
                     Text(
-                        text = "服务端能力: ${probe.capabilities.sorted().joinToString(", ")}",
-                        fontSize = 11.sp,
+                        text = "支持能力：${readableCaps.joinToString("、")}",
+                        style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
                 }
@@ -691,6 +677,7 @@ private fun SavedGatewaysSection(
 private fun HostedCloudSection(
     machines: CloudMachinesSnapshot,
     agents: CloudAgentsSnapshot,
+    loading: Boolean,
     busyAgentIds: Set<String>,
     onRefresh: () -> Unit,
     onWake: (agentId: String, accountId: String?) -> Unit,
@@ -715,6 +702,11 @@ private fun HostedCloudSection(
                 enabled = !machines.loading,
                 leadingIcon = AppIconName.Cloud,
             )
+        }
+
+        if (machines.loading || (loading && !machines.supported && !agents.supported)) {
+            HermesShimmerCard(lines = 2)
+            return
         }
 
         if (!machines.supported && !agents.supported) {
@@ -866,16 +858,22 @@ private fun GatewayConnectionEditorDialog(
     }
     var sshIdentityFile by remember(initial) { mutableStateOf(initial.ssh?.identityFile.orEmpty()) }
     var sshProxyJump by remember(initial) { mutableStateOf(initial.ssh?.proxyJump.orEmpty()) }
-    var confirmedPrivateHttpUrl by remember(initial) { mutableStateOf<String?>(null) }
+    var confirmedPrivateHttpUrl by remember(initial) {
+        mutableStateOf(
+            initial.url?.takeIf { initial.allowConfirmedPrivateHttp },
+        )
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val scheme = MaterialTheme.colorScheme
+    val allowConfirmedPrivate =
+        !confirmedPrivateHttpUrl.isNullOrBlank() &&
+            confirmedPrivateHttpUrl.equals(url.trim(), ignoreCase = true)
     val liveUrlParsed =
-        remember(url, confirmedPrivateHttpUrl, kind) {
+        remember(url, allowConfirmedPrivate, kind) {
             if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
                 enteredDashboardAddress(
                     input = url.trim(),
-                    allowConfirmedPrivateHttp =
-                        !confirmedPrivateHttpUrl.isNullOrBlank() &&
-                            confirmedPrivateHttpUrl.equals(url.trim(), ignoreCase = true),
+                    allowConfirmedPrivateHttp = allowConfirmedPrivate,
                 )
             } else {
                 null
@@ -884,7 +882,15 @@ private fun GatewayConnectionEditorDialog(
 
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
-        title = { Text(if (initial.id == null) "新增 Gateway 连接" else "编辑 Gateway 连接") },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                if (initial.id == null) "新增 Gateway 连接" else "编辑 Gateway 连接",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -893,7 +899,8 @@ private fun GatewayConnectionEditorDialog(
                 if (initial.id == null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(GatewayConnectionKind.URL, GatewayConnectionKind.SSH).forEach { option ->
-                            FilterChip(
+                            HermesFilterChip(
+                                label = option.label,
                                 selected = kind == option,
                                 enabled = !submitting,
                                 onClick = {
@@ -901,7 +908,6 @@ private fun GatewayConnectionEditorDialog(
                                     validationError = null
                                     onClearSubmitError()
                                 },
-                                label = { Text(option.label) },
                             )
                         }
                     }
@@ -1046,69 +1052,78 @@ private fun GatewayConnectionEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = !submitting,
-                onClick = {
-                    val trimmedLabel = label.trim()
-                    if (trimmedLabel.isEmpty()) {
-                        validationError = "请输入连接名称"
-                        return@TextButton
-                    }
-                    val draft =
-                        runCatching {
-                            val normalizedUrl =
-                                if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
-                                    when (
-                                        val parsed =
-                                            enteredDashboardAddress(
-                                                input = url.trim(),
-                                                allowConfirmedPrivateHttp =
-                                                    !confirmedPrivateHttpUrl.isNullOrBlank() &&
-                                                        confirmedPrivateHttpUrl.equals(url.trim(), ignoreCase = true),
-                                            )
-                                    ) {
-                                        is DashboardServerInput.Valid -> parsed.server.display
-                                        is DashboardServerInput.Invalid -> throw IllegalArgumentException(parsed.message)
-                                    }
-                                } else {
-                                    url.trim().ifEmpty { null }
-                                }
-                            val sshCfg =
-                                if (kind == GatewayConnectionKind.SSH) {
-                                    validateGatewaySshConfig(
-                                        GatewaySshConfig(
-                                            host = sshHost,
-                                            port = sshPort.toIntOrNull() ?: 22,
-                                            username = sshUser.ifBlank { null },
-                                            remotePort = sshRemotePort.toIntOrNull(),
-                                            identityFile = sshIdentityFile.ifBlank { null },
-                                            proxyJump = sshProxyJump.ifBlank { null },
-                                        ),
-                                    )
-                                } else {
-                                    null
-                                }
-                            GatewayConnectionDraft(
-                                id = initial.id,
-                                label = trimmedLabel,
-                                kind = kind,
-                                url = normalizedUrl,
-                                token = token.trim().ifEmpty { null },
-                                ssh = sshCfg,
-                                keepExistingToken = keepExistingToken,
-                            )
-                        }.getOrElse {
-                            validationError = it.message ?: "请检查输入内容"
-                            return@TextButton
-                        }
-                    onSave(draft)
-                },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (submitting) "保存中…" else "保存")
+                HermesButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !submitting,
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = if (submitting) "保存中…" else "保存",
+                    enabled = !submitting,
+                    style = HermesButtonStyle.Primary,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val trimmedLabel = label.trim()
+                        if (trimmedLabel.isEmpty()) {
+                            validationError = "请输入连接名称"
+                            return@HermesButton
+                        }
+                        val draft =
+                            runCatching {
+                                val normalizedUrl =
+                                    if (kind == GatewayConnectionKind.URL || kind == GatewayConnectionKind.CLOUD) {
+                                        when (
+                                            val parsed =
+                                                enteredDashboardAddress(
+                                                    input = url.trim(),
+                                                    allowConfirmedPrivateHttp = allowConfirmedPrivate,
+                                                )
+                                        ) {
+                                            is DashboardServerInput.Valid -> parsed.server.display
+                                            is DashboardServerInput.Invalid -> throw IllegalArgumentException(parsed.message)
+                                        }
+                                    } else {
+                                        url.trim().ifEmpty { null }
+                                    }
+                                val sshCfg =
+                                    if (kind == GatewayConnectionKind.SSH) {
+                                        validateGatewaySshConfig(
+                                            GatewaySshConfig(
+                                                host = sshHost,
+                                                port = sshPort.toIntOrNull() ?: 22,
+                                                username = sshUser.ifBlank { null },
+                                                remotePort = sshRemotePort.toIntOrNull(),
+                                                identityFile = sshIdentityFile.ifBlank { null },
+                                                proxyJump = sshProxyJump.ifBlank { null },
+                                            ),
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                GatewayConnectionDraft(
+                                    id = initial.id,
+                                    label = trimmedLabel,
+                                    kind = kind,
+                                    url = normalizedUrl,
+                                    token = token.trim().ifEmpty { null },
+                                    ssh = sshCfg,
+                                    keepExistingToken = keepExistingToken,
+                                    allowConfirmedPrivateHttp = allowConfirmedPrivate,
+                                )
+                            }.getOrElse {
+                                validationError = it.message ?: "请检查输入内容"
+                                return@HermesButton
+                            }
+                        onSave(draft)
+                    },
+                )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") }
         },
     )
 }
@@ -1123,6 +1138,7 @@ private fun GatewaySshConfigDialog(
     onSave: (GatewaySshConfig) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
+    val scheme = MaterialTheme.colorScheme
     var host by remember(connection) { mutableStateOf(connection.ssh?.host.orEmpty()) }
     var port by remember(connection) { mutableStateOf((connection.ssh?.port ?: 22).toString()) }
     var user by remember(connection) { mutableStateOf(connection.ssh?.username.orEmpty()) }
@@ -1140,9 +1156,20 @@ private fun GatewaySshConfigDialog(
 
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
-        title = { Text("SSH 隧道配置 · ${connection.label}") },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                "SSH 隧道配置 · ${connection.label}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
                     value = host,
                     onValueChange = {
@@ -1200,41 +1227,57 @@ private fun GatewaySshConfigDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 (error ?: submitError)?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(it, color = scheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete, enabled = !submitting) {
-                        Text("清除 SSH 配置", color = MaterialTheme.colorScheme.error)
-                    }
+                    HermesButton(
+                        text = "清除 SSH 配置",
+                        onClick = onDelete,
+                        style = HermesButtonStyle.Text,
+                        destructive = true,
+                        enabled = !submitting,
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = !submitting,
-                onClick = {
-                    val validated =
-                        runCatching {
-                            validateGatewaySshConfig(
-                                GatewaySshConfig(
-                                    host = host,
-                                    port = port.toIntOrNull() ?: 22,
-                                    username = user.ifBlank { null },
-                                    remotePort = remotePort.toIntOrNull(),
-                                    identityFile = identityFile.ifBlank { null },
-                                    proxyJump = proxyJump.ifBlank { null },
-                                ),
-                            )
-                        }.getOrElse {
-                            error = it.message ?: "SSH 参数无效"
-                            return@TextButton
-                        }
-                    onSave(validated)
-                },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (submitting) "保存中…" else "保存")
+                HermesButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !submitting,
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = if (submitting) "保存中…" else "保存",
+                    enabled = !submitting,
+                    style = HermesButtonStyle.Primary,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val validated =
+                            runCatching {
+                                validateGatewaySshConfig(
+                                    GatewaySshConfig(
+                                        host = host,
+                                        port = port.toIntOrNull() ?: 22,
+                                        username = user.ifBlank { null },
+                                        remotePort = remotePort.toIntOrNull(),
+                                        identityFile = identityFile.ifBlank { null },
+                                        proxyJump = proxyJump.ifBlank { null },
+                                    ),
+                                )
+                            }.getOrElse {
+                                error = it.message ?: "SSH 参数无效"
+                                return@HermesButton
+                            }
+                        onSave(validated)
+                    },
+                )
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") } },
     )
 }

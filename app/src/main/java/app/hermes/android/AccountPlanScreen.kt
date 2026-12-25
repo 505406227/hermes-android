@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,27 +8,29 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,7 +42,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerCard
+import app.hermes.android.designsystem.HermesShimmerList
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
+import app.hermes.android.designsystem.tabular
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 import java.util.Locale
@@ -50,6 +61,7 @@ internal data class AccountPlanUiState(
     val accountDisplayName: String? = null,
     val accountEmail: String? = null,
     val loading: Boolean = false,
+    val initialized: Boolean = false,
     val busyAction: String? = null,
     val activeChargeStatus: BillingChargeStatusResult? = null,
     val activeStepUp: BillingStepUpResult? = null,
@@ -109,6 +121,7 @@ internal fun AccountPlanScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val idempotency = remember { BillingIdempotencyCoordinator() }
@@ -120,8 +133,15 @@ internal fun AccountPlanScreen(
     var localStepUp by remember { mutableStateOf<BillingStepUpResult?>(null) }
     var localError by remember { mutableStateOf<BillingEnvelopeError?>(null) }
 
-    val effectiveError = localError ?: state.lastError ?: state.overview.billing?.error ?: state.overview.subscription?.error
+    BackHandler(enabled = LocalPaneBackEnabled.current, onBack = onBack)
+    val effectiveError =
+        localError
+            ?: state.lastError
+            ?: state.overview.billing?.error
+            ?: state.overview.subscription?.error
+            ?: state.overview.freeTier?.error
     val effectiveStepUp = localStepUp ?: state.activeStepUp
+    val showInitialShimmer = state.loading && !state.initialized
 
     fun failureEnvelope(
         err: Throwable,
@@ -224,242 +244,232 @@ internal fun AccountPlanScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(scheme.background)
-                .systemBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+                .background(scheme.surface)
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .imePadding(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "返回",
-                    onClick = onBack,
-                    style = HermesButtonStyle.Text,
-                    leadingIcon = AppIconName.Back,
-                )
-                Text(
-                    text = "账号与套餐",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = scheme.onBackground,
-                )
-            }
-            HermesButton(
-                text = "刷新",
-                onClick = {
-                    localError = null
-                    scope.launch {
-                        actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新账号与套餐失败") }
-                    }
-                },
-                style = HermesButtonStyle.Tonal,
-                enabled = !state.loading,
-                leadingIcon = AppIconName.Refresh,
-            )
-        }
+        HermesPageTopBar(
+            title = "账号与套餐",
+            onBack = onBack,
+        )
 
-        state.notice?.let { msg ->
-            Text(
-                text = msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSecondaryContainer,
+        RefreshableContent(
+            refreshing = state.loading,
+            onRefresh = {
+                localError = null
+                scope.launch {
+                    actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新账号与套餐失败") }
+                }
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            Column(
                 modifier =
                     Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.secondaryContainer)
-                        .padding(12.dp),
-            )
-        }
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                state.notice?.let { msg ->
+                    HermesStateBanner(
+                        title = msg,
+                        tone = HermesStateTone.Neutral,
+                    )
+                }
 
-        effectiveStepUp?.takeIf { !it.granted && (!it.userCode.isNullOrBlank() || !it.verificationUrl.isNullOrBlank()) }?.let { step ->
-            BillingStepUpCard(
-                stepUp = step,
-                onOpenVerification = { openPortal(step.verificationUrl ?: step.portalUrl) },
-                onRefreshAfterVerify = {
-                    localStepUp = null
-                    localError = null
-                    scope.launch {
-                        actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新验证状态失败") }
+                val pendingStepUp =
+                    effectiveStepUp?.takeIf {
+                        !it.granted && (!it.userCode.isNullOrBlank() || !it.verificationUrl.isNullOrBlank())
                     }
-                },
-            )
-        }
-
-        effectiveError?.let { error ->
-            BillingRefusalRecoveryCard(
-                error = error,
-                hasPendingRetry = pendingRetryOperation != null,
-                onLogin = {
-                    scope.launch {
-                        actions.signInNous().onFailure { err -> localError = failureEnvelope(err, "重新登录失败") }
-                    }
-                },
-                onOpenPortal = { openPortal(error.portalUrl ?: state.overview.portal.portalUrl) },
-                onReconnect = {
-                    scope.launch {
-                        actions.reconnectServer().onFailure { err -> localError = failureEnvelope(err, "重新连接服务器失败") }
-                    }
-                },
-                onRetry = {
-                    pendingRetryOperation?.invoke() ?: scope.launch {
-                        actions.refresh().onFailure { err -> localError = failureEnvelope(err, "重试刷新失败") }
-                    }
-                },
-                onStepUp = {
-                    localError = null
-                    scope.launch {
-                        actions
-                            .requestStepUp()
-                            .onSuccess { step ->
-                                if (step.error != null) {
-                                    localError = step.error
-                                } else {
-                                    localStepUp = step
-                                    if (!step.verificationUrl.isNullOrBlank()) {
-                                        openPortal(step.verificationUrl)
-                                    }
-                                }
-                            }.onFailure { err ->
-                                localError = failureEnvelope(err, "无法发起账单权限验证")
+                pendingStepUp?.let { step ->
+                    BillingStepUpCard(
+                        stepUp = step,
+                        onOpenVerification = { openPortal(step.verificationUrl ?: step.portalUrl) },
+                        onRefreshAfterVerify = {
+                            localStepUp = null
+                            localError = null
+                            scope.launch {
+                                actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新验证状态失败") }
                             }
-                    }
-                },
-            )
-        }
+                        },
+                    )
+                }
 
-        if (state.overview.isSelfHostedWithoutNous) {
-            SelfHostedNeutralCard(
-                onOptionalNousSignIn = {
-                    scope.launch {
-                        actions.signInNous().onFailure { err -> localError = failureEnvelope(err, "发起 Nous 登录失败") }
-                    }
-                },
-            )
-        } else {
-            NousAccountHeaderCard(
-                overview = state.overview,
-                displayName = state.accountDisplayName,
-                email = state.accountEmail,
-                onSignIn = {
-                    scope.launch {
-                        actions.signInNous().onFailure { err -> localError = failureEnvelope(err, "发起 Nous 登录失败") }
-                    }
-                },
-                onSwitchOrSignOut = {
-                    scope.launch {
-                        actions.signOutOrSwitchAccount().onFailure { err -> localError = failureEnvelope(err, "切换或退出账号失败") }
-                    }
-                },
-                onOpenPortal = { openPortal(state.overview.portal.portalUrl) },
-            )
-
-            state.overview.freeTier?.takeIf { it.active || it.welcomeTrial }?.let { freeTier ->
-                FreeTierStatusCard(
-                    freeTier = freeTier,
-                    onUpgradeOrClaim = {
-                        if (!freeTier.portalUrl.isNullOrBlank()) {
-                            openPortal(freeTier.portalUrl)
-                        } else {
+                effectiveError?.let { error ->
+                    BillingRefusalRecoveryCard(
+                        error = error,
+                        hasPendingRetry = pendingRetryOperation != null,
+                        onLogin = {
+                            scope.launch {
+                                actions.signInNous().onFailure { err -> localError = failureEnvelope(err, "重新登录失败") }
+                            }
+                        },
+                        onOpenPortal = { openPortal(error.portalUrl ?: state.overview.portal.portalUrl) },
+                        onReconnect = {
+                            scope.launch {
+                                actions.reconnectServer().onFailure { err -> localError = failureEnvelope(err, "重新连接服务器失败") }
+                            }
+                        },
+                        onRetry = {
+                            pendingRetryOperation?.invoke() ?: scope.launch {
+                                actions.refresh().onFailure { err -> localError = failureEnvelope(err, "重试刷新失败") }
+                            }
+                        },
+                        onStepUp = {
+                            localError = null
                             scope.launch {
                                 actions
-                                    .provisionOrClaimFreeTier()
-                                    .onSuccess { res ->
-                                        if (res.error != null) localError = res.error else actions.refresh()
+                                    .requestStepUp()
+                                    .onSuccess { step ->
+                                        if (step.error != null) {
+                                            localError = step.error
+                                        } else {
+                                            localStepUp = step
+                                            if (!step.verificationUrl.isNullOrBlank()) {
+                                                openPortal(step.verificationUrl)
+                                            }
+                                        }
                                     }.onFailure { err ->
-                                        localError = failureEnvelope(err, "更新体验额度状态失败")
+                                        localError = failureEnvelope(err, "无法发起账单权限验证")
                                     }
                             }
+                        },
+                    )
+                }
+
+                when {
+                    showInitialShimmer -> AccountPlanLoadingSkeleton()
+                    state.overview.isSelfHostedWithoutNous && effectiveError == null ->
+                        SelfHostedNeutralCard(
+                            onOptionalNousSignIn = {
+                                scope.launch {
+                                    actions.signInNous().onFailure { err -> localError = failureEnvelope(err, "发起 Nous 登录失败") }
+                                }
+                            },
+                        )
+                    !state.overview.isSelfHostedWithoutNous -> {
+                        NousAccountHeaderCard(
+                            overview = state.overview,
+                            displayName = state.accountDisplayName,
+                            email = state.accountEmail,
+                            onSignIn = {
+                                scope.launch {
+                                    actions.signInNous().onFailure { err -> localError = failureEnvelope(err, "发起 Nous 登录失败") }
+                                }
+                            },
+                            onSwitchOrSignOut = {
+                                scope.launch {
+                                    actions.signOutOrSwitchAccount().onFailure { err -> localError = failureEnvelope(err, "切换或退出账号失败") }
+                                }
+                            },
+                            onOpenPortal = { openPortal(state.overview.portal.portalUrl) },
+                        )
+
+                        state.overview.freeTier?.takeIf { it.active || it.welcomeTrial }?.let { freeTier ->
+                            FreeTierStatusCard(
+                                freeTier = freeTier,
+                                onUpgradeOrClaim = {
+                                    if (!freeTier.portalUrl.isNullOrBlank()) {
+                                        openPortal(freeTier.portalUrl)
+                                    } else {
+                                        scope.launch {
+                                            actions
+                                                .provisionOrClaimFreeTier()
+                                                .onSuccess { res ->
+                                                    if (res.error != null) localError = res.error else actions.refresh()
+                                                }.onFailure { err ->
+                                                    localError = failureEnvelope(err, "更新体验额度状态失败")
+                                                }
+                                        }
+                                    }
+                                },
+                            )
                         }
-                    },
-                )
+
+                        UsageBarsAndWindowsCard(
+                            usage = state.overview.usage,
+                            keepGoingOnCredits = state.overview.billing?.keepGoingOnCredits,
+                            busy = state.busyAction != null,
+                            onToggleKeepGoing = { enabled ->
+                                localError = null
+                                scope.launch {
+                                    actions
+                                        .updateKeepGoingOnCredits(enabled)
+                                        .onSuccess { res ->
+                                            if (res.error != null) {
+                                                localError = res.error
+                                            } else {
+                                                actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新额度设置失败") }
+                                            }
+                                        }.onFailure { err ->
+                                            localError = failureEnvelope(err, "更新余额继续使用设置失败")
+                                        }
+                                }
+                            },
+                        )
+
+                        BillingControlsCard(
+                            billing = state.overview.billing,
+                            activeCharge = state.activeChargeStatus,
+                            onTopUp = { showTopUpDialog = true },
+                            onEditAutoReload = { showAutoReloadDialog = true },
+                            onOpenPortal = { openPortal(state.overview.billing?.portalUrl ?: state.overview.portal.portalUrl) },
+                            onPollCharge = { chargeId ->
+                                localError = null
+                                scope.launch {
+                                    actions
+                                        .pollCharge(chargeId)
+                                        .onSuccess { res -> if (res.error != null) localError = res.error }
+                                        .onFailure { err -> localError = failureEnvelope(err, "查询充值状态失败") }
+                                }
+                            },
+                        )
+
+                        SubscriptionPlansCard(
+                            subscription = state.overview.subscription,
+                            busy = state.busyAction != null,
+                            onPreviewTier = { tierId ->
+                                localError = null
+                                scope.launch {
+                                    actions
+                                        .previewTierChange(tierId)
+                                        .onSuccess { res ->
+                                            if (res.error != null) localError = res.error else previewDialog = res
+                                        }.onFailure { err ->
+                                            localError = failureEnvelope(err, "获取套餐变更报价失败")
+                                        }
+                                }
+                            },
+                            onResumeSubscription = {
+                                localError = null
+                                scope.launch {
+                                    actions
+                                        .resumeSubscription()
+                                        .onSuccess { res ->
+                                            if (res.error != null) {
+                                                localError = res.error
+                                            } else {
+                                                actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新订阅状态失败") }
+                                            }
+                                        }.onFailure { err ->
+                                            localError = failureEnvelope(err, "撤销预约变更失败")
+                                        }
+                                }
+                            },
+                            onManageInPortal = { openPortal(state.overview.subscription?.portalUrl ?: state.overview.portal.portalUrl) },
+                        )
+                    }
+                }
+
+                // Explicitly separate Hosted Cloud & third-party Model Provider Quotas from Nous Plan credits.
+                SeparatedResourcesBoundaryCard(overview = state.overview)
+
+                Spacer(modifier = Modifier.height(16.dp))
             }
-
-            UsageBarsAndWindowsCard(
-                usage = state.overview.usage,
-                keepGoingOnCredits = state.overview.billing?.keepGoingOnCredits,
-                busy = state.busyAction != null,
-                onToggleKeepGoing = { enabled ->
-                    localError = null
-                    scope.launch {
-                        actions
-                            .updateKeepGoingOnCredits(enabled)
-                            .onSuccess { res ->
-                                if (res.error != null) {
-                                    localError = res.error
-                                } else {
-                                    actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新额度设置失败") }
-                                }
-                            }.onFailure { err ->
-                                localError = failureEnvelope(err, "更新余额继续使用设置失败")
-                            }
-                    }
-                },
-            )
-
-            BillingControlsCard(
-                billing = state.overview.billing,
-                activeCharge = state.activeChargeStatus,
-                onTopUp = { showTopUpDialog = true },
-                onEditAutoReload = { showAutoReloadDialog = true },
-                onOpenPortal = { openPortal(state.overview.billing?.portalUrl ?: state.overview.portal.portalUrl) },
-                onPollCharge = { chargeId ->
-                    localError = null
-                    scope.launch {
-                        actions
-                            .pollCharge(chargeId)
-                            .onSuccess { res -> if (res.error != null) localError = res.error }
-                            .onFailure { err -> localError = failureEnvelope(err, "查询充值状态失败") }
-                    }
-                },
-            )
-
-            SubscriptionPlansCard(
-                subscription = state.overview.subscription,
-                busy = state.busyAction != null,
-                onPreviewTier = { tierId ->
-                    localError = null
-                    scope.launch {
-                        actions
-                            .previewTierChange(tierId)
-                            .onSuccess { res ->
-                                if (res.error != null) localError = res.error else previewDialog = res
-                            }.onFailure { err ->
-                                localError = failureEnvelope(err, "获取套餐变更报价失败")
-                            }
-                    }
-                },
-                onResumeSubscription = {
-                    localError = null
-                    scope.launch {
-                        actions
-                            .resumeSubscription()
-                            .onSuccess { res ->
-                                if (res.error != null) {
-                                    localError = res.error
-                                } else {
-                                    actions.refresh().onFailure { err -> localError = failureEnvelope(err, "刷新订阅状态失败") }
-                                }
-                            }.onFailure { err ->
-                                localError = failureEnvelope(err, "撤销预约变更失败")
-                            }
-                    }
-                },
-                onManageInPortal = { openPortal(state.overview.subscription?.portalUrl ?: state.overview.portal.portalUrl) },
-            )
         }
-
-        // Explicitly separate Hosted Cloud & third-party Model Provider Quotas from Nous Plan credits.
-        SeparatedResourcesBoundaryCard(overview = state.overview)
-
-        Spacer(modifier = Modifier.height(16.dp))
     }
 
     previewDialog?.let { preview ->
@@ -533,6 +543,31 @@ internal fun AccountPlanScreen(
 }
 
 @Composable
+private fun AccountPlanLoadingSkeleton() {
+    val scheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(16.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        HermesShimmerCard(lines = 2, showLeadingCircle = true)
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(scheme.surfaceContainerLow, cardShape)
+                    .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.36f).height(14.dp), shape = RoundedCornerShape(6.dp))
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(8.dp), shape = RoundedCornerShape(4.dp))
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(8.dp), shape = RoundedCornerShape(4.dp))
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.54f).height(11.dp), shape = RoundedCornerShape(6.dp))
+        }
+        HermesShimmerCard(lines = 3)
+        HermesShimmerList(count = 2, lines = 3)
+    }
+}
+
+@Composable
 private fun SelfHostedNeutralCard(onOptionalNousSignIn: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Column(
@@ -540,7 +575,7 @@ private fun SelfHostedNeutralCard(onOptionalNousSignIn: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainer)
+                .background(scheme.surfaceContainerLow)
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -568,6 +603,7 @@ private fun SelfHostedNeutralCard(onOptionalNousSignIn: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NousAccountHeaderCard(
     overview: AccountPlanOverview,
@@ -590,7 +626,7 @@ private fun NousAccountHeaderCard(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainer)
+                .background(scheme.surfaceContainerLow)
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -614,7 +650,10 @@ private fun NousAccountHeaderCard(
             }
             HermesTonalBadge(text = statusBadge.first, tone = statusBadge.second, tabular = false)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (!portal.loggedIn || portal.freeTier) {
                 HermesButton(
                     text = if (portal.freeTier) "登录正式账号" else "登录 Nous",
@@ -692,7 +731,7 @@ private fun UsageBarsAndWindowsCard(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainer)
+                .background(scheme.surfaceContainerLow)
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -709,7 +748,7 @@ private fun UsageBarsAndWindowsCard(
 
         if (!usage.available && usage.usageWindows.isEmpty()) {
             Text(
-                text = "当前暂无可用额度读数（未登录 Nous 账号或服务端未返回账单视图）。",
+                text = "当前暂无可用额度读数（服务端未返回账单视图，可点击「管理 Portal」查看）。",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -735,16 +774,17 @@ private fun UsageBarsAndWindowsCard(
                         Text(window.label, style = MaterialTheme.typography.bodySmall, color = scheme.onSurface)
                         Text(
                             text = "已用 ${String.format(Locale.ROOT, "%.0f", window.usedPercent)}%",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.tabular(),
                             color = scheme.onSurfaceVariant,
                         )
                     }
                     LinearProgressIndicator(
                         progress = { (window.usedPercent / 100.0).toFloat().coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                        trackColor = scheme.surfaceContainerHighest,
                     )
                     window.resetsAt?.let { reset ->
-                        Text("重置时间: $reset", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                        Text("重置时间: ${taskTimestamp(reset)}", fontSize = 11.sp, color = scheme.onSurfaceVariant)
                     }
                 }
             }
@@ -765,6 +805,7 @@ private fun UsageBarsAndWindowsCard(
                     checked = keepGoingOnCredits,
                     onCheckedChange = onToggleKeepGoing,
                     enabled = !busy,
+                    colors = hermesSwitchColors(LocalPalette.current),
                 )
             }
         }
@@ -793,6 +834,7 @@ private fun DollarUsageBarRow(
         LinearProgressIndicator(
             progress = { bar.fillFraction },
             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+            trackColor = scheme.surfaceContainerHighest,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -806,6 +848,16 @@ private fun DollarUsageBarRow(
     }
 }
 
+private fun localizeChargeStatus(raw: String?): String =
+    when (raw?.trim()?.lowercase()) {
+        null, "", "pending", "processing" -> "处理中"
+        "succeeded", "paid", "complete", "completed" -> "已完成"
+        "failed", "error" -> "失败"
+        "canceled", "cancelled" -> "已取消"
+        else -> raw
+    }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BillingControlsCard(
     billing: BillingStateSnapshot?,
@@ -821,20 +873,21 @@ private fun BillingControlsCard(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainer)
+                .background(scheme.surfaceContainerLow)
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("充值、自动续充与月度上限", style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
 
         billing?.monthlySpend?.let { spend ->
-            val spentText = spend.currentMonthSpendUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "—"
+            val spentText = spend.currentMonthSpendUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "暂无"
             val capText = spend.monthlyCapUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "未设上限"
             Text("当月消费: $spentText · 月度支出上限: $capText", style = MaterialTheme.typography.bodySmall, color = scheme.onSurface)
             spend.capProgressFraction?.let { frac ->
                 LinearProgressIndicator(
                     progress = { frac },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                    trackColor = scheme.surfaceContainerHighest,
                 )
             }
         }
@@ -852,8 +905,8 @@ private fun BillingControlsCard(
         billing?.autoReload?.let { reload ->
             val desc =
                 if (reload.enabled) {
-                    val th = reload.thresholdUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "—"
-                    val amt = reload.topUpAmountUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "—"
+                    val th = reload.thresholdUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "未设置"
+                    val amt = reload.topUpAmountUsd?.let { String.format(Locale.ROOT, "$%.2f", it) } ?: "未设置"
                     "自动充值已开启：余额低于 $th 时自动充值 $amt"
                 } else {
                     reload.disabledReason ?: "自动充值未开启"
@@ -867,13 +920,13 @@ private fun BillingControlsCard(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(scheme.surfaceContainerHigh)
+                        .background(scheme.surfaceContainer)
                         .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "最近充值状态: ${charge.status ?: "处理中"}",
+                    text = "最近充值状态: ${localizeChargeStatus(charge.status)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurface,
                 )
@@ -887,7 +940,10 @@ private fun BillingControlsCard(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             HermesButton(
                 text = "一次性充值",
                 onClick = onTopUp,
@@ -921,7 +977,7 @@ private fun SubscriptionPlansCard(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(scheme.surfaceContainer)
+                .background(scheme.surfaceContainerLow)
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -958,7 +1014,7 @@ private fun SubscriptionPlansCard(
                     )
                     pending.effectiveAt?.let { eff ->
                         Text(
-                            text = "生效时间: $eff",
+                            text = "生效时间: ${taskTimestamp(eff)}",
                             fontSize = 11.sp,
                             color = LocalHermesSemanticColors.current.onWarningContainer,
                         )
@@ -989,7 +1045,7 @@ private fun SubscriptionPlansCard(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.surfaceContainerHigh)
+                        .background(scheme.surfaceContainer)
                         .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1034,6 +1090,7 @@ private fun SubscriptionPlansCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BillingStepUpCard(
     stepUp: BillingStepUpResult,
@@ -1051,7 +1108,7 @@ private fun BillingStepUpCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "正在等待账单权限验证（billing:manage）",
+            text = "正在等待账单权限验证",
             style = MaterialTheme.typography.titleSmall,
             color = scheme.onPrimaryContainer,
         )
@@ -1070,7 +1127,10 @@ private fun BillingStepUpCard(
                 color = scheme.onPrimaryContainer,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (!stepUp.verificationUrl.isNullOrBlank() || !stepUp.portalUrl.isNullOrBlank()) {
                 HermesButton(
                     text = "打开验证页面",
@@ -1134,7 +1194,7 @@ private fun BillingRefusalRecoveryCard(
                 HermesButton(text = "重新连接服务器", onClick = onReconnect, style = HermesButtonStyle.Primary)
             BillingRecovery.RETRY ->
                 HermesButton(
-                    text = if (error.policy.reuseIdempotencyKey && hasPendingRetry) "安全重试（保留幂等键）" else "重试",
+                    text = if (error.policy.reuseIdempotencyKey && hasPendingRetry) "安全重试" else "重试",
                     onClick = onRetry,
                     style = HermesButtonStyle.Tonal,
                 )
@@ -1153,7 +1213,17 @@ private fun BillingRefusalRecoveryCard(
 @Composable
 private fun SeparatedResourcesBoundaryCard(overview: AccountPlanOverview) {
     val scheme = MaterialTheme.colorScheme
-    val now = remember { System.currentTimeMillis() }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(overview.providerQuotas) {
+        while (true) {
+            now = System.currentTimeMillis()
+            val next =
+                overview.providerQuotas.values
+                    .mapNotNull { it.nextUpdate(now) }
+                    .minOrNull() ?: break
+            delay((next - now).coerceAtLeast(1L))
+        }
+    }
     Column(
         modifier =
             Modifier
@@ -1178,9 +1248,18 @@ private fun SeparatedResourcesBoundaryCard(overview: AccountPlanOverview) {
         } else {
             overview.providerQuotas.forEach { (slug, quota) ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(slug, style = MaterialTheme.typography.labelMedium, color = scheme.onSurface)
+                    Text(
+                        text = localizeAnalyticsProvider(slug),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurface,
+                    )
                     quota.describe(now).forEach { line ->
-                        Text(line, fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                        Text(
+                            text = line,
+                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = scheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1198,40 +1277,53 @@ private fun SubscriptionPreviewDialog(
 ) {
     val targetId = preview.targetTierId
     val isUpgrade = preview.effect.equals("upgrade", ignoreCase = true)
-    AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        title = { Text("确认套餐变更") },
-        text = {
+    HermesConfirmDialog(
+        title = "确认套餐变更",
+        confirmLabel =
+            when {
+                submitting -> "提交中…"
+                isUpgrade -> "确认升级"
+                else -> "预约切换"
+            },
+        confirmEnabled = !submitting && targetId != null,
+        onConfirm = {
+            if (targetId != null) {
+                if (isUpgrade) onConfirmUpgrade(targetId) else onScheduleDowngrade(targetId)
+            }
+        },
+        onDismiss = { if (!submitting) onDismiss() },
+        properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
+        body = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("目标方案: ${preview.targetTierName ?: targetId.orEmpty()}")
-                preview.monthlyCreditsDelta?.let { Text("月度额度变化: $it") }
+                Text("目标方案: ${preview.targetTierName ?: targetId.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = if (isUpgrade) "确认后将按比例立即升级。" else "确认后将于当前周期末切换。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                preview.monthlyCreditsDelta?.let {
+                    Text("月度额度变化: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 preview.amountDueNowCents?.let { cents ->
                     val usd = cents / 100.0
-                    Text("本次应付差额: ${String.format(Locale.ROOT, "$%.2f", usd)}")
-                }
-                preview.effectiveAt?.let { Text("生效时间: $it") }
-                preview.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-        },
-        confirmButton = {
-            if (targetId != null) {
-                TextButton(
-                    enabled = !submitting,
-                    onClick = {
-                        if (isUpgrade) onConfirmUpgrade(targetId) else onScheduleDowngrade(targetId)
-                    },
-                ) {
                     Text(
-                        when {
-                            submitting -> "提交中…"
-                            isUpgrade -> "确认并按比例升级"
-                            else -> "预约周期末切换"
-                        },
+                        text = "本次应付差额: ${String.format(Locale.ROOT, "$%.2f", usd)}",
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                preview.effectiveAt?.let { eff ->
+                    Text(
+                        text = "生效时间: ${taskTimestamp(eff)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                preview.reason?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") } },
     )
 }
 
@@ -1246,22 +1338,36 @@ private fun OneTimeTopUpDialog(
     var selectedText by remember { mutableStateOf("25") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        title = { Text("一次性购买充值额度") },
-        text = {
+    HermesConfirmDialog(
+        title = "一次性购买充值额度",
+        confirmLabel = if (submitting) "提交中…" else "确认充值",
+        confirmEnabled = !submitting,
+        onConfirm = {
+            val value = selectedText.trim().toDoubleOrNull()
+            if (value == null || !value.isFinite() || value <= 0.0 || value > 10_000.0) {
+                error = "请输入有效的美元充值金额"
+                return@HermesConfirmDialog
+            }
+            onConfirm(value)
+        },
+        onDismiss = { if (!submitting) onDismiss() },
+        properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
+        body = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     presets.forEach { preset ->
                         val label = "$${preset.toInt()}"
-                        FilterChip(
+                        HermesFilterChip(
+                            label = label,
                             selected = selectedText.toDoubleOrNull() == preset,
                             enabled = !submitting,
                             onClick = {
                                 selectedText = preset.toInt().toString()
                                 error = null
                             },
-                            label = { Text(label) },
                         )
                     }
                 }
@@ -1274,28 +1380,13 @@ private fun OneTimeTopUpDialog(
                     enabled = !submitting,
                     label = { Text("金额 (USD)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = !submitting,
-                onClick = {
-                    val value = selectedText.trim().toDoubleOrNull()
-                    if (value == null || !value.isFinite() || value <= 0.0 || value > 10_000.0) {
-                        error = "请输入有效的美元充值金额"
-                        return@TextButton
-                    }
-                    onConfirm(value)
-                },
-            ) {
-                Text(if (submitting) "提交中…" else "确认充值")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") } },
     )
 }
 
@@ -1311,18 +1402,39 @@ private fun AutoReloadConfigDialog(
     var amount by remember(initial) { mutableStateOf(initial.topUpAmountUsd?.toString() ?: "25") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        title = { Text("自动充值设置") },
-        text = {
+    HermesConfirmDialog(
+        title = "自动充值设置",
+        confirmLabel = if (submitting) "保存中…" else "保存",
+        confirmEnabled = !submitting,
+        onConfirm = {
+            if (!enabled) {
+                onSave(false, null, null)
+                return@HermesConfirmDialog
+            }
+            val th = threshold.trim().toDoubleOrNull()
+            val amt = amount.trim().toDoubleOrNull()
+            if (th == null || !th.isFinite() || th < 0.0 || amt == null || !amt.isFinite() || amt <= 0.0) {
+                error = "请填写有效的触发阈值与充值金额"
+                return@HermesConfirmDialog
+            }
+            onSave(true, th, amt)
+        },
+        onDismiss = { if (!submitting) onDismiss() },
+        properties = DialogProperties(dismissOnBackPress = !submitting, dismissOnClickOutside = !submitting),
+        body = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("开启自动充值")
-                    Switch(checked = enabled, onCheckedChange = { enabled = it }, enabled = !submitting)
+                    Text("开启自动充值", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { enabled = it },
+                        enabled = !submitting,
+                        colors = hermesSwitchColors(LocalPalette.current),
+                    )
                 }
                 if (enabled) {
                     OutlinedTextField(
@@ -1334,6 +1446,7 @@ private fun AutoReloadConfigDialog(
                         enabled = !submitting,
                         label = { Text("触发阈值 (USD)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1346,6 +1459,7 @@ private fun AutoReloadConfigDialog(
                         enabled = !submitting,
                         label = { Text("每次充值金额 (USD)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1353,26 +1467,5 @@ private fun AutoReloadConfigDialog(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = !submitting,
-                onClick = {
-                    if (!enabled) {
-                        onSave(false, null, null)
-                        return@TextButton
-                    }
-                    val th = threshold.trim().toDoubleOrNull()
-                    val amt = amount.trim().toDoubleOrNull()
-                    if (th == null || !th.isFinite() || th < 0.0 || amt == null || !amt.isFinite() || amt <= 0.0) {
-                        error = "请填写有效的触发阈值与充值金额"
-                        return@TextButton
-                    }
-                    onSave(true, th, amt)
-                },
-            ) {
-                Text(if (submitting) "保存中…" else "保存")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !submitting) { Text("取消") } },
     )
 }

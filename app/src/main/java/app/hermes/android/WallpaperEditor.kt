@@ -11,8 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -140,7 +140,10 @@ internal fun WallpaperEditor(
     }
 
     Dialog(onDismissRequest = { if (!saving) onDismiss() }) {
-        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
                 Text("背景壁纸", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 6.dp))
                 Column(
@@ -276,10 +279,18 @@ internal fun WallpaperEditor(
                         ) { Text("还原") }
                     }
                     TextButton(enabled = !saving, onClick = onDismiss) { Text("取消") }
-                    Button(
+                    HermesButton(
+                        text =
+                            if (reading) {
+                                "正在读取"
+                            } else if (saving) {
+                                "正在保存"
+                            } else {
+                                "应用"
+                            },
                         enabled = !reading && !saving && !currentPhotoMissing,
                         onClick = {
-                            if (reading || saving || currentPhotoMissing) return@Button
+                            if (reading || saving || currentPhotoMissing) return@HermesButton
                             val selection = draft
                             val photo = pending
                             saving = true
@@ -316,17 +327,7 @@ internal fun WallpaperEditor(
                                 }
                             }
                         },
-                    ) {
-                        Text(
-                            if (reading) {
-                                "正在读取"
-                            } else if (saving) {
-                                "正在保存"
-                            } else {
-                                "应用"
-                            },
-                        )
-                    }
+                    )
                 }
             }
         }

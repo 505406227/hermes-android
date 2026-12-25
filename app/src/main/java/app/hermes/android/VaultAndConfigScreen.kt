@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,7 +36,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -45,12 +43,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.HermesShimmerList
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 internal enum class VaultConfigTab(
     val label: String,
 ) {
-    VAULT("密钥库"),
+    VAULT("保险箱"),
     ENV(".env"),
     YAML("YAML"),
     CHECKPOINTS("回滚"),
@@ -103,6 +104,7 @@ internal fun VaultAndConfigScreen(
     onDeleteWebhookRoute: (name: String) -> Unit = {},
     onBack: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
 
@@ -137,7 +139,7 @@ internal fun VaultAndConfigScreen(
                 .displayCutoutPadding(),
     ) {
         HermesPageTopBar(
-            title = "密钥、配置与回滚",
+            title = "高级环境配置",
             onBack = onBack,
             action = {
                 HermesIconButton(
@@ -188,117 +190,157 @@ internal fun VaultAndConfigScreen(
         }
 
         if (!state.error.isNullOrBlank()) {
-            VaultStatusBanner(
-                text = state.error,
-                containerColor = semantic.dangerContainer,
-                contentColor = semantic.onDangerContainer,
+            HermesStateBanner(
+                title = state.error,
+                tone = HermesStateTone.Error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         } else if (!state.notice.isNullOrBlank()) {
-            VaultStatusBanner(
-                text = state.notice,
-                containerColor = semantic.successContainer,
-                contentColor = semantic.onSuccessContainer,
+            HermesStateBanner(
+                title = state.notice,
+                tone = HermesStateTone.Ok,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
 
         when (state.activeTab) {
             VaultConfigTab.VAULT -> {
-                VaultTabContent(
-                    vault = state.vault,
-                    onOpenUnlock = { showUnlockDialog = true },
-                    onLock = onLockVault,
-                    onSelectSource = onSelectVaultSource,
-                    onOpenAdd = { showAddVaultDialog = true },
-                    onEdit = { editingVaultEntry = it },
-                    onDelete = { deleteVaultConfirm = it },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
-            VaultConfigTab.ENV -> {
-                EnvTabContent(
-                    envVars = state.envVars,
-                    revealed = state.revealedEnvValues,
-                    onAdd = {
-                        editingEnvKey = ""
-                        showEditEnvDialog = true
-                    },
-                    onEdit = { key ->
-                        editingEnvKey = key
-                        showEditEnvDialog = true
-                    },
-                    onRequestReveal = { key -> revealEnvConfirmKey = key },
-                    onHide = onHideEnvVar,
-                    onRequestDelete = { key -> deleteEnvConfirmKey = key },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            }
-            VaultConfigTab.YAML -> {
-                val yamlCheck = remember(yamlDraft) { validateYamlBasicSyntax(yamlDraft) }
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = state.rawYaml.path ?: "config.yaml",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = scheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        HermesButton(
-                            text = "还原",
-                            style = HermesButtonStyle.Tonal,
-                            enabled = yamlDraft != state.rawYaml.yaml && !state.saving,
-                            onClick = { yamlDraft = state.rawYaml.yaml },
-                        )
-                        HermesButton(
-                            text = if (state.saving) "保存中…" else "保存 YAML",
-                            enabled = !state.rawYaml.readOnly && yamlCheck.valid && yamlDraft != state.rawYaml.yaml && !state.saving,
-                            onClick = { showYamlSaveConfirm = true },
-                        )
-                    }
-                    if (!yamlCheck.valid) {
-                        Text(
-                            text = yamlCheck.issues.joinToString("\n"),
-                            color = semantic.danger,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    OutlinedTextField(
-                        value = yamlDraft,
-                        onValueChange = { if (!state.rawYaml.readOnly) yamlDraft = it },
-                        readOnly = state.rawYaml.readOnly,
+                if (state.loading && state.vault.items.isEmpty() && state.vault.sources.isEmpty()) {
+                    HermesShimmerList(
+                        count = 4,
+                        lines = 2,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else {
+                    VaultTabContent(
+                        vault = state.vault,
+                        onOpenUnlock = { showUnlockDialog = true },
+                        onLock = onLockVault,
+                        onSelectSource = onSelectVaultSource,
+                        onOpenAdd = { showAddVaultDialog = true },
+                        onEdit = { editingVaultEntry = it },
+                        onDelete = { deleteVaultConfirm = it },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     )
                 }
             }
+            VaultConfigTab.ENV -> {
+                if (state.loading && state.envVars.isEmpty()) {
+                    HermesShimmerList(
+                        count = 4,
+                        lines = 2,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else {
+                    EnvTabContent(
+                        envVars = state.envVars,
+                        revealed = state.revealedEnvValues,
+                        onAdd = {
+                            editingEnvKey = ""
+                            showEditEnvDialog = true
+                        },
+                        onEdit = { key ->
+                            editingEnvKey = key
+                            showEditEnvDialog = true
+                        },
+                        onRequestReveal = { key -> revealEnvConfirmKey = key },
+                        onHide = onHideEnvVar,
+                        onRequestDelete = { key -> deleteEnvConfirmKey = key },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            }
+            VaultConfigTab.YAML -> {
+                if (state.loading && state.rawYaml.yaml.isEmpty()) {
+                    HermesShimmerList(
+                        count = 5,
+                        lines = 2,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else {
+                    val yamlCheck = remember(yamlDraft) { validateYamlBasicSyntax(yamlDraft) }
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = state.rawYaml.path ?: "config.yaml",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            HermesButton(
+                                text = "还原",
+                                style = HermesButtonStyle.Tonal,
+                                enabled = yamlDraft != state.rawYaml.yaml && !state.saving,
+                                onClick = { yamlDraft = state.rawYaml.yaml },
+                            )
+                            HermesButton(
+                                text = if (state.saving) "保存中…" else "保存 YAML",
+                                enabled = !state.rawYaml.readOnly && yamlCheck.valid && yamlDraft != state.rawYaml.yaml && !state.saving,
+                                onClick = { showYamlSaveConfirm = true },
+                            )
+                        }
+                        if (!yamlCheck.valid) {
+                            Text(
+                                text = yamlCheck.issues.joinToString("\n"),
+                                color = semantic.danger,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        OutlinedTextField(
+                            value = yamlDraft,
+                            onValueChange = { if (!state.rawYaml.readOnly) yamlDraft = it },
+                            readOnly = state.rawYaml.readOnly,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        )
+                    }
+                }
+            }
             VaultConfigTab.CHECKPOINTS -> {
-                CheckpointsTabContent(
-                    checkpoints = state.checkpoints,
-                    totalBytes = state.opsCheckpointsTotalBytes,
-                    onInspectDiff = onInspectCheckpointDiff,
-                    onRequestRestore = { restoreCheckpointConfirm = it },
-                    onPruneKeep5 = { onPruneCheckpoints(5) },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                if (state.loading && state.checkpoints.isEmpty()) {
+                    HermesShimmerList(
+                        count = 3,
+                        lines = 2,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else {
+                    CheckpointsTabContent(
+                        checkpoints = state.checkpoints,
+                        totalBytes = state.opsCheckpointsTotalBytes,
+                        onInspectDiff = onInspectCheckpointDiff,
+                        onRequestRestore = { restoreCheckpointConfirm = it },
+                        onPruneKeep5 = { onPruneCheckpoints(5) },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
             }
             VaultConfigTab.WEBHOOKS -> {
-                WebhooksTabContent(
-                    snapshot = state.webhooks,
-                    onToggleGlobal = onToggleWebhooksGlobal,
-                    onAdd = { showAddWebhookDialog = true },
-                    onEdit = { editingWebhook = it },
-                    onToggleRoute = onToggleWebhookRoute,
-                    onRequestDelete = { deleteWebhookConfirm = it },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                if (state.loading && state.webhooks.routes.isEmpty()) {
+                    HermesShimmerList(
+                        count = 3,
+                        lines = 2,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                } else {
+                    WebhooksTabContent(
+                        snapshot = state.webhooks,
+                        onToggleGlobal = onToggleWebhooksGlobal,
+                        onAdd = { showAddWebhookDialog = true },
+                        onEdit = { editingWebhook = it },
+                        onToggleRoute = onToggleWebhookRoute,
+                        onRequestDelete = { deleteWebhookConfirm = it },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -307,13 +349,22 @@ internal fun VaultAndConfigScreen(
 
     if (showUnlockDialog) {
         var passphrase by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = {
+        SettingsConfirmDialog(
+            title = "解锁本地加密密钥库",
+            confirmLabel = "解锁",
+            confirmEnabled = passphrase.isNotEmpty(),
+            onDismiss = {
                 passphrase = ""
                 showUnlockDialog = false
             },
-            title = { Text("解锁本地加密密钥库") },
-            text = {
+            onConfirm = {
+                val submitted = passphrase
+                passphrase = ""
+                showUnlockDialog = false
+                onUnlockVault(submitted)
+            },
+            body = {
+                SecureDialogWindowEffect()
                 OutlinedTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
@@ -322,25 +373,6 @@ internal fun VaultAndConfigScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = passphrase.isNotEmpty(),
-                    onClick = {
-                        val submitted = passphrase
-                        passphrase = ""
-                        showUnlockDialog = false
-                        onUnlockVault(submitted)
-                    },
-                ) { Text("解锁") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        passphrase = ""
-                        showUnlockDialog = false
-                    },
-                ) { Text("取消") }
             },
         )
     }
@@ -362,39 +394,28 @@ internal fun VaultAndConfigScreen(
     }
 
     deleteVaultConfirm?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { deleteVaultConfirm = null },
-            title = { Text("删除密钥条目") },
-            text = { Text("确定要从密钥库中永久移除「${entry.name}」吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteVaultConfirm = null
-                        onRemoveVaultEntry(entry.id)
-                    },
-                ) { Text("删除", color = semantic.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteVaultConfirm = null }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "删除密钥条目",
+            impact = "确定要从密钥库中永久移除「${entry.name}」吗？",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = { deleteVaultConfirm = null },
+            onConfirm = {
+                deleteVaultConfirm = null
+                onRemoveVaultEntry(entry.id)
             },
         )
     }
 
     revealEnvConfirmKey?.let { key ->
-        AlertDialog(
-            onDismissRequest = { revealEnvConfirmKey = null },
-            title = { Text("确认查看明文") },
-            text = { Text("即将向服务端请求并临时在屏幕上显示环境变量 $key 的明文内容，请确保周围无他人窥屏。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        revealEnvConfirmKey = null
-                        onRevealEnvVarConfirmed(key)
-                    },
-                ) { Text("确认显示") }
-            },
-            dismissButton = {
-                TextButton(onClick = { revealEnvConfirmKey = null }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "确认查看明文",
+            impact = "即将向服务端请求并临时在屏幕上显示环境变量 $key 的明文内容，请确保周围无他人窥屏。",
+            confirmLabel = "确认显示",
+            onDismiss = { revealEnvConfirmKey = null },
+            onConfirm = {
+                revealEnvConfirmKey = null
+                onRevealEnvVarConfirmed(key)
             },
         )
     }
@@ -411,39 +432,29 @@ internal fun VaultAndConfigScreen(
     }
 
     deleteEnvConfirmKey?.let { key ->
-        AlertDialog(
-            onDismissRequest = { deleteEnvConfirmKey = null },
-            title = { Text("删除环境变量") },
-            text = { Text("确定要从 .env 中移除 $key 吗？依赖该变量的插件或服务可能受到影响。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteEnvConfirmKey = null
-                        onDeleteEnvVar(key)
-                    },
-                ) { Text("删除", color = semantic.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteEnvConfirmKey = null }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "删除环境变量",
+            impact = "确定要移除环境变量 $key 吗？依赖该变量的插件或服务可能受到影响。",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = { deleteEnvConfirmKey = null },
+            onConfirm = {
+                deleteEnvConfirmKey = null
+                onDeleteEnvVar(key)
             },
         )
     }
 
     if (showYamlSaveConfirm) {
-        AlertDialog(
-            onDismissRequest = { showYamlSaveConfirm = false },
-            title = { Text("保存原始 YAML 配置") },
-            text = { Text("即将直接覆盖服务端 ${state.rawYaml.path ?: "config.yaml"}。格式或字段错误可能导致部分功能异常，是否继续？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showYamlSaveConfirm = false
-                        onSaveRawYaml(yamlDraft, state.rawYaml.hash)
-                    },
-                ) { Text("确认保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showYamlSaveConfirm = false }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "保存原始 YAML 配置",
+            impact = "即将直接覆盖服务端 ${state.rawYaml.path ?: "config.yaml"}。格式或字段错误可能导致部分功能异常，是否继续？",
+            confirmLabel = "确认保存",
+            destructive = true,
+            onDismiss = { showYamlSaveConfirm = false },
+            onConfirm = {
+                showYamlSaveConfirm = false
+                onSaveRawYaml(yamlDraft, state.rawYaml.hash)
             },
         )
     }
@@ -451,7 +462,9 @@ internal fun VaultAndConfigScreen(
     state.activeDiff?.let { diff ->
         AlertDialog(
             onDismissRequest = onCloseCheckpointDiff,
-            title = { Text("检查点差异 · ${diff.checkpointId}") },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("检查点差异 · ${diff.checkpointId}", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
             text = {
                 Column(
                     modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
@@ -469,25 +482,20 @@ internal fun VaultAndConfigScreen(
                     )
                 }
             },
-            confirmButton = { TextButton(onClick = onCloseCheckpointDiff) { Text("关闭") } },
+            confirmButton = { HermesButton("关闭", style = HermesButtonStyle.Tonal, onClick = onCloseCheckpointDiff) },
         )
     }
 
     restoreCheckpointConfirm?.let { cp ->
-        AlertDialog(
-            onDismissRequest = { restoreCheckpointConfirm = null },
-            title = { Text("确认回滚到检查点") },
-            text = { Text("即将把工作区恢复到检查点「${cp.label}」(${cp.id})，未保存的较新改动将被覆盖。确定继续吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        restoreCheckpointConfirm = null
-                        onRestoreCheckpointConfirmed(cp.id)
-                    },
-                ) { Text("确认回滚", color = semantic.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { restoreCheckpointConfirm = null }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "确认回滚到检查点",
+            impact = "即将把工作区恢复到检查点「${cp.label}」(${cp.id})，未保存的较新改动将被覆盖。确定继续吗？",
+            confirmLabel = "确认回滚",
+            destructive = true,
+            onDismiss = { restoreCheckpointConfirm = null },
+            onConfirm = {
+                restoreCheckpointConfirm = null
+                onRestoreCheckpointConfirmed(cp.id)
             },
         )
     }
@@ -509,20 +517,15 @@ internal fun VaultAndConfigScreen(
     }
 
     deleteWebhookConfirm?.let { name ->
-        AlertDialog(
-            onDismissRequest = { deleteWebhookConfirm = null },
-            title = { Text("删除 Webhook 路由") },
-            text = { Text("确定要删除入站路由 /webhooks/$name 吗？外部触发将立即失效。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteWebhookConfirm = null
-                        onDeleteWebhookRoute(name)
-                    },
-                ) { Text("删除", color = semantic.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteWebhookConfirm = null }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "删除 Webhook 路由",
+            impact = "确定要删除入站路由 /webhooks/$name 吗？外部触发将立即失效。",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = { deleteWebhookConfirm = null },
+            onConfirm = {
+                deleteWebhookConfirm = null
+                onDeleteWebhookRoute(name)
             },
         )
     }
@@ -556,7 +559,7 @@ private fun VaultTabContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (vault.locked) "密钥库已锁定" else "密钥库已解锁",
+                        text = if (vault.locked) "环境保险箱已锁定" else "环境保险箱已解锁",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -791,7 +794,11 @@ private fun WebhooksTabContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(checked = snapshot.enabled, onCheckedChange = onToggleGlobal)
+                Switch(
+                    checked = snapshot.enabled,
+                    onCheckedChange = onToggleGlobal,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
                 HermesButton(text = "新建路由", style = HermesButtonStyle.Tonal, onClick = onAdd)
             }
         }
@@ -816,6 +823,7 @@ private fun WebhooksTabContent(
                     }
                     Switch(
                         checked = route.enabled,
+                        colors = hermesSwitchColors(LocalPalette.current),
                         onCheckedChange = { onToggleRoute(route.name, it) },
                     )
                 }
@@ -850,10 +858,26 @@ private fun VaultEntryEditorDialog(
     var username by rememberSaveable(dialogKey) { mutableStateOf(existing?.username.orEmpty()) }
     var secret by remember(dialogKey) { mutableStateOf("") }
     var url by rememberSaveable(dialogKey) { mutableStateOf(existing?.url.orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "新增密钥条目" else "编辑密钥条目") },
-        text = {
+    SettingsConfirmDialog(
+        title = if (existing == null) "新增密钥条目" else "编辑密钥条目",
+        confirmLabel = "保存",
+        confirmEnabled = name.isNotBlank() && (existing != null || secret.isNotEmpty()),
+        onDismiss = onDismiss,
+        onConfirm = {
+            val payload =
+                VaultEntryWriteInput(
+                    id = existing?.id,
+                    name = name.trim(),
+                    kind = existing?.kind ?: "login",
+                    username = username.trim(),
+                    secret = secret,
+                    url = url.trim(),
+                )
+            secret = ""
+            onSave(payload)
+        },
+        body = {
+            SecureDialogWindowEffect()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name,
@@ -886,25 +910,6 @@ private fun VaultEntryEditorDialog(
                 )
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank() && (existing != null || secret.isNotEmpty()),
-                onClick = {
-                    val payload =
-                        VaultEntryWriteInput(
-                            id = existing?.id,
-                            name = name.trim(),
-                            kind = existing?.kind ?: "login",
-                            username = username.trim(),
-                            secret = secret,
-                            url = url.trim(),
-                        )
-                    secret = ""
-                    onSave(payload)
-                },
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -916,10 +921,18 @@ private fun EnvVarEditorDialog(
 ) {
     var key by rememberSaveable(initialKey) { mutableStateOf(initialKey) }
     var value by remember(initialKey) { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initialKey.isEmpty()) "新增环境变量" else "修改 $initialKey") },
-        text = {
+    SettingsConfirmDialog(
+        title = if (initialKey.isEmpty()) "新增环境变量" else "修改 $initialKey",
+        confirmLabel = "保存",
+        confirmEnabled = isValidEnvVarKey(key),
+        onDismiss = onDismiss,
+        onConfirm = {
+            val v = value
+            value = ""
+            onSave(key.trim(), v)
+        },
+        body = {
+            SecureDialogWindowEffect()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = key,
@@ -939,17 +952,6 @@ private fun EnvVarEditorDialog(
                 )
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = isValidEnvVarKey(key),
-                onClick = {
-                    val v = value
-                    value = ""
-                    onSave(key.trim(), v)
-                },
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -996,10 +998,13 @@ private fun WebhookRouteEditorDialog(
         )
     val errors = validateWebhookRouteConfig(candidate)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "新建入站 Webhook" else "配置 Webhook · ${existing.name}") },
-        text = {
+    SettingsConfirmDialog(
+        title = if (existing == null) "新建入站 Webhook" else "配置 Webhook · ${existing.name}",
+        confirmLabel = "保存",
+        confirmEnabled = errors.isEmpty(),
+        onDismiss = onDismiss,
+        onConfirm = { onSave(candidate) },
+        body = {
             Column(
                 modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1054,8 +1059,12 @@ private fun WebhookRouteEditorDialog(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("开启事件聚合窗口 (coalesce)", modifier = Modifier.weight(1f))
-                    Switch(checked = coalesceEnabled, onCheckedChange = { coalesceEnabled = it })
+                    Text("开启事件聚合窗口", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = coalesceEnabled,
+                        onCheckedChange = { coalesceEnabled = it },
+                        colors = hermesSwitchColors(LocalPalette.current),
+                    )
                 }
                 if (coalesceEnabled) {
                     OutlinedTextField(
@@ -1091,28 +1100,5 @@ private fun WebhookRouteEditorDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(enabled = errors.isEmpty(), onClick = { onSave(candidate) }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
-}
-
-@Composable
-private fun VaultStatusBanner(
-    text: String,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color,
-) {
-    Box(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(containerColor)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Text(text = text, color = contentColor, style = MaterialTheme.typography.bodySmall)
-    }
 }

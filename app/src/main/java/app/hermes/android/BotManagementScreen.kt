@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,13 +24,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +53,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -73,6 +74,7 @@ internal fun BotManagementScreen(
     profileClient: BotProfileClient? = null,
     actions: AgentQuickPanelNavigationActions,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     val listScroll = rememberScrollState()
     val childStates = rememberSaveableStateHolder()
@@ -161,8 +163,7 @@ internal fun BotManagementScreen(
     }
     if (changingIdentity) {
         ProfileSettingsLayout("管理 Bot", onBack = {}, backEnabled = false) {
-            SettingsProgress()
-            Text("正在核对 Bot 和手机授权…")
+            HermesShimmerList(count = 4, lines = 2)
         }
         return
     }
@@ -305,7 +306,7 @@ internal fun BotManagementScreen(
         if (reorderMode) {
             Text("包含已归档的 Bot。保存时逐项同步到服务器。")
             if (listChanged && !savingOrder) SettingsNoticeCard("列表已变化，请取消并重新排序。")
-            if (savingOrder) SettingsProgress()
+            if (savingOrder) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HermesButton("保存顺序", onClick = ::saveSort, enabled = !savingOrder && !listChanged)
                 HermesButton("取消", onClick = { sorting = null }, style = HermesButtonStyle.Text, enabled = !savingOrder)
@@ -350,7 +351,7 @@ internal fun BotManagementScreen(
                 SettingsNoticeCard(store.directoryError)
                 HermesButton("重试", onClick = { revision++ }, style = HermesButtonStyle.Text)
             }
-            store.directory == null -> SettingsProgress()
+            store.directory == null -> HermesShimmerList(count = 4, lines = 2)
             visible.isEmpty() -> Text(if (query.isBlank()) "暂无 Bot" else "没有匹配的 Bot")
         }
         SettingsSegmentedGroup {
@@ -592,7 +593,7 @@ private fun AgentLifecycleEditorScreen(
                     tone = HermesBadgeTone.Warning,
                 )
             }
-            if (busy) SettingsProgress()
+            if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
             HermesButton(
                 heading,
                 enabled = !busy,
@@ -637,7 +638,7 @@ private fun AgentLifecycleEditorScreen(
             Text("确认后，新成果单独保存。原记录保留在本机，无法从现在的 @$id 打开。")
             Text("本机会移除旧文件的发现卡片，服务器上的文件不变。若服务器仍允许读取旧消息，重新加载后可能再次看到其中的文件。")
             Text("手机授权不变。此前停用的权限不会恢复。")
-            if (busy) SettingsProgress()
+            if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
             HermesButton(
                 "确认单独保存新成果",
                 enabled = !busy,
@@ -674,7 +675,7 @@ private fun AgentLifecycleEditorScreen(
                 Text("@$id", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         if (reviewPending) {
             SettingsNoticeCard("上次更改待核。旧成果已保留，暂时无法打开。请核对原服务器的记录。")
             HermesButton(
@@ -797,7 +798,14 @@ private fun AgentLifecycleEditorScreen(
             title = "归档",
             subtitle = "从 Bot 列表隐藏。保留配置和会话。",
             modifier = Modifier.hermesSegmentedCard(0, 1),
-            trailingContent = { Switch(checked = ui.hidden, onCheckedChange = null, enabled = canDisplay) },
+            trailingContent = {
+                Switch(
+                    checked = ui.hidden,
+                    onCheckedChange = null,
+                    enabled = canDisplay,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
+            },
             enabled = canDisplay,
             onClick = { editAppearance(ui.copy(hidden = !ui.hidden)) },
         )
@@ -856,6 +864,7 @@ internal fun AgentDistributionScreen(
     authorized: DeliveryPermission,
     onSaveExportedArchive: ((fileName: String, mimeType: String, bytes: ByteArray) -> Unit)? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable(initialImport) { mutableIntStateOf(if (initialImport) 1 else 0) }
@@ -966,7 +975,7 @@ internal fun AgentDistributionScreen(
         )
         notice?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
         error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         if (!allowed()) {
             SettingsNoticeCard("请连接原实例并刷新 Bot 列表。")
             return@ProfileSettingsLayout
@@ -982,26 +991,36 @@ internal fun AgentDistributionScreen(
                 onSelect = { if (!busy) formatIndex = it },
                 modifier = Modifier.fillMaxWidth(),
             )
+            Text(
+                text =
+                    if (selectedFormat == AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ) {
+                        "导出格式：官方 Profile 归档（.tar.gz）"
+                    } else {
+                        "导出格式：可分享分发包（distribution.yaml）"
+                    },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             SettingsSectionHeader("标准内容")
-            ExportCheckboxRow("SOUL.md 角色设定", includePersona, !busy) { includePersona = it }
-            ExportCheckboxRow("config.yaml 通用配置（自动脱敏）", includeConfig, !busy) { includeConfig = it }
-            ExportCheckboxRow("mcp.json MCP 服务清单", includeMcp, !busy) { includeMcp = it }
-            ExportCheckboxRow("skills/ 技能包", includeSkills, !busy) { includeSkills = it }
-            ExportCheckboxRow("cron/jobs.json 定时任务定义", includeCron, !busy) { includeCron = it }
-            ExportCheckboxRow("desktop.json 外观主题与布局叠层", includeDesktopOverlay, !busy) { includeDesktopOverlay = it }
+            ExportCheckboxRow("角色设定", includePersona, !busy) { includePersona = it }
+            ExportCheckboxRow("通用配置（自动脱敏）", includeConfig, !busy) { includeConfig = it }
+            ExportCheckboxRow("工具服务清单", includeMcp, !busy) { includeMcp = it }
+            ExportCheckboxRow("技能包", includeSkills, !busy) { includeSkills = it }
+            ExportCheckboxRow("定时任务定义", includeCron, !busy) { includeCron = it }
+            ExportCheckboxRow("外观主题与布局", includeDesktopOverlay, !busy) { includeDesktopOverlay = it }
 
             if (selectedFormat == AgentExportFormat.PROFILE_ARCHIVE_TAR_GZ) {
                 SettingsSectionHeader("个人数据（默认关闭，须显式勾选）")
-                ExportCheckboxRow("包含个人记忆（memories/MEMORY.md）", includePersonalMemory, !busy) { includePersonalMemory = it }
-                ExportCheckboxRow("包含用户画像（memories/USER.md）", includeUserProfile, !busy) { includeUserProfile = it }
-                ExportCheckboxRow("包含历史会话（sessions/）", includeSessions, !busy) { includeSessions = it }
+                ExportCheckboxRow("包含个人记忆", includePersonalMemory, !busy) { includePersonalMemory = it }
+                ExportCheckboxRow("包含用户画像", includeUserProfile, !busy) { includeUserProfile = it }
+                ExportCheckboxRow("包含历史会话", includeSessions, !busy) { includeSessions = it }
             } else {
-                SettingsSectionHeader("distribution.yaml 分发元数据")
+                SettingsSectionHeader("分发信息")
                 OutlinedTextField(
                     value = distVersion,
                     enabled = !busy,
                     onValueChange = { distVersion = it },
-                    label = { Text("版本号 (SemVer)") },
+                    label = { Text("版本号（如 1.0.0）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1009,7 +1028,7 @@ internal fun AgentDistributionScreen(
                     value = distHermesRequires,
                     enabled = !busy,
                     onValueChange = { distHermesRequires = it },
-                    label = { Text("最低 Hermes 版本约束 (hermes_requires)") },
+                    label = { Text("最低 Hermes 版本要求") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1033,7 +1052,7 @@ internal fun AgentDistributionScreen(
                     value = distEnvNames,
                     enabled = !busy,
                     onValueChange = { distEnvNames = it },
-                    label = { Text("所需环境变量 env_requires（逗号分隔，如 OPENAI_API_KEY）") },
+                    label = { Text("所需环境变量（逗号分隔）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1226,6 +1245,7 @@ private fun GlobalBotApprovalScreen(
     prefs: BotProfilePreferences,
     onBack: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     val batch = remember(store, prefs) { BotApprovalBatch(store, prefs) }
     var defaults by remember { mutableStateOf(prefs.approvalDefaults()) }
@@ -1317,7 +1337,14 @@ private fun GlobalBotApprovalScreen(
         HermesListRow(
             title = "新 Bot 自动继承",
             subtitle = "用于这个账号从本机创建的 Bot",
-            trailingContent = { Switch(checked = defaults.inheritNew, onCheckedChange = null, enabled = !busy) },
+            trailingContent = {
+                Switch(
+                    checked = defaults.inheritNew,
+                    onCheckedChange = null,
+                    enabled = !busy,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
+            },
             enabled = !busy,
             onClick = {
                 prefs.saveApprovalDefaults(defaults.mode, !defaults.inheritNew)
@@ -1331,7 +1358,7 @@ private fun GlobalBotApprovalScreen(
             style = HermesButtonStyle.Tonal,
         )
         failure?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         val result = last
         if (result != null) {
             if (result.failed.isNotEmpty()) {
@@ -1377,37 +1404,36 @@ private fun GlobalBotApprovalScreen(
     }
     review?.let { change ->
         val exceptions = change.targets.keys.filterNot(prefs::followsApproval)
-        AlertDialog(
-            onDismissRequest = { review = null },
-            title = { Text("应用「${change.mode.label}」？") },
-            text = {
-                Column {
+        SettingsConfirmDialog(
+            title = "应用「${change.mode.label}」？",
+            confirmLabel = "确认应用",
+            destructive = change.mode == BotApprovalMode.Off,
+            onConfirm = { apply(change) },
+            onDismiss = { review = null },
+            body = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (change.mode == BotApprovalMode.Off) Text("这些 Bot 将跳过常规审批。手机系统权限仍需单独授权。")
                     Text(if (change.targets.isEmpty()) "只修改默认值。" else "本次更新  " + change.targets.keys.joinToString("、"))
                     if (exceptions.isNotEmpty()) Text("改为跟随默认  " + exceptions.joinToString("、"))
                 }
             },
-            confirmButton = { TextButton(onClick = { apply(change) }) { Text("确认应用") } },
-            dismissButton = { TextButton(onClick = { review = null }) { Text("取消") } },
         )
     }
     independent?.let { (id, grant) ->
-        AlertDialog(
-            onDismissRequest = { independent = null },
-            title = { Text("将 @$id 改为独立设置？") },
-            text = { Text("保留它目前的服务器设置。以后可在 Bot 资料中单独更改。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (store.directoryVerified && store.avatarGrant(id) == grant) {
-                        prefs.setApprovalFollow(id, false)
-                        last = null
-                    } else {
-                        failure = "Bot 名单已变化，请重新选择"
-                    }
-                    independent = null
-                }) { Text("独立设置") }
+        SettingsConfirmDialog(
+            title = "将 @$id 改为独立设置？",
+            impact = "保留它目前的服务器设置。以后可在 Bot 资料中单独更改。",
+            confirmLabel = "独立设置",
+            onConfirm = {
+                if (store.directoryVerified && store.avatarGrant(id) == grant) {
+                    prefs.setApprovalFollow(id, false)
+                    last = null
+                } else {
+                    failure = "Bot 名单已变化，请重新选择"
+                }
+                independent = null
             },
-            dismissButton = { TextButton(onClick = { independent = null }) { Text("取消") } },
+            onDismiss = { independent = null },
         )
     }
 }
@@ -1422,6 +1448,7 @@ internal fun BotCreateScreen(
     creationModels: ((String) -> BotCreationCatalog)? = null,
     onConfirmed: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val provisioner = remember(store, creator) { BotProvisioner(store, prefs, creator::submit) }
@@ -1522,7 +1549,7 @@ internal fun BotCreateScreen(
             return@ProfileSettingsLayout
         }
         if (busy) {
-            SettingsProgress()
+            HermesShimmerList(count = 4, lines = 2)
             return@ProfileSettingsLayout
         }
         BotField("显示名称", title, !busy, tag = "bot-title") {
@@ -1577,48 +1604,39 @@ internal fun BotCreateScreen(
         }
     }
     release?.let { pendingId ->
-        AlertDialog(
-            onDismissRequest = { release = null },
-            title = { Text("清除 @$pendingId 的创建记录？") },
-            text = {
-                Text("请先确认 Bot 没有创建成功。清除后可重新提交，之前的请求仍可能生效。")
+        SettingsConfirmDialog(
+            title = "清除 @$pendingId 的创建记录？",
+            impact = "请先确认 Bot 没有创建成功。清除后可重新提交，之前的请求仍可能生效。",
+            confirmLabel = "确认清除",
+            destructive = true,
+            confirmEnabled = !busy && allowed,
+            onConfirm = {
+                release = null
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        provisioner.clearUnresolvedAfterReview(pendingId)
+                        result = null
+                        revision++
+                    } catch (failure: Exception) {
+                        error = botProfileFeedback(failure)
+                    } finally {
+                        busy = false
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { release = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy && allowed,
-                    onClick = {
-                        release = null
-                        busy = true
-                        error = null
-                        scope.launch {
-                            try {
-                                provisioner.clearUnresolvedAfterReview(pendingId)
-                                result = null
-                                revision++
-                            } catch (failure: Exception) {
-                                error = botProfileFeedback(failure)
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认清除") }
-            },
+            onDismiss = { release = null },
         )
     }
     review?.let { frozen ->
-        AlertDialog(
-            onDismissRequest = { review = null },
-            title = { Text("创建 Bot") },
-            text = { Text(frozen.confirmation()) },
-            dismissButton = { TextButton(onClick = { review = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    onClick = { run { provisioner.create(frozen) } },
-                    enabled = frozen == spec && store.directoryVerified && allowed && problem == null && !busy && !unresolved,
-                ) { Text("确认创建") }
-            },
+        SettingsConfirmDialog(
+            title = "创建 Bot",
+            impact = frozen.confirmation(),
+            confirmLabel = "确认创建",
+            confirmEnabled = frozen == spec && store.directoryVerified && allowed && problem == null && !busy && !unresolved,
+            onConfirm = { run { provisioner.create(frozen) } },
+            onDismiss = { review = null },
         )
     }
 }

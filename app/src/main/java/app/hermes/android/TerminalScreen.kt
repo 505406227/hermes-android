@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -101,6 +102,7 @@ internal fun TerminalScreen(
     onSendSelectionToAgent: (formattedDraft: String) -> Unit = {},
     onBack: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     BackHandler(enabled = !isSplitPane, onBack = onBack)
@@ -121,7 +123,14 @@ internal fun TerminalScreen(
             TerminalThemePreset.DARK -> Color(0xFF14161A)
             TerminalThemePreset.LIGHT -> Color(0xFFFAF8F5)
             TerminalThemePreset.HIGH_CONTRAST -> Color(0xFF000000)
-            TerminalThemePreset.FOLLOW_APP -> scheme.surfaceContainerLowest
+            TerminalThemePreset.FOLLOW_APP ->
+                if (scheme.surface.luminance() <
+                    0.5f
+                ) {
+                    scheme.surfaceContainerHigh
+                } else {
+                    scheme.surfaceContainerLowest
+                }
         }
     val termFg =
         when (themePreset) {
@@ -591,7 +600,9 @@ internal fun TerminalScreen(
     if (showNewTabDialog) {
         AlertDialog(
             onDismissRequest = { showNewTabDialog = false },
-            title = { Text("新建终端会话") },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("新建终端会话", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     TerminalChannelMode.entries.forEach { mode ->
@@ -616,7 +627,9 @@ internal fun TerminalScreen(
     if (showAppearanceDialog) {
         AlertDialog(
             onDismissRequest = { showAppearanceDialog = false },
-            title = { Text("终端显示设置") },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("终端显示设置", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("字号: ${fontSizeSp.roundToInt()} sp", fontSize = 13.sp)

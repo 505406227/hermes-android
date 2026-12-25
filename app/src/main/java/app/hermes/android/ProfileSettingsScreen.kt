@@ -16,6 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -60,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerCard
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesChevron
 import kotlinx.coroutines.Dispatchers
@@ -408,6 +412,8 @@ internal fun ProfileSettingsScreen(
     onOpenAgentMemory: AgentPanelAction? = null,
     initialBotField: BotProfileField? = null,
     onOpenAgentStats: AgentPanelAction? = null,
+    phoneControlProfile: String? = null,
+    phoneControlSlot: (@Composable (index: Int, count: Int) -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val localMemoryClient = LocalMemoryEditorClient.current
@@ -521,7 +527,7 @@ internal fun ProfileSettingsScreen(
                     analyticsOwner.profile != activeProfile
             if (awaitingProfileSync) {
                 ProfileSettingsLayout("用量统计", usageBack) {
-                    SettingsProgress()
+                    HermesShimmerList(count = 4, lines = 2)
                 }
             } else if (usageOwner == null || usage == null) {
                 LaunchedEffect(Unit) { usageBack() }
@@ -825,6 +831,7 @@ internal fun ProfileSettingsScreen(
             if (showEmptyCleanupDialog && cleanup != null && onCountEmptySessions != null && onDeleteEmptySessions != null) {
                 EmptySessionsCleanupDialog(
                     target = cleanup,
+                    botLabel = activeProfileLabel,
                     onCountEmpty = onCountEmptySessions,
                     onDeleteEmpty = onDeleteEmptySessions,
                     onDismiss = { showEmptyCleanupDialog = false },
@@ -841,6 +848,7 @@ internal fun ProfileSettingsScreen(
             )
         "assist" -> ProfileSettingsAssistance(activeProfile) { page = "" }
         "servers" -> {
+            SelfAppControlGuard.ProtectScreen()
             val scheme = MaterialTheme.colorScheme
             val back = {
                 if (openServers) {
@@ -1000,6 +1008,25 @@ internal fun ProfileSettingsScreen(
                         onClick = { signingOut = serverEntries.singleOrNull { it.isCurrent } },
                     )
                 }
+                if (onOpenModule != null) {
+                    SettingsSectionHeader("更多连接与账号")
+                    SettingsSegmentedGroup {
+                        ProfileSettingsRow(
+                            title = "Nous 账号与套餐（可选）",
+                            iconRes = R.drawable.ic_account,
+                            index = 0,
+                            count = 2,
+                            onClick = { onOpenModule(ParityRoute.AccountPlan) },
+                        )
+                        ProfileSettingsRow(
+                            title = "远程连接与 SSH",
+                            iconRes = R.drawable.ic_cloud,
+                            index = 1,
+                            count = 2,
+                            onClick = { onOpenModule(ParityRoute.GatewayConnections) },
+                        )
+                    }
+                }
             }
 
             if (showAddServerDialog) {
@@ -1089,6 +1116,8 @@ internal fun ProfileSettingsScreen(
                 onOpenModule = onOpenModule,
                 modelSummary = currentModel,
                 appearanceSummary = "${activeTheme.displayName} · ${activeTheme.themeMode.label}",
+                phoneControlProfile = phoneControlProfile ?: activeProfile,
+                phoneControlSlot = phoneControlSlot,
             )
         }
     }
@@ -1102,9 +1131,9 @@ internal fun serverConnectionText(health: ServerHealthSnapshot?): String =
         ServerHealthState.GATEWAY_STOPPED -> ServerHealthState.GATEWAY_STOPPED.label
         ServerHealthState.DEGRADED -> "服务受限"
         ServerHealthState.UNREACHABLE -> "无法连接"
-        ServerHealthState.UNKNOWN -> "状态未知"
+        ServerHealthState.UNKNOWN -> "暂未确认"
         ServerHealthState.CHECKING -> "检查中"
-        null -> "尚未检查"
+        null -> "未检测"
     }
 
 internal fun SettingsServerEntry.connectionLabel(): String {
@@ -1129,13 +1158,14 @@ private fun ServerConnection(entry: SettingsServerEntry?) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
         Text(
-            entry?.connectionLabel() ?: "尚未检查",
+            entry?.connectionLabel() ?: "未检测",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsServerExpandableCard(
     entry: SettingsServerEntry,
@@ -1191,12 +1221,13 @@ internal fun SettingsServerExpandableCard(
     }
     val statusDotColor =
         when {
-            entry.healthCheck.checking || entry.healthCheck.issue != null -> semantic.warning
+            entry.healthCheck.checking -> scheme.onSurfaceVariant
+            entry.healthCheck.issue != null -> semantic.warning
             else ->
                 when (entry.health?.state) {
                     ServerHealthState.HEALTHY -> semantic.success
+                    ServerHealthState.CHECKING -> scheme.onSurfaceVariant
                     ServerHealthState.UNKNOWN,
-                    ServerHealthState.CHECKING,
                     ServerHealthState.GATEWAY_STOPPED,
                     ServerHealthState.DEGRADED,
                     -> semantic.warning
@@ -1217,7 +1248,7 @@ internal fun SettingsServerExpandableCard(
             subtitle =
                 when {
                     cleartext -> "内网 HTTP · " + entry.connectionLabel()
-                    entry.checkingLogin -> "核对本机登录"
+                    entry.checkingLogin -> "检查本机登录"
                     !entry.signedIn -> "需登录 · " + entry.connectionLabel()
                     else -> entry.connectionLabel()
                 },
@@ -1267,13 +1298,27 @@ internal fun SettingsServerExpandableCard(
                 if (entry.healthCheck.issue != null) {
                     Text(connectionProblem(entry.healthCheck.issue), style = MaterialTheme.typography.bodyMedium)
                 }
-                if (onCheck != null) {
-                    HermesButton(
-                        text = retry ?: if (entry.healthCheck.checking) "检查中" else "检查连接",
-                        onClick = onCheck,
-                        enabled = retry == null && !entry.healthCheck.checking,
-                        style = HermesButtonStyle.Text,
-                    )
+                if (onCheck != null || onRename != null) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (onCheck != null) {
+                            HermesButton(
+                                text = retry ?: if (entry.healthCheck.checking) "检查中" else "检查连接",
+                                onClick = onCheck,
+                                enabled = retry == null && !entry.healthCheck.checking,
+                                style = HermesButtonStyle.Tonal,
+                            )
+                        }
+                        if (onRename != null) {
+                            HermesButton(
+                                text = "本机备注",
+                                onClick = onRename,
+                                style = HermesButtonStyle.Text,
+                            )
+                        }
+                    }
                 }
                 if (cleartext) {
                     Text(HTTPS_LOGIN_REQUIRED, style = MaterialTheme.typography.bodyMedium)
@@ -1295,10 +1340,10 @@ internal fun SettingsServerExpandableCard(
                     (passwordProvider == null || onPasswordLogin == null)
                 ) {
                     if (entry.discoveryPending && entry.discoveryError == null) {
-                        SettingsProgress()
+                        HermesShimmerCard(lines = 2)
                     } else {
                         Text(
-                            text = entry.discoveryError ?: if (entry.discoveryChecked) "此服务器不支持手机登录" else "尚未检查登录方式",
+                            text = entry.discoveryError ?: if (entry.discoveryChecked) "此服务器不支持手机登录" else "暂未读取登录方式",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         if (onRetryDiscovery != null) {
@@ -1488,9 +1533,6 @@ internal fun SettingsServerExpandableCard(
                     }
                 }
 
-                if (onRename != null) {
-                    HermesButton(text = "本机备注", onClick = onRename, style = HermesButtonStyle.Text)
-                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1534,7 +1576,7 @@ private fun CloudMachinesPanel(
             return@Column
         }
         if (snapshot.machines.isEmpty() && snapshot.loading) {
-            SettingsProgress()
+            HermesShimmerList(count = 2, lines = 2)
             return@Column
         }
         val grouped = snapshot.machines.groupBy { it.account }
@@ -1562,7 +1604,7 @@ private fun CloudMachinesPanel(
                             machine.disconnected -> "已断开"
                             machine.asleep -> "休眠中"
                             machine.status.equals("running", ignoreCase = true) -> "运行中"
-                            else -> "状态未知"
+                            else -> "暂未确认"
                         }
                     val tone =
                         when {

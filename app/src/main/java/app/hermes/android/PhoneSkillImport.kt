@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:filename")
+
 package app.hermes.android
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -7,11 +9,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +39,7 @@ internal class PhoneSkillActions(
     val failed: Boolean,
 ) {
     private val owned = entries.associateBy { it.directoryItem }
+
     fun ownerOf(item: SkillCapabilityItem): ImportedSkill? = owned[item]
 }
 
@@ -47,6 +50,7 @@ internal fun rememberPhoneSkills(
     onSkillsChanged: (() -> Unit)?,
     visible: Boolean,
 ): PhoneSkillActions {
+    SelfAppControlGuard.ProtectScreen()
     val currentSnapshot by rememberUpdatedState(snapshot)
     val changed by rememberUpdatedState(onSkillsChanged)
     val context = LocalContext.current
@@ -81,89 +85,92 @@ internal fun rememberPhoneSkills(
             loading = false
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || !phone.permitted() || working) return@rememberLauncherForActivityResult
-        working = true
-        scope.launch {
-            try {
-                val skill = withContext(Dispatchers.IO) {
-                    require(uri.scheme == "content")
-                    requireNotNull(context.contentResolver.openInputStream(uri)).use(::readPhoneSkill)
+    val picker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null || !phone.permitted() || working) return@rememberLauncherForActivityResult
+            working = true
+            scope.launch {
+                try {
+                    val skill =
+                        withContext(Dispatchers.IO) {
+                            require(uri.scheme == "content")
+                            requireNotNull(context.contentResolver.openInputStream(uri)).use(::readPhoneSkill)
+                        }
+                    if (!phone.permitted()) return@launch
+                    if (entries.any { it.name == skill.name } ||
+                        currentSnapshot.skills.orEmpty().any { it.category != "mobile-imports" && it.name == skill.name }
+                    ) {
+                        problem = "已经有同名技能"
+                    } else {
+                        removing = false
+                        pending = skill
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    problem = "请选择只含文字说明的 SKILL.md"
+                } finally {
+                    working = false
                 }
-                if (!phone.permitted()) return@launch
-                if (entries.any { it.name == skill.name } ||
-                    currentSnapshot.skills.orEmpty().any { it.category != "mobile-imports" && it.name == skill.name }
-                ) {
-                    problem = "已经有同名技能"
-                } else {
-                    removing = false
-                    pending = skill
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                problem = "请选择只含文字说明的 SKILL.md"
-            } finally {
-                working = false
             }
         }
-    }
     problem?.let { reason ->
+        val colors = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { problem = null },
-            text = { Text(reason) },
-            confirmButton = { TextButton(onClick = { problem = null }) { Text("知道了") } },
+            containerColor = colors.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            text = { Text(reason, color = colors.onSurface) },
+            confirmButton = { HermesButton("知道了", onClick = { problem = null }) },
         )
     }
     pending?.let { skill ->
-        AlertDialog(
-            onDismissRequest = { if (!working) pending = null },
-            title = { Text(if (removing) "移除 ${skill.name}？" else skill.name) },
-            text = {
-                if (!removing) {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                        Text(skill.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(skill.instructions, Modifier.padding(top = 12.dp))
+        SettingsConfirmDialog(
+            title = if (removing) "移除 ${skill.name}？" else skill.name,
+            confirmLabel = if (removing) "移除" else "安装",
+            destructive = removing,
+            confirmEnabled = !working && !loading,
+            onDismiss = { if (!working) pending = null },
+            onConfirm = {
+                if (working || loading || !phone.permitted()) return@SettingsConfirmDialog
+                if (!removing && currentSnapshot.skills.orEmpty().any { it.category != "mobile-imports" && it.name == skill.name }) {
+                    pending = null
+                    problem = "已经有同名技能"
+                    return@SettingsConfirmDialog
+                }
+                working = true
+                scope.launch {
+                    try {
+                        phone.expireSkills()
+                        withContext(Dispatchers.IO) {
+                            check(phone.permitted())
+                            if (removing) store.remove(skill) else store.add(skill)
+                        }
+                        if (!phone.permitted()) return@launch
+                        entries = if (removing) entries - skill else (entries + skill).sortedBy { it.name }
+                        phone.publish(entries)
+                        changed?.invoke()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        problem = if (removing) "未能移除这个技能" else "未能导入这个技能"
+                    } finally {
+                        working = false
+                        pending = null
                     }
                 }
             },
-            dismissButton = {
-                TextButton(enabled = !working, onClick = { pending = null }) { Text("取消") }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !working && !loading,
-                    onClick = {
-                        if (working || loading || !phone.permitted()) return@TextButton
-                        if (!removing && currentSnapshot.skills.orEmpty().any { it.category != "mobile-imports" && it.name == skill.name }) {
-                            pending = null
-                            problem = "已经有同名技能"
-                            return@TextButton
+            body =
+                if (!removing) {
+                    {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                            Text(skill.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(skill.instructions, Modifier.padding(top = 12.dp))
                         }
-                        working = true
-                        scope.launch {
-                            try {
-                                phone.expireSkills()
-                                withContext(Dispatchers.IO) {
-                                    check(phone.permitted())
-                                    if (removing) store.remove(skill) else store.add(skill)
-                                }
-                                if (!phone.permitted()) return@launch
-                                entries = if (removing) entries - skill else (entries + skill).sortedBy { it.name }
-                                phone.publish(entries)
-                                changed?.invoke()
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (_: Exception) {
-                                problem = if (removing) "未能移除这个技能" else "未能导入这个技能"
-                            } finally {
-                                working = false
-                                pending = null
-                            }
-                        }
-                    },
-                ) { Text(if (removing) "移除" else "安装") }
-            },
+                    }
+                } else {
+                    null
+                },
         )
     }
     return PhoneSkillActions(

@@ -153,8 +153,7 @@ internal data class SavedGatewayConnection(
     val accountId: String? = null,
     val authMode: String? = null,
 ) {
-    override fun toString(): String =
-        "SavedGatewayConnection(id=$id, kind=${kind.wireValue}, primary=$isPrimary, hasToken=$hasToken)"
+    override fun toString(): String = "SavedGatewayConnection(id=$id, kind=${kind.wireValue}, primary=$isPrimary, hasToken=$hasToken)"
 }
 
 @Immutable
@@ -177,9 +176,9 @@ internal data class GatewayConnectionDraft(
     val ssh: GatewaySshConfig? = null,
     val keepExistingToken: Boolean = true,
     val authMode: String? = null,
+    val allowConfirmedPrivateHttp: Boolean = false,
 ) {
-    override fun toString(): String =
-        "GatewayConnectionDraft(id=$id, kind=${kind.wireValue}, hasToken=${!token.isNullOrBlank()})"
+    override fun toString(): String = "GatewayConnectionDraft(id=$id, kind=${kind.wireValue}, hasToken=${!token.isNullOrBlank()})"
 }
 
 @Immutable
@@ -213,8 +212,7 @@ internal data class GatewayOAuthStartResult(
     val redirectUri: String? = null,
     val expiresAtEpochSeconds: Long? = null,
 ) {
-    override fun toString(): String =
-        "GatewayOAuthStartResult(connectionId=$connectionId, host=${authorizeUrl.host}, provider=$provider)"
+    override fun toString(): String = "GatewayOAuthStartResult(connectionId=$connectionId, host=${authorizeUrl.host}, provider=$provider)"
 }
 
 @Immutable
@@ -264,8 +262,7 @@ internal class CloudAgentTokenResult(
     val dashboardUrl: String?,
     val expiresAt: String? = null,
 ) {
-    override fun toString(): String =
-        "CloudAgentTokenResult(agentId=$agentId, hasToken=${token.isNotEmpty()}, expiresAt=$expiresAt)"
+    override fun toString(): String = "CloudAgentTokenResult(agentId=$agentId, hasToken=${token.isNotEmpty()}, expiresAt=$expiresAt)"
 }
 
 /**
@@ -474,8 +471,7 @@ internal class GatewayConnectionClient(
         }
     }
 
-    suspend fun probeDirectOrigin(server: DashboardServer): ServerHealthSnapshot =
-        probeServerHealth(server, probeTransport)
+    suspend fun probeDirectOrigin(server: DashboardServer): ServerHealthSnapshot = probeServerHealth(server, probeTransport)
 
     suspend fun getOAuthStatus(
         connectionId: String,
@@ -667,17 +663,34 @@ internal class GatewayConnectionClient(
         }
         val token = draft.token?.trim()
         val explicitAuthMode =
-            draft.authMode?.trim()?.lowercase()?.takeIf { it == "oauth" || it == "token" }
+            draft.authMode
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it == "oauth" || it == "token" }
         return JSONObject().apply {
-            draft.id?.trim()?.takeIf { it.isNotEmpty() }?.let { put("id", validateGatewayConnectionId(it)) }
+            draft.id
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { put("id", validateGatewayConnectionId(it)) }
             put("label", label)
             put("kind", draft.kind.wireValue)
             when (draft.kind) {
                 GatewayConnectionKind.URL, GatewayConnectionKind.CLOUD -> {
                     val rawUrl = draft.url?.trim().orEmpty()
+                    val parsed =
+                        enteredDashboardAddress(
+                            input = rawUrl,
+                            allowConfirmedPrivateHttp = draft.allowConfirmedPrivateHttp,
+                        )
                     val validServer =
-                        (enteredDashboardAddress(rawUrl) as? DashboardServerInput.Valid)?.server
-                            ?: throw IllegalArgumentException("请输入有效的 HTTPS Gateway 地址")
+                        (parsed as? DashboardServerInput.Valid)?.server
+                            ?: throw IllegalArgumentException(
+                                if (draft.allowConfirmedPrivateHttp && parsed is DashboardServerInput.Invalid) {
+                                    parsed.message
+                                } else {
+                                    "请输入有效的 HTTPS Gateway 地址"
+                                },
+                            )
                     put("url", validServer.display)
                     when {
                         explicitAuthMode != null -> put("authMode", explicitAuthMode)
@@ -695,9 +708,20 @@ internal class GatewayConnectionClient(
                     ssh.remoteHermesPath?.let { put("remoteHermesPath", it) }
                     ssh.remoteProfile?.let { put("remoteProfile", it) }
                     draft.url?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                        val parsed =
+                            enteredDashboardAddress(
+                                input = raw,
+                                allowConfirmedPrivateHttp = draft.allowConfirmedPrivateHttp,
+                            )
                         val validServer =
-                            (enteredDashboardAddress(raw) as? DashboardServerInput.Valid)?.server
-                                ?: throw IllegalArgumentException("自定义地址必须使用有效 HTTPS 根地址")
+                            (parsed as? DashboardServerInput.Valid)?.server
+                                ?: throw IllegalArgumentException(
+                                    if (draft.allowConfirmedPrivateHttp && parsed is DashboardServerInput.Invalid) {
+                                        parsed.message
+                                    } else {
+                                        "自定义地址必须使用有效 HTTPS 根地址"
+                                    },
+                                )
                         put("url", validServer.display)
                     }
                 }

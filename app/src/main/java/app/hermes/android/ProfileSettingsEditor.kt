@@ -27,10 +27,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerCard
+import app.hermes.android.designsystem.HermesShimmerPill
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -147,7 +150,7 @@ internal fun ProfileSettingsEditor(
         backEnabled = !busy,
         action = {
             if (busy) {
-                SettingsProgress(Modifier.size(42.dp))
+                HermesShimmerPill(width = 42.dp, height = 24.dp)
             } else {
                 if (draft != null && !pending && (restored != null || conflict || draft?.reviewed == true)) {
                     TextButton(onClick = { discard = true }) { Text("放弃草稿") }
@@ -200,7 +203,7 @@ internal fun ProfileSettingsEditor(
             if (catalogFeatureAvailable && useCatalogMode) {
                 if (!hasCatalogEntries) {
                     if (modelCatalogLoading) {
-                        SettingsProgress()
+                        HermesShimmerCard(lines = 2)
                     } else {
                         Text(if (modelCatalogError == null) "暂无可选模型" else "暂时无法获取模型", color = scheme.onSurfaceVariant)
                         if (onReloadModelCatalog != null) {
@@ -363,7 +366,7 @@ private fun CatalogPickerField(
                 .heightIn(min = 56.dp)
                 .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择$label", onClick = onClick),
         shape = MaterialTheme.shapes.medium,
-        color = scheme.surfaceContainerLowest,
+        color = if (scheme.surface.luminance() < 0.5f) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, scheme.outline.copy(alpha = if (enabled) 0.7f else 0.35f)),
     ) {
         Row(

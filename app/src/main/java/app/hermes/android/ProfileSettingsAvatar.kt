@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,6 +41,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -281,26 +284,39 @@ private fun ServerAvatarEditor(
             SettingsNoticeCard(CHANGED_ROUTE_OWNER)
             return@ProfileSettingsLayout
         }
-        if (busy) SettingsProgress()
         error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
         success?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
         val baseline = source
         val next = draft
-        val ready = !busy && !picking && !needsRead
-        if (!busy && (baseline == null || needsRead)) {
-            HermesButton("刷新并核对", onClick = ::read, enabled = !picking)
-        }
-        if (baseline == null) return@ProfileSettingsLayout
-        val old = baseline.image ?: store.avatars[profile]?.takeIf { baseline.current != null }
-        if (old != null) {
+        val ready = baseline != null && !busy && !picking && !needsRead
+        val cachedAvatar = store.avatars[profile]
+        val displayedOld =
+            when {
+                baseline != null -> baseline.image ?: cachedAvatar?.takeIf { baseline.current != null }
+                else -> cachedAvatar
+            }
+        if (displayedOld != null) {
             Image(
-                old.asImageBitmap(),
+                displayedOld.asImageBitmap(),
                 "当前服务器头像",
                 modifier = Modifier.size(88.dp).clip(CircleShape),
                 contentScale = ContentScale.Crop,
             )
-        } else {
+            if (busy && baseline == null) {
+                HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.45f).height(12.dp))
+            }
+        } else if (busy && baseline == null) {
+            HermesShimmerBox(modifier = Modifier.size(88.dp), shape = CircleShape)
+            HermesShimmerCard(lines = 1)
+        } else if (baseline != null) {
             Text("尚未设置头像", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!busy && (baseline == null || needsRead)) {
+            HermesButton("重新读取", onClick = ::read, enabled = !picking)
+        }
+        if (baseline == null) return@ProfileSettingsLayout
+        if (busy) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.55f).height(10.dp))
         }
         if (next == null) {
             HermesButton(

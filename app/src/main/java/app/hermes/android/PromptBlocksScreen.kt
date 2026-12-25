@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -23,8 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-internal fun promptBlockTicket(index: Int, row: PromptBlock): String =
-    "$index:" + phoneTextDigest(encodePromptBlocks(listOf(row)).toString())
+internal fun promptBlockTicket(
+    index: Int,
+    row: PromptBlock,
+): String = "$index:" + phoneTextDigest(encodePromptBlocks(listOf(row)).toString())
 
 /** Never apply a restored edit to another row, even when it happens to share the same title. */
 internal fun List<PromptBlock>.editingIndex(ticket: String): Int? {
@@ -69,6 +70,7 @@ internal fun PromptBlocksScreen(
     // Keep the last unfinished editor on Back, without serializing a copy of the whole library.
     val drafts = rememberSaveableStateHolder()
     var draftKey by rememberSaveable { mutableStateOf<String?>(null) }
+
     fun openEditor(ticket: String) {
         draftKey?.takeIf { it != ticket }?.let(drafts::removeState)
         draftKey = ticket
@@ -135,6 +137,7 @@ internal fun PromptBlocksScreen(
                 SettingsSectionHeader(phase.label, Modifier.weight(1f))
                 Switch(
                     checked = active,
+                    colors = hermesSwitchColors(LocalPalette.current),
                     onCheckedChange = { enabled ->
                         onSave(
                             if (phase == PromptPhase.First) {
@@ -164,6 +167,7 @@ internal fun PromptBlocksScreen(
                         trailingContent = {
                             Switch(
                                 checked = row.enabled,
+                                colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
                                     update(rows.toMutableList().apply { set(index, row.copy(enabled = enabled)) })
                                 },
@@ -203,35 +207,36 @@ internal fun PromptBlocksScreen(
     val pending = adding
     if (pending != null) {
         var name by remember(pending) { mutableStateOf(pending.name) }
-        AlertDialog(
-            onDismissRequest = { adding = null },
-            title = { Text(if (pending.snippet) "存为常用片段" else "存为模板") },
-            text = {
-                Column {
-                    OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true)
+        SettingsConfirmDialog(
+            title = if (pending.snippet) "存为常用片段" else "存为模板",
+            confirmLabel = "保存",
+            confirmEnabled = name.isNotBlank(),
+            onConfirm = { saveLibrary(mergePromptLibrary(library, listOf(pending.copy(name = name)))) },
+            onDismiss = { adding = null },
+            body = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
-            },
-            dismissButton = { TextButton(onClick = { adding = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    enabled = name.isNotBlank(),
-                    onClick = { saveLibrary(mergePromptLibrary(library, listOf(pending.copy(name = name)))) },
-                ) { Text("保存") }
             },
         )
     }
     remove?.let { index ->
-        AlertDialog(
-            onDismissRequest = { remove = null },
-            title = { Text("删除「${rows[index].label}」？") },
-            confirmButton = {
-                TextButton(onClick = {
-                    update(rows.filterIndexed { i, _ -> i != index })
-                    remove = null
-                }) { Text("删除区块") }
+        SettingsConfirmDialog(
+            title = "删除「${rows[index].label}」？",
+            confirmLabel = "删除区块",
+            destructive = true,
+            onConfirm = {
+                update(rows.filterIndexed { i, _ -> i != index })
+                remove = null
             },
-            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } },
+            onDismiss = { remove = null },
         )
     }
     if (preview) {

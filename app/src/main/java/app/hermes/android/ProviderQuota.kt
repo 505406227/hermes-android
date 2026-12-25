@@ -98,7 +98,7 @@ internal data class ProviderQuota(
                 return@buildList
             }
             if (now < readAt || now >= readAt + QUOTA_MAX_AGE_MS) {
-                add("读数已过期，请重新打开模型列表")
+                add("读数已过期，请刷新查看")
                 return@buildList
             }
             add("读取于 ${time(readAt)}")

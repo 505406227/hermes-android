@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -400,7 +401,7 @@ internal fun AboutHermes(
                         .align(Alignment.CenterHorizontally)
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = space.sm, vertical = space.md),
+                        .padding(vertical = space.sm),
                     verticalArrangement = Arrangement.spacedBy(space.lg),
                 ) {
                     Column(
@@ -563,21 +564,63 @@ private fun NoticesScreen(
         SettingsSectionHeader("随安装包提供的声明")
         val current = notices
         when {
-            current == null -> SettingsProgress()
+            current == null -> HermesShimmerList(count = 5, lines = 2)
             current.isEmpty() -> {
                 Text("许可文件未能加载。")
                 ProjectAction("重新读取", HermesIcon.Refresh) { attempt++ }
             }
             else ->
-                current.forEach { notice ->
-                    val open = expanded == notice.modules
-                    ProfileSettingsRow(
-                        notice.modules,
-                        showChevron = !open,
-                    ) { expanded = if (open) null else notice.modules }
-                    if (open) SelectionContainer { Text(notice.body, style = HermesDesign.typography.bodySmall) }
+                SettingsSegmentedGroup {
+                    current.forEachIndexed { index, notice ->
+                        val open = expanded == notice.modules
+                        val displayTitle = formatNoticeDisplayTitle(notice.modules)
+                        ProfileSettingsRow(
+                            title = displayTitle,
+                            value = if (displayTitle != notice.modules) notice.modules else "",
+                            index = index,
+                            count = current.size,
+                            showChevron = !open,
+                        ) { expanded = if (open) null else notice.modules }
+                        if (open) {
+                            val bodyShape = RoundedCornerShape(14.dp)
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(bodyShape)
+                                    .background(HermesDesign.colors.surfaceContainerLow, bodyShape)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SelectionContainer {
+                                    Text(notice.body, style = HermesDesign.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
                 }
         }
+    }
+}
+
+private fun formatNoticeDisplayTitle(rawModules: String): String {
+    val parts = rawModules.split(" · ").map(String::trim).filter(String::isNotEmpty)
+    if (parts.isEmpty()) return rawModules
+    val mapped =
+        parts.map { part ->
+            when {
+                part == "hermes-agent" || part == "Hermes" -> "Hermes Agent"
+                part.startsWith("google-mobile-") -> "Google 移动组件声明"
+                part == "public-suffix-list-mpl-2.0" -> "Public Suffix List (MPL-2.0)"
+                part == "commonmark-source" -> "CommonMark 源码许可"
+                part.startsWith("androidx.") -> part.removePrefix("androidx.")
+                else -> part
+            }
+        }
+    val distinct = mapped.distinct()
+    return if (distinct.size == 1 && parts.size > 1) {
+        "${distinct.first()}（${parts.size} 项）"
+    } else {
+        distinct.joinToString(" · ")
     }
 }
 

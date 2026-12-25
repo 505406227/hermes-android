@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
@@ -64,6 +66,7 @@ internal fun MemoryEditorScreen(
     onSendSlashCommand: ((String) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var status by remember(profile) { mutableStateOf<MemoryStatusSnapshot?>(null) }
@@ -141,7 +144,7 @@ internal fun MemoryEditorScreen(
             }
 
             if (loading && status == null) {
-                item { SettingsProgress() }
+                item { HermesShimmerList(count = 4, lines = 2) }
             } else {
                 val snap = status ?: MemoryStatusSnapshot()
                 item {
@@ -214,7 +217,7 @@ internal fun MemoryEditorScreen(
                             },
                         )
                         ProfileSettingsRow(
-                            title = "记忆写入审批 (write_approval)",
+                            title = "记忆写入审批",
                             value = if (snap.config.writeApproval) "后台写入先暂存待审" else "允许直接写入",
                             index = 2,
                             count = 3,
@@ -407,7 +410,7 @@ internal fun MemoryEditorScreen(
                                                 isActive -> "当前使用"
                                                 provider.status == "ready" -> "就绪"
                                                 provider.status == "needs_config" -> "待配置"
-                                                else -> provider.status
+                                                else -> "暂不可用"
                                             },
                                         tone =
                                             when {
@@ -486,51 +489,46 @@ internal fun MemoryEditorScreen(
                 MemoryResetTarget.USER -> "USER.md（当前 ${snap.userBytes} B）"
                 MemoryResetTarget.ALL -> "MEMORY.md（${snap.memoryBytes} B）与 USER.md（${snap.userBytes} B）"
             }
-        AlertDialog(
-            onDismissRequest = { if (!busy) resetConfirmTarget = null },
-            title = { Text("确认高风险重置？") },
-            text = {
+        SettingsConfirmDialog(
+            title = "确认重置记忆？",
+            confirmLabel = "确认永久删除",
+            destructive = true,
+            confirmEnabled = !busy,
+            onDismiss = { if (!busy) resetConfirmTarget = null },
+            onConfirm = {
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        val outcome = client.resetMemory(profile, target)
+                        resetConfirmTarget = null
+                        notice =
+                            if (outcome.deletedFiles.isEmpty()) {
+                                "重置完成（目标文件原本为空）"
+                            } else {
+                                "已重置：${outcome.deletedFiles.joinToString("、")}"
+                            }
+                        loadAll()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        error = err.message ?: "重置记忆失败"
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            body = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsNoticeCard(
                         text = "此操作将永久删除 $byteWarning，且无法撤销！",
                         tone = HermesBadgeTone.Danger,
                     )
                     Text(
-                        text = "目标范围：${target.label}（target=${target.wireValue}）。确认后将立即调用服务器清除对应记忆文件。",
+                        text = "目标范围：${target.label}。确认后将立即清除对应记忆。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { resetConfirmTarget = null }) { Text("取消") }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = null
-                            try {
-                                val outcome = client.resetMemory(profile, target)
-                                resetConfirmTarget = null
-                                notice =
-                                    if (outcome.deletedFiles.isEmpty()) {
-                                        "重置完成（目标文件原本为空）"
-                                    } else {
-                                        "已重置：${outcome.deletedFiles.joinToString("、")}"
-                                    }
-                                loadAll()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "重置记忆失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认永久删除", color = MaterialTheme.colorScheme.error) }
             },
         )
     }
@@ -576,7 +574,7 @@ private fun MemoryBudgetOverviewCard(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "单文件字符/字节预算实时监控",
+                    text = "容量使用情况",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -603,6 +601,7 @@ private fun MemoryBudgetOverviewCard(
                 progress = { memRatio },
                 modifier = Modifier.fillMaxWidth(),
                 color = if (memRatio >= 0.85f) semantic.warning else MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
 
@@ -619,12 +618,13 @@ private fun MemoryBudgetOverviewCard(
                 progress = { userRatio },
                 modifier = Modifier.fillMaxWidth(),
                 color = if (userRatio >= 0.85f) semantic.warning else MaterialTheme.colorScheme.secondary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
 
         if (onOpenStarMap != null) {
             HermesButton(
-                text = "打开记忆星图 (/journey)",
+                text = "打开记忆星图",
                 leadingIcon = AppIconName.Sparkle,
                 style = HermesButtonStyle.Tonal,
                 modifier = Modifier.fillMaxWidth(),
@@ -664,15 +664,20 @@ private fun MemoryEntryEditorDialog(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
         title = {
             Text(
                 if (confirmDelete) {
                     "删除该记忆条目？"
                 } else {
-                    "编辑 ${entry.source.fileName.ifBlank { "MEMORY.md" }}"
+                    "编辑记忆条目"
                 },
+                style = MaterialTheme.typography.titleMedium,
+                color = scheme.onSurface,
             )
         },
         text = {
@@ -680,11 +685,9 @@ private fun MemoryEntryEditorDialog(
                 error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
                 if (confirmDelete) {
                     Text(
-                        text = "确认后将立即从 ${entry.source.fileName.ifBlank { "MEMORY.md" }} 永久移除该条记忆，无法撤销。",
+                        text = "确认后将立即从 ${entry.source.fileName.ifBlank { "记忆" }} 永久移除该条记忆，无法撤销。",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                } else if (loading) {
-                    SettingsProgress()
                 } else {
                     OutlinedTextField(
                         value = content,
@@ -692,7 +695,7 @@ private fun MemoryEntryEditorDialog(
                         minLines = 5,
                         maxLines = 12,
                         enabled = !saving,
-                        label = { Text("记忆内容（当前 ${content.length} 字 / 文件上限 $limit）") },
+                        label = { Text("记忆内容（当前 ${content.length} 字 / 上限 $limit）") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -796,9 +799,13 @@ private fun ExternalMemoryProviderSheet(
 
     LaunchedEffect(profile, provider.name) { loadConfig() }
 
+    val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
+        containerColor = sheetScheme.surfaceContainerHigh,
+        contentColor = sheetScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         SecureDialogWindowEffect()
@@ -821,7 +828,7 @@ private fun ExternalMemoryProviderSheet(
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
             if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 3, lines = 2)
             } else {
                 val current = schema
                 val setupInfo = current?.setup ?: provider.setup
@@ -842,7 +849,7 @@ private fun ExternalMemoryProviderSheet(
                         tone = if (setupInfo.dependenciesInstalled) HermesBadgeTone.Success else HermesBadgeTone.Warning,
                     )
                     HermesButton(
-                        text = if (busy) "安装依赖中…" else "安装并初始化依赖 (setup)",
+                        text = if (busy) "安装依赖中…" else "安装并初始化依赖",
                         style = HermesButtonStyle.Tonal,
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
