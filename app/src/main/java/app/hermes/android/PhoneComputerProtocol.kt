@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.math.BigDecimal
+import java.util.Locale
 
 /** Only the typed call crosses into the accessibility controller. No command text or shell is exposed. */
 internal class PhoneComputerCall(
@@ -14,6 +15,7 @@ internal class PhoneComputerCall(
     val mode: String,
     val after: Boolean,
     val request: JSONObject,
+    val batchStep: Boolean = false,
 ) {
     override fun toString() = "PhoneComputerCall($name)"
 }
@@ -28,6 +30,28 @@ internal fun computerFailure(
     .put("message", message)
 
 private val readerActions = setOf("capture", "list_apps", "list_windows", "focus_app")
+private val allowedRunStepsKeys = setOf("action", "steps", "mode", "capture_after")
+private val allowedStepKeys =
+    setOf(
+        "action",
+        "element",
+        "coordinate",
+        "button",
+        "modifiers",
+        "from_element",
+        "to_element",
+        "from_coordinate",
+        "to_coordinate",
+        "direction",
+        "amount",
+        "text",
+        "keys",
+        "value",
+        "seconds",
+    )
+private val indexKeys = setOf("element", "from_element", "to_element")
+private const val MAX_BATCH_STEPS = 16
+private const val MAX_BATCH_WAIT_SECONDS = 1.5
 private val controlActions =
     mapOf(
         "click" to "click",
@@ -52,6 +76,60 @@ private fun computerObject(text: String): JSONObject? =
         (parser.nextValue() as? JSONObject)?.takeIf { parser.nextClean() == '\u0000' }
     }.getOrNull()
 
+private fun isValidWaitSeconds(
+    args: JSONObject,
+    maxSeconds: Double,
+): Boolean {
+    if (!args.has("seconds")) return true
+    val raw = args.opt("seconds")
+    if (raw !is Number) return false
+    return if (raw is BigDecimal) {
+        raw >= BigDecimal.ZERO && raw <= BigDecimal.valueOf(maxSeconds)
+    } else {
+        val secs = raw.toDouble()
+        secs.isFinite() && java.lang.Double.compare(secs, 0.0) >= 0 && secs <= maxSeconds
+    }
+}
+
+private fun JSONObject.strictOptionalString(
+    key: String,
+    default: String,
+): String? = if (!has(key)) default else opt(key) as? String
+
+private fun validateCommonArgs(
+    action: String,
+    args: JSONObject,
+    isStep: Boolean,
+    stepIndex: Int,
+): Boolean {
+    if (isStep) {
+        if (action !in controlActions && action != "wait") return false
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k !in allowedStepKeys) return false
+            if (stepIndex > 0 && k in indexKeys) return false
+        }
+    }
+    if (args.has("mode") && args.opt("mode") !in views) return false
+    if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return false
+    if (args.has("modifiers") && args.optJSONArray("modifiers")?.length() != 0) return false
+    if (action == "click" && args.strictOptionalString("button", "left") !in allowedButtons) return false
+    if (action == "scroll") {
+        if (args.has("direction") && (args.opt("direction") as? String)?.lowercase(Locale.ROOT) !in allowedScrollDirections) return false
+        if (args.has("amount")) {
+            val amount = args.nativeInteger("amount") ?: return false
+            if (amount !in 1L..10L) return false
+        }
+    }
+    if (action == "wait") {
+        if (args.has("app")) return false
+        val limit = if (isStep) MAX_BATCH_WAIT_SECONDS else 30.0
+        if (!isValidWaitSeconds(args, limit)) return false
+    }
+    return true
+}
+
 internal fun phoneComputerExecution(
     detail: String,
     valid: () -> Boolean,
@@ -60,25 +138,29 @@ internal fun phoneComputerExecution(
     if (detail.length !in 2..16000) return null
     val args = computerObject(detail) ?: return null
     val action = args.opt("action") as? String ?: return null
-    if (action !in readerActions && action !in controlActions && action != "wait") return null
-    if (args.has("mode") && args.opt("mode") !in views) return null
-    if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return null
-    if (args.has("modifiers") && args.optJSONArray("modifiers")?.length() != 0) return null
-    if (action == "click" && args.optString("button", "left") !in allowedButtons) return null
-    if (action == "wait") {
-        if (args.has("app")) return null
-        if (args.has("seconds")) {
-            val raw = args.opt("seconds")
-            if (raw !is Number) return null
-            if (raw is BigDecimal) {
-                if (raw < BigDecimal.ZERO || raw > BigDecimal.valueOf(30)) return null
-            } else {
-                val secs = raw.toDouble()
-                if (!secs.isFinite() || java.lang.Double.compare(secs, 0.0) < 0 || secs > 30.0) return null
-            }
+    if (action == "run_steps") {
+        val topKeys = args.keys()
+        while (topKeys.hasNext()) {
+            if (topKeys.next() !in allowedRunStepsKeys) return null
         }
+        if (args.has("mode") && args.opt("mode") !in views) return null
+        if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return null
+        val steps = args.optJSONArray("steps") ?: return null
+        if (steps.length() !in 1..MAX_BATCH_STEPS) return null
+        val expectedSteps = mutableListOf<JSONObject>()
+        for (i in 0 until steps.length()) {
+            val stepObj = steps.optJSONObject(i) ?: return null
+            val stepAction = stepObj.opt("action") as? String ?: return null
+            if (!validateCommonArgs(stepAction, stepObj, isStep = true, stepIndex = i)) return null
+            if (stepAction != "wait") expectedSteps += stepObj
+        }
+        if (expectedSteps.isEmpty() && args.opt("capture_after") == true) return null
+        return PhoneComputerProtocol(action, args, expectedSteps, valid, perform)
     }
-    return PhoneComputerProtocol(action, args, valid, perform)
+    if (action !in readerActions && action !in controlActions && action != "wait") return null
+    if (!validateCommonArgs(action, args, isStep = false, stepIndex = 0)) return null
+    val expectedSteps = if (action in controlActions) listOf(args) else emptyList()
+    return PhoneComputerProtocol(action, args, expectedSteps, valid, perform)
 }
 
 private fun driverTools(): String {
@@ -107,7 +189,13 @@ private fun driverTools(): String {
         if (name == "press_key") {
             fields.put("key", JSONObject().put("enum", JSONArray(allowedKeys.toList())))
         }
-        if (name == "get_window_state") fields.put("tree_format", JSONObject().put("enum", JSONArray().put("elements")))
+        if (name == "type_text") {
+            fields.put("literal", JSONObject().put("type", "boolean"))
+        }
+        if (name == "get_window_state") {
+            fields.put("tree_format", JSONObject().put("enum", JSONArray().put("elements")))
+            fields.put("include_screenshot", JSONObject().put("type", "boolean"))
+        }
         tools.put(JSONObject().put("name", name).put("inputSchema", JSONObject().put("properties", fields)))
     }
     return JSONObject()
@@ -125,13 +213,15 @@ private fun driverTools(): String {
 private class PhoneComputerProtocol(
     private val action: String,
     private val request: JSONObject,
+    private val expectedSteps: List<JSONObject>,
     private val valid: () -> Boolean,
     private val perform: suspend (PhoneComputerCall) -> JSONObject,
 ) : PhoneExecution {
     private val lock = Mutex()
 
     @Volatile private var closed = false
-    private var acted = false
+    private var stepCursor = 0
+    private var batchStopped = false
     private var captured = false
     private var driver: String? = null
     private var discovered = false
@@ -168,6 +258,17 @@ private class PhoneComputerProtocol(
             ) {
                 return@withLock ok(driverTools())
             }
+            if (input == null && line.startsWith("cua-driver stop --socket ")) {
+                val rest = line.removePrefix("cua-driver stop --socket ")
+                val stopPath = rest.substringBefore(" ")
+                val validStop =
+                    socket.matches(stopPath) &&
+                        (
+                            rest == stopPath ||
+                                rest == "$stopPath >/dev/null 2>&1; rm -f $stopPath.alive '$stopPath.log'"
+                        )
+                return@withLock if (validStop) ok("") else refused()
+            }
             if (input != null || !line.startsWith("touch ")) return@withLock refused()
             val path = line.removePrefix("touch ").substringBefore(".alive; ")
             if (!socket.matches(path)) return@withLock refused()
@@ -184,58 +285,99 @@ private class PhoneComputerProtocol(
             val id = params.opt("session") as? String ?: return@withLock refused()
             if (!sessionId.matches(id) || driver?.let { it != id } == true) return@withLock refused()
             driver = id
+            val matchedStep: JSONObject
+            val mode = if (name == "get_desktop_state") "vision" else request.optString("mode", "som")
             when (name) {
                 "start_session", "end_session", "set_config" -> return@withLock ok("""{"ok":true}""")
                 "get_config" -> return@withLock ok("""{"capture_scope":"window"}""")
                 "list_apps", "list_windows" -> {
-                    if (action == "wait" || discovered && name == "list_windows" || action !in readerActions) {
+                    if (action == "wait" || action == "run_steps" || discovered && name == "list_windows" || action !in readerActions) {
                         return@withLock refused()
                     }
                     if (name == "list_windows") discovered = true
                     if (name == "list_apps" && action != "list_apps" && request.optString("app").isBlank()) return@withLock refused()
+                    matchedStep = request
                 }
                 "get_window_state", "get_desktop_state" -> {
-                    val allowed = action == "capture" || acted && request.opt("capture_after") == true
+                    val allowed =
+                        action == "capture" ||
+                            (
+                                request.opt("capture_after") == true &&
+                                    (
+                                        (action != "run_steps" && stepCursor > 0) ||
+                                            (action == "run_steps" && (stepCursor == expectedSteps.size || batchStopped && stepCursor > 0))
+                                    )
+                            )
                     if (!allowed || captured) return@withLock refused()
                     captured = true
+                    matchedStep = request
                 }
                 else -> {
-                    if (acted || !matches(name, params)) return@withLock refused()
-                    acted = true
+                    if (name == "bring_to_front") {
+                        if (stepCursor > 0 || action != "focus_app" || request.opt("bring_to_front") != true) {
+                            if (action == "run_steps") batchStopped = true
+                            return@withLock refused()
+                        }
+                        matchedStep = request
+                        stepCursor = expectedSteps.size + 1
+                    } else {
+                        if (batchStopped || stepCursor >= expectedSteps.size) return@withLock refused()
+                        val expected = expectedSteps[stepCursor]
+                        if (!matchesStep(expected, name, params)) {
+                            if (action == "run_steps") batchStopped = true
+                            return@withLock refused()
+                        }
+                        matchedStep = expected
+                        stepCursor++
+                    }
                 }
             }
-            val mode = if (name == "get_desktop_state") "vision" else request.optString("mode", "som")
-            val result = perform(PhoneComputerCall(name, params, mode, acted && captured, request))
+            val mutating = name !in setOf("list_apps", "list_windows", "get_window_state", "get_desktop_state")
+            val isFollowUp = action == "run_steps" && mutating && stepCursor > 1
+            var stepSucceeded = false
+            val result =
+                try {
+                    perform(PhoneComputerCall(name, params, mode, stepCursor > 0 && captured, matchedStep, batchStep = isFollowUp)).also {
+                        stepSucceeded = !it.optBoolean("isError") && it.opt("ok") != false
+                    }
+                } finally {
+                    if (action == "run_steps" && mutating && !stepSucceeded) batchStopped = true
+                }
             if (!valid() || closed) throw SecurityException()
             val data = result.toString()
-            if (data.length > 1_048_576 || data.toByteArray().size > 1_048_576) return@withLock refused()
+            if (data.length > 1_048_576 || data.toByteArray().size > 1_048_576) {
+                if (action == "run_steps" && mutating) batchStopped = true
+                return@withLock refused()
+            }
             ok(data)
         }
 
-    private fun matches(
+    private fun matchesStep(
+        targetReq: JSONObject,
         name: String,
         params: JSONObject,
     ): Boolean {
-        if (name == "bring_to_front") return action == "focus_app" && request.opt("bring_to_front") == true
-        if (name != controlActions[action] || params.has("modifier")) return false
+        val targetAction = targetReq.opt("action") as? String ?: return false
+        if (name != controlActions[targetAction] || params.has("modifier")) return false
         if (params.has("modifiers")) {
             val mods = params.optJSONArray("modifiers")
             if (mods == null || mods.length() > 0) return false
         }
         if (name != "drag") {
-            if (request.has("element") && request.nativeInteger("element") == null) return false
+            if (targetReq.has("element") && targetReq.nativeInteger("element") == null) return false
             if (params.has("element_index") && params.nativeInteger("element_index") == null) return false
-            if (params.nativeInteger("element_index") != request.nativeInteger("element")) return false
-            val xy = request.optJSONArray("coordinate")
+            if (params.nativeInteger("element_index") != targetReq.nativeInteger("element")) return false
+            val xy = targetReq.optJSONArray("coordinate")
             if (params.has("x") || params.has("y")) {
                 if (xy == null || xy.length() != 2 || xy.opt(0) != params.opt("x") || xy.opt(1) != params.opt("y")) return false
             }
         }
         return when (name) {
             "click" -> {
-                val button = params.optString("button", "left")
+                val button = params.strictOptionalString("button", "left") ?: return false
+                val reqButton = targetReq.strictOptionalString("button", "left") ?: return false
                 button in allowedButtons &&
-                    button == request.optString("button", "left") &&
+                    button == reqButton &&
                     (
                         params.nativeInteger("element_index") != null ||
                             params.nativeInteger("x") != null &&
@@ -247,36 +389,39 @@ private class PhoneComputerProtocol(
                     params.nativeInteger("x") != null &&
                     params.nativeInteger("y") != null
             "scroll" -> {
-                val direction = params.optString("direction", "down").lowercase()
-                val reqDirection = request.optString("direction", "down").lowercase()
-                val reqAmount = if (request.has("amount")) request.nativeInteger("amount") else null
+                val direction = params.strictOptionalString("direction", "down")?.lowercase(Locale.ROOT) ?: return false
+                val reqDirection = targetReq.strictOptionalString("direction", "down")?.lowercase(Locale.ROOT) ?: return false
+                val reqAmount = if (targetReq.has("amount")) targetReq.nativeInteger("amount") else null
                 val amountOk =
                     when {
                         reqAmount != null ->
                             params.has("amount") &&
                                 params.nativeInteger("amount") == reqAmount &&
                                 reqAmount in 1L..10L
-                        request.has("amount") -> false
-                        else -> !params.has("amount") || params.nativeInteger("amount") == 1L
+                        targetReq.has("amount") -> false
+                        else -> !params.has("amount") || params.nativeInteger("amount") in setOf(1L, 3L)
                     }
                 direction == reqDirection && direction in allowedScrollDirections && amountOk
             }
-            "drag" -> matchesDrag(params)
-            "type_text" -> params.opt("text") is String && params.opt("text") == request.opt("text")
-            "set_value" -> params.opt("value") is String && params.opt("value") == request.opt("value")
+            "drag" -> matchesDrag(targetReq, params)
+            "type_text" -> params.opt("text") is String && params.opt("text") == targetReq.opt("text")
+            "set_value" -> params.opt("value") is String && params.opt("value") == targetReq.opt("value")
             "press_key" -> {
                 val key = params.optString("key").lowercase()
-                key.equals(request.optString("keys"), ignoreCase = true) && key in allowedKeys
+                key.equals(targetReq.optString("keys"), ignoreCase = true) && key in allowedKeys
             }
             else -> false
         }
     }
 
-    private fun matchesDrag(params: JSONObject): Boolean {
+    private fun matchesDrag(
+        targetReq: JSONObject,
+        params: JSONObject,
+    ): Boolean {
         val fromEl = params.nativeInteger("from_element")
         val toEl = params.nativeInteger("to_element")
         val hasElements = params.has("from_element") || params.has("to_element")
-        val hasReqElements = request.has("from_element") || request.has("to_element")
+        val hasReqElements = targetReq.has("from_element") || targetReq.has("to_element")
         if (hasReqElements && !hasElements) return false
         val fromX = params.nativeInteger("from_x")
         val fromY = params.nativeInteger("from_y")
@@ -288,23 +433,23 @@ private class PhoneComputerProtocol(
         if (hasElements && hasAnyCoordKey) return false
         if (hasElements) {
             if (fromEl == null || toEl == null) return false
-            if (fromEl != request.nativeInteger("from_element") || toEl != request.nativeInteger("to_element")) return false
+            if (fromEl != targetReq.nativeInteger("from_element") || toEl != targetReq.nativeInteger("to_element")) return false
         }
         if (hasAnyCoordKey) {
             if (fromX == null || fromY == null || toX == null || toY == null) return false
-            val fromCoord = request.optJSONArray("from_coordinate")
-            val toCoord = request.optJSONArray("to_coordinate")
+            val fromCoord = targetReq.optJSONArray("from_coordinate")
+            val toCoord = targetReq.optJSONArray("to_coordinate")
             val fromOk =
                 if (fromCoord != null) {
                     fromCoord.length() == 2 && fromCoord.opt(0) == params.opt("from_x") && fromCoord.opt(1) == params.opt("from_y")
                 } else {
-                    fromX == request.nativeInteger("from_x") && fromY == request.nativeInteger("from_y")
+                    fromX == targetReq.nativeInteger("from_x") && fromY == targetReq.nativeInteger("from_y")
                 }
             val toOk =
                 if (toCoord != null) {
                     toCoord.length() == 2 && toCoord.opt(0) == params.opt("to_x") && toCoord.opt(1) == params.opt("to_y")
                 } else {
-                    toX == request.nativeInteger("to_x") && toY == request.nativeInteger("to_y")
+                    toX == targetReq.nativeInteger("to_x") && toY == targetReq.nativeInteger("to_y")
                 }
             if (!fromOk || !toOk) return false
         }

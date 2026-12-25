@@ -139,14 +139,14 @@ internal class PhoneComputerView(
                         .put("label", element.label.take(160))
                 if (element.checkable) item.put("checked", element.checked)
                 if (box != null) {
-                    item.put(
-                        "frame",
+                    val rectObj =
                         JSONObject()
                             .put("x", box.left)
                             .put("y", box.top)
                             .put("w", box.width)
-                            .put("h", box.height),
-                    )
+                            .put("h", box.height)
+                    item.put("frame", rectObj)
+                    if (pixels != null) item.put("screenshot_frame", JSONObject(rectObj.toString()))
                 }
                 elements.put(item)
             }
@@ -157,7 +157,18 @@ internal class PhoneComputerView(
             .put("window_id", window)
             .put("element_count", elements.length())
             .put("elements", elements)
-            .also {
+            .also { out ->
+                pixels?.area?.let { area ->
+                    out.put(
+                        "window_bounds",
+                        JSONObject()
+                            .put("x", area.left)
+                            .put("y", area.top)
+                            .put("w", area.width)
+                            .put("h", area.height),
+                    )
+                }
+            }.also {
                 if (frame.truncated) it.put("truncated", true)
                 if (png != null && mode != "ax") it.put("screenshot_png_b64", png)
             }

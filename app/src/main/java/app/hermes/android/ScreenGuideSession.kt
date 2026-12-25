@@ -20,6 +20,19 @@ import java.util.UUID
 import kotlin.coroutines.resume
 
 /** One explicit grant. A tool call borrows the foreground window; idle time never reads the screen. */
+private fun PhoneComputerCall.isViewlessBatchFollowUp(): Boolean =
+    batchStep &&
+        name in setOf("type_text", "set_value", "press_key", "scroll") &&
+        !args.has("element_index") &&
+        !args.has("from_element") &&
+        !args.has("to_element") &&
+        !args.has("x") &&
+        !args.has("y") &&
+        !args.has("from_x") &&
+        !args.has("from_y") &&
+        !args.has("to_x") &&
+        !args.has("to_y")
+
 internal class ScreenGuideSession(
     private val service: PhoneAssistService,
     val source: GuideSource,
@@ -110,7 +123,7 @@ internal class ScreenGuideSession(
 
     private fun restricted() = computerFailure("not_allowed", "Unavailable in this app or screen.")
 
-    private fun unknown() = computerFailure("outcome_unknown", "Input may have arrived. The outcome is unknown.")
+    private fun unknown() = computerFailure("timeout_outcome_unknown", "Input may have arrived. The outcome is unknown.")
 
     private fun accepted() = JSONObject().put("ok", true).put("message", "Action accepted by Android.")
 
@@ -180,8 +193,16 @@ internal class ScreenGuideSession(
                 if (call.name == "get_window_state" && !call.after && !matches(params, frame)) return stale()
                 return capture(owner, call, frame)
             }
-            val seen = views.remove(owner) ?: return stale()
-            if (!seen.frame.sameWindow(frame) || !matches(params, frame)) return stale()
+            val seen =
+                if (call.isViewlessBatchFollowUp()) {
+                    views.remove(owner)
+                    if (!matches(params, frame)) return stale()
+                    null
+                } else {
+                    val cached = views.remove(owner) ?: return stale()
+                    if (!cached.frame.sameWindow(frame) || !matches(params, frame)) return stale()
+                    cached
+                }
             if (!grant.canControl(page.pkg)) return restricted()
             return apply(call, seen, frame)
         } finally {
@@ -287,7 +308,8 @@ internal class ScreenGuideSession(
                     (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 250).toInt(),
                 )
             }
-        val image = if (canCapture) picture(frame, count, call.mode == "som") else null
+        val wantShot = call.mode == "vision" || call.args.opt("include_screenshot") != false
+        val image = if (canCapture && wantShot) picture(frame, count, call.mode == "som", allowSamePackageTooltip = true) else null
         val latest = reader.read()
         if (!live() || latest == null || !latest.sameWindow(frame)) return stale()
         if (image == null && count == 0) return restricted()
@@ -302,20 +324,59 @@ internal class ScreenGuideSession(
         frame: PhoneFrame,
         count: Int,
         mark: Boolean,
-    ): Pair<PhonePixels, String>? {
+        allowSamePackageTooltip: Boolean = false,
+    ): Pair<PhonePixels, String>? =
+        when (val result = capturePixels(frame, count, mark, allowSamePackageTooltip)) {
+            is PixelCapture.Captured -> result.pixels to result.png
+            PixelCapture.Stale, PixelCapture.Restricted -> null
+        }
+
+    private sealed interface PixelCapture {
+        class Captured(
+            val pixels: PhonePixels,
+            val png: String,
+        ) : PixelCapture
+
+        data object Stale : PixelCapture
+
+        data object Restricted : PixelCapture
+    }
+
+    private suspend fun capturePixels(
+        frame: PhoneFrame,
+        count: Int,
+        mark: Boolean,
+        allowSamePackageTooltip: Boolean = false,
+    ): PixelCapture {
         val wait = nextCapture - SystemClock.uptimeMillis()
         if (wait > 0L) delay(wait)
-        val before = reader.read()
-        if (!canCapture || before == null || !before.sameWindow(frame)) return null
-        val proof = service.visualEvidence(this, null, viewport = true) ?: return null
+        if (!live() || !canCapture) return PixelCapture.Restricted
+        val before = reader.read() ?: return PixelCapture.Restricted
+        if (!before.sameWindow(frame)) return PixelCapture.Stale
+        val proof =
+            service.visualEvidence(
+                this,
+                null,
+                viewport = true,
+                allowSamePackageTooltip = allowSamePackageTooltip,
+            ) ?: return PixelCapture.Restricted
         val area = proof.geometry.visible
         nextCapture = SystemClock.uptimeMillis() + 360L
-        val image = service.selectedImage(proof, area) ?: return null
+        val image = service.selectedImage(proof, area) ?: return PixelCapture.Restricted
         return try {
             val hasVisibleEditable = before.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
-            image.encodePhoneView(frame, area, count, mark, hasVisibleEditable)?.takeIf {
-                val after = service.visualEvidence(this, null, viewport = true)
-                canCapture && after != null && after.sameWindowAndSecurity(proof)
+            val encoded = image.encodePhoneView(frame, area, count, mark, hasVisibleEditable) ?: return PixelCapture.Restricted
+            val after =
+                service.visualEvidence(
+                    this,
+                    null,
+                    viewport = true,
+                    allowSamePackageTooltip = allowSamePackageTooltip,
+                )
+            when {
+                !live() || !canCapture || after == null -> PixelCapture.Restricted
+                !after.sameWindowAndSecurity(proof) -> PixelCapture.Stale
+                else -> PixelCapture.Captured(encoded.first, encoded.second)
             }
         } finally {
             image.recycle()
@@ -324,20 +385,26 @@ internal class ScreenGuideSession(
 
     private suspend fun apply(
         call: PhoneComputerCall,
-        seen: PhoneComputerView,
+        seen: PhoneComputerView?,
         liveFrame: PhoneFrame,
     ): JSONObject {
         val args = call.args
-        if (call.name == "drag") return drag(seen, args, liveFrame)
+        if (call.name == "drag") return drag(seen ?: return stale(), args, liveFrame)
         val index = args.nativeInteger("element_index")
-        val item = if (index != null) seen.locate(index, args.opt("element_token") as? String) ?: return stale() else null
+        val item =
+            if (index != null) {
+                (seen ?: return stale()).locate(index, args.opt("element_token") as? String) ?: return stale()
+            } else {
+                null
+            }
         val step: PhoneStep
         val target: PhoneElement
         var text: String? = null
         when (call.name) {
             "click" -> {
-                if (args.optString("button", "left") == "right") return longClick(seen, item, args, liveFrame)
-                if (item == null) return clickAt(seen, args, liveFrame)
+                val requiredSeen = seen ?: return stale()
+                if (args.optString("button", "left") == "right") return longClick(requiredSeen, item, args, liveFrame)
+                if (item == null) return clickAt(requiredSeen, args, liveFrame)
                 val liveIdx = locateTargetElementIndex(item, liveFrame.elements) ?: return stale()
                 target = liveFrame.elements[liveIdx]
                 step = if (target.role == PhoneRole.Editor) PhoneStep.Focus else PhoneStep.Open
@@ -346,19 +413,24 @@ internal class ScreenGuideSession(
                     val box = target.box() ?: return stale()
                     val px = box.left + box.width / 2
                     val py = box.top + box.height / 2
-                    if (hasForbiddenVisualOverlap(liveFrame, seen.pixels, px, py, box, target.checkable) ||
-                        !verifyElementGesturePixels(
+                    if (hasForbiddenVisualOverlap(liveFrame, requiredSeen.pixels, px, py, box, target.checkable)) {
+                        return restricted()
+                    }
+                    when (
+                        verifyElementGesturePixels(
                             liveFrame,
-                            seen.pixels,
+                            requiredSeen.pixels,
                             listOf(GestureTarget(px, py, box, target.label, target.checkable)),
                         )
                     ) {
-                        return restricted()
+                        PixelCheck.Verified -> Unit
+                        PixelCheck.Stale -> return stale()
+                        PixelCheck.Restricted -> return restricted()
                     }
                 }
             }
-            "right_click" -> return longClick(seen, item, args, liveFrame)
-            "double_click" -> return doubleClick(seen, item, args, liveFrame)
+            "right_click" -> return longClick(seen ?: return stale(), item, args, liveFrame)
+            "double_click" -> return doubleClick(seen ?: return stale(), item, args, liveFrame)
             "scroll" -> return scroll(liveFrame, item, args)
             "press_key" -> {
                 val key = args.optString("key").lowercase()
@@ -374,7 +446,28 @@ internal class ScreenGuideSession(
                         if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) accepted() else unknown()
                     "enter", "return" -> {
                         if (!grant.fill) return restricted()
-                        if (!verifyDestructiveSafe(liveFrame, seen.pixels, targetLabel = null)) return restricted()
+                        val seenPixels = seen?.pixels
+                        val safe =
+                            if (seenPixels != null || call.mode == "ax") {
+                                verifyDestructiveSafe(liveFrame, seenPixels, targetLabel = null)
+                            } else {
+                                val prevImaging = imaging
+                                imaging = true
+                                try {
+                                    when (val cap = capturePixels(liveFrame, 0, false, allowSamePackageTooltip = false)) {
+                                        is PixelCapture.Captured -> {
+                                            val latest = reader.read() ?: return restricted()
+                                            if (!latest.sameWindow(liveFrame)) return stale()
+                                            !isDestructiveScreen(latest, cap.pixels)
+                                        }
+                                        PixelCapture.Stale -> return stale()
+                                        PixelCapture.Restricted -> return restricted()
+                                    }
+                                } finally {
+                                    imaging = prevImaging
+                                }
+                            }
+                        if (!safe) return restricted()
                         when (reader.imeEnter(liveFrame)) {
                             PhoneSubmission.Accepted -> accepted()
                             PhoneSubmission.Stale -> stale()
@@ -625,34 +718,53 @@ internal class ScreenGuideSession(
         return false
     }
 
+    private enum class PixelCheck {
+        Verified,
+        Stale,
+        Restricted,
+    }
+
     private suspend fun verifyElementGesturePixels(
         frame: PhoneFrame,
         seenPixels: PhonePixels?,
         targets: List<GestureTarget>,
-    ): Boolean {
+    ): PixelCheck {
         if (seenPixels == null) {
-            return targets.all { target ->
-                frame.redactedBoxes.none { it.intersects(target.area) || it.contains(target.px, target.py) } &&
-                    !hasForbiddenVisualOverlap(frame, null, target.px, target.py, target.area, target.checkable) &&
-                    !isBlockedAffirmativePoint(frame, null, target.px, target.py, target.area, target.label)
-            }
+            val safe =
+                targets.all { target ->
+                    frame.redactedBoxes.none { it.intersects(target.area) || it.contains(target.px, target.py) } &&
+                        !hasForbiddenVisualOverlap(frame, null, target.px, target.py, target.area, target.checkable) &&
+                        !isBlockedAffirmativePoint(frame, null, target.px, target.py, target.area, target.label)
+                }
+            return if (safe) PixelCheck.Verified else PixelCheck.Restricted
         }
+        if (!live()) return PixelCheck.Restricted
         val prevImaging = imaging
         imaging = true
         return try {
-            val fresh = picture(frame, 0, false)?.first ?: return false
-            if (fresh.area != seenPixels.area) return false
-            val latest = reader.read() ?: return false
-            if (!latest.sameWindow(frame)) return false
-            targets.all { target ->
+            val fresh =
+                when (val captured = capturePixels(frame, 0, false)) {
+                    is PixelCapture.Captured -> captured.pixels
+                    PixelCapture.Stale -> return PixelCheck.Stale
+                    PixelCapture.Restricted -> return PixelCheck.Restricted
+                }
+            val latest = reader.read() ?: return PixelCheck.Restricted
+            if (targets.any { target ->
+                    latest.redactedBoxes.any { it.intersects(target.area) || it.contains(target.px, target.py) } ||
+                        hasForbiddenVisualOverlap(latest, fresh, target.px, target.py, target.area, target.checkable) ||
+                        isBlockedAffirmativePoint(latest, fresh, target.px, target.py, target.area, target.label)
+                }
+            ) {
+                return PixelCheck.Restricted
+            }
+            if (fresh.area != seenPixels.area || !latest.sameWindow(frame)) return PixelCheck.Stale
+            for (target in targets) {
                 val localArea =
                     visibleLocalTargetBox(seenPixels.area, target.area, target.px, target.py)
-                        ?: return@all false
-                seenPixels.regionMatches(fresh, localArea) &&
-                    latest.redactedBoxes.none { it.intersects(target.area) || it.contains(target.px, target.py) } &&
-                    !hasForbiddenVisualOverlap(latest, fresh, target.px, target.py, target.area, target.checkable) &&
-                    !isBlockedAffirmativePoint(latest, fresh, target.px, target.py, target.area, target.label)
+                        ?: return PixelCheck.Stale
+                if (!seenPixels.regionMatches(fresh, localArea)) return PixelCheck.Stale
             }
+            PixelCheck.Verified
         } finally {
             imaging = prevImaging
         }
@@ -840,14 +952,19 @@ internal class ScreenGuideSession(
             val box = liveMatched.box() ?: return stale()
             val px = box.left + box.width / 2
             val py = box.top + box.height / 2
-            if (hasForbiddenVisualOverlap(liveFrame, view.pixels, px, py, box, liveMatched.checkable) ||
-                !verifyElementGesturePixels(
+            if (hasForbiddenVisualOverlap(liveFrame, view.pixels, px, py, box, liveMatched.checkable)) {
+                return restricted()
+            }
+            when (
+                verifyElementGesturePixels(
                     liveFrame,
                     view.pixels,
                     listOf(GestureTarget(px, py, box, liveMatched.label, liveMatched.checkable)),
                 )
             ) {
-                return restricted()
+                PixelCheck.Verified -> Unit
+                PixelCheck.Stale -> return stale()
+                PixelCheck.Restricted -> return restricted()
             }
             return submit(liveFrame, liveMatched, PhoneStep.LongClick, null)
         }
@@ -873,13 +990,18 @@ internal class ScreenGuideSession(
             ) {
                 return restricted()
             }
-        } else if (!verifyElementGesturePixels(
-                resolved.latest,
-                view.pixels,
-                listOf(GestureTarget(px, py, area, resolved.hitLabel.orEmpty(), resolved.checkable)),
-            )
-        ) {
-            return restricted()
+        } else {
+            when (
+                verifyElementGesturePixels(
+                    resolved.latest,
+                    view.pixels,
+                    listOf(GestureTarget(px, py, area, resolved.hitLabel.orEmpty(), resolved.checkable)),
+                )
+            ) {
+                PixelCheck.Verified -> Unit
+                PixelCheck.Stale -> return stale()
+                PixelCheck.Restricted -> return restricted()
+            }
         }
         if (service.visualEvidence(this, area, px to py) == null ||
             !service.permitsControl(this, PhoneStep.Open, liveFrame.packageName, liveFrame.window) ||
@@ -921,16 +1043,21 @@ internal class ScreenGuideSession(
             ) {
                 return restricted()
             }
-        } else if (!verifyElementGesturePixels(
-                resolved.latest,
-                view.pixels,
-                listOf(GestureTarget(px, py, area, resolved.hitLabel.orEmpty(), resolved.checkable)),
-            )
-        ) {
-            return restricted()
+        } else {
+            when (
+                verifyElementGesturePixels(
+                    resolved.latest,
+                    view.pixels,
+                    listOf(GestureTarget(px, py, area, resolved.hitLabel.orEmpty(), resolved.checkable)),
+                )
+            ) {
+                PixelCheck.Verified -> Unit
+                PixelCheck.Stale -> return stale()
+                PixelCheck.Restricted -> return restricted()
+            }
         }
         if (service.visualEvidence(this, area, px to py) == null ||
-            !service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) ||
+            !service.permitsControl(this, PhoneStep.Open, liveFrame.packageName, liveFrame.window) ||
             !live() ||
             covered(areaRect)
         ) {
@@ -974,8 +1101,10 @@ internal class ScreenGuideSession(
                     GestureTarget(fromPoint.first, fromPoint.second, fromArea, freshFrom.label, freshFrom.checkable),
                     GestureTarget(toPoint.first, toPoint.second, toArea, freshTo.label, freshTo.checkable),
                 )
-            if (!verifyElementGesturePixels(latest, view.pixels, dragTargets)) {
-                return restricted()
+            when (verifyElementGesturePixels(latest, view.pixels, dragTargets)) {
+                PixelCheck.Verified -> Unit
+                PixelCheck.Stale -> return stale()
+                PixelCheck.Restricted -> return restricted()
             }
             latestRedacted = latest.redactedBoxes
             usedCoords = false
@@ -1097,14 +1226,20 @@ internal class ScreenGuideSession(
             }
             val box = interactiveHit.box() ?: return restricted()
             if (hasForbiddenVisualOverlap(frame, pixels, px, py, box, interactiveHit.checkable) ||
-                isBlockedAffirmativePoint(frame, pixels, px, py, box, interactiveHit.label) ||
-                !verifyElementGesturePixels(
+                isBlockedAffirmativePoint(frame, pixels, px, py, box, interactiveHit.label)
+            ) {
+                return restricted()
+            }
+            when (
+                verifyElementGesturePixels(
                     frame,
                     pixels,
                     listOf(GestureTarget(px, py, box, interactiveHit.label, interactiveHit.checkable)),
                 )
             ) {
-                return restricted()
+                PixelCheck.Verified -> Unit
+                PixelCheck.Stale -> return stale()
+                PixelCheck.Restricted -> return restricted()
             }
             return submit(frame, interactiveHit, PhoneStep.Open, null)
         }

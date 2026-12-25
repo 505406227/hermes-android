@@ -302,4 +302,115 @@ class GuideVisualTest {
         val page = GuideWindow("shop", 12)
         assertFalse(GuideVisualOwner(page, Any()) == GuideVisualOwner(page, Any()))
     }
+
+    @Test
+    fun samePackageSmallNonActiveTooltipAllowedWhileForeignAndLargePopupsBlocked() {
+        val screen = GuideVisualBox(0, 0, 1080, 2400)
+        val tooltip = GuideVisualBox(480, 160, 1050, 460)
+        assertTrue(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = false,
+                isInPictureInPictureMode = false,
+                popupPackage = "org.wikipedia.alpha",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = tooltip,
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = false,
+                isInPictureInPictureMode = false,
+                popupPackage = "com.evil.overlay",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = tooltip,
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = true,
+                isFocused = false,
+                isInPictureInPictureMode = false,
+                popupPackage = "org.wikipedia.alpha",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = tooltip,
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = false,
+                isInPictureInPictureMode = false,
+                popupPackage = "org.wikipedia.alpha",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = GuideVisualBox(0, 0, 1080, 1400),
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = true,
+                isInPictureInPictureMode = false,
+                popupPackage = "org.wikipedia.alpha",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = tooltip,
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = false,
+                isInPictureInPictureMode = true,
+                popupPackage = "org.wikipedia.alpha",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = tooltip,
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = false,
+                isInPictureInPictureMode = false,
+                popupPackage = " ",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = tooltip,
+                targetWindow = screen,
+            ),
+        )
+        assertFalse(
+            isAllowedSamePackageTooltipPopup(
+                isActive = false,
+                isFocused = false,
+                isInPictureInPictureMode = false,
+                popupPackage = "org.wikipedia.alpha",
+                targetPackage = "org.wikipedia.alpha",
+                popupBounds = GuideVisualBox(0, 0, 1080, 1200),
+                targetWindow = screen,
+            ),
+        )
+        assertTrue(isSafeSamePackageTooltipContent(listOf("Customize your toolbar", "Got it"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("Password"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("PIN code"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("验证码"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("验", "证", "码"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("支", "付"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("check", "out"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("密", "码"), hasVisibleEditable = true))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("确认删除"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("删除"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("去结算"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("删", "除"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("去", "结", "算"), hasVisibleEditable = false))
+        assertFalse(isSafeSamePackageTooltipContent(listOf("P", "I", "N"), hasVisibleEditable = false))
+        assertTrue(isWithinTooltipAreaBudget(1080L * 400L, screen))
+        assertFalse(isWithinTooltipAreaBudget(1080L * 700L + 1080L * 700L, screen))
+        assertFalse(isWithinTooltipAreaBudget(1080L * 1200L, screen))
+    }
 }
