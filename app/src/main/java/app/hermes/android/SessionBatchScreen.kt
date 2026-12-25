@@ -120,6 +120,7 @@ internal fun SessionBatchScreen(
     access: SessionBatchAccess,
     directory: List<DirectorySession> = emptyList(),
     fromDrawer: List<SessionSidebarItem>? = null,
+    botLabels: Map<String, String> = emptyMap(),
     onClose: (Set<String>) -> Unit,
 ) {
     val controller =
@@ -474,8 +475,9 @@ internal fun SessionBatchScreen(
                                 }
                                 if (distinctProfiles.size >= 2) {
                                     distinctProfiles.forEach { profile ->
+                                        val botLabel = botLabels[profile]?.takeIf(String::isNotBlank) ?: profile
                                         HermesFilterChip(
-                                            label = profile,
+                                            label = botLabel,
                                             selected = selectedBot == profile,
                                             onClick = { selectedBot = if (selectedBot == profile) null else profile },
                                             modifier = Modifier.heightIn(min = dimens.sizes.minTouchTarget),
@@ -750,6 +752,7 @@ internal fun SessionBatchScreen(
                     isDelete = action == SessionBatchAction.DELETE || drawer,
                     driftReason = reviewDriftReason,
                     onDismiss = { inspectRowKey = null },
+                    botLabels = botLabels,
                 )
             }
         }
@@ -1007,7 +1010,7 @@ private fun BatchSelectionRow(
                             when (effectiveRowUnread(row)) {
                                 true -> add("未读")
                                 false -> add("已读")
-                                null -> add("已读状态待核实")
+                                null -> add("已读状态未知")
                             }
                         }
                     Text(

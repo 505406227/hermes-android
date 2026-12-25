@@ -91,6 +91,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
+import app.hermes.android.designsystem.HermesShimmerPill
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 
@@ -126,6 +129,7 @@ internal data class SessionChoiceControls(
     val firstTurn: Boolean = false,
     val preferences: SessionModelPreferences? = null,
     val recheck: (() -> Unit)? = null,
+    val hydrating: Boolean = false,
 ) {
     val enabled: Boolean get() = !state.applying && !busy && !compacting && confirmation == null
 
@@ -215,7 +219,7 @@ internal fun resolveEffortStatus(controls: SessionChoiceControls): ChoiceButtonS
             when (pending.review) {
                 ChoiceReview.Waiting ->
                     ChoiceButtonStatus("待切 · ${reasoningEffortLabel(pending.effort)}", pending.hint, ChoiceStatusTone.Active)
-                ChoiceReview.Unverified -> ChoiceButtonStatus("待核对", pending.hint, ChoiceStatusTone.Warning)
+                ChoiceReview.Unverified -> ChoiceButtonStatus("未确认", pending.hint, ChoiceStatusTone.Warning)
                 ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
             }
         controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
@@ -230,7 +234,7 @@ internal fun resolveModelStatus(controls: SessionChoiceControls): ChoiceButtonSt
         pending != null ->
             when (pending.review) {
                 ChoiceReview.Waiting -> ChoiceButtonStatus("待切换", pending.hint, ChoiceStatusTone.Active)
-                ChoiceReview.Unverified -> ChoiceButtonStatus("待核对", pending.hint, ChoiceStatusTone.Warning)
+                ChoiceReview.Unverified -> ChoiceButtonStatus("未确认", pending.hint, ChoiceStatusTone.Warning)
                 ChoiceReview.Different -> ChoiceButtonStatus("未生效", pending.hint, ChoiceStatusTone.Error)
             }
         controls.compacting -> ChoiceButtonStatus("整理中", "正在整理上下文，暂不可切换", ChoiceStatusTone.Neutral)
@@ -416,17 +420,61 @@ internal fun SessionChoiceBar(
             } else {
                 84.dp
             }
+        val showModelShimmer =
+            state.model.isBlank() &&
+                controls.catalog == null &&
+                state.modelIssue !in
+                setOf(
+                    ControlIssue.Offline,
+                    ControlIssue.Restricted,
+                    ControlIssue.Denied,
+                    ControlIssue.Unsupported,
+                    ControlIssue.Missing,
+                    ControlIssue.NewSession,
+                    ControlIssue.Busy,
+                ) &&
+                (
+                    controls.hydrating ||
+                        state.modelIssue == ControlIssue.Checking ||
+                        state.modelIssue == ControlIssue.Unknown ||
+                        state.modelIssue == null
+                )
+        val showReasoningShimmer =
+            showModelShimmer &&
+                state.supportedReasoningEfforts.isEmpty() &&
+                state.reasoningIssue !in
+                setOf(
+                    ControlIssue.Offline,
+                    ControlIssue.Restricted,
+                    ControlIssue.Denied,
+                    ControlIssue.Unsupported,
+                    ControlIssue.Model,
+                    ControlIssue.Missing,
+                )
         val showReasoningPill =
             controls.canShow(SessionMenu.Reasoning) ||
                 (
                     state.reasoningIssue != null &&
                         state.reasoningIssue != ControlIssue.Model &&
                         state.reasoningIssue != ControlIssue.Unsupported &&
-                        state.reasoningIssue != ControlIssue.Checking
+                        state.reasoningIssue != ControlIssue.Checking &&
+                        state.reasoningIssue != ControlIssue.Unknown
                 )
 
         @Composable
         fun ModelAnchorSlot(slotModifier: Modifier) {
+            if (showModelShimmer) {
+                Box(
+                    modifier = slotModifier.heightIn(min = if (borderless) 38.dp else HandTarget),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    HermesShimmerPill(
+                        width = if (cramped) 88.dp else 108.dp,
+                        height = if (borderless) 28.dp else 32.dp,
+                    )
+                }
+                return
+            }
             ChoiceAnchor(
                 controls,
                 SessionMenu.Models,
@@ -536,7 +584,7 @@ internal fun SessionChoiceBar(
                                     TextButton(
                                         onClick = check,
                                         modifier = Modifier.heightIn(min = HandTarget).testTag("reasoning-check-choice"),
-                                    ) { Text("核对") }
+                                    ) { Text("刷新") }
                                 }
                             }
                         }
@@ -548,7 +596,7 @@ internal fun SessionChoiceBar(
                                         isPendingEffort && pendingReasoning.review == ChoiceReview.Waiting ->
                                             "${reasoningEffortLabel(effort)} · 待切换"
                                         isPendingEffort && pendingReasoning.review == ChoiceReview.Unverified ->
-                                            "${reasoningEffortLabel(effort)} · 待核对"
+                                            "${reasoningEffortLabel(effort)} · 未确认"
                                         else -> reasoningEffortLabel(effort)
                                     },
                                 checked = state.reasoningEffort == effort,
@@ -568,6 +616,16 @@ internal fun SessionChoiceBar(
                         }
                     }
                 }
+            } else if (showReasoningShimmer) {
+                Box(
+                    modifier = Modifier.heightIn(min = if (borderless) 38.dp else HandTarget),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    HermesShimmerPill(
+                        width = if (cramped) 68.dp else 86.dp,
+                        height = if (borderless) 28.dp else 32.dp,
+                    )
+                }
             } else if (showReasoningPill) {
                 Box(Modifier.widthIn(min = HandTarget, max = 128.dp)) {
                     ChoiceButton(
@@ -586,8 +644,13 @@ internal fun SessionChoiceBar(
                     onClick = controls.resetFirstTurn,
                     modifier = Modifier.widthIn(max = 92.dp).testTag("first-model-reset").semantics { contentDescription = "恢复跟随 Bot" },
                 ) { Text("跟随") }
-            } else if (controls.recheck != null && (state.modelIssue?.canCheck == true || state.reasoningIssue?.canCheck == true)) {
-                HermesIconButton(AppIconName.Refresh, "重新核对可用功能", controls.recheck, compact = true)
+            } else if (controls.recheck != null &&
+                (
+                    state.modelIssue in setOf(ControlIssue.Offline, ControlIssue.Restricted) ||
+                        state.reasoningIssue in setOf(ControlIssue.Offline, ControlIssue.Restricted)
+                )
+            ) {
+                HermesIconButton(AppIconName.Refresh, "刷新", controls.recheck, compact = true)
             }
         }
 
@@ -663,8 +726,13 @@ private fun ChoiceButton(
             else -> scheme.surfaceContainerLow
         }
     val ink = scheme.onSurfaceVariant
-    val visibleIssue = issue?.takeUnless { tag == "session-model" && it == ControlIssue.Unsupported }
-    val activeStatus = if (issue == null) status else null
+    val visibleIssue =
+        issue?.takeUnless {
+            (tag == "session-model" && it == ControlIssue.Unsupported) ||
+                it == ControlIssue.Checking ||
+                it == ControlIssue.Unknown
+        }
+    val activeStatus = if (visibleIssue == null) status else null
     val statusColor =
         when (activeStatus?.tone) {
             ChoiceStatusTone.Active -> scheme.primary
@@ -1121,13 +1189,16 @@ private fun ModelList(
             Box(Modifier.weight(1f)) { ModelSearch(search, keyboardOwnerCurrent, scopeLabel = activeScopeLabel) }
             controls.catalog?.let { PickerQuotaButton(it, controls.catalogWatch) }
         }
-        val stale = state.modelIssue?.let { "上次读取的目录 · ${it.reason}" }
+        val stale =
+            state.modelIssue
+                ?.takeIf { it in setOf(ControlIssue.Offline, ControlIssue.Restricted, ControlIssue.Denied) }
+                ?.reason
         (controls.error ?: stale ?: library?.notice)?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(it, Modifier.weight(1f).padding(6.dp), style = MaterialTheme.typography.labelMedium, color = scheme.error)
                 val check = if (stale != null) controls.recheck else controls.retry
                 if (check != null && !controls.loading && (stale != null || controls.error != null)) {
-                    HermesIconButton(AppIconName.Refresh, "重新读取模型", check)
+                    HermesIconButton(AppIconName.Refresh, "刷新模型", check)
                 }
             }
         }
@@ -1162,7 +1233,7 @@ private fun ModelList(
                     TextButton(
                         onClick = check,
                         modifier = Modifier.heightIn(min = HandTarget).testTag("model-check-choice"),
-                    ) { Text("核对") }
+                    ) { Text("刷新") }
                 }
             }
         }
@@ -1258,7 +1329,12 @@ private fun ModelList(
             }
         }
         if (providers.isEmpty() && controls.loading) {
-            Box(Modifier.padding(14.dp)) { ResponseWaitingDots(LocalPalette.current, "读取模型") }
+            HermesShimmerList(
+                count = 5,
+                lines = 2,
+                showLeadingCircle = false,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
         } else if (providers.isEmpty()) {
             Column(
                 Modifier.fillMaxWidth().padding(14.dp).testTag("model-empty-state"),
@@ -1485,7 +1561,7 @@ private fun UsageRing(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (fraction == null) {
-                    Text("—", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    HermesShimmerBox(modifier = Modifier.size(15.dp), shape = CircleShape)
                 } else {
                     Canvas(Modifier.size(15.dp)) {
                         val stroke = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round)
@@ -1513,7 +1589,7 @@ private fun UsageRing(
                 contentAlignment = Alignment.Center,
             ) {
                 if (fraction == null) {
-                    Text("—", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                    HermesShimmerBox(modifier = Modifier.size(16.dp), shape = CircleShape)
                 } else {
                     Canvas(Modifier.size(16.dp)) {
                         val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)

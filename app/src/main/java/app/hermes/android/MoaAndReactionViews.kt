@@ -34,10 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -59,6 +57,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import app.hermes.android.designsystem.HermesMotionTokens
 import app.hermes.android.designsystem.hermesChevron
 import app.hermes.android.designsystem.hermesEnter
@@ -78,47 +78,49 @@ internal fun ReactionPicker(
     react: (String) -> Unit,
     dismiss: () -> Unit,
 ) {
-    AlertDialog(
-        title = { Text(if (selected == null) "添加回应" else "更换回应") },
+    val colors = MaterialTheme.colorScheme
+    val capsuleShape = RoundedCornerShape(24.dp)
+    Popup(
+        alignment = Alignment.TopCenter,
         onDismissRequest = dismiss,
-        text = {
-            FlowRow(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (emoji in MESSAGE_REACTION_EMOJIS) {
-                    val picked = emoji == selected
-                    val label = if (picked) "当前回应 $emoji" else "回应 $emoji"
-                    val colors = MaterialTheme.colorScheme
-                    Box(
-                        Modifier
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(if (picked) colors.primaryContainer else colors.surfaceContainerHigh)
-                            .clickable(enabled = !picked, role = Role.Button) {
-                                dismiss()
-                                react(emoji)
-                            }.semantics { contentDescription = label }
-                            .heightIn(min = HandTarget)
-                            .widthIn(min = HandTarget)
-                            .padding(8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(emoji, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleLarge)
-                    }
+        properties = PopupProperties(focusable = true),
+    ) {
+        FlowRow(
+            modifier =
+                Modifier
+                    .matteTonalSurface(
+                        shape = capsuleShape,
+                        containerColor = colors.surfaceContainerHigh,
+                        elevation = 6.dp,
+                    ).clip(capsuleShape)
+                    .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.5f), capsuleShape)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .testTag("reaction-picker-popup"),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (emoji in MESSAGE_REACTION_EMOJIS) {
+                val picked = emoji == selected
+                val label = if (picked) "取消回应 $emoji" else "回应 $emoji"
+                Box(
+                    Modifier
+                        .heightIn(min = 42.dp)
+                        .widthIn(min = 42.dp)
+                        .clip(CircleShape)
+                        .background(if (picked) colors.primaryContainer else colors.surfaceContainerHigh, CircleShape)
+                        .clickable(role = Role.Button) {
+                            dismiss()
+                            react(emoji)
+                        }.semantics { contentDescription = label }
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(emoji, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.titleMedium)
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } },
-        dismissButton = {
-            if (selected != null) {
-                TextButton(onClick = {
-                    dismiss()
-                    react(selected)
-                }) { Text("取消我的回应 $selected") }
-            }
-        },
-    )
+        }
+    }
 }
 
 @Immutable
@@ -528,7 +530,33 @@ internal fun BackgroundTaskResultCard(
             )
             when {
                 item.pending -> {
-                    Text("不阻塞当前对话，完成后自动显示结果。", color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                    val reducedMotion = rememberReducedMotion()
+                    val dotAlpha =
+                        if (reducedMotion) {
+                            1f
+                        } else {
+                            val transition = rememberInfiniteTransition(label = "bgTaskDot")
+                            val animated by transition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+                                label = "bgTaskDotAlpha",
+                            )
+                            animated
+                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .graphicsLayer { alpha = dotAlpha }
+                                .clip(CircleShape)
+                                .background(LocalActionAccent.current, CircleShape),
+                        )
+                        Text("执行中…", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 !item.error.isNullOrBlank() -> {
                     SettingsNoticeCard(text = sanitizeFreeTextHostPaths(item.error), tone = HermesBadgeTone.Danger)

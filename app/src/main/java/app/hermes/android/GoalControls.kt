@@ -606,7 +606,11 @@ internal fun ComposerGoalStrip(
                     }
                 }
                 snapshot.loop?.takeIf(String::isNotBlank)?.let {
-                    Text("循环 · $it", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    Text(
+                        "循环 · ${localizedLoopStatus(it)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
                 snapshot.heartbeat?.takeIf(String::isNotBlank)?.let {
                     Text("心跳 · $it", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
@@ -628,6 +632,17 @@ internal fun ComposerGoalStrip(
         }
     }
 }
+
+internal fun localizedLoopStatus(raw: String): String =
+    when (raw.trim().lowercase()) {
+        "active", "running" -> "运行中"
+        "paused" -> "已暂停"
+        "done", "completed", "finished" -> "已完成"
+        "stopped", "cancelled", "canceled" -> "已停止"
+        "failed", "error" -> "异常"
+        "idle", "waiting" -> "等待中"
+        else -> raw
+    }
 
 @Composable
 private fun GoalStripInlineAction(

@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.hermes.android.designsystem.HermesWallpaperArea
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val UNIX_HOST_PATH_REGEX =
     Regex("""(?:^|[\s"'(\[:=])/(?:Users|home|root|etc|var|tmp|opt|usr|proc|sys|Volumes|private|mnt|srv|workspace)/[^\s"'<>]+""")
@@ -175,6 +176,8 @@ internal fun LibraryArtifactsScreen(
     onBack: () -> Unit = {},
     onOpenExternalUrl: ((String) -> Unit)? = null,
     initialArtifactId: String? = null,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val p = LocalPalette.current
@@ -373,48 +376,59 @@ internal fun LibraryArtifactsScreen(
                 }) { Text("撤销") }
             }
         }
-        if (filtered.isEmpty() && shownDocuments.isEmpty()) {
-            val noFilter = searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-            ) {
-                WorkbenchEmpty(if (noFilter) "暂无成果" else "没有匹配的成果", schedule = false)
-                if (noFilter) {
-                    FileHint("长按对话里的消息，可保留正文或图片。")
-                } else {
-                    WorkspaceFileButton("清除筛选") {
-                        focus.clearFocus()
-                        searchQuery = ""
-                        selectedKind = LibraryCategory.All
-                        keptOnly = false
+        val bodyContent: @Composable () -> Unit = {
+            if (filtered.isEmpty() && shownDocuments.isEmpty()) {
+                val noFilter = searchQuery.isBlank() && selectedKind == LibraryCategory.All && !keptOnly
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                ) {
+                    WorkbenchEmpty(if (noFilter) "暂无成果" else "没有匹配的成果", schedule = false)
+                    if (noFilter) {
+                        FileHint("长按对话里的消息，可保留正文或图片。")
+                    } else {
+                        WorkspaceFileButton("清除筛选") {
+                            focus.clearFocus()
+                            searchQuery = ""
+                            selectedKind = LibraryCategory.All
+                            keptOnly = false
+                        }
                     }
+                    network?.accessIssue?.let { FileHint(connectionProblem(it)) }
                 }
-                network?.accessIssue?.let { FileHint(connectionProblem(it)) }
+            } else {
+                key(selectedKind, searchQuery, keptOnly) {
+                    LibraryResults(
+                        rows = filtered,
+                        documents = shownDocuments,
+                        grid = selectedKind == LibraryCategory.Images,
+                        actions = actions,
+                        cache = photos,
+                        network = network,
+                        onOpen = {
+                            focus.clearFocus()
+                            val grant = actions.captureItem(it)
+                            if (grant()) preview = LibraryChoice(it, grant)
+                        },
+                        onDismiss = ::remove,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
+        }
+        if (onRefresh != null) {
+            RefreshableContent(
+                refreshing = refreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                content = bodyContent,
+            )
         } else {
-            key(selectedKind, searchQuery, keptOnly) {
-                LibraryResults(
-                    rows = filtered,
-                    documents = shownDocuments,
-                    grid = selectedKind == LibraryCategory.Images,
-                    actions = actions,
-                    cache = photos,
-                    network = network,
-                    onOpen = {
-                        focus.clearFocus()
-                        val grant = actions.captureItem(it)
-                        if (grant()) preview = LibraryChoice(it, grant)
-                    },
-                    onDismiss = ::remove,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
-            }
+            Box(Modifier.fillMaxWidth().weight(1f)) { bodyContent() }
         }
     }
 
@@ -558,7 +572,8 @@ internal fun LibraryArtifactPreviewSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(artifact.title, color = scheme.onSurface, style = MaterialTheme.typography.titleMedium)
-                val source = listOfNotNull(artifact.profile, actions.host, artifact.sessionTitle).filter { it.isNotBlank() }
+                val botLabel = rememberBotDisplayLabel(artifact.profile)
+                val source = listOfNotNull(botLabel, actions.host, artifact.sessionTitle).filter { it.isNotBlank() }
                 FileHint(source.distinct().joinToString(" · "))
             }
             if (link != null && (edited || verified)) {
@@ -595,7 +610,7 @@ internal fun LibraryArtifactPreviewSheet(
                         key = { pages[it].id },
                         modifier = Modifier.fillMaxWidth().height(280.dp).testTag("library-image-pages"),
                     ) { index ->
-                        if (index == pager.settledPage) {
+                        if (abs(index - pager.currentPage) <= 1) {
                             LibraryPicture(pages[index], cache, actions, Modifier.fillMaxSize(), full = true, network = network)
                         }
                     }
@@ -639,13 +654,6 @@ internal fun LibraryArtifactPreviewSheet(
 
             if (!edited && streamSave) {
                 ManagedSaveCard(artifact, actions, { actions.canRead(artifact) }, showTitle = false)
-            } else if (!edited && reference != null && actions.downloadable(artifact)) {
-                HermesButton(
-                    text = "保存到下载",
-                    style = HermesButtonStyle.Tonal,
-                    leadingIcon = AppIconName.Download,
-                    onClick = { save.toDownloads(artifact.title, reference.mime) { actions.download(artifact) } },
-                )
             }
 
             FileActions {
@@ -670,6 +678,14 @@ internal fun LibraryArtifactPreviewSheet(
                     }
                     !edited && !streamSave && actions.downloadable(artifact) -> {
                         val mime = artifact.picture?.mime ?: artifact.deliveryReference()?.mime ?: requireNotNull(artifact.group?.file).mime
+                        if (reference != null) {
+                            HermesButton(
+                                text = "保存到下载",
+                                style = HermesButtonStyle.Primary,
+                                leadingIcon = AppIconName.Download,
+                                onClick = { save.toDownloads(artifact.title, reference.mime) { actions.download(artifact) } },
+                            )
+                        }
                         HermesButton(
                             text =
                                 when {

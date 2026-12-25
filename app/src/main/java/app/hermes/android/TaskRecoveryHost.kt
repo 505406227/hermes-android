@@ -5,9 +5,6 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -146,19 +143,19 @@ internal fun ErrorRecoveryHost(
     }
 
     if (chooseConnection) {
-        AlertDialog(
-            onDismissRequest = { chooseConnection = false },
-            title = { Text("重新选择连接？") },
-            text = { Text("手机将断开当前连接。已保存的账号会保留。服务器上的任务可能仍在运行。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (chooseConnection && canAct()) {
-                        chooseConnection = false
-                        onSwitchServer()
-                    }
-                }) { Text("选择连接") }
+        HermesConfirmDialog(
+            title = "重新选择连接？",
+            impact = "手机将断开当前连接。已保存的账号会保留。服务器上的任务可能仍在运行。",
+            confirmLabel = "选择连接",
+            cancelLabel = "取消",
+            destructive = true,
+            onConfirm = {
+                if (chooseConnection && canAct()) {
+                    chooseConnection = false
+                    onSwitchServer()
+                }
             },
-            dismissButton = { TextButton(onClick = { chooseConnection = false }) { Text("取消") } },
+            onDismiss = { chooseConnection = false },
         )
     }
     val requester = remember(ticket) { BringIntoViewRequester() }

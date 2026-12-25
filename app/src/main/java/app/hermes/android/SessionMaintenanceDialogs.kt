@@ -21,7 +21,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -40,6 +39,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -271,6 +272,7 @@ internal fun EmptySessionsCleanupDialog(
     onCountEmpty: suspend (EmptySessionTarget) -> Result<Int>,
     onDeleteEmpty: suspend (EmptySessionTarget, Int) -> Result<Int>,
     onDismiss: () -> Unit,
+    botLabel: String? = null,
 ) {
     key(target) {
         val scope = rememberCoroutineScope()
@@ -289,12 +291,18 @@ internal fun EmptySessionsCleanupDialog(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(28.dp),
             title = {
-                Text("清理空会话 · ${target.profile}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "清理空会话" + (botLabel?.takeIf(String::isNotBlank)?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
             },
             text = {
                 when (step) {
-                    EmptyCleanupStep.Waiting, EmptyCleanupStep.Counting -> ResponseWaitingDots(LocalPalette.current, "统计空会话")
-                    EmptyCleanupStep.Deleting, EmptyCleanupStep.Complete -> ResponseWaitingDots(LocalPalette.current, "清理空会话")
+                    EmptyCleanupStep.Waiting, EmptyCleanupStep.Counting ->
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(40.dp))
+                    EmptyCleanupStep.Deleting, EmptyCleanupStep.Complete ->
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(40.dp))
                     is EmptyCleanupStep.Failed -> Text(step.message)
                     is EmptyCleanupStep.Reviewed ->
                         Text(
@@ -373,15 +381,21 @@ internal fun ForeignSessionImportInlinePanel(
                     onClick = { scope.launch { reader.load(filter) } },
                 )
             }
-            HermesIconButton(
-                icon = AppIconName.Refresh,
-                contentDescription = "刷新外部对话列表",
-                enabled = busy == null,
-                onClick = { scope.launch { reader.load(reader.source) } },
-            )
         }
-        if (selected == null) reader.error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-        if (busy == ForeignSessionAction.ListPage) ResponseWaitingDots(LocalPalette.current, "查找对话")
+        if (selected == null) {
+            reader.error?.let {
+                SettingsNoticeCard(it, tone = HermesBadgeTone.Danger)
+                HermesButton(
+                    text = "重新加载",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = busy == null,
+                    onClick = { scope.launch { reader.load(reader.source) } },
+                )
+            }
+        }
+        if (busy == ForeignSessionAction.ListPage) {
+            HermesShimmerList(count = 3, lines = 2, modifier = Modifier.padding(vertical = 4.dp))
+        }
         if (page != null) {
             if (page.unreadable > 0) {
                 Text("本页有 ${page.unreadable} 条记录无法读取。", style = MaterialTheme.typography.bodySmall)
@@ -410,14 +424,20 @@ internal fun ForeignSessionImportInlinePanel(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 reader.previous.lastOrNull()?.let { previous ->
-                    TextButton(onClick = { scope.launch { reader.load(reader.source, previous) } }, enabled = busy == null) {
-                        Text("上一页")
-                    }
+                    HermesButton(
+                        text = "上一页",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = busy == null,
+                        onClick = { scope.launch { reader.load(reader.source, previous) } },
+                    )
                 }
                 page.nextOffset?.let { next ->
-                    TextButton(onClick = { scope.launch { reader.load(reader.source, next) } }, enabled = busy == null) {
-                        Text("下一页")
-                    }
+                    HermesButton(
+                        text = "下一页",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = busy == null,
+                        onClick = { scope.launch { reader.load(reader.source, next) } },
+                    )
                 }
             }
         }
@@ -451,13 +471,21 @@ internal fun ForeignSessionImportInlinePanel(
                     if (preview?.truncated == true) Text("仅预览末尾部分。导入包含前面的消息。")
                 }
                 reader.error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
-                if (busy == ForeignSessionAction.Preview) ResponseWaitingDots(LocalPalette.current, "读取预览")
+                if (busy == ForeignSessionAction.Preview) {
+                    HermesShimmerList(count = 2, lines = 2, modifier = Modifier.padding(vertical = 4.dp))
+                }
             }
             item {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = reader::dismissPreview, enabled = busy != ForeignSessionAction.Import) { Text("取消") }
+                    HermesButton(
+                        text = "取消",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = busy != ForeignSessionAction.Import,
+                        onClick = reader::dismissPreview,
+                    )
                     when {
-                        busy == ForeignSessionAction.Import -> ResponseWaitingDots(LocalPalette.current, "正在核对并导入")
+                        busy == ForeignSessionAction.Import ->
+                            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.45f).height(40.dp))
                         preview != null ->
                             HermesButton(
                                 text = if (preview.existingSessionId != null) "打开已有对话" else "导入并打开",
@@ -465,7 +493,12 @@ internal fun ForeignSessionImportInlinePanel(
                                 enabled = busy == null,
                                 onClick = { scope.launch { reader.importOrOpen(onOpen) } },
                             )
-                        busy == null -> TextButton(onClick = { scope.launch { reader.inspect(selected) } }) { Text("重新预览") }
+                        busy == null ->
+                            HermesButton(
+                                text = "重新预览",
+                                style = HermesButtonStyle.Tonal,
+                                onClick = { scope.launch { reader.inspect(selected) } },
+                            )
                     }
                 }
             }

@@ -1577,6 +1577,11 @@ internal fun ParityRootOverlaysHost(
                     parity.commandPaletteController.open()
                 },
                 onBack = { parity.directoryOpen = false },
+                onOpenLocal = { localPage ->
+                    parity.directoryOpen = false
+                    parity.navigation.managementPage.value = localPage
+                    onNavigate(HomeTab.Management)
+                },
             )
         }
     }

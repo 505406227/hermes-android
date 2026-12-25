@@ -40,7 +40,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -597,7 +599,7 @@ internal class SubagentPaneControlController(
             if (!isCurrent()) return null
             processFeedback =
                 when {
-                    outcome.unconfirmed > 0 -> "已停止 ${outcome.killed} 个。另有 ${outcome.unconfirmed} 个结果待核对。"
+                    outcome.unconfirmed > 0 -> "已停止 ${outcome.killed} 个。另有 ${outcome.unconfirmed} 个结果待确认。"
                     outcome.alreadyExited > 0 -> "已停止 ${outcome.killed} 个。另有 ${outcome.alreadyExited} 个已退出。"
                     else -> "已停止 ${outcome.killed} 个后台进程"
                 }
@@ -650,6 +652,10 @@ internal fun SubagentHistoryPane(
     onOpenTeammateTarget: ((TeammateDeliveryWait) -> Unit)? = LocalTeammateTargetOpener.current,
     request: SubagentReadingRequest? = null,
     consumeRequest: () -> Unit = {},
+    btwExchanges: List<BtwExchange>? = null,
+    onDismissBtw: ((String) -> Unit)? = null,
+    backgroundTasks: List<BackgroundTaskItem>? = null,
+    onDismissBackgroundTask: ((String) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -851,11 +857,19 @@ internal fun SubagentHistoryPane(
         }
         return
     }
+    val sideCards = LocalChatSideWorkspaceCards.current
+    val resolvedBtw = btwExchanges ?: sideCards?.btwExchanges.orEmpty()
+    val resolvedDismissBtw = onDismissBtw ?: sideCards?.onDismissBtw
+    val resolvedBgTasks = backgroundTasks ?: sideCards?.backgroundTasks.orEmpty()
+    val resolvedDismissBg = onDismissBackgroundTask ?: sideCards?.onDismissBackgroundTask
+    val hasSideCards = resolvedBtw.isNotEmpty() || resolvedBgTasks.isNotEmpty()
+    val loadingInitial = paneControl != null && (paneControl.refreshing || paneControl.processesLoading)
     val processes = paneControl?.processes.orEmpty()
     val hasProcessFeedback = !paneControl?.processFeedback.isNullOrBlank()
     val hasRosterFeedback = !paneControl?.rosterFeedback.isNullOrBlank()
     val isEmptyList =
-        activities.isEmpty() &&
+        !hasSideCards &&
+            activities.isEmpty() &&
             worktrees.isEmpty() &&
             processes.isEmpty() &&
             !hasProcessFeedback &&
@@ -877,8 +891,10 @@ internal fun SubagentHistoryPane(
         manualRefreshing = true
         scope.launch {
             try {
-                control.refreshChildren()
-                control.refreshProcesses()
+                coroutineScope {
+                    launch { control.refreshChildren() }
+                    launch { control.refreshProcesses() }
+                }
             } finally {
                 manualRefreshing = false
             }
@@ -886,12 +902,7 @@ internal fun SubagentHistoryPane(
         return true
     }
 
-    PullToRefreshBox(
-        isRefreshing = manualRefreshing,
-        onRefresh = { triggerManualRefresh() },
-        state = pullState,
-        modifier = Modifier.fillMaxSize(),
-    ) {
+    val listContent: @Composable () -> Unit = {
         LazyColumn(
             state = list,
             modifier =
@@ -913,6 +924,30 @@ internal fun SubagentHistoryPane(
                     ),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
+            if (hasSideCards) {
+                item(key = "side-panel-workspace-cards") {
+                    val p = LocalPalette.current
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("side-panel-workspace-cards"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        resolvedBtw.forEach { exchange ->
+                            BtwExchangeCard(
+                                p = p,
+                                exchange = exchange,
+                                onDismiss = { resolvedDismissBtw?.invoke(exchange.cardId) },
+                            )
+                        }
+                        resolvedBgTasks.forEach { bg ->
+                            BackgroundTaskResultCard(
+                                p = p,
+                                item = bg,
+                                onDismiss = { resolvedDismissBg?.invoke(bg.taskId) },
+                            )
+                        }
+                    }
+                }
+            }
             if (stale) {
                 item(key = "request-changed") { Text("子任务已变化。请重新选择。", style = MaterialTheme.typography.bodyMedium) }
             }
@@ -927,13 +962,24 @@ internal fun SubagentHistoryPane(
                 }
             }
             if (isEmptyList) {
-                item(key = "empty-subagents") {
-                    Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            "本会话还没有子代理记录",
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
+                if (loadingInitial) {
+                    item(key = "loading-subagents") {
+                        HermesShimmerList(
+                            count = 3,
+                            lines = 2,
+                            showLeadingCircle = true,
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
+                    }
+                } else {
+                    item(key = "empty-subagents") {
+                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "本会话还没有子代理记录",
+                                color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }
@@ -1105,5 +1151,15 @@ internal fun SubagentHistoryPane(
                 )
             }
         }
+    }
+    if (paneControl != null) {
+        PullToRefreshBox(
+            isRefreshing = manualRefreshing,
+            onRefresh = { triggerManualRefresh() },
+            state = pullState,
+            modifier = Modifier.fillMaxSize(),
+        ) { listContent() }
+    } else {
+        Box(Modifier.fillMaxSize()) { listContent() }
     }
 }

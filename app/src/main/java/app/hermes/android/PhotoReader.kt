@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +42,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -101,11 +104,16 @@ internal fun PhotoReader(
             if (picture != null && window.width > 0 && window.height > 0) {
                 val positions = LocalPhotoPositions.current ?: remember { PhotoPositions() }
                 PhotoCanvas(id, name, positions, picture, window, label, onLongPress)
-            } else {
+            } else if (failed) {
                 Text(
-                    if (failed) "暂时无法预览，请重新打开或重选原图" else "正在打开图片…",
+                    "暂时无法预览，请重新打开或重选原图",
                     color = label,
                     style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                HermesShimmerBox(
+                    modifier = Modifier.fillMaxSize(0.88f),
+                    shape = RoundedCornerShape(16.dp),
                 )
             }
         }

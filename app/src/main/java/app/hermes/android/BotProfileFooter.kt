@@ -58,7 +58,6 @@ internal fun BotProfileFooter(
         profile?.takeIf { !store.directoryDenied && (directory == null || it in directory.profiles) }
             ?: directory?.defaultProfile
     val label = name?.let { store.summaries[it]?.label ?: it } ?: "默认 Bot"
-    val subtitle = name?.takeIf { it != label }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -90,15 +89,6 @@ internal fun BotProfileFooter(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (subtitle != null) {
-                        Text(
-                            text = subtitle,
-                            style = typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
                 AppIcon(
                     name = AppIconName.ChevronRight,

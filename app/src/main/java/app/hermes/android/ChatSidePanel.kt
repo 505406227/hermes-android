@@ -1,6 +1,6 @@
 package app.hermes.android
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -19,15 +19,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -77,20 +74,35 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.HermesWallpaperArea
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesEdgeSwipeDrawer
 import app.hermes.android.designsystem.tabular
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Increments every time the Right Drawer transitions open so hosted panes can silently refresh. */
 internal val LocalSidePanelOpenEpoch = compositionLocalOf { 0 }
+
+/** Side-channel cards (/btw and /bg) rendered inside [SubagentHistoryPane] in both drawer and split modes. */
+internal data class ChatSideWorkspaceCards(
+    val btwExchanges: List<BtwExchange> = emptyList(),
+    val onDismissBtw: ((String) -> Unit)? = null,
+    val backgroundTasks: List<BackgroundTaskItem> = emptyList(),
+    val onDismissBackgroundTask: ((String) -> Unit)? = null,
+) {
+    val count: Int get() = btwExchanges.size + backgroundTasks.size
+}
+
+internal val LocalChatSideWorkspaceCards = compositionLocalOf<ChatSideWorkspaceCards?> { null }
 
 /** The logical end edge in either layout direction. Only the settling motion uses animation; the pointer
  * updates the position synchronously. The transcript stays mounted during a drag. */
@@ -214,9 +226,12 @@ internal fun ChatSidePanel(
     secondary: @Composable (SplitSecondaryPane, () -> Unit) -> Unit,
     scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
     contextSummary: SessionContextSummary? = null,
+    contextLoading: Boolean = false,
     onCompactContext: (() -> Unit)? = null,
+    onCompactContextAccepted: (() -> Boolean)? = null,
     compactingContext: Boolean = false,
     onOpenUsageAnalytics: (() -> Unit)? = null,
+    onOpenPanel: (() -> Unit)? = null,
     btwExchanges: List<BtwExchange> = emptyList(),
     onDismissBtw: ((String) -> Unit)? = null,
     backgroundTasks: List<BackgroundTaskItem> = emptyList(),
@@ -234,11 +249,21 @@ internal fun ChatSidePanel(
     val available = enabled && active != null
     var openEpoch by remember(owner) { mutableIntStateOf(0) }
     var confirmCompact by remember(owner, initialCompactConfirmArmed) { mutableStateOf(initialCompactConfirmArmed) }
+    var compactRejectedNotice by remember(owner) { mutableStateOf<String?>(null) }
+    var predictiveBackOffsetPx by remember(owner) { mutableFloatStateOf(0f) }
     var panelRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var compactButtonWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val workspaceCards =
+        remember(btwExchanges, onDismissBtw, backgroundTasks, onDismissBackgroundTask) {
+            ChatSideWorkspaceCards(
+                btwExchanges = btwExchanges,
+                onDismissBtw = onDismissBtw,
+                backgroundTasks = backgroundTasks,
+                onDismissBackgroundTask = onDismissBackgroundTask,
+            )
+        }
 
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
-        val drawerMaxHeight = maxHeight
         val panelWidth = minOf(HermesDesign.windowProfile.metrics.drawerWidth, maxWidth - 32.dp).coerceAtLeast(1.dp)
         val widthPx = with(LocalDensity.current) { panelWidth.roundToPx().coerceAtLeast(1).toFloat() }
         val target = if (available) rememberGuidanceTarget(GuidanceCue.Activity, owner to widthPx) else null
@@ -268,8 +293,12 @@ internal fun ChatSidePanel(
         LaunchedEffect(covering) {
             if (covering) {
                 openEpoch++
+                compactRejectedNotice = null
+                onOpenPanel?.invoke()
             } else if (wasCovering) {
                 confirmCompact = false
+                compactRejectedNotice = null
+                predictiveBackOffsetPx = 0f
             }
             wasCovering = covering
         }
@@ -281,6 +310,8 @@ internal fun ChatSidePanel(
         }
         val close: () -> Unit = {
             confirmCompact = false
+            compactRejectedNotice = null
+            predictiveBackOffsetPx = 0f
             motion.settle(false)
         }
         Box(if (covering) Modifier.clearAndSetSemantics {} else Modifier) {
@@ -304,9 +335,20 @@ internal fun ChatSidePanel(
                 scheduleNavigation.sidePanelOpen = true
                 onDispose { scheduleNavigation.sidePanelOpen = false }
             }
-            BackHandler {
-                confirmCompact = false
-                if (!scheduleNavigation.backInPane()) close()
+            PredictiveBackHandler(enabled = true) { backEvents ->
+                try {
+                    backEvents.collect { event ->
+                        if (!reduced && scheduleNavigation.canLeavePane()) {
+                            predictiveBackOffsetPx = event.progress.coerceIn(0f, 1f) * widthPx * 0.22f
+                        }
+                    }
+                    predictiveBackOffsetPx = 0f
+                    confirmCompact = false
+                    if (!scheduleNavigation.backInPane()) close()
+                } catch (cancelled: CancellationException) {
+                    predictiveBackOffsetPx = 0f
+                    throw cancelled
+                }
             }
             // Track the closing gesture in the fixed viewport, not on the moving sheet.
             Box(Modifier.matchParentSize().panelDrag(motion, opening = false)) {
@@ -326,7 +368,7 @@ internal fun ChatSidePanel(
                     modifier =
                         Modifier
                             .align(Alignment.CenterEnd)
-                            .offset { IntOffset((widthPx - motion.revealed).roundToInt(), 0) }
+                            .offset { IntOffset((widthPx - motion.revealed + predictiveBackOffsetPx).roundToInt(), 0) }
                             .width(panelWidth)
                             .fillMaxHeight()
                             .testTag("chat-side-panel")
@@ -351,12 +393,25 @@ internal fun ChatSidePanel(
                             .onGloballyPositioned { panelRootCoords = it }
                             .pointerInput(confirmCompact) {
                                 if (!confirmCompact) return@pointerInput
+                                val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                     val rootPos = panelRootCoords?.takeIf { it.isAttached }?.localToWindow(down.position)
                                     val insideCompact = rootPos != null && compactButtonWindowBounds?.contains(rootPos) == true
-                                    if (!insideCompact) {
-                                        confirmCompact = false
+                                    if (insideCompact) return@awaitEachGesture
+                                    var moved = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val dist = hypot(change.position.x - down.position.x, change.position.y - down.position.y)
+                                        if (dist > slop) moved = true
+                                        if (!change.pressed) {
+                                            if (!moved) {
+                                                confirmCompact = false
+                                                change.consume()
+                                            }
+                                            break
+                                        }
                                     }
                                 }
                             },
@@ -372,85 +427,101 @@ internal fun ChatSidePanel(
                                     .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
                                     .semantics { heading() },
                         )
-                        if (contextSummary != null) {
+                        if (contextSummary != null || contextLoading) {
                             ChatSidePanelContextCard(
                                 summary = contextSummary,
+                                loading = contextSummary == null && contextLoading,
                                 compacting = compactingContext,
                                 confirmCompact = confirmCompact,
-                                onConfirmCompactChange = { confirmCompact = it },
+                                rejectedNotice = compactRejectedNotice,
+                                onConfirmCompactChange = {
+                                    confirmCompact = it
+                                    if (it) compactRejectedNotice = null
+                                },
                                 onCompactButtonBounds = { compactButtonWindowBounds = it },
                                 onCompact =
-                                    onCompactContext?.let { compact ->
-                                        {
-                                            confirmCompact = false
-                                            compact()
-                                            close()
+                                    when {
+                                        onCompactContextAccepted != null -> {
+                                            {
+                                                confirmCompact = false
+                                                val accepted = onCompactContextAccepted()
+                                                if (accepted) {
+                                                    compactRejectedNotice = null
+                                                    close()
+                                                } else {
+                                                    compactRejectedNotice = "当前暂不能压缩上下文，请稍后再试"
+                                                }
+                                            }
                                         }
+                                        onCompactContext != null -> {
+                                            {
+                                                confirmCompact = false
+                                                compactRejectedNotice = null
+                                                onCompactContext()
+                                                close()
+                                            }
+                                        }
+                                        else -> null
                                     },
                                 onOpenUsageAnalytics =
                                     onOpenUsageAnalytics?.let { openAnalytics ->
                                         {
-                                            confirmCompact = false
-                                            close()
-                                            openAnalytics()
+                                            if (confirmCompact) {
+                                                confirmCompact = false
+                                            } else {
+                                                close()
+                                                openAnalytics()
+                                            }
                                         }
                                     },
                                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 6.dp),
                             )
                         }
-                        val showWorkspaceCards =
-                            (btwExchanges.isNotEmpty() || backgroundTasks.isNotEmpty()) &&
-                                (active == SplitSecondaryPane.SUBAGENT || SplitSecondaryPane.SUBAGENT !in pageOrder)
-                        if (showWorkspaceCards) {
-                            val p = LocalPalette.current
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = (drawerMaxHeight * 0.42f).coerceAtLeast(180.dp))
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                                        .testTag("side-panel-workspace-cards"),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                btwExchanges.forEach { exchange ->
-                                    BtwExchangeCard(
-                                        p = p,
-                                        exchange = exchange,
-                                        onDismiss = { onDismissBtw?.invoke(exchange.cardId) },
-                                    )
-                                }
-                                backgroundTasks.forEach { bg ->
-                                    BackgroundTaskResultCard(
-                                        p = p,
-                                        item = bg,
-                                        onDismiss = { onDismissBackgroundTask?.invoke(bg.taskId) },
-                                    )
-                                }
-                            }
-                        }
                         Box(Modifier.weight(1f)) {
                             CompositionLocalProvider(
                                 LocalPaneBackEnabled provides true,
                                 LocalSidePanelOpenEpoch provides openEpoch,
+                                LocalChatSideWorkspaceCards provides workspaceCards,
                             ) {
                                 key(owner, active) { secondary(active, close) }
                             }
                         }
                         if (pageOrder.size > 1) {
+                            val subagentIndex = pageOrder.indexOf(SplitSecondaryPane.SUBAGENT)
+                            val showSubagentDot = subagentIndex >= 0 && workspaceCards.count > 0
                             HorizontalDivider(
                                 thickness = 1.dp,
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                             )
-                            HermesSegmentedControl(
-                                options = pageOrder.map { it.label },
-                                selectedIndex = pageOrder.indexOf(active),
-                                onSelect = {
-                                    confirmCompact = false
-                                    if (scheduleNavigation.canLeavePane()) chosen = pageOrder[it]
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                            )
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                HermesSegmentedControl(
+                                    options = pageOrder.map { it.label },
+                                    selectedIndex = pageOrder.indexOf(active),
+                                    onSelect = {
+                                        confirmCompact = false
+                                        if (scheduleNavigation.canLeavePane()) chosen = pageOrder[it]
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (showSubagentDot) {
+                                    Row(Modifier.matchParentSize()) {
+                                        pageOrder.forEachIndexed { idx, _ ->
+                                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                                if (idx == subagentIndex) {
+                                                    Box(
+                                                        Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(top = 6.dp, end = 10.dp)
+                                                            .size(7.dp)
+                                                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                                                            .testTag("side-panel-subagent-dot"),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -461,14 +532,17 @@ internal fun ChatSidePanel(
 
 /**
  * Always-expanded compact 4-color context breakdown card inside the Right Drawer.
+ * Keeps a steady matte layout with shimmer placeholders while loading or usage is unknown.
  * Tapping the card body jumps directly to Usage Analytics; the "压缩上下文" button uses
  * an in-place two-stage red danger confirmation ("确定压缩？") with zero modal dialogs.
  */
 @Composable
 private fun ChatSidePanelContextCard(
-    summary: SessionContextSummary,
+    summary: SessionContextSummary?,
+    loading: Boolean,
     compacting: Boolean,
     confirmCompact: Boolean,
+    rejectedNotice: String?,
     onConfirmCompactChange: (Boolean) -> Unit,
     onCompactButtonBounds: (Rect) -> Unit,
     onCompact: (() -> Unit)?,
@@ -481,28 +555,40 @@ private fun ChatSidePanelContextCard(
     val slices = listOf(colors.primary, semantic.success, colors.tertiary, colors.secondary)
 
     fun fmt(tokens: Long) = String.format(Locale.US, "%,d", tokens.coerceAtLeast(0))
+    val usageKnown = summary?.usageKnown == true
+    val showShimmer = loading || summary == null || !usageKnown
     val usedLabel =
         when {
-            !summary.usageKnown -> "—"
+            summary == null || !summary.usageKnown -> ""
             summary.estimated -> "约 ${fmt(summary.usedTokens)}"
             else -> fmt(summary.usedTokens)
         }
-    val maxLabel = summary.maxTokens.takeIf { it > 0 }?.let(::fmt) ?: "—"
-    val percent = summary.percent.coerceIn(0, 100)
+    val maxLabel =
+        summary
+            ?.maxTokens
+            ?.takeIf { it > 0 }
+            ?.let(::fmt)
+            .orEmpty()
+    val percent = summary?.percent?.coerceIn(0, 100) ?: 0
     val percentTone =
         when {
-            !summary.usageKnown -> HermesBadgeTone.Neutral
+            !usageKnown -> HermesBadgeTone.Neutral
             percent >= 90 -> HermesBadgeTone.Danger
             percent >= 75 -> HermesBadgeTone.Warning
             else -> HermesBadgeTone.Neutral
         }
     val cardShape = RoundedCornerShape(16.dp)
-    val layout = computeContextBarLayout(summary)
-    val visibleCategories = summary.categories.withIndex().filter { it.value.tokens >= 0 }
+    val layout = summary?.let(::computeContextBarLayout)
+    val visibleCategories =
+        summary
+            ?.categories
+            ?.withIndex()
+            ?.filter { it.value.tokens >= 0 }
+            .orEmpty()
     val footerMeta =
         buildList {
-            summary.cacheReadTokens?.takeIf { it > 0 }?.let { add("缓存 ${fmt(it)}") }
-            summary.tokensPerSecond?.takeIf { it.isFinite() && it > 0 }?.let {
+            summary?.cacheReadTokens?.takeIf { it > 0 }?.let { add("缓存 ${fmt(it)}") }
+            summary?.tokensPerSecond?.takeIf { it.isFinite() && it > 0 }?.let {
                 add(String.format(Locale.US, "%.1f tok/s", it))
             }
         }.joinToString(" · ")
@@ -520,7 +606,7 @@ private fun ChatSidePanelContextCard(
                     if (onOpenUsageAnalytics != null) {
                         Modifier.clickable(
                             role = Role.Button,
-                            onClickLabel = "查看用量统计",
+                            onClickLabel = if (confirmCompact) "取消压缩确认" else "查看用量统计",
                             onClick = onOpenUsageAnalytics,
                         )
                     } else {
@@ -537,7 +623,7 @@ private fun ChatSidePanelContextCard(
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -551,7 +637,7 @@ private fun ChatSidePanelContextCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (summary.usageKnown) {
+                    if (usageKnown) {
                         Text(
                             text = "$percent%",
                             style = MaterialTheme.typography.labelLarge.tabular(),
@@ -573,16 +659,23 @@ private fun ChatSidePanelContextCard(
                         )
                     }
                 }
-                Text(
-                    text = "$usedLabel / $maxLabel",
-                    style = MaterialTheme.typography.bodySmall.tabular(),
-                    fontWeight = FontWeight.Medium,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (showShimmer) {
+                    HermesShimmerBox(
+                        modifier = Modifier.fillMaxWidth(0.72f).height(14.dp),
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                } else {
+                    Text(
+                        text = if (maxLabel.isNotEmpty()) "$usedLabel / $maxLabel" else usedLabel,
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            if (onCompact != null) {
+            if (onCompact != null && summary != null) {
                 val armed = confirmCompact && !compacting
                 HermesButton(
                     text =
@@ -609,7 +702,7 @@ private fun ChatSidePanelContextCard(
                 )
             }
         }
-        if (layout.segments.isNotEmpty()) {
+        if (layout != null && layout.segments.isNotEmpty()) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -629,6 +722,20 @@ private fun ChatSidePanelContextCard(
                     Spacer(Modifier.weight(layout.remainingWeight))
                 }
             }
+        } else {
+            HermesShimmerBox(
+                modifier = Modifier.fillMaxWidth().height(6.dp),
+                shape = CircleShape,
+            )
+        }
+        if (!rejectedNotice.isNullOrBlank()) {
+            Text(
+                text = rejectedNotice,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         if (visibleCategories.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -669,6 +776,14 @@ private fun ChatSidePanelContextCard(
                         }
                     }
                 }
+            }
+        } else if (showShimmer) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HermesShimmerBox(modifier = Modifier.weight(1f).height(11.dp), shape = RoundedCornerShape(4.dp))
+                HermesShimmerBox(modifier = Modifier.weight(1f).height(11.dp), shape = RoundedCornerShape(4.dp))
             }
         }
         if (footerMeta.isNotEmpty()) {

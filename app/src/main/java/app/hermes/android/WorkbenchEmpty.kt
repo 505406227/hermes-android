@@ -20,17 +20,23 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 /** A stack of prints or a dial. The empty shelf never depicts a Bot or a fictitious result. */
 @Composable
-internal fun WorkbenchEmpty(label: String, schedule: Boolean, modifier: Modifier = Modifier) {
+internal fun WorkbenchEmpty(
+    label: String,
+    schedule: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
-    val paper = colors.surfaceContainerLowest
+    val paper = if (colors.surface.luminance() < 0.5f) colors.surfaceContainerHigh else colors.surfaceContainerLowest
     val cobalt = colors.primary
     val gold = lerp(colors.tertiaryContainer, colors.tertiary, .23f)
     Column(
-        modifier, horizontalAlignment = Alignment.CenterHorizontally,
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
         Canvas(Modifier.width(112.dp).height(82.dp)) {
@@ -58,21 +64,23 @@ internal fun WorkbenchEmpty(label: String, schedule: Boolean, modifier: Modifier
                     drawRoundRect(paper.copy(.94f), Offset(25f, 19f), Size(65f, 48f), CornerRadius(8f))
                     drawRoundRect(cobalt.copy(.18f), Offset(25f, 19f), Size(65f, 48f), CornerRadius(8f), style = Stroke(1.2f))
                     drawCircle(gold, 6.5f, Offset(70f, 33f))
-                    val ridge = Path().apply {
-                        moveTo(32f, 59f)
-                        lineTo(50f, 33f)
-                        lineTo(64f, 50f)
-                        lineTo(73f, 43f)
-                        lineTo(83f, 59f)
-                        close()
-                    }
+                    val ridge =
+                        Path().apply {
+                            moveTo(32f, 59f)
+                            lineTo(50f, 33f)
+                            lineTo(64f, 50f)
+                            lineTo(73f, 43f)
+                            lineTo(83f, 59f)
+                            close()
+                        }
                     drawPath(ridge, dusk)
-                    val fold = Path().apply {
-                        moveTo(50f, 33f)
-                        lineTo(54f, 59f)
-                        lineTo(75f, 59f)
-                        close()
-                    }
+                    val fold =
+                        Path().apply {
+                            moveTo(50f, 33f)
+                            lineTo(54f, 59f)
+                            lineTo(75f, 59f)
+                            close()
+                        }
                     drawPath(fold, cobalt.copy(.65f))
                 }
             }

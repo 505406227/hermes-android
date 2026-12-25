@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,7 +41,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -289,6 +290,95 @@ internal fun ChatComposer(
 
     val hasQueuedMessages = queue.entries.isNotEmpty() && !session.onlySavedFirstDrafts
     val paused = queue.paused && hasQueuedMessages
+    val replacement =
+        remember(nativeActions, session.replacement.revision) {
+            nativeActions?.let { session.replacement.read(it.owner) }
+        }
+    val retainedReplacement =
+        remember(input, nativeActions, session.replacement.revision) {
+            if (replacement == null) {
+                nativeActions != null && session.replacement.hasRecord(nativeActions.owner)
+            } else {
+                input.isNotBlank() && phoneTextDigest(input) == replacement.draftDigest
+            }
+        }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val prelimSeparateStop =
+        running &&
+            native != null &&
+            runningAction(
+                queue,
+                hasText,
+                hasAttachments || importing,
+                canSteer,
+                delivery,
+                imageChoice = !queue.hasSources && session.draftAttachments.onlyImages() && !isGroupChat,
+            ).needsSeparateStop
+    val viewport =
+        composerViewport(
+            available = availableHeight,
+            lineHeight = with(LocalDensity.current) { maxOf(23.sp.toDp(), inputStyle.lineHeight.toDp()) },
+            dock = dock.extraHeight,
+            modelPickerOpen = sessionChoices?.menu != null,
+            needsAnswer = needsAnswer,
+            compact =
+                (availableHeight < 220.dp && imeOpen) ||
+                    imeOpen &&
+                    needsAnswer &&
+                    availableHeight < 580.dp ||
+                    availableHeight < 380.dp &&
+                    (needsAnswer || prelimSeparateStop || queue.entries.isNotEmpty()),
+            recording = voiceState is VoiceDictationState.Recording || voiceState is VoiceDictationState.Transcribing,
+        )
+    val inline = viewport.inline
+    val maxEditorLines = viewport.lines
+    val historyPreview =
+        rememberHistoryPreview(
+            session,
+            enabled =
+                editorFocused &&
+                    allowDraft &&
+                    !isGroupChat &&
+                    !session.directoryViewOnly &&
+                    !needsAnswer &&
+                    !importing &&
+                    !dock.open &&
+                    !hasAttachments &&
+                    !queue.hasSources &&
+                    !slashOverlayVisible &&
+                    !mentionOverlayVisible &&
+                    sessionChoices?.menu == null &&
+                    voiceState is VoiceDictationState.Idle &&
+                    replacement == null &&
+                    !retainedReplacement &&
+                    !inline,
+        )
+    val inlinePromptSuggestion =
+        if (input.isEmpty() &&
+            !hasAttachments &&
+            nativeActions != null &&
+            allowDraft &&
+            writable &&
+            !needsAnswer &&
+            !btwModeActive &&
+            !running &&
+            !importing &&
+            !dock.open &&
+            !serverQueueHeld &&
+            serverQueueCount == 0 &&
+            sessionChoices?.menu == null &&
+            historyPreview?.preview == null &&
+            voiceState !is VoiceDictationState.Recording &&
+            voiceState !is VoiceDictationState.Transcribing &&
+            replacement == null &&
+            !session.replacement.hasRecord(nativeActions.owner)
+        ) {
+            activeInlinePromptSuggestion(nativeActions)
+        } else {
+            null
+        }
+    val canDirectSendSuggestion = inlinePromptSuggestion != null && !editorFocused && !imeOpen
     val canUseMic =
         voiceAction != null &&
             !importing &&
@@ -298,7 +388,8 @@ internal fun ChatComposer(
             !hasAttachments &&
             !paused &&
             !btwModeActive &&
-            !hasQueuedMessages
+            !hasQueuedMessages &&
+            !canDirectSendSuggestion
 
     val action =
         when {
@@ -316,12 +407,11 @@ internal fun ChatComposer(
             (hasAttachments || importing) && hasQueuedMessages -> ComposerAction.AttachmentsQueue
             hasText && hasQueuedMessages -> ComposerAction.Queue
             paused && queue.clearableCount > 0 -> ComposerAction.Clear
+            canDirectSendSuggestion -> ComposerAction.Send
             canUseMic -> ComposerAction.Mic
             else -> ComposerAction.Send
         }
-    val keyboard = LocalSoftwareKeyboardController.current
     val separateStop = running && native != null && action.needsSeparateStop
-    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     // The keyboard and suggestion list are independent layers. Dismissing either never
     // mutates the draft, and the next edit or cursor move can request suggestions again.
     BackHandler(
@@ -353,12 +443,21 @@ internal fun ChatComposer(
     val activePromptPart = if (activePromptIndex >= 0) pendingPromptRequests[activePromptIndex] else null
     var promptMinimized by remember(promptMorph?.live, activePromptPart?.promptSection()) { mutableStateOf(false) }
     val isPromptMorphed = promptMorph != null && activePromptPart != null && !promptMinimized
+    LaunchedEffect(isPromptMorphed, activePromptPart?.promptSection()) {
+        if (isPromptMorphed && activePromptPart is Part.Approval) {
+            keyboard?.hide()
+        }
+    }
     var minimalSheetOpen by remember(session, layoutVariant) { mutableStateOf(false) }
     var returnedRewindKey by remember(session) { mutableStateOf<String?>(null) }
     var rewindDraftReturned by remember(session, pendingRewindRecovery) { mutableStateOf(false) }
     LaunchedEffect(session, pendingRewindRecovery, allowDraft) {
         val recovery = pendingRewindRecovery ?: return@LaunchedEffect
         if (!allowDraft || recovery.canCheckProgressOnly || recovery.draftText.isBlank()) return@LaunchedEffect
+        if (!recovery.rewoundConfirmed || recovery.attachmentIds.isNotEmpty() || recovery.reply != null) {
+            rewindDraftReturned = false
+            return@LaunchedEffect
+        }
         val key = "${recovery.sessionId}:${recovery.targetMessageId}:${recovery.draftText}"
         if (returnedRewindKey == key) return@LaunchedEffect
         if (returnFailedDraftToComposer(session, recovery.draftText)) {
@@ -366,40 +465,10 @@ internal fun ChatComposer(
             rewindDraftReturned = true
         }
     }
-    val viewport =
-        composerViewport(
-            available = availableHeight,
-            lineHeight = with(LocalDensity.current) { maxOf(23.sp.toDp(), inputStyle.lineHeight.toDp()) },
-            dock = dock.extraHeight,
-            modelPickerOpen = sessionChoices?.menu != null,
-            needsAnswer = needsAnswer,
-            compact =
-                imeCoversFeed ||
-                    imeOpen &&
-                    needsAnswer &&
-                    availableHeight < 580.dp ||
-                    availableHeight < 380.dp &&
-                    (needsAnswer || separateStop || queue.entries.isNotEmpty()),
-            recording = voiceState is VoiceDictationState.Recording || voiceState is VoiceDictationState.Transcribing,
-        )
-    val inline = viewport.inline
-    val maxEditorLines = viewport.lines
     val draftReply = queue.draftReply
     val canUseReply =
         draftReply == null ||
             (features.structuredReply && draftReply.matches(session.botProfile, session.sessionId) && !isGroupChat)
-    val replacement =
-        remember(nativeActions, session.replacement.revision) {
-            nativeActions?.let { session.replacement.read(it.owner) }
-        }
-    val retainedReplacement =
-        remember(input, nativeActions, session.replacement.revision) {
-            if (replacement == null) {
-                nativeActions != null && session.replacement.hasRecord(nativeActions.owner)
-            } else {
-                input.isNotBlank() && phoneTextDigest(input) == replacement.draftDigest
-            }
-        }
     val enabled =
         !session.replacement.writing &&
             (!retainedReplacement || action == ComposerAction.Stop) &&
@@ -420,7 +489,7 @@ internal fun ChatComposer(
                         writable &&
                             !importing &&
                             !session.preparingPhonePrompt &&
-                            (hasText || hasAttachments) &&
+                            (hasText || hasAttachments || canDirectSendSuggestion) &&
                             live == null &&
                             session.canSubmitInDirectory()
                     }
@@ -568,27 +637,6 @@ internal fun ChatComposer(
         }
     }
 
-    val historyPreview =
-        rememberHistoryPreview(
-            session,
-            enabled =
-                editorFocused &&
-                    allowDraft &&
-                    !isGroupChat &&
-                    !session.directoryViewOnly &&
-                    !needsAnswer &&
-                    !importing &&
-                    !dock.open &&
-                    !hasAttachments &&
-                    !queue.hasSources &&
-                    !slashOverlayVisible &&
-                    !mentionOverlayVisible &&
-                    sessionChoices?.menu == null &&
-                    voiceState is VoiceDictationState.Idle &&
-                    replacement == null &&
-                    !retainedReplacement &&
-                    !inline,
-        )
     val dragging = rememberQueueCardDrag(session, actions) { hovering = it }
     val visibleBlockedNotice = blockedNotice?.takeIf { it.isNotBlank() && !dismissedBlockedNotice }
     ComposerViewportLayout(
@@ -598,55 +646,17 @@ internal fun ChatComposer(
         overlay = { QueueCardPreview(p, queue, dragging, reduced) },
         details = { detailLimit ->
             if (visibleBlockedNotice != null) {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(scheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
-                            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = visibleBlockedNotice,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    HermesIconButton(
-                        icon = AppIconName.Close,
-                        contentDescription = "关闭提示",
-                        compact = true,
-                        tint = scheme.onSurfaceVariant,
-                        onClick = { dismissedBlockedNotice = true },
-                    )
-                }
+                ChatErrorToastPill(
+                    text = visibleBlockedNotice,
+                    tone = HermesBadgeTone.Warning,
+                    onDismiss = { dismissedBlockedNotice = true },
+                )
             }
             status()
-            if (historyPreview != null) HistoryCompletion(historyPreview)
             if (allowDraft && writable && !isGroupChat && !running && !needsAnswer && session.sessionId == null) {
                 LegacyDraftRecovery(session)
             }
             if (nativeActions != null && allowDraft && writable) {
-                if (!needsAnswer &&
-                    !btwModeActive &&
-                    !running &&
-                    !importing &&
-                    !dock.open &&
-                    !serverQueueHeld &&
-                    serverQueueCount == 0 &&
-                    sessionChoices?.menu == null &&
-                    voiceState !is VoiceDictationState.Recording &&
-                    voiceState !is VoiceDictationState.Transcribing &&
-                    replacement == null &&
-                    !session.replacement.hasRecord(nativeActions.owner)
-                ) {
-                    if (historyPreview?.preview == null) PromptSuggestionChip(nativeActions, editorFocus)
-                }
                 ReplacementPanel(nativeActions, replacement, !importing && !needsAnswer && !btwModeActive && sideCommand == null)
                 WorkflowReviewPanel(nativeActions, reviewCommand, { reviewCommand = null }, onConfirmWorkflowTurn)
                 SideAttachmentPanel(nativeActions, !importing && !needsAnswer && !session.replacement.writing) {
@@ -679,7 +689,25 @@ internal fun ChatComposer(
                     dismiss = { reviewImages = null },
                 )
             }
-            if (queue.steering?.keptDraft == true) Text("正在核对图片插话…", style = MaterialTheme.typography.labelMedium)
+            if (queue.steering?.keptDraft == true) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(scheme.surfaceContainerLow, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = "正在确认图片插话…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             if (pendingRewindRecovery != null && onRestorePendingRewind != null && onDismissPendingRewind != null) {
                 PendingRewindRecoveryBanner(
                     recovery = pendingRewindRecovery,
@@ -756,42 +784,35 @@ internal fun ChatComposer(
             }
 
             clearQueue?.let { captured ->
-                AlertDialog(
-                    onDismissRequest = { clearQueue = null },
-                    title = { Text("清空本机待发消息？") },
-                    text = {
-                        val retained = if (captured.awaitingReview) "草稿和待核对消息" else "输入框中的草稿"
-                        Text("将移除当前会话的 ${captured.clearableCount} 条待发消息，保留$retained。")
+                val retained = if (captured.awaitingReview) "草稿和未确认消息" else "输入框中的草稿"
+                HermesConfirmDialog(
+                    title = "清空本机待发消息？",
+                    impact = "将移除当前会话的 ${captured.clearableCount} 条待发消息，保留$retained。",
+                    confirmLabel = "确认清空",
+                    cancelLabel = "取消",
+                    destructive = true,
+                    onConfirm = {
+                        if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新检查"
+                        clearQueue = null
                     },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                if (!session.clearPausedQueue(captured)) session.queueNotice = "队列状态已变更，请重新核对"
-                                clearQueue = null
-                            },
-                        ) { Text("确认清空") }
-                    },
-                    dismissButton = { TextButton(onClick = { clearQueue = null }) { Text("取消") } },
+                    onDismiss = { clearQueue = null },
                 )
             }
 
             discard?.let { reviewed ->
-                AlertDialog(
-                    onDismissRequest = { discard = null },
-                    title = { Text("清空手机待发消息？") },
-                    text = {
-                        Text(
-                            "将移除这段对话的 " + reviewed.queue.clearableCount +
-                                " 条待发消息。保留草稿、待核对消息和服务器队列。",
-                        )
+                HermesConfirmDialog(
+                    title = "清空手机待发消息？",
+                    impact =
+                        "将移除这段对话的 " + reviewed.queue.clearableCount +
+                            " 条待发消息。保留草稿、未确认消息和服务器队列。",
+                    confirmLabel = "确认清空",
+                    cancelLabel = "取消",
+                    destructive = true,
+                    onConfirm = {
+                        if (!reviewed.discardWaiting()) session.queueNotice = "未清空。请检查队列和手机存储。"
+                        discard = null
                     },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            if (!reviewed.discardWaiting()) session.queueNotice = "未清空。请核对队列和手机存储。"
-                            discard = null
-                        }) { Text("确认清空") }
-                    },
-                    dismissButton = { TextButton(onClick = { discard = null }) { Text("取消") } },
+                    onDismiss = { discard = null },
                 )
             }
             if (slashOverlayVisible && slashCapabilities != null) {
@@ -1045,14 +1066,14 @@ internal fun ChatComposer(
                                 if (targetKey.startsWith("prompt:") && promptMorph != null && activePromptPart != null) {
                                     val desiredMax =
                                         if (availableHeight != Dp.Infinity) {
-                                            (availableHeight * 0.68f).coerceAtLeast(180.dp)
+                                            (availableHeight * 0.78f).coerceAtLeast(180.dp)
                                         } else {
-                                            480.dp
+                                            520.dp
                                         }
                                     val morphHeightLimit =
                                         minOf(
                                             desiredMax,
-                                            (viewport.height - 12.dp).coerceAtLeast(140.dp),
+                                            (viewport.height - 8.dp).coerceAtLeast(160.dp),
                                         )
                                     ComposerPromptMorphBody(
                                         p = p,
@@ -1060,7 +1081,10 @@ internal fun ChatComposer(
                                         requests = pendingPromptRequests,
                                         activeIndex = activePromptIndex,
                                         maxHeight = morphHeightLimit,
-                                        onMinimize = { promptMinimized = true },
+                                        onMinimize = {
+                                            promptMinimized = true
+                                            keyboard?.hide()
+                                        },
                                     )
                                 } else {
                                     Column(Modifier.fillMaxWidth()) {
@@ -1113,8 +1137,21 @@ internal fun ChatComposer(
                                                 ComposerAction.Stop -> live?.let(onStop)
                                                 ComposerAction.Clear -> clearQueue = queue
                                                 ComposerAction.Send -> {
-                                                    onSend(trimmed)
-                                                    dock.close()
+                                                    if (canDirectSendSuggestion && nativeActions != null) {
+                                                        val currentSug = activeInlinePromptSuggestion(nativeActions)
+                                                        if (currentSug != null) {
+                                                            val (candidate, suggestionText) = currentSug
+                                                            if (session.fillSuggestion(candidate, suggestionText)) {
+                                                                if (session.suggestion === candidate) session.suggestion = null
+                                                                candidate.close()
+                                                                onSend(suggestionText.trim())
+                                                                dock.close()
+                                                            }
+                                                        }
+                                                    } else {
+                                                        onSend(trimmed)
+                                                        dock.close()
+                                                    }
                                                 }
                                                 ComposerAction.Mic -> Unit
                                             }
@@ -1184,14 +1221,89 @@ internal fun ChatComposer(
                                                     cursorBrush = SolidColor(scheme.primary),
                                                     decorator = { inner ->
                                                         val minEditorHeight = if (singleRowCard) 36.dp else 28.dp
+                                                        val activeSuggestion = if (input.isEmpty()) inlinePromptSuggestion else null
+                                                        val showFillPill = activeSuggestion != null && (editorFocused || imeOpen)
+                                                        val showHistoryTrail =
+                                                            input.isNotEmpty() &&
+                                                                historyPreview?.preview != null &&
+                                                                historyPreview.current()
                                                         Box(
                                                             modifier = Modifier.fillMaxWidth().heightIn(min = minEditorHeight),
                                                             contentAlignment = Alignment.CenterStart,
                                                         ) {
                                                             if (input.isEmpty()) {
-                                                                Text(placeholder, style = inputStyle, color = p.ink2)
+                                                                if (activeSuggestion != null) {
+                                                                    Row(
+                                                                        modifier = Modifier.fillMaxWidth(),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                    ) {
+                                                                        Text(
+                                                                            text = activeSuggestion.second,
+                                                                            style = inputStyle,
+                                                                            color = p.ink2.copy(alpha = 0.72f),
+                                                                            maxLines = 2,
+                                                                            overflow = TextOverflow.Ellipsis,
+                                                                            modifier = Modifier.weight(1f, fill = false),
+                                                                        )
+                                                                        if (showFillPill) {
+                                                                            Spacer(Modifier.width(6.dp))
+                                                                            Text(
+                                                                                text = "填入",
+                                                                                style = MaterialTheme.typography.labelSmall,
+                                                                                color = Color.Transparent,
+                                                                                maxLines = 1,
+                                                                                modifier =
+                                                                                    Modifier
+                                                                                        .clearAndSetSemantics {}
+                                                                                        .padding(
+                                                                                            horizontal = 7.dp,
+                                                                                            vertical = 2.dp,
+                                                                                        ),
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    Text(placeholder, style = inputStyle, color = p.ink2)
+                                                                }
                                                             }
-                                                            inner()
+                                                            Box(
+                                                                modifier =
+                                                                    Modifier
+                                                                        .fillMaxWidth()
+                                                                        .padding(end = if (showHistoryTrail) 134.dp else 0.dp),
+                                                            ) {
+                                                                inner()
+                                                            }
+                                                            // Rendered after inner() so only the pill rect intercepts taps.
+                                                            if (activeSuggestion != null && showFillPill && nativeActions != null) {
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
+                                                                    Text(
+                                                                        text = activeSuggestion.second,
+                                                                        style = inputStyle,
+                                                                        color = Color.Transparent,
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier =
+                                                                            Modifier
+                                                                                .weight(1f, fill = false)
+                                                                                .clearAndSetSemantics {},
+                                                                    )
+                                                                    Spacer(Modifier.width(6.dp))
+                                                                    InlinePromptSuggestionFillPill(
+                                                                        actions = nativeActions,
+                                                                        candidate = activeSuggestion.first,
+                                                                        text = activeSuggestion.second,
+                                                                        editorFocus = editorFocus,
+                                                                    )
+                                                                }
+                                                            } else if (showHistoryTrail && historyPreview != null) {
+                                                                Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                                                                    InlineHistoryCompletionChip(preview = historyPreview)
+                                                                }
+                                                            }
                                                         }
                                                     },
                                                 )
@@ -1201,7 +1313,10 @@ internal fun ChatComposer(
                                                     HermesIconButton(
                                                         icon = if (pendingApproval) AppIconName.Shield else AppIconName.Help,
                                                         contentDescription = if (pendingApproval) "收起键盘，查看审批" else "收起键盘，查看问题",
-                                                        onClick = onReviewPrompt,
+                                                        onClick = {
+                                                            promptMinimized = false
+                                                            onReviewPrompt()
+                                                        },
                                                     )
                                                 } else if (foldQueue) {
                                                     HermesIconButton(
@@ -1262,6 +1377,7 @@ internal fun ChatComposer(
                                                 ComposerRightActionButton(
                                                     action = action,
                                                     sendVoice = voiceAction?.sendFinal == true,
+                                                    canDirectSendSuggestion = canDirectSendSuggestion,
                                                     command = typedCommand,
                                                     enabled = enabled,
                                                     onClick = performComposerAction,
@@ -1388,6 +1504,7 @@ private fun ComposerRightActionButton(
     action: ComposerAction,
     enabled: Boolean,
     sendVoice: Boolean,
+    canDirectSendSuggestion: Boolean = false,
     command: SlashCommandSpec?,
     onClick: () -> Unit,
 ) {
@@ -1439,7 +1556,7 @@ private fun ComposerRightActionButton(
             HermesSendFab(
                 onClick = onClick,
                 enabled = enabled,
-                contentDescription = action.label,
+                contentDescription = if (canDirectSendSuggestion) "发送建议内容" else action.label,
                 modifier = actionSemantics,
             )
     }

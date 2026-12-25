@@ -87,7 +87,7 @@ internal fun PhotoDragChatColumn(
                     .drawWithContent {
                         val source = drag.sourceBounds
                         val visible = drag.visibleSourceBounds
-                        val hidden = ((1.06f - lift.value) / .06f).coerceIn(0f, 1f)
+                        val hidden = if (reduced) 0f else ((1.06f - lift.value) / .06f).coerceIn(0f, 1f)
                         if (source == visible || hidden == 0f) {
                             drawContent()
                         } else {

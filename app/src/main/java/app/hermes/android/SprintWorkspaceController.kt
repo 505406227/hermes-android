@@ -67,6 +67,7 @@ internal class SprintWorkspaceController(
     private val modelAccount = api.identity
     private val modelOwnsStorage = modelAccount != null && AccountStorageScope.forAccount(api.origin, modelAccount).owns(accountKey)
     private val modelDefaults = mutableMapOf<String, ModelPreferencesStore>()
+    private val lastKnownModels = mutableMapOf<String, LastKnownModelSnapshotStore>()
     private val modelSettings = java.util.WeakHashMap<SessionState, SessionModelPreferences>()
     private val modelLibraries = mutableMapOf<String, ModelLibrary>()
     private val modelCatalogs = mutableStateMapOf<String, AdmittedModelCatalog>()
@@ -504,6 +505,7 @@ internal class SprintWorkspaceController(
         writeCoordinator.invalidateProfile(accountKey, profile)
         modelLibraries.remove(profile)
         modelCatalogs.remove(profile)
+        lastKnownModels.remove(profile)?.clear()
         modelCatalogLoading.remove(profile)
         modelCatalogErrors.remove(profile)
         modelCatalogIssues.remove(profile)
@@ -752,6 +754,8 @@ internal class SprintWorkspaceController(
         teammateWaits.clear()
         modelSettings.clear()
         modelDefaults.clear()
+        lastKnownModels.values.forEach { it.clear() }
+        lastKnownModels.clear()
         modelLibraries.clear()
         modelCatalogs.clear()
         modelCatalogLoading.clear()
@@ -1510,6 +1514,17 @@ internal class SprintWorkspaceController(
                             promptCacheWarmUntilEpochSec = contextSummary?.promptCacheWarmUntilEpochSec,
                             applying = false,
                         ).forCatalog(modelCatalogFor(profile, authGen))
+                    sessionParameters[sessionKey]?.let { updated ->
+                        if (updated.model.isNotBlank()) {
+                            saveLastKnownModel(
+                                profile = profile,
+                                provider = updated.provider,
+                                model = updated.model,
+                                reasoningEffort = updated.reasoningEffort,
+                                supportedEfforts = updated.supportedReasoningEfforts,
+                            )
+                        }
+                    }
                     if (pending != null) {
                         // Never treat the Bot default or a cached route as a successful switch.
                         val (actualProvider, actualModel) = extractSessionModelAndProvider(attached.snapshot)
@@ -1740,6 +1755,30 @@ internal class SprintWorkspaceController(
     fun modelDefaults(profile: String): ModelPreferencesStore =
         modelDefaults.getOrPut(profile) { ModelPreferencesStore(modelPreferenceContext, accountKey, profile) }
 
+    fun lastKnownModel(profile: String): LastKnownModelSnapshot? =
+        lastKnownModels
+            .getOrPut(profile) {
+                LastKnownModelSnapshotStore(modelPreferenceContext, accountKey, profile)
+            }.get()
+
+    private fun saveLastKnownModel(
+        profile: String,
+        provider: String,
+        model: String,
+        reasoningEffort: String? = null,
+        supportedEfforts: Collection<String> = emptyList(),
+    ) {
+        lastKnownModels
+            .getOrPut(profile) {
+                LastKnownModelSnapshotStore(modelPreferenceContext, accountKey, profile)
+            }.save(
+                provider = provider,
+                model = model,
+                reasoningEffort = reasoningEffort,
+                supportedEfforts = supportedEfforts,
+            )
+    }
+
     fun modelSettings(
         session: SessionState,
         profile: String,
@@ -1887,6 +1926,20 @@ internal class SprintWorkspaceController(
                 modelCatalogs[profile] = AdmittedModelCatalog(snapshot, ownsModels)
                 modelCatalogErrors.remove(profile)
                 modelCatalogIssues.remove(profile)
+                if (snapshot.currentModel.isNotBlank()) {
+                    saveLastKnownModel(
+                        profile = profile,
+                        provider = snapshot.currentProvider,
+                        model = snapshot.currentModel,
+                        reasoningEffort = snapshot.defaultReasoningEffort,
+                        supportedEfforts =
+                            snapshot.effortsFor(
+                                snapshot.currentProvider,
+                                snapshot.currentModel,
+                                defaultWhenSilent = true,
+                            ),
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

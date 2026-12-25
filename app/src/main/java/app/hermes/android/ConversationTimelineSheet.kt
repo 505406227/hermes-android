@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -280,6 +281,24 @@ private fun ConversationTimelineEdgeRailContent(
                                         currentOnJumpToNode(target)
                                     }
                                 }
+                            } else {
+                                val lifted = currentEvent.changes.firstOrNull { it.id == down.id }
+                                val activeNodes = currentNodes
+                                if (lifted != null && !lifted.pressed && !lifted.isConsumed && activeNodes.isNotEmpty()) {
+                                    val target =
+                                        activeNodes.getOrNull(
+                                            indexForOffset(
+                                                down.position.y.coerceIn(0f, railHeightPx),
+                                                activeNodes.size,
+                                                railHeightPx,
+                                                insetPx,
+                                            ),
+                                        )
+                                    if (target != null) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        currentOnJumpToNode(target)
+                                    }
+                                }
                             }
                         } finally {
                             scrubbingIndex = null
@@ -295,7 +314,8 @@ private fun ConversationTimelineEdgeRailContent(
             modifier =
                 Modifier
                     .testTag("timeline-rail-trigger")
-                    .width(28.dp)
+                    .systemGestureExclusion()
+                    .width(44.dp)
                     .padding(end = 2.dp)
                     .heightIn(min = 56.dp, max = 200.dp)
                     .height((visibleSlots * 10).coerceIn(56, 200).dp)
@@ -786,7 +806,7 @@ private fun TimelineNodeRow(
                     }
                 }
                 HermesIconButton(
-                    icon = if (node.bookmarked) AppIconName.Star else AppIconName.StarOff,
+                    icon = if (node.bookmarked) AppIconName.StarFill else AppIconName.Star,
                     contentDescription = if (node.bookmarked) "取消重点标记" else "标记为重点提问",
                     compact = true,
                     selected = node.bookmarked,

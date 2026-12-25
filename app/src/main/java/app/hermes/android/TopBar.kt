@@ -8,37 +8,60 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesTopBar
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private enum class TopBarMode { Normal, Search, Rename }
 
 internal fun shouldShowTopBarSplitButton(
     hasToggleCallback: Boolean,
@@ -64,15 +87,35 @@ internal fun TopBar(
     otherSessionsAttention: Boolean = false,
     searchController: CommandPaletteController? = null,
     onSearchSubmit: (() -> Unit)? = null,
+    onRenameTitle: (suspend (String) -> Result<Unit>)? = null,
+    renameSessionKey: Any? = null,
     overflow: @Composable (showSplitInMenu: Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val searchExpanded = searchController?.visible == true
+    val canRename = onRenameTitle != null
+    val stableRenameKey = renameSessionKey ?: canRename
+    var renamingTitle by remember(stableRenameKey, canRename) { mutableStateOf(false) }
+    var renameSaving by remember(stableRenameKey, canRename) { mutableStateOf(false) }
+    val latestOnRenameTitle by rememberUpdatedState(onRenameTitle)
+
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded && !renameSaving) renamingTitle = false
+    }
 
     if (searchExpanded && searchController != null) {
         BackHandler { searchController.close() }
+    } else if (renamingTitle && canRename) {
+        BackHandler(enabled = !renameSaving) { renamingTitle = false }
     }
+
+    val mode =
+        when {
+            searchExpanded && searchController != null -> TopBarMode.Search
+            renamingTitle && onRenameTitle != null -> TopBarMode.Rename
+            else -> TopBarMode.Normal
+        }
 
     BoxWithConstraints(
         Modifier
@@ -86,10 +129,9 @@ internal fun TopBar(
         val showSidebar = onBackToMessages == null || maxWidth >= 430.dp
         val canShowAvatar = !compactHeight && maxWidth >= if (large) 500.dp else 370.dp
         val separateIdentity = !compactHeight && maxWidth < if (large) 480.dp else 354.dp
-        var details by remember(title, instance, botLabel) { mutableStateOf(false) }
 
         AnimatedContent(
-            targetState = searchExpanded,
+            targetState = mode,
             transitionSpec = {
                 if (reducedMotion) {
                     fadeIn(snap()) togetherWith fadeOut(snap())
@@ -98,123 +140,303 @@ internal fun TopBar(
                 }
             },
             label = "topBarSearchMorph",
-        ) { expanded ->
-            if (expanded && searchController != null) {
-                val focusRequester = remember { FocusRequester() }
-                TopBarInlineSearchBar(
-                    query = searchController.query,
-                    onQueryChange = searchController::onQueryChange,
-                    onClose = searchController::close,
-                    onSubmitFirst = {
-                        if (onSearchSubmit != null) {
-                            onSearchSubmit()
-                        } else {
-                            searchController.submitFirstAvailable()
-                        }
-                    },
-                    compactHeight = compactHeight,
-                    resultCount = searchController.visibleResultCount,
-                    focusRequester = focusRequester,
-                    autoFocus = true,
-                    modifier = Modifier.testTag("topbar-inline-search"),
-                )
-            } else {
-                Column {
-                    HermesTopBar(
-                        title = title,
-                        compactHeight = compactHeight,
-                        navigation = {
-                            val attentionSuffix = if (otherSessionsAttention) "，有其他对话待处理" else ""
-                            if (onBackToMessages != null) {
-                                Box {
-                                    HermesIconButton(
-                                        AppIconName.Back,
-                                        "返回上一页" + if (!showSidebar) attentionSuffix else "",
-                                        onBackToMessages,
-                                    )
-                                    if (!showSidebar && otherSessionsAttention) {
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(top = 9.dp, end = 9.dp)
-                                                .size(7.dp)
-                                                .background(scheme.error, CircleShape),
-                                        )
-                                    }
+        ) { activeMode ->
+            when (activeMode) {
+                TopBarMode.Search ->
+                    if (searchController != null) {
+                        val focusRequester = remember { FocusRequester() }
+                        TopBarInlineSearchBar(
+                            query = searchController.query,
+                            onQueryChange = searchController::onQueryChange,
+                            onClose = searchController::close,
+                            onSubmitFirst = {
+                                if (onSearchSubmit != null) {
+                                    onSearchSubmit()
+                                } else {
+                                    searchController.submitFirstAvailable()
                                 }
-                            }
-                            if (showSidebar) {
-                                Box {
-                                    HermesIconButton(
-                                        AppIconName.Menu,
-                                        (if (minimal) "历史对话" else "最近对话和栏目") + attentionSuffix,
-                                        onOpenSidebar,
-                                    )
-                                    if (otherSessionsAttention) {
-                                        Box(
-                                            Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(top = 9.dp, end = 9.dp)
-                                                .size(7.dp)
-                                                .background(scheme.error, CircleShape),
-                                        )
-                                    }
-                                }
-                            }
-                            if (canShowAvatar) botIdentity?.invoke()
-                        },
-                        titleContent = {
-                            TranscriptDisplayTitle(
-                                title = title,
-                                instance = instance,
-                                botLabel = botLabel,
-                                showIdentity = !separateIdentity,
-                                execution = execution,
+                            },
+                            compactHeight = compactHeight,
+                            resultCount = searchController.visibleResultCount,
+                            focusRequester = focusRequester,
+                            autoFocus = true,
+                            modifier = Modifier.testTag("topbar-inline-search"),
+                        )
+                    }
+                TopBarMode.Rename ->
+                    if (canRename) {
+                        androidx.compose.runtime.key(stableRenameKey) {
+                            TopBarInlineRenameBar(
+                                currentTitle = title,
                                 compactHeight = compactHeight,
-                                modifier =
+                                onConfirm = { newTitle ->
+                                    latestOnRenameTitle?.invoke(newTitle) ?: Result.failure(IllegalStateException("当前会话不支持重命名"))
+                                },
+                                onSavingChange = { renameSaving = it },
+                                onFinished = {
+                                    renameSaving = false
+                                    renamingTitle = false
+                                },
+                            )
+                        }
+                    }
+                TopBarMode.Normal -> {
+                    Column {
+                        HermesTopBar(
+                            title = title,
+                            compactHeight = compactHeight,
+                            navigation = {
+                                val attentionSuffix = if (otherSessionsAttention) "，有其他对话待处理" else ""
+                                if (onBackToMessages != null) {
+                                    Box {
+                                        HermesIconButton(
+                                            AppIconName.Back,
+                                            "返回上一页" + if (!showSidebar) attentionSuffix else "",
+                                            onBackToMessages,
+                                        )
+                                        if (!showSidebar && otherSessionsAttention) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(top = 9.dp, end = 9.dp)
+                                                    .size(7.dp)
+                                                    .background(scheme.error, CircleShape),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (showSidebar) {
+                                    Box {
+                                        HermesIconButton(
+                                            AppIconName.Menu,
+                                            (if (minimal) "历史对话" else "最近对话和栏目") + attentionSuffix,
+                                            onOpenSidebar,
+                                        )
+                                        if (otherSessionsAttention) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(top = 9.dp, end = 9.dp)
+                                                    .size(7.dp)
+                                                    .background(scheme.error, CircleShape),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (canShowAvatar) botIdentity?.invoke()
+                            },
+                            titleContent = {
+                                val titleModifier =
                                     Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(role = Role.Button, onClickLabel = "查看完整名称和收件人") { details = true },
-                            )
-                        },
-                        trailingExtra = {
-                            if (showSplit && onToggleSplit != null) {
-                                HermesIconButton(
-                                    icon = AppIconName.SplitV,
-                                    contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
-                                    selected = splitOpen,
-                                    onClick = onToggleSplit,
+                                        .then(
+                                            if (onRenameTitle != null) {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable(role = Role.Button, onClickLabel = "重命名当前对话") {
+                                                        renamingTitle = true
+                                                    }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                TranscriptDisplayTitle(
+                                    title = title,
+                                    instance = instance,
+                                    botLabel = botLabel,
+                                    showIdentity = !separateIdentity,
+                                    execution = execution,
+                                    compactHeight = compactHeight,
+                                    modifier = titleModifier,
                                 )
-                            }
-                            HermesIconButton(
-                                AppIconName.Search,
-                                "搜索对话和功能",
-                                onSearch,
-                                modifier = Modifier.testTag("chat-search"),
-                            )
-                            overflow(!showSplit)
-                        },
-                    )
-                    if (separateIdentity) {
-                        ConversationRecipient(instance, botLabel, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
+                            },
+                            trailingExtra = {
+                                if (showSplit && onToggleSplit != null) {
+                                    HermesIconButton(
+                                        icon = AppIconName.SplitV,
+                                        contentDescription = if (splitOpen) "关闭分屏" else "打开分屏",
+                                        selected = splitOpen,
+                                        onClick = onToggleSplit,
+                                    )
+                                }
+                                HermesIconButton(
+                                    AppIconName.Search,
+                                    "搜索对话和功能",
+                                    onSearch,
+                                    modifier = Modifier.testTag("chat-search"),
+                                )
+                                overflow(!showSplit)
+                            },
+                        )
+                        if (separateIdentity) {
+                            ConversationRecipient(instance, botLabel, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
+                        }
                     }
                 }
             }
         }
-        if (details && !searchExpanded) {
-            AlertDialog(
-                onDismissRequest = { details = false },
-                title = { Text("当前对话") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text(title.ifBlank { "新对话" }, style = MaterialTheme.typography.titleMedium)
-                        if (!botLabel.isNullOrBlank()) Text("伙伴　$botLabel")
-                        Text("实例　$instance")
-                    }
-                },
-                confirmButton = { TextButton(onClick = { details = false }) { Text("关闭") } },
+    }
+}
+
+@Composable
+private fun TopBarInlineRenameBar(
+    currentTitle: String,
+    compactHeight: Boolean,
+    onConfirm: suspend (String) -> Result<Unit>,
+    onSavingChange: (Boolean) -> Unit = {},
+    onFinished: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val sizes = HermesDesign.dimens.sizes
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    val latestOnConfirm by rememberUpdatedState(onConfirm)
+    val latestOnSavingChange by rememberUpdatedState(onSavingChange)
+    val pillShape = RoundedCornerShape(22.dp)
+    var draft by remember {
+        mutableStateOf(TextFieldValue(text = currentTitle, selection = TextRange(currentTitle.length)))
+    }
+    var saving by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(focusRequester) {
+        focusRequester.requestFocus()
+        keyboard?.show()
+    }
+
+    fun cancel() {
+        if (saving) return
+        keyboard?.hide()
+        onFinished()
+    }
+
+    fun submit() {
+        if (saving) return
+        val trimmed = draft.text.trim()
+        if (trimmed.isEmpty() || trimmed == currentTitle.trim()) {
+            keyboard?.hide()
+            onFinished()
+            return
+        }
+        saving = true
+        latestOnSavingChange(true)
+        errorMessage = null
+        scope.launch {
+            val result =
+                try {
+                    latestOnConfirm(trimmed)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+            saving = false
+            latestOnSavingChange(false)
+            result
+                .onSuccess {
+                    keyboard?.hide()
+                    onFinished()
+                }.onFailure { err ->
+                    errorMessage = err.message?.takeIf(String::isNotBlank) ?: "重命名失败，请重试"
+                }
+        }
+    }
+
+    val trimmedDraft = draft.text.trim()
+    val canConfirm = !saving && trimmedDraft.isNotEmpty()
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .background(scheme.surface)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = if (compactHeight) sizes.minTouchTarget else 46.dp)
+                    .clip(pillShape)
+                    .background(scheme.surfaceContainerHigh, pillShape)
+                    .then(
+                        if (errorMessage != null) {
+                            Modifier.border(1.dp, scheme.error, pillShape)
+                        } else {
+                            Modifier
+                        },
+                    ).padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (draft.text.isEmpty()) {
+                    Text(
+                        text = "输入对话标题",
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = {
+                        if (!saving) {
+                            draft = it
+                            if (errorMessage != null) errorMessage = null
+                        }
+                    },
+                    enabled = !saving,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                    cursorBrush = SolidColor(if (errorMessage != null) scheme.error else scheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .testTag("topbar-inline-rename"),
+                )
+            }
+            IconButton(
+                onClick = ::submit,
+                enabled = canConfirm,
+                modifier = Modifier.size(48.dp).testTag("topbar-rename-confirm"),
+            ) {
+                AppIcon(
+                    name = AppIconName.Check,
+                    size = 18.dp,
+                    tint = if (canConfirm) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    contentDescription = "确认重命名",
+                )
+            }
+            IconButton(
+                onClick = ::cancel,
+                enabled = !saving,
+                modifier = Modifier.size(48.dp).testTag("topbar-rename-cancel"),
+            ) {
+                AppIcon(
+                    name = AppIconName.Close,
+                    size = 18.dp,
+                    tint = if (!saving) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    contentDescription = "取消重命名",
+                )
+            }
+        }
+        errorMessage?.let { msg ->
+            Text(
+                text = msg,
+                color = scheme.error,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 14.dp).testTag("topbar-rename-error"),
             )
         }
     }

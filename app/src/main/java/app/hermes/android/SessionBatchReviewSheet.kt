@@ -416,6 +416,7 @@ internal fun SessionBatchObjectInspectDialog(
     isDelete: Boolean,
     driftReason: String?,
     onDismiss: () -> Unit,
+    botLabels: Map<String, String> = emptyMap(),
 ) {
     val colors = HermesDesign.colors
     val dimens = HermesDesign.dimens
@@ -430,29 +431,30 @@ internal fun SessionBatchObjectInspectDialog(
                     .toSet()
             ).sorted()
         }
+    val displayBot = botLabels[row.target.profile]?.takeIf(String::isNotBlank) ?: row.target.profile
     val flags =
         buildList {
-            add("Bot：${row.target.profile}")
+            add("Bot：$displayBot")
             if (effectiveRowPinned(row)) add("置顶")
             if (effectiveRowArchived(row)) add("已归档")
             when (effectiveRowUnread(row)) {
                 true -> add("未读")
                 false -> add("已读")
-                null -> add("已读状态待核实")
+                null -> add("已读状态未知")
             }
         }
     val phaseSummary =
         when (row.phase) {
-            BatchPhase.Reviewed -> action?.let { "待确认：${it.label}" } ?: "已核对"
+            BatchPhase.Reviewed -> action?.let { "待确认：${it.label}" } ?: "已就绪"
             BatchPhase.Skipped -> "已保留置顶对话（不参与删除）"
-            BatchPhase.Rejected -> "核对未完成：${row.status}"
-            BatchPhase.Unconfirmed -> "结果待核实：${row.status}"
+            BatchPhase.Rejected -> "未完成：${row.status}"
+            BatchPhase.Unconfirmed -> "结果待确认：${row.status}"
             BatchPhase.Unchanged -> "状态相同，无需修改"
-            BatchPhase.Reading -> "正在核对"
-            BatchPhase.Writing -> "正在写入"
+            BatchPhase.Reading -> "读取中"
+            BatchPhase.Writing -> "写入中"
             BatchPhase.Applied -> row.status
             BatchPhase.Deleted -> "已删除"
-            BatchPhase.Ready -> "未核对"
+            BatchPhase.Ready -> "未处理"
         }
 
     AlertDialog(
@@ -461,7 +463,7 @@ internal fun SessionBatchObjectInspectDialog(
         shape = RoundedCornerShape(dimens.radii.dialog),
         title = {
             Text(
-                text = "核对完整对象",
+                text = "查看会话详情",
                 style = styles.topBarTitle,
                 color = colors.onSurface,
             )
@@ -480,13 +482,9 @@ internal fun SessionBatchObjectInspectDialog(
                     )
                 }
                 InspectField(label = "完整标题", value = title)
-                InspectField(label = "完整对话编号", value = row.target.id)
                 InspectField(label = "状态与归属", value = flags.joinToString(" · "))
                 if (action != null || row.status.isNotBlank()) {
-                    InspectField(label = "当前核对状态", value = phaseSummary)
-                }
-                if (snapshot != null) {
-                    InspectField(label = "核对版本", value = "revision ${snapshot.revision} · generation ${snapshot.generation}")
+                    InspectField(label = "当前状态", value = phaseSummary)
                 }
                 if ((isDelete && row.phase == BatchPhase.Reviewed) || scopeIds.size > 1) {
                     val scopeLabel =

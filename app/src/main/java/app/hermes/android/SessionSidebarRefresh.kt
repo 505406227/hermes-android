@@ -2,7 +2,7 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -88,7 +88,7 @@ internal fun SessionSidebarRefresh(
         PullToRefreshDefaults.IndicatorBox(
             state = state,
             isRefreshing = false,
-            modifier = modifier.widthIn(min = 144.dp).height(36.dp),
+            modifier = modifier.widthIn(min = 144.dp).heightIn(min = 36.dp),
             maxDistance = sidebarPullReveal - 2.dp,
             shape = CircleShape,
             containerColor = scheme.surfaceContainerHighest,
@@ -98,7 +98,7 @@ internal fun SessionSidebarRefresh(
                 modifier =
                     Modifier
                         .align(Alignment.Center)
-                        .padding(horizontal = 14.dp)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                         .graphicsLayer { alpha = state.distanceFraction.coerceIn(0f, 1f) },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

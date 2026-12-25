@@ -28,6 +28,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesBannerAction
+import app.hermes.android.designsystem.HermesEmptyState
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
@@ -73,6 +77,7 @@ internal fun ProjectFilePane(
     browser: ProjectBrowser,
     access: ProjectSessionAccess,
     onUnauthorized: () -> Unit,
+    ownerLabel: String? = null,
 ) {
     val path = browser.current
     val scheme = MaterialTheme.colorScheme
@@ -118,7 +123,11 @@ internal fun ProjectFilePane(
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Bot · ${path.project.profile}", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                Text(
+                    "Bot · ${ownerLabel?.takeIf(String::isNotBlank) ?: path.project.profile}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.primary,
+                )
                 Text(path.path, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }
             if (path.project.folders.size > 1) {
@@ -148,10 +157,15 @@ internal fun ProjectFilePane(
         }
         if (content == null) {
             if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 5, lines = 1, modifier = Modifier.padding(top = 8.dp))
             } else if (error.isNotEmpty()) {
-                Text(error, color = scheme.error)
-                TextButton(onClick = { revision++ }) { Text("重试") }
+                HermesEmptyState(
+                    icon = HermesIcon.Folder,
+                    title = "暂时无法打开",
+                    description = error,
+                    primaryAction = HermesBannerAction(label = "重试", onClick = { revision++ }),
+                    modifier = Modifier.padding(top = 12.dp),
+                )
             }
         }
         RefreshableContent(loading, { revision++ }, Modifier.fillMaxSize()) {
@@ -159,7 +173,14 @@ internal fun ProjectFilePane(
                 when (val loaded = content) {
                     is ProjectContent.Listing -> {
                         if (path.parent != null) TextButton(onClick = { browser.back() }) { Text("上一级目录") }
-                        if (loaded.items.isEmpty()) Text("暂无文件")
+                        if (loaded.items.isEmpty()) {
+                            HermesEmptyState(
+                                icon = HermesIcon.Folder,
+                                title = "暂无文件",
+                                description = "当前目录下没有可显示的文件",
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
                         LazyColumn(
                             Modifier.fillMaxSize(),
                             state = position,

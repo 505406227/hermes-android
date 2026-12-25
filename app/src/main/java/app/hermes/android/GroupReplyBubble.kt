@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -36,21 +37,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.tabular
 
-private val memberTints =
+private val lightMemberTints =
     listOf(
-        Color(0xFF438278),
-        Color(0xFFC07743),
-        Color(0xFF557CAE),
-        Color(0xFFA06986),
-        Color(0xFF7872A6),
-        Color(0xFF788B43),
+        Color(0xFF3E7A70),
+        Color(0xFFB36B37),
+        Color(0xFF4A71A3),
+        Color(0xFF945D7A),
+        Color(0xFF6B659A),
+        Color(0xFF6B7E39),
+    )
+
+private val darkMemberTints =
+    listOf(
+        Color(0xFF6DB8AC),
+        Color(0xFFE0A06D),
+        Color(0xFF83AEE0),
+        Color(0xFFD094B4),
+        Color(0xFFA7A1DC),
+        Color(0xFFABC071),
     )
 private val replyShape = RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
 
 private fun groupTint(
     member: HostedGroupMember?,
     author: String,
-): Color = memberTints[Math.floorMod((member?.profile ?: author).hashCode(), memberTints.size)]
+    isDark: Boolean,
+): Color {
+    val palette = if (isDark) darkMemberTints else lightMemberTints
+    return palette[Math.floorMod((member?.profile ?: author).hashCode(), palette.size)]
+}
 
 @Composable
 internal fun GroupReplyBubble(
@@ -68,14 +83,15 @@ internal fun GroupReplyBubble(
     onOpenTopic: ((String) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val tint = groupTint(member, author)
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val tint = groupTint(member, author, isDark)
     val openMember: (() -> Unit)? =
         if (member != null && onMemberApproval != null) {
             { onMemberApproval(member) }
         } else {
             null
         }
-    val bubbleColor = lerp(p.surface, tint, 0.09f)
+    val bubbleColor = lerp(p.surface, tint, if (isDark) 0.14f else 0.09f)
     Column(
         Modifier
             .fillMaxWidth()
@@ -123,9 +139,10 @@ internal fun GroupMemberAvatar(
                     glyphs.setText(name)
                     name.substring(0, glyphs.next())
                 }
-            val tint = groupTint(member, label)
+            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val tint = groupTint(member, label, isDark)
             Box(
-                Modifier.size(36.dp).background(lerp(p.surface, tint, 0.24f), CircleShape),
+                Modifier.size(36.dp).background(lerp(p.surface, tint, if (isDark) 0.28f else 0.24f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(initial, color = p.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

@@ -5,7 +5,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,12 +31,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import com.caverock.androidsvg.RenderOptions
@@ -146,9 +148,14 @@ internal fun LibraryCover(item: SafeLibraryArtifact) {
             is ArtifactCover.Flow, is ArtifactCover.Sequence ->
                 DiagramCover(cover, frame.height(116.dp).padding(3.dp).testTag("cover-graph-${item.id}"))
             null ->
-                Box(frame.height(116.dp), contentAlignment = Alignment.Center) {
-                    ResponseWaitingDots(LocalPalette.current, description = "正在生成预览")
-                }
+                HermesShimmerBox(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(116.dp)
+                            .semantics { contentDescription = "正在生成预览" },
+                    shape = shape,
+                )
             ArtifactCover.Unavailable -> {
                 val excerpt =
                     when (item.kind) {
@@ -173,13 +180,18 @@ internal fun LibraryCover(item: SafeLibraryArtifact) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val isFilename =
+                item.title.isNotBlank() &&
+                    item.title.none(Char::isWhitespace) &&
+                    item.title.substringAfterLast('.', "").length in 1..10 &&
+                    item.title.indexOf('.') > 0
             Text(
                 item.title,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (isFilename) 1 else 2,
+                overflow = if (isFilename) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
             )
             if (item.kept) AppIcon(AppIconName.Star, size = 16.dp, tint = colors.primary)
         }
@@ -207,12 +219,14 @@ private fun TableCover(
                             ?.isDigit() == true
                     }
             }
+        val isDark = colors.surface.luminance() < 0.5f
         Column {
             cells.forEachIndexed { row, data ->
                 val bg =
                     when {
                         row == 0 -> colors.primaryContainer
                         row % 2 == 0 -> colors.surfaceContainerLow
+                        isDark -> colors.surfaceContainer
                         else -> colors.surfaceContainerLowest
                     }
                 Row(Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp, vertical = 5.dp)) {

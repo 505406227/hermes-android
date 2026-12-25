@@ -7,7 +7,6 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -115,26 +114,25 @@ internal fun rememberDeliveryTarget(
     }
     val ticket = review
     if (ticket != null && allowed()) {
-        AlertDialog(
-            onDismissRequest = { review = null },
-            title = { Text("上次另存未确认") },
-            text = { Text("请先检查所选位置。若有空文件或不完整文件，请勿打开。核对后可重新选择保存位置。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    review = null
-                    val grant = capture() ?: return@TextButton
-                    scope.launch {
-                        val cleared =
-                            withContext(Dispatchers.IO) {
-                                currentOwner == owner && currentAllowed() && grant() && journal.acknowledge(ticket)
-                            }
-                        if (currentOwner == owner && currentAllowed() && grant()) {
-                            report(if (cleared) "已完成核对。如需另存，请重新选择。" else PARTIAL)
+        HermesConfirmDialog(
+            title = "上次另存未确认",
+            impact = "请先检查所选位置。若有空文件或不完整文件，请勿打开。确认后可重新选择保存位置。",
+            confirmLabel = "我已确认",
+            cancelLabel = "稍后查看",
+            onConfirm = {
+                review = null
+                val grant = capture() ?: return@HermesConfirmDialog
+                scope.launch {
+                    val cleared =
+                        withContext(Dispatchers.IO) {
+                            currentOwner == owner && currentAllowed() && grant() && journal.acknowledge(ticket)
                         }
+                    if (currentOwner == owner && currentAllowed() && grant()) {
+                        report(if (cleared) "已完成确认。如需另存，请重新选择。" else PARTIAL)
                     }
-                }) { Text("我已核对") }
+                }
             },
-            dismissButton = { TextButton(onClick = { review = null }) { Text("稍后核对") } },
+            onDismiss = { review = null },
         )
     }
     val save =

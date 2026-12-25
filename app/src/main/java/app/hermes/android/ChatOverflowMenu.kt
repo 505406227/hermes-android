@@ -3,13 +3,15 @@ package app.hermes.android
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesIcon
 import kotlinx.coroutines.launch
@@ -271,24 +274,40 @@ internal fun SessionEditDialog(
     val physical = item?.let(::resolveSidebarPhysicalSessionId)
     val deleting = operation == ChatEdit.Delete
     if (item == null || physical == null || editingId != physical || (if (deleting) !policy.canDelete else !policy.canRename)) {
-        AlertDialog(
-            onDismissRequest = { dismiss() },
-            text = { Text("会话状态有变化，请重新选择操作。") },
-            confirmButton = { TextButton(onClick = { dismiss() }) { Text("知道了") } },
+        HermesConfirmDialog(
+            title = "会话状态已变化",
+            impact = "请重新选择操作。",
+            confirmLabel = "知道了",
+            onConfirm = { dismiss() },
+            onDismiss = { dismiss() },
         )
         return
     }
     val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
     var title by remember(editingId) { mutableStateOf(initialTitle?.takeIf { it.isNotBlank() } ?: item.title) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
-        title = { Text(if (deleting) "删除会话？" else "重命名会话") },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                if (deleting) "删除会话？" else "重命名会话",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+            )
+        },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (deleting) {
-                    Text(policy.deleteAssessment?.warningText.orEmpty())
+                    Text(
+                        policy.deleteAssessment?.warningText.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
                 } else {
                     OutlinedTextField(
                         value = title,
@@ -296,38 +315,52 @@ internal fun SessionEditDialog(
                         enabled = !busy,
                         label = { Text("会话标题") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
             }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = { dismiss() }) { Text("取消") } },
         confirmButton = {
-            TextButton(
-                enabled = !busy && (deleting || title.isNotBlank() && title.trim() != item.title),
-                onClick = {
-                    if (!busy) {
-                        busy = true
-                        error = null
-                        scope.launch {
-                            val result =
-                                if (deleting) {
-                                    mutations.onDelete?.invoke(item)
-                                } else {
-                                    mutations.onRename?.invoke(item, title.trim())
-                                }
-                            if (result?.isSuccess == true) {
-                                onSaved()
-                                dismiss()
-                            } else {
-                                error = if (deleting) "请先确认会话是否已删除" else "请检查会话标题是否已更改"
-                            }
-                            busy = false
-                        }
-                    }
-                },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (deleting) Text("删除", color = MaterialTheme.colorScheme.error) else Text("保存")
+                HermesButton(
+                    text = "取消",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !busy,
+                    onClick = { dismiss() },
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = if (deleting) "删除" else "保存",
+                    style = if (deleting) HermesButtonStyle.Danger else HermesButtonStyle.Primary,
+                    enabled = !busy && (deleting || title.isNotBlank() && title.trim() != item.title),
+                    onClick = {
+                        if (!busy) {
+                            busy = true
+                            error = null
+                            scope.launch {
+                                val result =
+                                    if (deleting) {
+                                        mutations.onDelete?.invoke(item)
+                                    } else {
+                                        mutations.onRename?.invoke(item, title.trim())
+                                    }
+                                if (result?.isSuccess == true) {
+                                    onSaved()
+                                    dismiss()
+                                } else {
+                                    error = if (deleting) "请先确认会话是否已删除" else "请检查会话标题是否已更改"
+                                }
+                                busy = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
             }
         },
     )

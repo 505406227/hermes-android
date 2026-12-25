@@ -222,8 +222,8 @@ internal fun UnreadBadge(
                             }
                         when {
                             released && localArmed -> {
-                                attempt?.cancel()
                                 committed = captured?.finish(snapshot) == true
+                                if (committed) attempt?.mastered() else attempt?.cancel()
                             }
                             released &&
                                 captured != null &&

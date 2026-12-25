@@ -578,8 +578,8 @@ internal fun QueueCards(
                                         onResume = null,
                                         alternatives = otherActions,
                                         flat = true,
-                                        lostCaption = if (entry.uncertain) "重启期间该轮次已丢失" else null,
-                                        onDiscardLost = if (entry.uncertain) ({ actions.remove(entry.id) }) else null,
+                                        lostCaption = if (entry.uncertain) "发送结果待核实" else null,
+                                        onDiscardLost = null,
                                     )
                                 }
                             }

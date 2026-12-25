@@ -59,6 +59,19 @@ internal fun libraryRows(
 
 internal fun SafeLibraryArtifact.originLabel() = if (messageId != null || group != null) "回到原消息" else "回到原会话"
 
+@Composable
+internal fun rememberBotDisplayLabel(profile: String): String {
+    if (profile.isBlank()) return profile
+    val directory = LocalAvatarDirectory.current
+    return directory
+        ?.takeIf { it.avatarGrant(profile) != null }
+        ?.summaries
+        ?.get(profile)
+        ?.label
+        ?.takeIf(String::isNotBlank)
+        ?: profile
+}
+
 private fun dayLabel(
     millis: Long,
     today: LocalDate,
@@ -204,8 +217,9 @@ internal fun LibraryResults(
                                 .padding(start = if (head.category == LibraryCategory.Images) 0.dp else 13.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
+                            val botLabel = rememberBotDisplayLabel(head.profile)
                             Text(
-                                listOf(head.profile, head.sessionTitle).filter(String::isNotBlank).joinToString(" · "),
+                                listOf(botLabel, head.sessionTitle).filter(String::isNotBlank).joinToString(" · "),
                                 color = scheme.primary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

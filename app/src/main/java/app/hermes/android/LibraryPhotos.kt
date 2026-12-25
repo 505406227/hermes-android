@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +21,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -180,7 +182,7 @@ internal fun LibraryPicture(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                 )
-            picture == null -> AppIcon(AppIconName.Photo, size = 22.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            picture == null -> HermesShimmerBox(modifier = Modifier.fillMaxSize(), shape = RoundedCornerShape(0.dp))
             else ->
                 Text(
                     text = if (available && !autoPreview) "点按查看原图" else "暂无预览",

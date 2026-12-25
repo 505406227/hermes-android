@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -301,7 +302,11 @@ internal fun ScheduledTimeline(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
             ) {
-                if (visible.isEmpty() && loaded && !loading) {
+                if (visible.isEmpty() && (!loaded || loading)) {
+                    item(key = "shimmer") {
+                        HermesShimmerList(count = 4, lines = 2)
+                    }
+                } else if (visible.isEmpty() && loaded && !loading) {
                     item("empty") {
                         WorkbenchEmpty("还没有定时任务", schedule = true, modifier = Modifier.fillParentMaxSize())
                     }

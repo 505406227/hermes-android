@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -198,7 +201,7 @@ internal fun compactErrorActionLabel(kind: ErrorRecoveryActionKind): String =
         ErrorRecoveryActionKind.ARM_RETRY_AFTER -> "恢复后重试"
         ErrorRecoveryActionKind.CANCEL_ARMED_RETRY -> "取消预约"
         ErrorRecoveryActionKind.RECOVER_DRAFT -> "放回输入框"
-        ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS -> "核对"
+        ErrorRecoveryActionKind.INSPECT_PARTIAL_RESULTS -> "查看状态"
         ErrorRecoveryActionKind.COMPACT_CONTEXT -> "压缩"
         ErrorRecoveryActionKind.OPEN_ENDPOINT_SETTINGS -> "检查配置"
         ErrorRecoveryActionKind.RESTART_LOCAL_RUNTIME -> "重启服务"
@@ -243,6 +246,7 @@ internal fun selectPrimaryPillAction(report: StructuredErrorReport): ErrorRecove
  * Lightweight Android-style pill/toast banner replacing giant error & rewind cards in chat.
  * Matte tonal surface, single accent dot, concise copy, at most one subtle action, zero modal sprawl.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatErrorToastPill(
     text: String,
@@ -266,8 +270,12 @@ internal fun ChatErrorToastPill(
             else -> scheme.primary
         }
     val shape = RoundedCornerShape(18.dp)
+    val hasActions =
+        (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) ||
+            (!actionLabel.isNullOrBlank() && onAction != null)
+    val wrapActions = LocalDensity.current.fontScale >= 1.35f && hasActions
 
-    Row(
+    Column(
         modifier =
             modifier
                 .fillMaxWidth()
@@ -278,61 +286,91 @@ internal fun ChatErrorToastPill(
                 .border(0.75.dp, dotColor.copy(alpha = 0.35f), shape)
                 .padding(start = 12.dp, end = if (onDismiss != null) 4.dp else 10.dp, top = 5.dp, bottom = 5.dp)
                 .testTag("chat-error-toast-pill"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (wrapActions) 4.dp else 0.dp),
     ) {
-        Box(
-            Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor, CircleShape),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge.tabular(),
-                fontWeight = FontWeight.Medium,
-                color = scheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor, CircleShape),
             )
-            if (!subtitle.isNullOrBlank()) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurface,
+                    maxLines = if (wrapActions) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = if (wrapActions) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (!wrapActions) {
+                if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                    ToastPillInlineAction(
+                        label = secondaryActionLabel,
+                        emphasized = false,
+                        onClick = onSecondaryAction,
+                    )
+                }
+                if (!actionLabel.isNullOrBlank() && onAction != null) {
+                    ToastPillInlineAction(
+                        label = actionLabel,
+                        emphasized = true,
+                        modifier = if (actionTag != null) Modifier.testTag(actionTag) else Modifier,
+                        onClick = onAction,
+                    )
+                }
+            }
+            if (onDismiss != null) {
+                HermesIconButton(
+                    icon = AppIconName.Close,
+                    contentDescription = "关闭提示",
+                    compact = true,
+                    glyphSize = 16.dp,
+                    tint = scheme.onSurfaceVariant,
+                    onClick = onDismiss,
                 )
             }
         }
-        if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
-            ToastPillInlineAction(
-                label = secondaryActionLabel,
-                emphasized = false,
-                onClick = onSecondaryAction,
-            )
-        }
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
-            ToastPillInlineAction(
-                label = actionLabel,
-                emphasized = true,
-                modifier = if (actionTag != null) Modifier.testTag(actionTag) else Modifier,
-                onClick = onAction,
-            )
-        }
-        if (onDismiss != null) {
-            HermesIconButton(
-                icon = AppIconName.Close,
-                contentDescription = "关闭提示",
-                compact = true,
-                glyphSize = 16.dp,
-                tint = scheme.onSurfaceVariant,
-                onClick = onDismiss,
-            )
+        if (wrapActions) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(start = 15.dp, end = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                    ToastPillInlineAction(
+                        label = secondaryActionLabel,
+                        emphasized = false,
+                        onClick = onSecondaryAction,
+                    )
+                }
+                if (!actionLabel.isNullOrBlank() && onAction != null) {
+                    ToastPillInlineAction(
+                        label = actionLabel,
+                        emphasized = true,
+                        modifier = if (actionTag != null) Modifier.testTag(actionTag) else Modifier,
+                        onClick = onAction,
+                    )
+                }
+            }
         }
     }
 }
@@ -362,6 +400,7 @@ private fun ToastPillInlineAction(
             fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
             color = if (emphasized) scheme.primary else scheme.onSurfaceVariant,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -433,15 +472,21 @@ internal fun ErrorRecoveryCard(
             resolvedActionClick = { onReturnDraftToComposer(failedDraftText) }
             resolvedActionTag = "error-return-draft"
         }
-        primaryAction != null -> {
-            resolvedActionLabel = compactErrorActionLabel(primaryAction.kind)
-            resolvedActionClick = { onAction(primaryAction) }
-            resolvedActionTag = "error-action:${primaryAction.kind.name}"
-        }
         countdown != null && !countdown.isReady && report.retryPolicy.canArmAutoRetry && onArmRetryAfter != null -> {
             resolvedActionLabel = "恢复后重试"
             resolvedActionClick = onArmRetryAfter
             resolvedActionTag = "error-arm-retry-after"
+        }
+        primaryAction != null -> {
+            resolvedActionLabel = compactErrorActionLabel(primaryAction.kind)
+            resolvedActionClick = {
+                if (primaryAction.kind == ErrorRecoveryActionKind.ARM_RETRY_AFTER && onArmRetryAfter != null) {
+                    onArmRetryAfter()
+                } else {
+                    onAction(primaryAction)
+                }
+            }
+            resolvedActionTag = "error-action:${primaryAction.kind.name}"
         }
         else -> {
             resolvedActionLabel = null

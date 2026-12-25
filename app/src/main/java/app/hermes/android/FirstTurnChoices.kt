@@ -25,6 +25,7 @@ internal fun rememberFirstTurnChoices(
     onUnauthorized: (Int) -> Unit,
     issue: ControlIssue?,
     recheck: () -> Unit,
+    optimisticSnapshot: LastKnownModelSnapshot? = null,
 ): SessionChoiceControls? {
     if (session.sessionId != null ||
         session.storedSessionId != null ||
@@ -49,10 +50,37 @@ internal fun rememberFirstTurnChoices(
         sprint.modelCatalogFor(profile)?.takeIf {
             grant != null && issue != ControlIssue.Denied
         }
-    val catalogIssue = sprint.modelCatalogIssues[profile] ?: if (catalog == null) ControlIssue.Checking else null
+    val rawCatalogIssue = sprint.modelCatalogIssues[profile]
+    val routeProbing = issue == null || issue == ControlIssue.Checking || issue == ControlIssue.Unknown
+    val catalogProbing =
+        catalog == null &&
+            (rawCatalogIssue == null || rawCatalogIssue == ControlIssue.Checking || rawCatalogIssue == ControlIssue.Unknown)
+    val realRouteIssue = issue?.takeUnless { it == ControlIssue.Checking || it == ControlIssue.Unknown }
+    val realCatalogIssue = rawCatalogIssue?.takeUnless { it == ControlIssue.Checking || it == ControlIssue.Unknown }
+    val hydrating = routeProbing && (catalogProbing || summary == null)
+    val effectiveOptimistic =
+        if (chosen == null && catalog == null && realRouteIssue == null && realCatalogIssue == null) {
+            optimisticSnapshot
+        } else {
+            null
+        }
+    val useOptimisticOrHydrate =
+        effectiveOptimistic != null ||
+            (chosen == null && catalog == null && hydrating && realRouteIssue == null && realCatalogIssue == null)
     val parameters =
-        firstTurnParameters(profile, caps, catalog, chosen)
-            .withRestrictions(issue, catalogIssue)
+        if (useOptimisticOrHydrate) {
+            firstTurnParameters(
+                profile = profile,
+                caps = caps,
+                catalog = catalog,
+                chosen = chosen,
+                optimisticSnapshot = effectiveOptimistic,
+                probing = hydrating,
+            )
+        } else {
+            firstTurnParameters(profile, caps, catalog, chosen)
+                .withRestrictions(realRouteIssue, realCatalogIssue)
+        }
     var menu by remember(session, slot, auth, grant) { mutableStateOf<SessionMenu?>(null) }
 
     fun eligible(checkChoice: Boolean = true) =
@@ -145,6 +173,7 @@ internal fun rememberFirstTurnChoices(
         preferences = preferences,
         recheck = { if (issue == null) refresh() else recheck() },
         loading = loading,
+        hydrating = hydrating && catalog == null && realRouteIssue == null && realCatalogIssue == null,
         error = sprint.modelCatalogErrors[profile] ?: unavailable,
         open = { target ->
             if (eligible()) {

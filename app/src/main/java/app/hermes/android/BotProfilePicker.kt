@@ -11,20 +11,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -39,13 +45,22 @@ internal fun BotProfilePicker(
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val allowed = store.directory?.profiles
+    var refreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(refreshing) {
+        if (refreshing) {
+            delay(250L)
+            refreshing = false
+        }
+    }
+
     fun refresh() {
+        refreshing = true
         store.chatUnavailable.toList().forEach(store::retryChat)
         onRetry()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.largeIncreased,
+        shape = RoundedCornerShape(28.dp),
         containerColor = scheme.surfaceContainerHigh,
         titleContentColor = scheme.onSurface,
         textContentColor = scheme.onSurfaceVariant,
@@ -78,7 +93,7 @@ internal fun BotProfilePicker(
                             color = scheme.onSurfaceVariant,
                         )
                     else ->
-                        RefreshableContent(refreshing = false, onRefresh = ::refresh) {
+                        RefreshableContent(refreshing = refreshing, onRefresh = ::refresh) {
                             LazyColumn(
                                 modifier = Modifier.heightIn(max = 360.dp),
                                 verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
@@ -87,7 +102,7 @@ internal fun BotProfilePicker(
                                     val label = store.summaries[name]?.label ?: name
                                     ProfileChoice(
                                         label = label,
-                                        subtitle = if (name in store.chatUnavailable) "当前不可对话" else name.takeIf { it != label },
+                                        subtitle = if (name in store.chatUnavailable) "当前不可对话" else null,
                                         profile = name,
                                         avatar = store.avatars[name],
                                         selected = name == selected,
@@ -109,10 +124,20 @@ internal fun BotProfilePicker(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = {
+            HermesButton(
+                text = "关闭",
+                onClick = onDismiss,
+                style = HermesButtonStyle.Tonal,
+            )
+        },
         dismissButton = {
             if (allowed.isNullOrEmpty() || store.directoryError.isNotBlank() || store.chatUnavailable.isNotEmpty()) {
-                TextButton(onClick = ::refresh) { Text("重试") }
+                HermesButton(
+                    text = "重试",
+                    onClick = ::refresh,
+                    style = HermesButtonStyle.Primary,
+                )
             }
         },
     )

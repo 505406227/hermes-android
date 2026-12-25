@@ -39,6 +39,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val PLAY_STORE = "com.android.vending"
 
+@Volatile
+private var cachedProjectLinkHandlers: ProjectLinkHandlers? = null
+
 private fun storeListing() = Intent(Intent.ACTION_VIEW, Uri.parse(OfficialHermesPlay.URL)).setPackage(PLAY_STORE)
 
 private fun webPage(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
@@ -117,9 +120,11 @@ internal fun rememberProjectLinks(): ProjectLinks {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val services = rememberPublicServices()
     val route = rememberDeviceNetwork()
-    val handlers by produceState<ProjectLinkHandlers?>(null, context, lifecycle) {
+    val handlers by produceState(cachedProjectLinkHandlers, context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            value = withContext(Dispatchers.IO) { ProjectLinkHandlers.resolve(context.packageManager) }
+            val resolved = withContext(Dispatchers.IO) { ProjectLinkHandlers.resolve(context.packageManager) }
+            cachedProjectLinkHandlers = resolved
+            value = resolved
         }
     }
     return remember(context, services, handlers, route) { ProjectLinks(services, handlers) { context.startActivity(it) } }
@@ -239,7 +244,8 @@ internal fun PublicPageLink(
             )
         }
         ProjectAction(title, HermesIcon.ArrowDown, modifier) {
-            val current = handlers ?: ProjectLinkHandlers.resolve(context.packageManager)
+            val current =
+                handlers ?: ProjectLinkHandlers.resolve(context.packageManager).also { cachedProjectLinkHandlers = it }
             failed = !current.open(url, links.launch)
         }
         return
@@ -278,11 +284,14 @@ internal fun PublicPageLink(
                 actionLabel = retryLabel,
             ) {
                 if (failed) {
-                    failed = !ProjectLinkHandlers.resolve(context.packageManager).open(url, links.launch)
+                    val resolved = ProjectLinkHandlers.resolve(context.packageManager).also { cachedProjectLinkHandlers = it }
+                    failed = !resolved.open(url, links.launch)
                 } else if (play) {
                     reads?.retry()
                 } else {
-                    failed = !(handlers ?: ProjectLinkHandlers.resolve(context.packageManager)).open(url, links.launch)
+                    val current =
+                        handlers ?: ProjectLinkHandlers.resolve(context.packageManager).also { cachedProjectLinkHandlers = it }
+                    failed = !current.open(url, links.launch)
                 }
             }
         }

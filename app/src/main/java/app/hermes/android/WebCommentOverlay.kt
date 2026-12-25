@@ -292,7 +292,9 @@ internal fun WebCommentTouchOverlay(
         if (draft != null) {
             val draftNum =
                 if (draft.editingPinId != null) {
-                    state.stack.pins.firstOrNull { it.id == draft.editingPinId }?.number ?: state.stack.nextNumber
+                    state.stack.pins
+                        .firstOrNull { it.id == draft.editingPinId }
+                        ?.number ?: state.stack.nextNumber
                 } else {
                     state.stack.nextNumber
                 }
@@ -471,7 +473,7 @@ internal fun WebCommentDraftBar(
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(CommentPillBg)
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
+                .border(1.dp, CommentPillFg.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
                 .padding(12.dp)
                 .testTag("web-comment-draft-bar"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -535,7 +537,7 @@ internal fun WebCommentDraftBar(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(CommentPillFg.copy(alpha = 0.10f))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (draft.note.isEmpty()) {

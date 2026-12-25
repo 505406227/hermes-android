@@ -469,7 +469,7 @@ internal fun resolveMermaidPalette(
     isDark: Boolean,
 ): MermaidPalette {
     val canvasBg = colorScheme.surfaceContainerLow
-    val nodeFill = colorScheme.surfaceContainerLowest
+    val nodeFill = if (isDark) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLowest
     val nodeStroke = ensureMinimumContrast(colorScheme.outline, canvasBg, minContrast = 3.0, preferLight = isDark)
     val nodeText =
         ensureMinimumContrast(
@@ -3547,7 +3547,8 @@ private fun DrawScope.drawGitGraphDiagram(
         val idm = textMeasurer.measure(c.id, labelStyle, maxLines = 1)
         drawText(idm, topLeft = Offset(pos.x - idm.size.width / 2f, pos.y + radius + 3.dp.toPx()))
         c.tag?.let { tag ->
-            val tm = textMeasurer.measure(tag, tagStyle, maxLines = 1)
+            val tagFg = ensureMinimumContrast(Color.White, color, minContrast = 4.5, preferLight = relativeLuminance(color) < 0.25)
+            val tm = textMeasurer.measure(tag, tagStyle.copy(color = tagFg), maxLines = 1)
             val tw = tm.size.width + 8.dp.toPx()
             val th = tm.size.height + 4.dp.toPx()
             drawRoundRect(color, Offset(pos.x - tw / 2f, pos.y - radius - th - 4.dp.toPx()), Size(tw, th), CornerRadius(6.dp.toPx()))
@@ -3664,10 +3665,11 @@ private fun DrawScope.drawTimelineDiagram(
         for (entry in sec.entries) {
             val cx = x + colW / 2f
             drawCircle(color, 5.dp.toPx(), Offset(cx, spineY))
+            val periodFg = ensureMinimumContrast(Color.White, color, minContrast = 4.5, preferLight = relativeLuminance(color) < 0.25)
             val pm =
                 textMeasurer.measure(
                     entry.period,
-                    periodStyle,
+                    periodStyle.copy(color = periodFg),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = (colW - 10.dp.toPx()).roundToInt()),
@@ -3830,11 +3832,18 @@ private fun DrawScope.drawJourneyDiagram(
                 task.score == 3 -> Color(0xFFF2994A)
                 else -> Color(0xFFEB5757)
             }
+        val scoreFg =
+            ensureMinimumContrast(
+                Color.White,
+                scoreColor,
+                minContrast = 4.5,
+                preferLight = relativeLuminance(scoreColor) < 0.25,
+            )
         drawCircle(scoreColor, 11.dp.toPx(), pt)
         val num =
             textMeasurer.measure(
                 task.score.toString(),
-                TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White),
+                TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = scoreFg),
             )
         drawText(num, topLeft = Offset(pt.x - num.size.width / 2f, pt.y - num.size.height / 2f))
         val lm =

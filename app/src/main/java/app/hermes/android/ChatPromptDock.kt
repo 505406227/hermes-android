@@ -184,13 +184,14 @@ internal fun ComposerPromptMorphBody(
     val live = morph.live
     val header = if (requests.size > 1) 42.dp else 0.dp
     key(live, part.promptSection()) {
+        val isClarify = part is Part.Clarify
         Column(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxHeight)
                     .testTag("chat-prompt-controls")
-                    .verticalScroll(rememberScrollState())
+                    .then(if (isClarify) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {

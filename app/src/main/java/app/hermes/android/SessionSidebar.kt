@@ -125,6 +125,8 @@ import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
+import app.hermes.android.designsystem.HermesShimmerPill
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.ensureMinimumContrast
 import app.hermes.android.designsystem.hermesChevron
@@ -672,8 +674,8 @@ internal fun formatSidebarServerHealthSubtitle(health: ServerHealthSnapshot?): S
     when (health?.state) {
         ServerHealthState.HEALTHY ->
             health.latencyMs?.let { "在线 · ${it}ms" } ?: "在线正常"
-        ServerHealthState.UNKNOWN -> "状态未知"
-        ServerHealthState.CHECKING -> "检测中…"
+        ServerHealthState.UNKNOWN -> "已保存"
+        ServerHealthState.CHECKING -> "连接中…"
         ServerHealthState.GATEWAY_STOPPED -> ServerHealthState.GATEWAY_STOPPED.label
         ServerHealthState.DEGRADED -> "服务受限"
         ServerHealthState.UNREACHABLE -> "无法连接"
@@ -778,7 +780,7 @@ internal fun sessionSidebarItems(
                 return@mapNotNull SessionSidebarItem(
                     key = localSessionSlot(session.botProfile, id, true),
                     title = session.title?.takeIf(String::isNotBlank) ?: "旧会话草稿",
-                    status = "本机原稿待核对",
+                    status = "本机草稿",
                     selected = !externalSelection && session.key == state.currentKey,
                     lastActiveAt = session.updatedAt,
                     onSelect = { onLocal(session.key) },
@@ -935,6 +937,7 @@ internal fun SessionDrawer(
     scheduleNavigation: ScheduleNavigation = remember { ScheduleNavigation() },
     projectItems: List<SidebarProjectItem> = emptyList(),
     projectsLoading: Boolean = false,
+    projectsError: String? = null,
     onRefreshProjects: (() -> Unit)? = null,
     onCreateProject: (() -> Unit)? = null,
     onManageProjects: (() -> Unit)? = null,
@@ -1053,6 +1056,7 @@ internal fun SessionDrawer(
                         },
                     externalSelection = externalSelection,
                     canDisplayProfile = canDisplayProfile,
+                    includeCached = true,
                 )
             val confirmed = organization?.entries.orEmpty().filterNot { it.entry?.storedSessionId in pendingShelfAccess }
             val missing =
@@ -1181,13 +1185,16 @@ internal fun SessionDrawer(
                     pendingApprovalSessionKeys = pendingApprovalSessionKeys,
                     projectItems = projectsWithClose,
                     projectsLoading = projectsLoading,
+                    projectsError = projectsError,
                     onRefreshProjects = onRefreshProjects,
                     onCreateProject =
-                        onCreateProject?.let { create ->
+                        if (onCreateProject != null && onCreateProject !== onManageProjects) {
                             {
                                 close()
-                                create()
+                                onCreateProject()
                             }
+                        } else {
+                            null
                         },
                     onManageProjects =
                         onManageProjects?.let { manage ->
@@ -1279,6 +1286,7 @@ private fun SessionSidebar(
     pendingApprovalSessionKeys: Set<String>,
     projectItems: List<SidebarProjectItem>,
     projectsLoading: Boolean,
+    projectsError: String?,
     onRefreshProjects: (() -> Unit)?,
     onCreateProject: (() -> Unit)?,
     onManageProjects: (() -> Unit)?,
@@ -1293,6 +1301,7 @@ private fun SessionSidebar(
     var showArchived by remember { mutableStateOf(false) }
     var sidebarScopeTab by remember(initialScopeTab) { mutableIntStateOf(initialScopeTab.coerceIn(0, 2)) }
     var serverSwitcherOpen by remember { mutableStateOf(false) }
+    var allBurstActive by remember { mutableStateOf(false) }
     var revealedRowKey by remember { mutableStateOf<String?>(null) }
     var selectedDeleteKeys by remember(multiSelectDeleteMode) { mutableStateOf(emptySet<String>()) }
     var bulkReview by remember(multiSelectDeleteMode) { mutableStateOf<List<SessionSidebarItem>?>(null) }
@@ -1466,6 +1475,7 @@ private fun SessionSidebar(
                                 open()
                             }
                         },
+                    onDismiss = { serverSwitcherOpen = false },
                 )
             }
         }
@@ -1498,7 +1508,7 @@ private fun SessionSidebar(
         }
 
         val hasTotalUnread = destinations != null && destinations.total.count > 0
-        if (!multiSelectDeleteMode && (botFilterOptions.size >= 2 || supportsExternalChannelsToggle || hasTotalUnread)) {
+        if (!multiSelectDeleteMode && (botFilterOptions.size >= 2 || supportsExternalChannelsToggle || hasTotalUnread || allBurstActive)) {
             SidebarFilterBar(
                 bots = botFilterOptions,
                 selectedProfile = selectedBotFilter,
@@ -1509,6 +1519,8 @@ private fun SessionSidebar(
                 totalUnread = destinations?.total,
                 prepareMark = destinations?.prepareMark,
                 previewUnreadDragOffset = previewUnreadDragOffset,
+                allBurstActive = allBurstActive,
+                onAllBurstActiveChanged = { allBurstActive = it },
             )
         }
 
@@ -1583,6 +1595,8 @@ private fun SessionSidebar(
                 selectedBotProfile = selectedBotFilter,
                 botLabels = botLabels,
                 loading = projectsLoading,
+                projectsError = projectsError,
+                drawerVisible = drawerVisible,
                 pendingApprovalSessionKeys = pendingApprovalSessionKeys,
                 onRefresh = onRefreshProjects ?: onRefresh,
                 onCreateProject = onCreateProject,
@@ -1762,8 +1776,8 @@ private fun SidebarServerHeader(
     val statusDotColor =
         when (health?.state) {
             ServerHealthState.HEALTHY -> semantic.success
-            ServerHealthState.UNKNOWN,
-            ServerHealthState.CHECKING,
+            ServerHealthState.CHECKING -> scheme.onSurfaceVariant.copy(alpha = 0.45f)
+            ServerHealthState.UNKNOWN -> scheme.onSurfaceVariant
             ServerHealthState.GATEWAY_STOPPED,
             ServerHealthState.DEGRADED,
             -> semantic.warning
@@ -1853,6 +1867,7 @@ internal fun SidebarServerQuickSwitcherPanel(
     servers: List<SidebarServerQuickOption>,
     onSelectServer: (String) -> Unit,
     onOpenServerSettings: (() -> Unit)?,
+    onDismiss: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
@@ -1870,8 +1885,8 @@ internal fun SidebarServerQuickSwitcherPanel(
             val dotColor =
                 when (server.health?.state) {
                     ServerHealthState.HEALTHY -> semantic.success
-                    ServerHealthState.UNKNOWN,
-                    ServerHealthState.CHECKING,
+                    ServerHealthState.CHECKING -> scheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    ServerHealthState.UNKNOWN -> scheme.onSurfaceVariant
                     ServerHealthState.GATEWAY_STOPPED,
                     ServerHealthState.DEGRADED,
                     -> semantic.warning
@@ -1896,6 +1911,8 @@ internal fun SidebarServerQuickSwitcherPanel(
                         .clickable(role = Role.Button) {
                             if (!server.isCurrent || server.originKey == phoneOrigin.toString()) {
                                 onSelectServer(server.originKey)
+                            } else {
+                                onDismiss()
                             }
                         }.padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1921,18 +1938,22 @@ internal fun SidebarServerQuickSwitcherPanel(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text =
-                            if (server.address.isNotBlank() && servers.count { it.name == server.name } > 1) {
-                                "${server.address} · ${formatSidebarServerHealthSubtitle(server.health)}"
-                            } else {
-                                formatSidebarServerHealthSubtitle(server.health)
-                            },
-                        color = subtitleColor,
-                        style = MaterialTheme.typography.bodySmall.tabular(),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (server.health?.state == ServerHealthState.CHECKING) {
+                        HermesShimmerPill(width = 56.dp, height = 12.dp)
+                    } else {
+                        Text(
+                            text =
+                                if (server.address.isNotBlank() && servers.count { it.name == server.name } > 1) {
+                                    "${server.address} · ${formatSidebarServerHealthSubtitle(server.health)}"
+                                } else {
+                                    formatSidebarServerHealthSubtitle(server.health)
+                                },
+                            color = subtitleColor,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (server.isCurrent) {
                     AppIcon(
@@ -2084,8 +2105,10 @@ private fun SidebarFilterBar(
     totalUnread: UnreadSnapshot? = null,
     prepareMark: ((UnreadSnapshot) -> PendingRead?)? = null,
     previewUnreadDragOffset: Offset? = null,
+    allBurstActive: Boolean = false,
+    onAllBurstActiveChanged: (Boolean) -> Unit = {},
 ) {
-    val showAllSlot = bots.size >= 2 || (totalUnread != null && totalUnread.count > 0)
+    val showAllSlot = bots.size >= 2 || (totalUnread != null && totalUnread.count > 0) || allBurstActive
     LazyRow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         contentPadding = PaddingValues(start = 14.dp, end = 28.dp),
@@ -2101,6 +2124,7 @@ private fun SidebarFilterBar(
                     totalUnread = totalUnread,
                     prepareMark = prepareMark,
                     previewDragOffset = previewUnreadDragOffset,
+                    onBurstActiveChanged = onAllBurstActiveChanged,
                 )
             }
         }
@@ -2141,6 +2165,7 @@ private fun SidebarAllFilterMorphSlot(
     totalUnread: UnreadSnapshot?,
     prepareMark: ((UnreadSnapshot) -> PendingRead?)?,
     previewDragOffset: Offset?,
+    onBurstActiveChanged: (Boolean) -> Unit = {},
 ) {
     val reducedMotion = rememberReducedMotion()
     val scope = rememberCoroutineScope()
@@ -2150,6 +2175,9 @@ private fun SidebarAllFilterMorphSlot(
     var burstOffset by remember { mutableStateOf<Offset?>(null) }
     val burstProgress = remember { Animatable(0f) }
     var burstJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { onBurstActiveChanged(false) }
+    }
 
     Box(contentAlignment = Alignment.Center) {
         AnimatedContent(
@@ -2183,11 +2211,16 @@ private fun SidebarAllFilterMorphSlot(
                         if (!reducedMotion) {
                             burstJob?.cancel()
                             burstOffset = releaseOffset
+                            onBurstActiveChanged(true)
                             burstJob =
                                 scope.launch {
-                                    burstProgress.snapTo(0f)
-                                    burstProgress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
-                                    burstOffset = null
+                                    try {
+                                        burstProgress.snapTo(0f)
+                                        burstProgress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+                                    } finally {
+                                        burstOffset = null
+                                        onBurstActiveChanged(false)
+                                    }
                                 }
                         }
                     },
@@ -2223,6 +2256,8 @@ private fun SidebarProjectList(
     selectedBotProfile: String?,
     botLabels: Map<String, String>,
     loading: Boolean,
+    projectsError: String?,
+    drawerVisible: Boolean,
     pendingApprovalSessionKeys: Set<String>,
     onRefresh: () -> Unit,
     onCreateProject: (() -> Unit)?,
@@ -2232,6 +2267,13 @@ private fun SidebarProjectList(
     val scheme = MaterialTheme.colorScheme
     val pull = rememberPullToRefreshState()
     var refreshing by remember { mutableStateOf(false) }
+    var revealedRowKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(drawerVisible) {
+        if (!drawerVisible) revealedRowKey = null
+    }
+    BackHandler(enabled = drawerVisible && revealedRowKey != null) {
+        revealedRowKey = null
+    }
     LaunchedEffect(refreshing) {
         if (refreshing) {
             delay(200L)
@@ -2249,7 +2291,7 @@ private fun SidebarProjectList(
     var collapsedKeys by remember { mutableStateOf(emptySet<String>()) }
 
     PullToRefreshBox(
-        isRefreshing = refreshing || loading,
+        isRefreshing = refreshing,
         onRefresh = {
             if (!refreshing) {
                 refreshing = true
@@ -2293,10 +2335,9 @@ private fun SidebarProjectList(
                     }
                     if (onManageProjects != null) {
                         HermesButton(
-                            text = if (onCreateProject == null) "新建 / 管理" else "管理",
+                            text = if (onCreateProject == null) "管理项目" else "管理",
                             onClick = onManageProjects,
                             style = HermesButtonStyle.Text,
-                            leadingIcon = if (onCreateProject == null) AppIconName.Add else null,
                             modifier = Modifier.testTag("sidebar-projects-manage"),
                         )
                     }
@@ -2304,8 +2345,31 @@ private fun SidebarProjectList(
             }
             if (loading && filteredProjects.isEmpty()) {
                 item(key = "sidebar:projects:loading") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                        ResponseWaitingDots(palette, "读取项目")
+                    HermesShimmerList(
+                        count = 3,
+                        lines = 2,
+                        showLeadingCircle = true,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+            } else if (!projectsError.isNullOrBlank() && filteredProjects.isEmpty()) {
+                item(key = "sidebar:projects:error") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HermesEmptyStateArt(size = 88.dp)
+                        Text(
+                            text = projectsError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        HermesButton(
+                            text = "重新加载",
+                            onClick = onRefresh,
+                            style = HermesButtonStyle.Tonal,
+                        )
                     }
                 }
             } else if (filteredProjects.isEmpty()) {
@@ -2354,7 +2418,10 @@ private fun SidebarProjectList(
                         expanded = expanded,
                         botLabels = botLabels,
                         pendingApprovalSessionKeys = pendingApprovalSessionKeys,
+                        revealedRowKey = revealedRowKey,
+                        onRevealedRowKeyChange = { revealedRowKey = it },
                         onToggleExpanded = {
+                            revealedRowKey = null
                             collapsedKeys =
                                 if (expanded) {
                                     collapsedKeys + project.key
@@ -2377,6 +2444,8 @@ private fun SidebarProjectGroupCard(
     expanded: Boolean,
     botLabels: Map<String, String>,
     pendingApprovalSessionKeys: Set<String>,
+    revealedRowKey: String?,
+    onRevealedRowKeyChange: (String?) -> Unit,
     onToggleExpanded: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2493,6 +2562,14 @@ private fun SidebarProjectGroupCard(
                                 ),
                             item = sessionItem,
                             botLabels = botLabels,
+                            revealed = revealedRowKey == sessionItem.key,
+                            onRevealChanged = { open ->
+                                if (open) {
+                                    onRevealedRowKeyChange(sessionItem.key)
+                                } else if (revealedRowKey == sessionItem.key) {
+                                    onRevealedRowKeyChange(null)
+                                }
+                            },
                             pendingApprovalSessionKeys = pendingApprovalSessionKeys,
                         )
                     }
@@ -2534,7 +2611,7 @@ private fun ArchivedViewHeader(
             color = scheme.onPrimaryContainer,
             modifier = Modifier.weight(1f),
         )
-        if (loading) ResponseWaitingDots(LocalPalette.current, "读取归档")
+        if (loading) HermesShimmerPill(width = 56.dp, height = 14.dp)
     }
 }
 
@@ -2776,13 +2853,34 @@ private fun SessionHistoryList(
                 }
             if (feedback == null && directory.loading && items.isEmpty() && rows.isEmpty()) {
                 item(key = "directory:loading") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
-                        ResponseWaitingDots(LocalPalette.current, "读取会话")
-                    }
+                    HermesShimmerList(
+                        count = 5,
+                        lines = 2,
+                        showLeadingCircle = true,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
                 }
             } else if (feedback != null) {
                 item(key = "directory:feedback") {
-                    if (directory.error == null && !directory.loading) {
+                    if (directory.error != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            HermesEmptyStateArt(size = 96.dp)
+                            Text(
+                                text = feedback,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            HermesButton(
+                                text = "重新加载",
+                                onClick = { refreshManually() },
+                                style = HermesButtonStyle.Tonal,
+                            )
+                        }
+                    } else if (!directory.loading) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,

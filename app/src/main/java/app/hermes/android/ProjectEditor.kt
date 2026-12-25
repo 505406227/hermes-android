@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,6 +44,7 @@ internal fun ProjectEditor(
     onOpen: (ProjectRecord) -> Unit,
     onShared: (ProjectSharing, ProjectRecord) -> Unit,
     restore: Boolean = false,
+    botLabels: Map<String, String> = emptyMap(),
 ) {
     val scope = rememberCoroutineScope()
     var saved by remember(target) { mutableStateOf(target.original) }
@@ -191,8 +191,7 @@ internal fun ProjectEditor(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val bot = if (ownerLabel == target.owner) ownerLabel else "$ownerLabel · ${target.owner}"
-            Text("所属 Bot　$bot", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text("所属 Bot　$ownerLabel", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             if (record?.archived == true) {
                 Text(record.fields.name, style = MaterialTheme.typography.titleLarge)
                 Button(enabled = editable, onClick = { confirmation = ProjectChange.archive(record) }) { Text("恢复项目") }
@@ -218,7 +217,12 @@ internal fun ProjectEditor(
                     }
                     if (unsaved) Text("先保存资料，再管理目录、共享或归档。", style = MaterialTheme.typography.bodySmall)
                     ProfileSettingsRow("关联目录", enabled = editable && !unsaved) { adding = true }
-                    ProjectSharingSection(record, access, editable && !unsaved) { confirmation = it }
+                    ProjectSharingSection(
+                        record = record,
+                        access = access,
+                        enabled = editable && !unsaved,
+                        botLabels = botLabels + (target.owner to ownerLabel),
+                    ) { confirmation = it }
                     ProfileSettingsRow("归档项目", enabled = editable && !unsaved, showChevron = false) {
                         confirmation = ProjectChange.archive(record)
                     }
@@ -227,26 +231,32 @@ internal fun ProjectEditor(
         }
     }
     if (record != null && adding) {
-        AddProjectDirectory(record, { adding = false }) {
+        AddProjectDirectory(record, { adding = false }, ownerLabel = ownerLabel) {
             adding = false
             submit(ProjectAttempt(it))
         }
     }
     confirmation?.let { action ->
-        ConfirmProjectChange(action, {
-            confirmation = null
-            if (restore) onClose(false)
-        }) {
+        ConfirmProjectChange(
+            change = action,
+            onDismiss = {
+                confirmation = null
+                if (restore) onClose(false)
+            },
+            ownerLabel = ownerLabel,
+        ) {
             confirmation = null
             submit(ProjectAttempt(action))
         }
     }
     if (discard) {
-        AlertDialog(
-            onDismissRequest = { discard = false },
-            title = { Text("放弃未保存的项目资料？") },
-            dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } },
-            confirmButton = { TextButton(onClick = { onClose(changed || needsRefresh) }) { Text("放弃更改") } },
+        HermesConfirmDialog(
+            title = "放弃未保存的项目资料？",
+            confirmLabel = "放弃更改",
+            cancelLabel = "继续编辑",
+            destructive = true,
+            onDismiss = { discard = false },
+            onConfirm = { onClose(changed || needsRefresh) },
         )
     }
 }

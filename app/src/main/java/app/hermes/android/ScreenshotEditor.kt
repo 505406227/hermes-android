@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,16 +95,21 @@ internal fun ScreenshotEditor(
             }
             Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
                 val bitmap = image
-                if (bitmap == null) {
-                    Text(error ?: "正在读取图片…", color = Color.White)
+                if (bitmap == null && error != null) {
+                    Text(error.orEmpty(), color = Color.White)
+                } else if (bitmap == null) {
+                    HermesShimmerBox(
+                        modifier = Modifier.fillMaxSize(0.9f),
+                        shape = RoundedCornerShape(16.dp),
+                    )
                 } else {
                     MarkableImage(bitmap, tool, marks, enabled = !saving, onDraw = marks::add)
                 }
             }
             if (image != null && error != null) Text(error.orEmpty(), Modifier.padding(horizontal = 12.dp), color = p.accent)
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (kind in ScreenshotTool.entries) {

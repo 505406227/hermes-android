@@ -31,6 +31,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -1048,6 +1049,7 @@ internal fun CronTimezonePickerSheet(
                 if (showServerDefault) {
                     item(key = "server-default") {
                         val isSelected = selectedTimezone.isNullOrBlank()
+                        val contentColor = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface
                         Row(
                             modifier =
                                 Modifier
@@ -1063,9 +1065,17 @@ internal fun CronTimezonePickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("跟随服务器时区", color = scheme.onSurface, style = typography.titleSmallEmphasized)
+                                Text("跟随服务器时区", color = contentColor, style = typography.titleSmallEmphasized)
                             }
-                            RadioButton(selected = isSelected, onClick = null)
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                                colors =
+                                    RadioButtonDefaults.colors(
+                                        selectedColor = scheme.onPrimaryContainer,
+                                        unselectedColor = scheme.onSurfaceVariant,
+                                    ),
+                            )
                         }
                     }
                 }
@@ -1073,6 +1083,8 @@ internal fun CronTimezonePickerSheet(
                     val offset = if (showServerDefault) 1 else 0
                     val total = filtered.size + offset
                     val isSelected = selectedTimezone == tz
+                    val contentColor = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface
+                    val subColor = if (isSelected) scheme.onPrimaryContainer.copy(alpha = 0.8f) else scheme.onSurfaceVariant
                     Row(
                         modifier =
                             Modifier
@@ -1088,12 +1100,20 @@ internal fun CronTimezonePickerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(tz, color = scheme.onSurface, style = typography.titleSmallEmphasized)
+                            Text(tz, color = contentColor, style = typography.titleSmallEmphasized)
                             if (tz == deviceTimezone) {
-                                Text("手机当前时区", color = scheme.onSurfaceVariant, style = typography.bodySmall)
+                                Text("手机当前时区", color = subColor, style = typography.bodySmall)
                             }
                         }
-                        RadioButton(selected = isSelected, onClick = null)
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                            colors =
+                                RadioButtonDefaults.colors(
+                                    selectedColor = scheme.onPrimaryContainer,
+                                    unselectedColor = scheme.onSurfaceVariant,
+                                ),
+                        )
                     }
                 }
                 if (filtered.isEmpty()) {
@@ -1376,6 +1396,88 @@ internal fun CronBlueprintPickerSheet(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("取消")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun CronFullBlueprintPickerSheet(
+    blueprints: List<CronBlueprintItem>,
+    onSelect: (CronBlueprintItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = scheme.surfaceContainer,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "选用任务模板",
+                style = typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            if (blueprints.isEmpty()) {
+                Text("暂无可用模板", color = scheme.onSurfaceVariant)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
+                ) {
+                    itemsIndexed(blueprints, key = { _, bp -> bp.key }) { index, bp ->
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .hermesSegmentedCard(index = index, count = blueprints.size)
+                                    .clickable(role = Role.Button) { onSelect(bp) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = bp.title,
+                                style = typography.titleSmallEmphasized,
+                                color = scheme.onSurface,
+                            )
+                            if (bp.description.isNotBlank()) {
+                                Text(
+                                    text = bp.description,
+                                    style = typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val subtitle =
+                                listOfNotNull(
+                                    bp.scheduleHuman.ifBlank { bp.schedule }.takeIf(String::isNotBlank),
+                                    bp.plugin?.let { "插件：$it" },
+                                    if (bp.fields.isNotEmpty()) "${bp.fields.size} 个参数" else null,
+                                ).joinToString(" · ")
+                            if (subtitle.isNotBlank()) {
+                                Text(subtitle, style = typography.labelSmall, color = scheme.primary)
                             }
                         }
                     }

@@ -85,7 +85,7 @@ internal data class FirstTurnModel(
             throw cancelled
         } catch (error: ApiException) {
             if (error is FirstTurnMismatch || error.httpCode == 401) throw error
-            throw FirstTurnMismatch("无法核对模型目录，请刷新后重试")
+            throw FirstTurnMismatch("无法加载模型目录，请刷新后重试")
         }
     }
 
@@ -144,7 +144,36 @@ internal fun firstTurnParameters(
     caps: FirstTurnCapabilities,
     catalog: ModelCatalogSnapshot?,
     chosen: FirstTurnModel?,
+    optimisticSnapshot: LastKnownModelSnapshot? = null,
+    probing: Boolean = false,
 ): SessionParameterState {
+    if (chosen == null && catalog == null && optimisticSnapshot != null) {
+        val efforts = optimisticSnapshot.supportedEfforts
+        return SessionParameterState(
+            visible = true,
+            model = optimisticSnapshot.model,
+            provider = optimisticSnapshot.provider,
+            reasoningEffort = optimisticSnapshot.reasoningEffort?.takeIf { it in efforts },
+            supportedReasoningEfforts = efforts,
+            canSwitchReasoning = efforts.isNotEmpty(),
+            reasoningIssue = null,
+            canSwitchModel = false,
+            modelIssue = null,
+        )
+    }
+    if (chosen == null && catalog == null && probing) {
+        return SessionParameterState(
+            visible = true,
+            model = "",
+            provider = "",
+            reasoningEffort = null,
+            supportedReasoningEfforts = emptyList(),
+            canSwitchReasoning = false,
+            reasoningIssue = null,
+            canSwitchModel = false,
+            modelIssue = null,
+        )
+    }
     val selected = chosen ?: catalog?.let { FirstTurnModel(profile, it.currentProvider, it.currentModel) }
     val allowed = selected?.allowed(profile, caps, catalog) == true
     val model = selected?.takeIf { it.valid && it.profile == profile }

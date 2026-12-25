@@ -3,6 +3,9 @@ package app.hermes.android
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,7 +20,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -57,10 +63,24 @@ internal fun ReportExportPreview(
             if (report != null) {
                 LibraryBodyText(sanitizeLibraryTextPayload(report.content))
                 Text("导出完整报告", style = MaterialTheme.typography.titleSmall)
-                if (report.truncated) Text("这里只显示开头。导出时会使用已核对的全文。", style = MaterialTheme.typography.bodySmall)
+                if (report.truncated) Text("这里只显示开头。导出时会使用完整原文。", style = MaterialTheme.typography.bodySmall)
                 FileHint("这是原路径中的当前版本。导出时会在原报告旁新建文件夹。")
             } else if (failure == null) {
-                Text("正在核实报告与可用格式…")
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large)
+                        .padding(12.dp)
+                        .semantics { contentDescription = "正在加载报告与可用格式" },
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(0.48f, 0.90f, 0.82f, 0.74f, 0.56f).forEach { fraction ->
+                        HermesShimmerBox(
+                            modifier = Modifier.fillMaxWidth(fraction).height(12.dp),
+                            shape = RoundedCornerShape(6.dp),
+                        )
+                    }
+                }
             }
             failure?.let {
                 Text(it, color = palette.error, style = MaterialTheme.typography.bodyMedium)
@@ -78,7 +98,7 @@ internal fun ReportExportPreview(
                 val confirm = retry && confirmRetry == format
                 if (uncertain) {
                     Text(
-                        "上次${format.label}导出尚未确认，请先核对原工作区。再次导出可能生成第二份。",
+                        "上次${format.label}导出尚未确认，请先查看原工作区。再次导出可能生成第二份。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else if (existing != null && confirm) {
@@ -91,7 +111,7 @@ internal fun ReportExportPreview(
                     text =
                         when {
                             working == format -> "正在导出 ${format.label}…"
-                            confirm -> "已核对，再次导出 ${format.label}"
+                            confirm -> "确认再次导出 ${format.label}"
                             existing != null -> "重新生成 ${format.label}"
                             uncertain -> "重新导出 ${format.label}"
                             else -> "导出 ${format.label}"

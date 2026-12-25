@@ -2,7 +2,7 @@ package app.hermes.android
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -106,8 +107,7 @@ internal class BrowserTab(
                         provenance != null -> phoneTextDigest("tab:${provenance.profileScopeKey}")
                         else -> UUID.randomUUID().toString()
                     },
-                )
-                .useTrackingProtection(true)
+                ).useTrackingProtection(true)
                 .suspendMediaWhenInactive(true)
                 // A static page's nonce permits only the bundled layout observer.
                 .allowJavascript(true)
@@ -258,7 +258,8 @@ internal class BrowserTab(
 
     private fun loadLocalProjectUrl(mount: LocalProjectMount) {
         session.load(
-            GeckoSession.Loader()
+            GeckoSession
+                .Loader()
                 .uri(mount.entryUrl)
                 .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE),
         )
@@ -379,8 +380,14 @@ internal class BrowserTab(
                     is WebCommentBridgeEvent.Reposition -> viewport = event.viewport
                     is WebCommentBridgeEvent.ScrollChanged -> {
                         viewport = event.viewport
-                        scrollX = event.viewport.scrollX.toInt().coerceAtLeast(0)
-                        scrollY = event.viewport.scrollY.toInt().coerceAtLeast(0)
+                        scrollX =
+                            event.viewport.scrollX
+                                .toInt()
+                                .coerceAtLeast(0)
+                        scrollY =
+                            event.viewport.scrollY
+                                .toInt()
+                                .coerceAtLeast(0)
                         onScrollChangedCallback?.invoke(scrollX, scrollY)
                     }
                     is WebCommentBridgeEvent.CaptureReady -> viewport = event.viewport
@@ -533,13 +540,15 @@ internal class BrowserTab(
         perm: ContentPermission,
     ): GeckoResult<Int> {
         if (disposed) return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
-        val kind = mapGeckoContentPermission(perm.permission)
-            ?: return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+        val kind =
+            mapGeckoContentPermission(perm.permission)
+                ?: return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
         val policy = sitePermissions
         val accountKey = provenance?.accountKey ?: "default"
         val rawUri = perm.uri ?: address
-        val origin = policy?.normalizeOrigin(rawUri)
-            ?: return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+        val origin =
+            policy?.normalizeOrigin(rawUri)
+                ?: return GeckoResult.fromValue(ContentPermission.VALUE_DENY)
         val stored = policy.decisionFor(accountKey, rawUri, kind, isPrivateTab = privateMode)
         return when (stored) {
             SitePermissionDecision.ALLOW_SITE -> GeckoResult.fromValue(ContentPermission.VALUE_ALLOW)
@@ -838,6 +847,7 @@ internal fun BrowserSurface(
     tab: BrowserTab,
     modifier: Modifier = Modifier,
 ) {
+    val surfaceArgb = MaterialTheme.colorScheme.surface.toArgb()
     androidx.compose.runtime.key(tab) {
         AndroidView(
             modifier = modifier,
@@ -846,7 +856,7 @@ internal fun BrowserSurface(
                     isSaveEnabled = false
                     isSaveFromParentEnabled = false
                     setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
-                    coverUntilFirstPaint(Color.WHITE)
+                    coverUntilFirstPaint(surfaceArgb)
                     tab.attach(this)
                 }
             },

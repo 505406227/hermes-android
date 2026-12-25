@@ -4,10 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -85,18 +83,25 @@ internal fun DraftReplacementDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (request.recovery?.canCopyUnverifiedDraft == true) "取回原稿？" else "替换当前草稿？") },
-        text = {
+    val unverified = request.recovery?.canCopyUnverifiedDraft == true
+    val hasExisting =
+        request.existing.isNotEmpty() || request.files.isNotEmpty() || request.references != null || request.reply != null
+    HermesConfirmDialog(
+        title = if (unverified) "取回原稿？" else "替换当前草稿？",
+        confirmLabel = if (unverified) "取回草稿" else "替换草稿",
+        cancelLabel = "取消",
+        destructive = hasExisting && !unverified,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+        body = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (request.recovery?.canCopyUnverifiedDraft == true) {
-                    Text("撤回结果未确认。取回后将清除这份恢复记录。再次发送前，请核对原对话。")
+                if (unverified) {
+                    Text("撤回结果未确认。取回后将清除这份恢复记录。再次发送前，请检查原对话。")
                 }
-                if (request.existing.isNotEmpty() || request.files.isNotEmpty() || request.references != null || request.reply != null) {
+                if (hasExisting) {
                     Text("当前草稿", style = MaterialTheme.typography.titleSmall)
                 }
                 if (request.existing.isNotEmpty()) Text(request.existing)
@@ -114,7 +119,7 @@ internal fun DraftReplacementDialog(
                         ) {
                             "引用 · ${it.excerpt}"
                         } else {
-                            "引用待核实"
+                            "引用未确认"
                         },
                     )
                 }
@@ -127,17 +132,11 @@ internal fun DraftReplacementDialog(
                     Text("原消息的 $count 个附件")
                     for (file in request.recovery?.localFiles.orEmpty()) Text("附件 · ${file.name}")
                 }
-                if (request.existing.isNotEmpty() || request.files.isNotEmpty() || request.references != null || request.reply != null) {
+                if (hasExisting) {
                     Text("替换后不保留当前文字、附件和引用。只放入输入框，不会发送。")
                 } else {
                     Text("只放入输入框，不会发送。")
                 }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(if (request.recovery?.canCopyUnverifiedDraft == true) "取回草稿" else "替换草稿")
             }
         },
     )

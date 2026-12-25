@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,11 +19,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
 
 internal class PausedCronOption(
     val target: PausedCronTarget? = null,
     val reason: String = "",
     val retry: (() -> Unit)? = null,
+    val checking: Boolean = false,
 )
 
 @Composable
@@ -33,7 +37,7 @@ internal fun rememberPausedCronOption(
     if (client == null) return PausedCronOption(reason = "请先选择有权限的 Bot")
     var revision by remember(client, slot) { mutableIntStateOf(0) }
     var status by remember(client, slot, revision) {
-        mutableStateOf(PausedCronOption(reason = "正在检查能否保存为暂停…"))
+        mutableStateOf(PausedCronOption(reason = "", checking = true))
     }
     LaunchedEffect(client, slot, revision) {
         status =
@@ -87,7 +91,9 @@ internal fun PausedCronPicker(
                 install == null -> ""
                 else -> "将保存到 ${target.profile}。支持核对原计划的服务可在任务详情中确认启用，保存时不会启动。"
             }
-        if (instruction.isNotBlank()) {
+        if (target == null && option.checking) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.58f).height(12.dp))
+        } else if (instruction.isNotBlank()) {
             Text(
                 instruction,
                 style = MaterialTheme.typography.bodySmall,
