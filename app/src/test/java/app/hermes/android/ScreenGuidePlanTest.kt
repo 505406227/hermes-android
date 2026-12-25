@@ -111,6 +111,7 @@ class ScreenGuidePlanTest {
         assertTrue(isProtectedSensitivePage(sequenceOf("動態口令"), hasVisibleEditable = true))
         assertTrue(isProtectedSensitivePage(sequenceOf("pin *"), hasVisibleEditable = true))
         assertTrue(isProtectedSensitivePage(sequenceOf("* pin"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("* pin *"), hasVisibleEditable = true))
 
         // Inline OTP + digits and non-editable OTP/digit pairs also fail closed.
         for (labels in listOf(
@@ -215,6 +216,9 @@ class ScreenGuidePlanTest {
         for (label in listOf(
             "付款",
             "支付",
+            "去结算",
+            "结算",
+            "結算",
             "确认支付",
             "转账",
             "汇款",

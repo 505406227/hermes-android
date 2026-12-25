@@ -284,6 +284,58 @@ internal fun visualTapTarget(
  * `TYPE_SYSTEM` pixels). Never exempts active/large system windows, overlays from other packages,
  * or small split-screen panes.
  */
+internal fun isSafeSamePackageTooltipContent(
+    labels: List<String>,
+    hasVisibleEditable: Boolean,
+): Boolean {
+    if (unsafeVisualText(labels, hasVisibleEditable)) return false
+    if (labels.any(::isSensitiveInputLabel)) return false
+    if (isDestructiveConfirmationDialog(labels.asSequence())) return false
+    if (labels.any(::containsForbiddenGuideAction)) return false
+    val shortNormalized =
+        labels.mapNotNull { raw ->
+            val norm = raw.visualLabel().trim()
+            norm.takeIf { it.isNotEmpty() && it.length <= MAX_PROTECTED_PAGE_LABEL_LENGTH }
+        }
+    val shortFragments = shortNormalized.filter { it.length <= 8 }
+    if (shortFragments.size >= 2) {
+        val joined = shortFragments.joinToString("").filterNot(Char::isWhitespace)
+        if (containsForbiddenGuideAction(joined) || isSensitiveInputLabel(joined)) return false
+    }
+    val tinyFragments = shortNormalized.filter { it.length <= 3 }
+    if (tinyFragments.size >= 2) {
+        val tinyJoined = tinyFragments.joinToString("").filterNot(Char::isWhitespace)
+        if (containsForbiddenGuideAction(tinyJoined) || isSensitiveInputLabel(tinyJoined)) return false
+    }
+    return true
+}
+
+internal fun isWithinTooltipAreaBudget(
+    cumulativeArea: Long,
+    targetWindow: GuideVisualBox,
+): Boolean {
+    if (!targetWindow.valid || cumulativeArea <= 0L) return false
+    val targetArea = targetWindow.width.toLong() * targetWindow.height.toLong()
+    return targetArea > 0L && cumulativeArea * 2L < targetArea
+}
+
+internal fun isAllowedSamePackageTooltipPopup(
+    isActive: Boolean,
+    isFocused: Boolean,
+    isInPictureInPictureMode: Boolean,
+    popupPackage: String?,
+    targetPackage: String,
+    popupBounds: GuideVisualBox,
+    targetWindow: GuideVisualBox,
+): Boolean {
+    if (isActive || isFocused || isInPictureInPictureMode) return false
+    if (popupPackage.isNullOrBlank() || popupPackage != targetPackage) return false
+    if (!popupBounds.valid || !targetWindow.valid) return false
+    val popupArea = popupBounds.width.toLong() * popupBounds.height.toLong()
+    val targetArea = targetWindow.width.toLong() * targetWindow.height.toLong()
+    return popupArea > 0L && targetArea > 0L && popupArea * 2L < targetArea
+}
+
 internal fun isAllowedSystemEdgeFloatingButton(
     isActive: Boolean,
     isFocused: Boolean,

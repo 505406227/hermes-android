@@ -59,9 +59,17 @@ internal fun PhoneAssistService.visualEvidence(
     selection: GuideVisualBox?,
     target: Pair<Int, Int>? = null,
     viewport: Boolean = false,
+    allowSamePackageTooltip: Boolean = false,
 ): GuideVisualEvidence? =
     try {
-        inspectVisualWindow(client, selection, target, viewport, requireCapture = true)
+        inspectVisualWindow(
+            client,
+            selection,
+            target,
+            viewport,
+            requireCapture = true,
+            allowSamePackageTooltip = allowSamePackageTooltip,
+        )
     } catch (_: RuntimeException) {
         // No root, invalid layer, display removed or access revoked. Never switch to a display capture.
         null
@@ -96,6 +104,7 @@ private fun PhoneAssistService.inspectVisualWindow(
     viewport: Boolean,
     requireCapture: Boolean,
     exemptSystemEdgeBoxes: MutableList<GuideVisualBox>? = null,
+    allowSamePackageTooltip: Boolean = false,
 ): GuideVisualEvidence? {
     if (viewport && (requireCapture && !client.canCapture || selection != null || target != null)) {
         return null
@@ -147,22 +156,6 @@ private fun PhoneAssistService.inspectVisualWindow(
             if (!geometry.allows(area, viewport = viewport || selection == null)) {
                 return null
             }
-            if (layers.any {
-                    it !== app &&
-                        it.type != Window.TYPE_ACCESSIBILITY_OVERLAY &&
-                        it.obstructs(
-                            app,
-                            area,
-                            geometry.display,
-                            geometry.window,
-                            density,
-                            allowSystemFloatingButton,
-                            exemptSystemEdgeBoxes,
-                        )
-                }
-            ) {
-                return null
-            }
             val redactedBoxes = mutableListOf<GuideVisualBox>()
             var focusEditable = false
             val focus = root.findFocus(Node.FOCUS_INPUT)
@@ -189,6 +182,31 @@ private fun PhoneAssistService.inspectVisualWindow(
             }
             val scan = VisualTree(owner.page, geometry.display, selection, target, viewport, redactedBoxes, focusEditable)
             val fingerprint = scan.check(root, app.title?.toString()) ?: return null
+            val permitTooltip = allowSamePackageTooltip && selection == null && target == null
+            var cumulativeTooltipArea = 0L
+            if (layers.any {
+                    it !== app &&
+                        it.type != Window.TYPE_ACCESSIBILITY_OVERLAY &&
+                        it.obstructs(
+                            app,
+                            owner.page.pkg,
+                            area,
+                            geometry.display,
+                            geometry.window,
+                            geometry.visible,
+                            density,
+                            allowSystemFloatingButton,
+                            exemptSystemEdgeBoxes,
+                            permitTooltip,
+                            scan.hasVisibleEditable,
+                        ) { tooltipBounds ->
+                            cumulativeTooltipArea += tooltipBounds.width.toLong() * tooltipBounds.height.toLong()
+                            isWithinTooltipAreaBudget(cumulativeTooltipArea, geometry.visible)
+                        }
+                }
+            ) {
+                return null
+            }
             if (owner != visualOwner(client)) return null
             return GuideVisualEvidence(owner, geometry, fingerprint, viewport, redactedBoxes.distinct(), scan.hasVisibleEditable)
         } finally {
@@ -222,14 +240,75 @@ private fun Window.exemptSystemFloatingButtonBounds(
     }
 }
 
+private fun Window.isSafeSamePackageTooltip(
+    app: Window,
+    appPkg: String,
+    visibleTargetWindow: GuideVisualBox,
+    appHasVisibleEditable: Boolean,
+): GuideVisualBox? {
+    if (type != Window.TYPE_APPLICATION || displayId != app.displayId) return null
+    if (isActive || isFocused || isInPictureInPictureMode) return null
+    val bounds = Rect().also(::getBoundsInScreen).visualBox()
+    val candidateRoot = root ?: return null
+    return try {
+        if (!candidateRoot.refresh()) return null
+        val pkg = candidateRoot.packageName?.toString()
+        if (!isAllowedSamePackageTooltipPopup(isActive, isFocused, isInPictureInPictureMode, pkg, appPkg, bounds, visibleTargetWindow)) {
+            return null
+        }
+        val labels = mutableListOf<String>()
+        title?.toString()?.takeIf { it.isNotBlank() }?.let(labels::add)
+        var remaining = 200
+
+        fun addLabel(raw: CharSequence?) {
+            val text = raw?.toString()
+            if (!text.isNullOrBlank()) labels.add(text)
+        }
+
+        fun collect(
+            node: Node,
+            depth: Int,
+        ): Boolean {
+            if (--remaining < 0 || depth > 24) return false
+            if (node.packageName?.toString() != appPkg || node.windowId != id) return false
+            if (node.sensitive() || node.isEditableNode()) return false
+            if (node.isVisibleToUser) {
+                addLabel(node.text)
+                addLabel(node.contentDescription)
+                addLabel(node.hintText)
+                addLabel(node.stateDescription)
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: return false
+                val ok =
+                    try {
+                        collect(child, depth + 1)
+                    } finally {
+                        child.recycle()
+                    }
+                if (!ok) return false
+            }
+            return true
+        }
+        if (collect(candidateRoot, 0) && isSafeSamePackageTooltipContent(labels, appHasVisibleEditable)) bounds else null
+    } finally {
+        candidateRoot.recycle()
+    }
+}
+
 private fun Window.obstructs(
     app: Window,
+    appPkg: String,
     selection: GuideVisualBox?,
     display: GuideVisualBox,
     targetWindow: GuideVisualBox,
+    visibleTargetWindow: GuideVisualBox,
     density: Float,
     allowSystemFloatingButton: Boolean,
     exemptSystemEdgeBoxes: MutableList<GuideVisualBox>?,
+    allowSamePackageTooltip: Boolean,
+    appHasVisibleEditable: Boolean,
+    acceptTooltipBounds: (GuideVisualBox) -> Boolean,
 ): Boolean {
     if (type == Window.TYPE_MAGNIFICATION_OVERLAY) return true
     if (type == Window.TYPE_ACCESSIBILITY_OVERLAY) return false
@@ -237,6 +316,12 @@ private fun Window.obstructs(
         val exemptBounds = exemptSystemFloatingButtonBounds(display, targetWindow, density)
         if (exemptBounds != null) {
             exemptSystemEdgeBoxes?.add(exemptBounds)
+            return false
+        }
+    }
+    if (allowSamePackageTooltip && layer > app.layer) {
+        val tooltipBounds = isSafeSamePackageTooltip(app, appPkg, visibleTargetWindow, appHasVisibleEditable)
+        if (tooltipBounds != null && acceptTooltipBounds(tooltipBounds)) {
             return false
         }
     }

@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -189,6 +190,178 @@ class PhoneComputerTest {
             )
         }
 
+    @Test fun scrollAcceptsUpstreamDefaultAmountThreeAndCleanStopTeardown() =
+        runBlocking {
+            val seen = mutableListOf<Long>()
+            val call =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"scroll","direction":"down"}""", { true }) {
+                        seen += it.args.optLong("amount", -1L)
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val scrollThree = script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":3}""")
+            val scrollTwo = script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":2}""")
+            val stopCmd =
+                "source snapshot\neval 'cua-driver stop --socket $socket >/dev/null 2>&1; " +
+                    "rm -f $socket.alive '\\''$socket.log'\\''\n__hermes_rc=0'\nexit 0"
+            assertTrue(call.run(scrollTwo).getString("output").contains("isError"))
+            assertFalse(call.run(scrollThree).getString("output").contains("isError"))
+            assertFalse(call.run(stopCmd).getString("output").contains("isError"))
+            assertEquals(listOf(3L), seen)
+            assertNull(phoneComputerExecution("""{"action":"scroll","direction":"down","amount":11}""", { true }) { JSONObject() })
+        }
+
+    @Test fun runStepsValidatesBatchOrderRejectsUnsafeArgsAndStopsOnError() =
+        runBlocking {
+            val seen = mutableListOf<String>()
+            val batchFlags = mutableListOf<Boolean>()
+            val batchJson =
+                """{
+                    "action":"run_steps",
+                    "capture_after":true,
+                    "steps":[
+                        {"action":"click","element":1},
+                        {"action":"wait","seconds":0.5},
+                        {"action":"type","text":"hello"},
+                        {"action":"key","keys":"enter"}
+                    ]
+                }"""
+            val call =
+                requireNotNull(
+                    phoneComputerExecution(batchJson, { true }) {
+                        seen += it.name
+                        batchFlags += it.batchStep
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val click1 = script("click", """{"session":"hermes-0123456789ab","element_index":1,"button":"left"}""")
+            val typeHello = script("type_text", """{"session":"hermes-0123456789ab","text":"hello"}""")
+            val enter = script("press_key", """{"session":"hermes-0123456789ab","key":"enter"}""")
+            assertFalse(call.run(click1).getString("output").contains("isError"))
+            // Mid-batch capture must be refused.
+            assertTrue(call.run(get).getString("output").contains("isError"))
+            assertFalse(call.run(typeHello).getString("output").contains("isError"))
+            assertFalse(call.run(enter).getString("output").contains("isError"))
+            assertFalse(call.run(get).getString("output").contains("isError"))
+            assertEquals(listOf("click", "type_text", "press_key", "get_window_state"), seen)
+            assertEquals(listOf(false, true, true, false), batchFlags)
+
+            // Batch stops immediately after first failing step (isError).
+            val failingSeen = mutableListOf<String>()
+            val failingCall =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"type","text":"nope"}]}""",
+                        { true },
+                    ) {
+                        failingSeen += it.name
+                        computerFailure("stale_element", "changed")
+                    },
+                )
+            val failType = script("type_text", """{"session":"hermes-0123456789ab","text":"nope"}""")
+            assertTrue(failingCall.run(click1).getString("output").contains("isError"))
+            assertTrue(failingCall.run(failType).getString("output").contains("isError"))
+            assertEquals(listOf("click"), failingSeen)
+
+            // Batch stops on mismatch, ok:false without isError, and thrown exceptions.
+            val mismatchSeen = mutableListOf<String>()
+            val mismatchCall =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        mismatchSeen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            val wrongClick = script("click", """{"session":"hermes-0123456789ab","element_index":2,"button":"left"}""")
+            assertTrue(mismatchCall.run(wrongClick).getString("output").contains("isError"))
+            assertTrue(mismatchCall.run(click1).getString("output").contains("isError"))
+            assertEquals(emptyList<String>(), mismatchSeen)
+
+            val okFalseSeen = mutableListOf<String>()
+            val okFalseCall =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        okFalseSeen += it.name
+                        JSONObject().put("ok", false)
+                    },
+                )
+            assertTrue(okFalseCall.run(click1).getString("output").contains("false"))
+            val typeHi = script("type_text", """{"session":"hermes-0123456789ab","text":"hi"}""")
+            assertTrue(okFalseCall.run(typeHi).getString("output").contains("isError"))
+            assertEquals(listOf("click"), okFalseSeen)
+
+            val thrownSeen = mutableListOf<String>()
+            val thrownCall =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"type","text":"hi"}]}""",
+                        { true },
+                    ) {
+                        thrownSeen += it.name
+                        throw IllegalStateException("boom")
+                    },
+                )
+            var threw = false
+            try {
+                thrownCall.run(click1)
+            } catch (_: IllegalStateException) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertTrue(thrownCall.run(typeHi).getString("output").contains("isError"))
+            assertEquals(listOf("click"), thrownSeen)
+
+            // cua-driver stop accepts only exact socket teardown forms.
+            val badStopSocket = "source snapshot\neval 'cua-driver stop --socket /tmp/other.sock\n__hermes_rc=0'\nexit 0"
+            val badStopTrail =
+                "source snapshot\neval 'cua-driver stop --socket $socket >/dev/null 2>&1; " +
+                    "rm -f $socket.alive '\\''$socket.log'\\''; echo evil\n__hermes_rc=0'\nexit 0"
+            assertTrue(call.run(badStopSocket).getString("output").contains("isError"))
+            assertTrue(call.run(badStopTrail).getString("output").contains("isError"))
+
+            // Reject invalid / desktop-only / opaque batch payloads upfront.
+            for (bad in listOf(
+                """{"action":"program","code":"shot()"}""",
+                """{"action":"run_steps","steps":[]}""",
+                """{"action":"run_steps","bring_to_front":true,"steps":[{"action":"click","element":1}]}""",
+                """{"action":"run_steps","bring_to_front":"true","steps":[{"action":"click","element":1}]}""",
+                """{"action":"run_steps","extra":1,"steps":[{"action":"wait","seconds":0.1}]}""",
+                """{"action":"run_steps","capture_after":true,"steps":[{"action":"wait","seconds":0.1}]}""",
+                """{"action":"run_steps","steps":[{"action":"wait","seconds":0.1},{"action":"click","element":1}]}""",
+                """{"action":"run_steps","steps":[{"action":"wait","seconds":0.1},{"action":"drag","from_element":1,"to_element":2}]}""",
+                """{"action":"run_steps","steps":[{"action":"click","element":1},{"action":"drag","from_element":1,"to_element":2}]}""",
+                """{"action":"run_steps","steps":[{"action":"list_apps"}]}""",
+                """{"action":"run_steps","steps":[{"action":"list_windows"}]}""",
+                """{"action":"run_steps","steps":[{"action":"focus_app","app":"Chrome"}]}""",
+                """{"action":"run_steps","steps":[{"action":"bring_to_front","app":"Chrome"}]}""",
+                """{"action":"run_steps","steps":[{"action":"click","element":1,"unknown":1}]}""",
+                """{"action":"click","element":1,"button":null}""",
+                """{"action":"click","element":1,"button":123}""",
+                """{"action":"scroll","direction":null,"amount":1}""",
+                """{"action":"scroll","direction":123,"amount":1}""",
+                """{"action":"run_steps","steps":[{"action":"wait","seconds":1.500001}]}""",
+                """{"action":"run_steps","steps":[{"action":"wait","seconds":-0.0}]}""",
+                """{"action":"run_steps","steps":[{"action":"wait","seconds":null}]}""",
+                """{"action":"run_steps","steps":[{"action":"wait","seconds":1.6}]}""",
+                """{"action":"run_steps","steps":[{"action":"move","coordinate":[10,10]}]}""",
+                """{"action":"run_steps","steps":[{"action":"drag","path":[[1,1],[2,2]]}]}""",
+                """{"action":"run_steps","steps":[{"action":"capture"}]}""",
+                """{"action":"run_steps","steps":[""" + (1..17).joinToString(",") { """{"action":"wait","seconds":0.1}""" } + """]}""",
+            )) {
+                assertNull("Expected batch rejected: $bad", phoneComputerExecution(bad, { true }) { JSONObject() })
+            }
+            assertNotNull(
+                phoneComputerExecution("""{"action":"run_steps","steps":[{"action":"wait","seconds":1.5}]}""", { true }) { JSONObject() },
+            )
+        }
+
     @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() =
         runBlocking {
             fun access() =
@@ -341,16 +514,20 @@ class PhoneComputerTest {
                 call.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"$dir","amount":3}"""))
                 assertEquals(dir, seenDir)
             }
+            assertNull(phoneComputerExecution("""{"action":"scroll","direction":"left","amount":12}""", { true }) { JSONObject() })
+            assertNull(phoneComputerExecution("""{"action":"scroll","direction":"left","amount":0}""", { true }) { JSONObject() })
             var badAmountCalls = 0
-            val badScroll =
+            val inRangeScroll =
                 requireNotNull(
-                    phoneComputerExecution("""{"action":"scroll","direction":"left","amount":12}""", { true }) {
+                    phoneComputerExecution("""{"action":"scroll","direction":"left","amount":10}""", { true }) {
                         badAmountCalls++
-                        JSONObject()
+                        JSONObject().put("ok", true)
                     },
                 )
-            badScroll.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"left","amount":12}"""))
+            inRangeScroll.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"left","amount":12}"""))
             assertEquals(0, badAmountCalls)
+            inRangeScroll.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"left","amount":10}"""))
+            assertEquals(1, badAmountCalls)
 
             // When request specifies amount, omitting amount in driver payload must be rejected.
             var omittedAmountCalls = 0
@@ -364,7 +541,7 @@ class PhoneComputerTest {
             reqWithAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down"}"""))
             assertEquals(0, omittedAmountCalls)
 
-            // When request omits amount, only omitted or amount=1 is allowed in driver payload.
+            // When request omits amount, only omitted or amount=1 or 3 is allowed in driver payload.
             var defaultScrollCalls = 0
             val reqWithoutAmount =
                 requireNotNull(
@@ -373,10 +550,30 @@ class PhoneComputerTest {
                         JSONObject().put("ok", true)
                     },
                 )
+            reqWithoutAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":0}"""))
             reqWithoutAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":2}"""))
+            reqWithoutAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":4}"""))
             assertEquals(0, defaultScrollCalls)
             reqWithoutAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":1}"""))
             assertEquals(1, defaultScrollCalls)
+            val reqWithoutAmount2 =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"scroll","direction":"down"}""", { true }) {
+                        defaultScrollCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            reqWithoutAmount2.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":3}"""))
+            assertEquals(2, defaultScrollCalls)
+            val reqWithoutAmount3 =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"scroll","direction":"down"}""", { true }) {
+                        defaultScrollCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            reqWithoutAmount3.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down"}"""))
+            assertEquals(3, defaultScrollCalls)
 
             // right_click & click(button="right") & double_click.
             var rightClickCalls = 0
