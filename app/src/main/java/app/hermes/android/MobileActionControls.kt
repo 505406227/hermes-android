@@ -11,7 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -27,6 +26,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -65,23 +66,21 @@ internal class MobileActionConsent {
         profile: String,
     ) {
         val request = pending ?: return
+        SelfAppControlGuard.ProtectScreen()
         val seconds = secondsRemaining(request.review.deadline)
-        AlertDialog(
-            onDismissRequest = { request.decision.complete(false) },
-            title = { Text(request.review.title) },
-            text = {
+        SettingsConfirmDialog(
+            title = request.review.title,
+            confirmLabel = "仅允许这次 · $seconds 秒",
+            cancelLabel = "拒绝",
+            confirmEnabled = seconds > 0L,
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("$host · $profile\n此 Bot 的其他会话也可能申请。\n${request.review.details}")
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { request.decision.complete(false) }) { Text("拒绝") }
-            },
-            confirmButton = {
-                TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) {
-                    Text("仅允许这次 · $seconds 秒")
-                }
-            },
+            onConfirm = { request.decision.complete(true) },
+            onDismiss = { request.decision.complete(false) },
         )
     }
 }
@@ -147,7 +146,7 @@ internal fun MobileActionControls(
         }
     SettingsSectionHeader("逐次确认的手机操作")
     if (enabled) {
-        Text("选择范围后前往此 Bot 的私聊，限时接收 5 分钟。每次操作再单独确认。", style = MaterialTheme.typography.bodySmall)
+        Text("选择范围后前往此 Bot 的私聊接收请求，每次操作单独确认。", style = MaterialTheme.typography.bodySmall)
     }
     OutlinedButton(enabled = enabled && !reading, onClick = {
         if (context.canWriteMobileCalendar()) {
@@ -310,34 +309,35 @@ internal fun MobileReminderList(
         Text(description)
         TextButton(onClick = { selected = item.id }) { Text("取消这条提醒") }
         if (selected == item.id) {
-            AlertDialog(
-                title = { Text("取消这条提醒？") },
-                text = { Text(description) },
-                onDismissRequest = { selected = null },
-                dismissButton = { TextButton(onClick = { selected = null }) { Text("保留") } },
-                confirmButton = {
-                    TextButton(onClick = {
-                        selected = null
-                        scope.launch {
-                            val cancelled =
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        reminders.cancel(owner, item.id) {
-                                            check(
-                                                current() && phone.unlocked(),
-                                            )
-                                        }
+            SettingsConfirmDialog(
+                title = "取消这条提醒？",
+                impact = description,
+                confirmLabel = "确认取消",
+                cancelLabel = "保留",
+                destructive = true,
+                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                onConfirm = {
+                    selected = null
+                    scope.launch {
+                        val cancelled =
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    reminders.cancel(owner, item.id) {
+                                        check(
+                                            current() && phone.unlocked(),
+                                        )
                                     }
-                                } catch (cancel: CancellationException) {
-                                    throw cancel
-                                } catch (_: Exception) {
-                                    false
                                 }
-                            problem = if (cancelled) null else "未能确认取消，该提醒可能已经到期。"
-                            revision++
-                        }
-                    }) { Text("确认取消") }
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                false
+                            }
+                        problem = if (cancelled) null else "未能确认取消，该提醒可能已经到期。"
+                        revision++
+                    }
                 },
+                onDismiss = { selected = null },
             )
         }
     }

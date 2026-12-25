@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -35,10 +34,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -371,7 +373,7 @@ internal fun MobileSharingControls(
             if (uri != null && (valid == null || !valid())) {
                 folderStatus = "原 Bot 的授权已变化，请重新选择。"
             } else if (uri != null && valid != null) {
-                val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "授权文件夹" } ?: "授权文件夹"
+                val label = formatSafFolderLabel(uri.toString())
                 runCatching {
                     folderManager.grantFolder(
                         owner = folderOwner,
@@ -414,8 +416,6 @@ internal fun MobileSharingControls(
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_PAUSE) {
                     closeDelivery()
-                    availability = null
-                    verifiedProfile = null
                     val handoff =
                         !registration.paused &&
                             (operation == SharingOperation.Listen || operation == SharingOperation.ListenGrants) &&
@@ -460,8 +460,6 @@ internal fun MobileSharingControls(
     LaunchedEffect(account, profile, lifecycle, attempt, job) {
         if (job != null || receipts.hasPending || registration.withdrawalPending) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            availability = null
-            verifiedProfile = null
             val session = MobileSharingSession(context, account, profile, null, source, phone = phoneLock)
             val result = probeMobileSharingV2(session::checkAvailabilityV2)
             ensureActive()
@@ -847,7 +845,7 @@ internal fun MobileSharingControls(
             }
         }
         if (!receipts.hasPending && !registration.withdrawalPending) {
-            if (availability == null) SettingsProgress()
+            if (availability == null) HermesShimmerList(count = 2, lines = 2)
             availability?.problem?.let { Text(it) }
             if (availability != null) {
                 TextButton(onClick = {
@@ -981,6 +979,7 @@ internal fun MobileSharingControls(
     } else {
         OutlinedButton(onClick = { stop(explicitUserStop = true) }) { Text(operation.stopLabel) }
     }
+    val secureProps = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
     consent.Dialogs(account.api.origin.host, profile)
     selection?.let { choice ->
         var selected by remember(choice) { mutableStateOf(choice.plans.singleOrNull()) }
@@ -995,13 +994,16 @@ internal fun MobileSharingControls(
                 actionStatus = "Bot 权限已变化，请重新选择。"
             }
         }
-        AlertDialog(
-            onDismissRequest = { selection = null },
-            title = { Text("选择 $profile 的私聊") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("${account.api.origin.toString().removeSuffix("/")} · $profile\n${choice.scope.label}")
-                    Row {
+        SettingsConfirmDialog(
+            title = "选择 $profile 的私聊",
+            confirmLabel = if (hasPersistentGrant) "前往私聊并持续接收" else "前往私聊",
+            cancelLabel = "取消",
+            confirmEnabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
+            properties = secureProps,
+            body = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${account.api.origin.host} · $profile\n${choice.scope.label}")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (option in choice.plans) {
                             HermesFilterChip(
                                 option.label,
@@ -1014,87 +1016,75 @@ internal fun MobileSharingControls(
                     Text(
                         when {
                             hasPersistentBgGrant ->
-                                "已启用持续后台授权登记，无需等待 30 秒或重新新建私聊。" +
-                                    "离开当前私聊后仍按已配置范围在后台接收申请，可随时暂停接收或永久撤销。"
+                                "已启用持续后台授权登记。离开当前私聊后仍按已配置范围在后台接收申请，可随时暂停接收或永久撤销。"
                             hasPersistentGrant ->
-                                "已启用持续前台授权登记，无需等待 30 秒或重新新建私聊。" +
-                                    "当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可恢复或永久撤销。"
+                                "已启用持续前台授权登记。当前仅在应用前台接收申请，离开或锁屏后会暂停接收，随时可恢复或永久撤销。"
                             else ->
-                                "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。" +
-                                    "手机登记后等待约 30 秒，再由你发送。等待不保证工具可用。\n\n" +
-                                    "从同意起仅在所选私聊前台接收 5 分钟。此 Bot 的其他会话也可能申请，每次操作都要单独确认。" +
-                                    "结果会返回发起申请的会话，可能发给模型服务。\n\n" +
-                                    "将替换原共享范围，原请求和结果可能失效。离开私聊、锁屏、停止或到期后尝试撤销临时登记，" +
-                                    "服务器会清除本次请求结果。已设置的日程和提醒保留。"
+                                "原私聊可能沿用旧工具列表。新私聊会保留原稿，先打开此 Bot 的新私聊草稿。\n\n" +
+                                    "当前仅在所选私聊前台接收申请，每次操作都会单独确认。结果将返回发起申请的会话。\n\n" +
+                                    "离开私聊、锁屏或停止后尝试撤销临时登记；已设置的日程和提醒会保留。"
                         },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = chat != null && plan?.available() == true && availability == SharingAvailability.Ready,
-                    onClick = {
-                        selection = null
-                        val resolvedPolicy = resolveActionWindowPolicy(grantStore, currentSubject())
-                        val persistentMode = hasPersistentGrant || resolvedPolicy.isIndefinite
-                        if (plan == null ||
-                            availability != SharingAvailability.Ready ||
-                            needsExplicitRepair ||
-                            registration.withdrawalPending ||
-                            receipts.hasPending ||
-                            ledger.unconfirmed != null ||
-                            chat?.start(
-                                plan = plan,
-                                scope = choice.scope,
-                                windowPolicy = resolvedPolicy,
-                                unlocked = phoneLock::unlocked,
-                                revocationCheck = {
-                                    !persistentMode || hasAnyPermittingGrant(grantStore, currentSubject())
-                                },
-                                persistentRegistration = persistentMode,
-                            ) != true
-                        ) {
-                            actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
-                        }
-                    },
-                ) { Text(if (hasPersistentGrant) "前往私聊并持续接收" else "前往私聊，接收 5 分钟") }
+            onConfirm = {
+                selection = null
+                val resolvedPolicy = resolveActionWindowPolicy(grantStore, currentSubject())
+                val persistentMode = hasPersistentGrant || resolvedPolicy.isIndefinite
+                if (plan == null ||
+                    availability != SharingAvailability.Ready ||
+                    needsExplicitRepair ||
+                    registration.withdrawalPending ||
+                    receipts.hasPending ||
+                    ledger.unconfirmed != null ||
+                    chat?.start(
+                        plan = plan,
+                        scope = choice.scope,
+                        windowPolicy = resolvedPolicy,
+                        unlocked = phoneLock::unlocked,
+                        revocationCheck = {
+                            !persistentMode || hasAnyPermittingGrant(grantStore, currentSubject())
+                        },
+                        persistentRegistration = persistentMode,
+                    ) != true
+                ) {
+                    actionStatus = "当前无法在该私聊接收申请，请核对权限与未完成的操作。"
+                }
             },
-            dismissButton = { TextButton(onClick = { selection = null }) { Text("取消") } },
+            onDismiss = { selection = null },
         )
     }
     replacing?.let { next ->
-        AlertDialog(
-            onDismissRequest = { replacing = null },
-            title = { Text("替换 $profile 的共享范围？") },
-            text = {
-                Text("${account.api.origin.host}\n\n${next.description}\n\n原有请求和结果可能失效。")
+        SettingsConfirmDialog(
+            title = "替换 $profile 的共享范围？",
+            impact = "${account.api.origin.host}\n\n${next.description}\n\n原有请求和结果可能失效。",
+            confirmLabel = "替换并接收",
+            cancelLabel = "取消",
+            properties = secureProps,
+            onConfirm = {
+                replacing = null
+                start(SharingOperation.Listen, next)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    replacing = null
-                    start(SharingOperation.Listen, next)
-                }) { Text("替换并接收") }
-            },
-            dismissButton = { TextButton(onClick = { replacing = null }) { Text("取消") } },
+            onDismiss = { replacing = null },
         )
     }
     if (showPrevious) {
-        AlertDialog(
-            onDismissRequest = { showPrevious = false },
-            title = { Text("撤销旧版共享权限？") },
-            text = {
-                Text(
-                    "${account.api.origin.host} · ${account.api.authProvider.orEmpty()} · $profile\n" +
-                        "仅在此前用同一账号向此 Bot 共享过日历时继续。服务器可能保留或新增一条没有权限的设备记录。",
-                )
+        SettingsConfirmDialog(
+            title = "撤销旧版共享权限？",
+            impact =
+                "${account.api.origin.host} · ${account.api.authProvider.orEmpty()} · $profile\n" +
+                    "仅在此前用同一账号向此 Bot 共享过日历时继续。服务器可能保留或新增一条没有权限的设备记录。",
+            confirmLabel = "撤销",
+            cancelLabel = "取消",
+            destructive = true,
+            properties = secureProps,
+            onConfirm = {
+                showPrevious = false
+                start(SharingOperation.WithdrawLegacy)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    showPrevious = false
-                    start(SharingOperation.WithdrawLegacy)
-                }) { Text("撤销") }
-            },
-            dismissButton = { TextButton(onClick = { showPrevious = false }) { Text("取消") } },
+            onDismiss = { showPrevious = false },
         )
     }
     pending?.let { request ->
@@ -1103,38 +1093,33 @@ internal fun MobileSharingControls(
         val format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX").withZone(range.zone)
         val from = format.format(Instant.ofEpochMilli(range.start))
         val until = format.format(Instant.ofEpochMilli(range.end))
-        AlertDialog(
-            onDismissRequest = { request.decision.complete(false) },
-            title = { Text("向 $profile 共享本次忙闲？") },
-            text = {
-                Text(
-                    "${account.api.origin.host} · ${request.calendar}\n$from\n至 $until\n仅发送忙闲和时区 · $seconds 秒",
-                )
-            },
-            confirmButton = { TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) { Text("仅允许这次") } },
-            dismissButton = { TextButton(onClick = { request.decision.complete(false) }) { Text("拒绝") } },
+        SettingsConfirmDialog(
+            title = "向 $profile 共享本次忙闲？",
+            impact = "${account.api.origin.host} · ${request.calendar}\n$from\n至 $until\n仅发送忙闲和时区 · $seconds 秒",
+            confirmLabel = "仅允许这次",
+            cancelLabel = "拒绝",
+            confirmEnabled = seconds > 0L,
+            properties = secureProps,
+            onConfirm = { request.decision.complete(true) },
+            onDismiss = { request.decision.complete(false) },
         )
     }
     pendingDelivery?.let { prompt ->
-        AlertDialog(
-            onDismissRequest = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
-            title = { Text("服务器还没有确认结果") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+        SettingsConfirmDialog(
+            title = "服务器还没有确认结果",
+            confirmLabel = "发送原结果",
+            cancelLabel = "关闭",
+            properties = secureProps,
+            body = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${account.api.origin.host} · $profile · ${prompt.capability.label}")
                     Text("手机操作已完成。再次发送原结果不会重做操作，可能触发后续通知。")
                     Text("关闭后只能核对回执。")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) }) { Text("发送原结果") }
-            },
-            dismissButton = {
-                Column {
                     TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CHECK) }) { Text("仅核对") }
-                    TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) }) { Text("关闭") }
                 }
             },
+            onConfirm = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) },
+            onDismiss = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
         )
     }
     if (confirmWithdraw) {
@@ -1146,10 +1131,13 @@ internal fun MobileSharingControls(
             } else {
                 ""
             }
-        AlertDialog(
-            onDismissRequest = { confirmWithdraw = false },
-            title = { Text("永久撤销 $profile 的手机授权？") },
-            text = {
+        SettingsConfirmDialog(
+            title = "永久撤销 $profile 的手机授权？",
+            confirmLabel = "确认永久撤销",
+            cancelLabel = "取消",
+            destructive = true,
+            properties = secureProps,
+            body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         "${account.api.origin.host} · $profile\n\n" +
@@ -1161,67 +1149,57 @@ internal fun MobileSharingControls(
                     )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmWithdraw = false
-                    start(SharingOperation.Withdraw)
-                }) { Text("确认永久撤销") }
+            onConfirm = {
+                confirmWithdraw = false
+                start(SharingOperation.Withdraw)
             },
-            dismissButton = {
-                TextButton(onClick = { confirmWithdraw = false }) { Text("取消") }
-            },
+            onDismiss = { confirmWithdraw = false },
         )
     }
     if (confirmDismissReceipts) {
-        AlertDialog(
-            onDismissRequest = { confirmDismissReceipts = false },
-            title = { Text("关闭未确认回执提示？") },
-            text = {
-                Text("仅在你已自行检查手机日历或应用提醒后关闭。关闭后不会重做或重发旧操作。")
+        SettingsConfirmDialog(
+            title = "关闭未确认回执提示？",
+            impact = "仅在你已自行检查手机日历或应用提醒后关闭。关闭后不会重做或重发旧操作。",
+            confirmLabel = "确认关闭",
+            cancelLabel = "取消",
+            properties = secureProps,
+            onConfirm = {
+                confirmDismissReceipts = false
+                val ids = registration.pendingReceiptIds()
+                val devId = registration.deviceId
+                if (devId != null && ids.isNotEmpty()) {
+                    val subject =
+                        MobileGrantSubject(
+                            serverOrigin =
+                                account.api.origin
+                                    .toString()
+                                    .removeSuffix("/"),
+                            accountIdentity = account.storage.identity,
+                            deviceId = devId,
+                            botProfile = profile,
+                        )
+                    grantStore.recordRevokedRequests(subject, ids)
+                }
+                registration.acknowledgeUnverifiedReceipts()
+                status = idleStatus()
+                attempt++
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDismissReceipts = false
-                    val ids = registration.pendingReceiptIds()
-                    val devId = registration.deviceId
-                    if (devId != null && ids.isNotEmpty()) {
-                        val subject =
-                            MobileGrantSubject(
-                                serverOrigin =
-                                    account.api.origin
-                                        .toString()
-                                        .removeSuffix("/"),
-                                accountIdentity = account.storage.identity,
-                                deviceId = devId,
-                                botProfile = profile,
-                            )
-                        grantStore.recordRevokedRequests(subject, ids)
-                    }
-                    registration.acknowledgeUnverifiedReceipts()
-                    status = idleStatus()
-                    attempt++
-                }) { Text("确认关闭") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDismissReceipts = false }) { Text("取消") }
-            },
+            onDismiss = { confirmDismissReceipts = false },
         )
     }
     pendingForegroundAction?.let { fg ->
-        AlertDialog(
-            onDismissRequest = { fg.decision.complete(false) },
-            title = { Text("确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？") },
-            text = {
+        SettingsConfirmDialog(
+            title = "确认 $profile 执行「${describeMobileOperation(fg.request.operation)}」？",
+            confirmLabel = "仅允许本次",
+            cancelLabel = "拒绝",
+            properties = secureProps,
+            body = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("${account.api.origin.host} · $profile\n\n${fg.requireConfirmation.detail}")
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { fg.decision.complete(true) }) { Text("仅允许本次") }
-            },
-            dismissButton = {
-                TextButton(onClick = { fg.decision.complete(false) }) { Text("拒绝") }
-            },
+            onConfirm = { fg.decision.complete(true) },
+            onDismiss = { fg.decision.complete(false) },
         )
     }
 }

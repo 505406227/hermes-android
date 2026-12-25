@@ -60,11 +60,16 @@ internal fun phoneAssistTargets(
 }
 
 /**
- * OS permission and package-installer packages that are ALWAYS blocked from automated screen
- * reading or interaction regardless of user grant settings (anti-self-escalation floor).
+ * OS permission, Settings, System UI consent, VPN dialog, and package-installer packages that are
+ * ALWAYS blocked from automated screen reading or interaction regardless of user grant settings
+ * (anti-self-escalation floor).
  */
 internal fun phoneAssistHardSecurityPackages(): Set<String> =
     setOf(
+        "android",
+        "com.android.settings",
+        "com.android.systemui",
+        "com.android.vpndialogs",
         "com.android.packageinstaller",
         "com.google.android.packageinstaller",
         "com.android.permissioncontroller",
