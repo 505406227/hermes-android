@@ -23,6 +23,29 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+/** Full answer text with whitespace trimmed; never truncates long replies. */
+internal fun normalizeBubbleReply(raw: String?): String? = raw?.trim()?.ifEmpty { null }
+
+/** Shared single-flight dispatch gate for both inline bubble reply and SessionReplyActivity. */
+internal fun canDispatchBubbleReply(
+    authorized: Boolean,
+    sending: Boolean,
+    hasRecovery: Boolean,
+    expected: ComposerAction?,
+    current: ComposerAction?,
+    expectedTurn: LiveTurn?,
+    currentTurn: LiveTurn?,
+    text: String,
+): Boolean =
+    authorized &&
+        !sending &&
+        !hasRecovery &&
+        expected != null &&
+        expected == current &&
+        expectedTurn === currentTurn &&
+        text.isNotBlank() &&
+        blockedCommandNotice(text) == null
+
 /** The original ChatState owns sending, receipt reconciliation, recovery and the reply stream. */
 internal class SessionBubbleHost(
     private val activity: MainActivity,
@@ -38,6 +61,8 @@ internal class SessionBubbleHost(
     val action get() = session.bubbleAction(preference())
     val appearance get() = activity.visibleAppearance()
     val pendingConfirmation get() = session.live?.parts?.any { it.pendingQuestionOrApproval() } == true
+    val canUseInlineReply: Boolean
+        get() = overlay?.canInlineReply == true && overlay?.isAccessibilityOverlay == false
     private val auth = state.authGeneration
     private val app = activity.applicationContext
     private val screenLock = app.getSystemService(KeyguardManager::class.java)
@@ -45,6 +70,8 @@ internal class SessionBubbleHost(
     private var watcher: Job? = null
     private var registered = false
     private var editor by mutableStateOf<String?>(null)
+    private var shownInlineAction: ComposerAction? = null
+    private var shownInlineTurn: LiveTurn? = null
     private val lockReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -73,7 +100,26 @@ internal class SessionBubbleHost(
         state.bubbleDraftFor(session)?.let(draft::bind)
         current = this
         val context = PhoneAssistService.active ?: app
-        val view = GuideBubble(context, ::close, ::edit, appearance)
+        val inlineAllowed = context !is android.accessibilityservice.AccessibilityService
+        val view =
+            GuideBubble(
+                context = context,
+                close = ::close,
+                write = ::edit,
+                appearance = appearance,
+                inlineReplySupported = inlineAllowed,
+                openSession = ::openFromBubble,
+                onInlineSend = { text, onResult ->
+                    submitInlineReply(text, shownInlineAction, shownInlineTurn, onResult)
+                },
+                draftText = { draft.text },
+                onDraftChange = { next ->
+                    if (current === this@SessionBubbleHost && available() && draft.recovery == null && !draft.sending) {
+                        draft.text = next
+                    }
+                },
+                hasRecoveryDraft = { draft.recovery != null },
+            )
         overlay = view
         if (runCatching {
                 app.registerReceiver(
@@ -102,25 +148,46 @@ internal class SessionBubbleHost(
                                     !session.queue.paused &&
                                     session.queue.entries.any { it.fromBubble }
                             val prompt = session.live?.parts?.lastOrNull { it.pendingQuestionOrApproval() }
-                            val answer =
-                                session
-                                    .bubbleAnswer()
-                                    ?.trim()
-                                    ?.take(380)
-                                    ?.ifEmpty { null }
+                            val answer = normalizeBubbleReply(session.bubbleAnswer())
+                            val currentAction = action
+                            val currentTurn = session.live
+                            shownInlineAction = currentAction
+                            shownInlineTurn = currentTurn
+                            val sendText =
+                                currentAction?.let {
+                                    if (draft.text.isLongBubbleText()) "${it.label}全文" else it.label
+                                }
+                            val sendEnabled = currentAction != null && !draft.sending && draft.recovery == null
                             when {
                                 prompt != null ->
                                     BubblePresentation(
-                                        "有待确认请求 · 点开处理",
-                                        if (prompt is Part.Clarify) HermesBubbleState.Clarify else HermesBubbleState.Approval,
-                                        appearance,
+                                        text = "有待确认请求 · 点开处理",
+                                        state = if (prompt is Part.Clarify) HermesBubbleState.Clarify else HermesBubbleState.Approval,
+                                        appearance = appearance,
+                                        actionLabel = sendText,
+                                        actionEnabled = sendEnabled,
+                                        statusNotice = draft.failure,
+                                        hasRecoveryDraft = draft.recovery != null,
                                     )
-                                busy && answer == null -> BubblePresentation("处理中", HermesBubbleState.Working, appearance)
+                                busy && answer == null ->
+                                    BubblePresentation(
+                                        text = "处理中",
+                                        state = HermesBubbleState.Working,
+                                        appearance = appearance,
+                                        actionLabel = sendText,
+                                        actionEnabled = sendEnabled,
+                                        statusNotice = draft.failure,
+                                        hasRecoveryDraft = draft.recovery != null,
+                                    )
                                 else ->
                                     BubblePresentation(
-                                        answer ?: "回复",
-                                        if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
-                                        appearance,
+                                        text = answer ?: "回复",
+                                        state = if (busy) HermesBubbleState.Streaming else HermesBubbleState.Reading,
+                                        appearance = appearance,
+                                        actionLabel = sendText,
+                                        actionEnabled = sendEnabled,
+                                        statusNotice = draft.failure,
+                                        hasRecoveryDraft = draft.recovery != null,
                                     )
                             }
                         }
@@ -136,6 +203,7 @@ internal class SessionBubbleHost(
     private fun edit() {
         if (!available()) return close()
         if (current !== this || editor != null) return
+        overlay?.releaseFocus()
         val ticket = UUID.randomUUID().toString()
         editor = ticket
         runCatching {
@@ -161,25 +229,88 @@ internal class SessionBubbleHost(
         )
     }
 
+    private fun openFromBubble() {
+        if (current !== this || !available()) return close()
+        visit(session)
+        activity.startActivity(
+            Intent(activity, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+    }
+
     fun send(
         id: String?,
         expected: ComposerAction?,
         turn: LiveTurn?,
     ) {
-        if (editing(id) !== this ||
-            !available() ||
-            draft.sending ||
-            expected == null ||
-            expected != action ||
-            session.live !== turn
+        submitDraft(
+            expected = expected,
+            turn = turn,
+            stillAuthorized = { editing(id) === this },
+            onFinished = { accepted, _ ->
+                if (accepted) dismiss(id)
+            },
+        )
+    }
+
+    /** Sends an inline bubble reply through the same single-flight, draft-preserving path as SessionReplyActivity. */
+    fun submitInlineReply(
+        text: String,
+        expected: ComposerAction? = shownInlineAction ?: action,
+        turn: LiveTurn? = shownInlineTurn ?: session.live,
+        onResult: (accepted: Boolean, error: String?) -> Unit = { _, _ -> },
+    ) {
+        if (!canDispatchBubbleReply(
+                authorized = current === this && editor == null && available(),
+                sending = draft.sending,
+                hasRecovery = draft.recovery != null,
+                expected = expected,
+                current = action,
+                expectedTurn = turn,
+                currentTurn = session.live,
+                text = text,
+            )
         ) {
+            onResult(false, blockedCommandNotice(text) ?: draft.failure ?: "当前无法发送，请打开回复面板核对")
+            return
+        }
+        if (draft.text != text) {
+            draft.text = text
+        }
+        submitDraft(
+            expected = expected,
+            turn = turn,
+            stillAuthorized = { current === this && editor == null },
+            onFinished = onResult,
+        )
+    }
+
+    private fun submitDraft(
+        expected: ComposerAction?,
+        turn: LiveTurn?,
+        stillAuthorized: () -> Boolean,
+        onFinished: (accepted: Boolean, error: String?) -> Unit,
+    ) {
+        val valid =
+            canDispatchBubbleReply(
+                authorized = stillAuthorized() && available(),
+                sending = draft.sending,
+                hasRecovery = draft.recovery != null,
+                expected = expected,
+                current = action,
+                expectedTurn = turn,
+                currentTurn = session.live,
+                text = draft.text,
+            )
+        if (!valid) {
+            onFinished(false, draft.failure ?: blockedCommandNotice(draft.text) ?: "当前状态已变化，请核对后再发送")
             return
         }
         state.appScope.launch {
             val accepted =
                 draft.send { text ->
                     try {
-                        editing(id) === this@SessionBubbleHost &&
+                        stillAuthorized() &&
                             available() &&
                             expected == action &&
                             session.live === turn &&
@@ -190,23 +321,23 @@ internal class SessionBubbleHost(
                         false
                     }
                 }
-            if (accepted) {
-                if (available()) {
-                    val problem = draft.failure
-                    if (problem == null) {
-                        session.feedback.resolve(SessionIssue.DraftStore, "bubble")
-                    } else {
-                        session.feedback.report(SessionIssue.DraftStore, problem, "bubble")
-                    }
+            if (accepted && available()) {
+                val problem = draft.failure
+                if (problem == null) {
+                    session.feedback.resolve(SessionIssue.DraftStore, "bubble")
+                } else {
+                    session.feedback.report(SessionIssue.DraftStore, problem, "bubble")
                 }
-                dismiss(id)
             }
+            onFinished(accepted, draft.failure)
         }
     }
 
     fun close() {
         if (current === this) current = null
         editor = null
+        shownInlineAction = null
+        shownInlineTurn = null
         if (registered) {
             registered = false
             runCatching { app.unregisterReceiver(lockReceiver) }
