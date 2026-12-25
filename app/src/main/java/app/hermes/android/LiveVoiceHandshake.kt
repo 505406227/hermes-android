@@ -309,7 +309,7 @@ internal class LiveVoiceHandshake(
         }
         if (grant.resolvedEngine != engine) {
             if (handle.applicable && owner.matches(currentOwner())) {
-                withContext(NonCancellable) {
+                withContext(NonCancellable + Dispatchers.IO) {
                     withTimeoutOrNull(5_000L) {
                         handle.releaseOnce(currentOwner = currentOwner)
                     }

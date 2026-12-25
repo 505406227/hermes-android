@@ -1329,6 +1329,146 @@ class LiveVoiceHandshakeTest {
                     openJob.join()
                     assertFalse(releaseHandleDelivered.get())
                     assertFalse(endedCalled.get())
+                    assertEquals(GptLiveTransportState.CLOSED, fakeRtc.state)
+                } finally {
+                    allowSessionReply.complete(Unit)
+                    mediaSession.close()
+                    callScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                    http.dispatcher.executorService.shutdown()
+                    http.connectionPool.evictAll()
+                }
+            }
+        }
+
+    @Test
+    fun staleOpenSessionWithOwnerMismatchSuppressesLateRelease() =
+        runBlocking {
+            val answerSdp = "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=ans-mismatch\r\n"
+            val sessionRequested = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val allowSessionReply = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseCount = AtomicInteger(0)
+            MockWebServer().use { server ->
+                server.dispatcher =
+                    object : okhttp3.mockwebserver.Dispatcher() {
+                        override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                            when {
+                                request.path?.contains("/status") == true ->
+                                    MockResponse().setBody(
+                                        JSONObject()
+                                            .put("ok", true)
+                                            .put("selected", "gpt-live")
+                                            .put("mode", "gpt-live")
+                                            .put("available", true)
+                                            .put(
+                                                "engines",
+                                                JSONObject().put(
+                                                    "gpt-live",
+                                                    JSONObject()
+                                                        .put("available", true)
+                                                        .put("auth", "nous")
+                                                        .put("source", "nous_credits"),
+                                                ),
+                                            ).toString(),
+                                    )
+                                request.path?.contains("/release") == true -> {
+                                    releaseCount.incrementAndGet()
+                                    MockResponse().setBody("""{"ok":true,"outcome":"confirmed"}""")
+                                }
+                                else -> {
+                                    sessionRequested.complete(Unit)
+                                    runBlocking { allowSessionReply.await() }
+                                    MockResponse().setBody(
+                                        JSONObject()
+                                            .put("ok", true)
+                                            .put("engine", "gpt-live")
+                                            .put("transport", JSONObject().put("type", "webrtc").put("sdp", answerSdp))
+                                            .put("protocol", "frameless_bidi")
+                                            .put("release_id", "rel-mismatch-1")
+                                            .toString(),
+                                    )
+                                }
+                            }
+                    }
+                server.start()
+                val origin = server.url("/")
+                val http = OkHttpClient.Builder().build()
+                val handshake = LiveVoiceHandshake(LiveVoiceClient(origin, http))
+                val owner = LiveVoiceOwnerScope(origin.toString(), "acct-1", 1L, "rose")
+                val currentOwnerRef = AtomicReference(owner)
+                val offerSdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=mismatch\r\n"
+                val fakeRtc =
+                    object : GptLiveWebRtcSession {
+                        override var state: GptLiveTransportState = GptLiveTransportState.IDLE
+                        override var connectionState: GptLiveConnectionState = GptLiveConnectionState.NEW
+                        override var dataChannelState: GptLiveDataChannelState = GptLiveDataChannelState.CONNECTING
+                        override val dataChannelLabel: String = GPT_LIVE_DATA_CHANNEL_LABEL
+                        override var isAudioCaptureActive: Boolean = false
+                        override var isAudioPlaybackActive: Boolean = false
+                        override val isMicrophoneMuted: Boolean = false
+                        override var isPlaybackMuted: Boolean = false
+                        override val audioDiagnostics: GptLiveAudioDiagnostics = GptLiveAudioDiagnostics()
+
+                        override suspend fun createOffer(): String = offerSdp
+
+                        override suspend fun applyAnswer(answerSdp: String) = Unit
+
+                        override suspend fun activateAudio(activation: GptLiveAudioActivation) = Unit
+
+                        override suspend fun setMicrophoneMuted(muted: Boolean) = Unit
+
+                        override suspend fun setPlaybackMuted(muted: Boolean) = Unit
+
+                        override suspend fun stopAudio() = Unit
+
+                        override fun stopAudioImmediately() = Unit
+
+                        override fun sendText(text: String): Boolean = true
+
+                        override fun sendBinary(bytes: ByteArray): Boolean = false
+
+                        override fun close(reason: String) {
+                            state = GptLiveTransportState.CLOSED
+                        }
+
+                        override suspend fun awaitClosed() = Unit
+                    }
+                val mediaSession =
+                    LiveVoiceMediaSession(
+                        context = null,
+                        origin = origin,
+                        authenticatedClient = http,
+                        webRtcSessionFactory = { fakeRtc },
+                    )
+                val callScope =
+                    kotlinx.coroutines.CoroutineScope(
+                        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+                    )
+                try {
+                    val snap = handshake.inspectCapabilities(owner, currentOwnerRef::get)
+                    val plan =
+                        handshake.resolveStartPlan(
+                            LiveVoiceChatMode.GPT_LIVE,
+                            snap,
+                            webRtcSupported = true,
+                        ) as LiveVoiceStartPlan.Ready
+                    val openJob =
+                        callScope.launch {
+                            mediaSession.openAndStartGptLive(
+                                owner = owner,
+                                currentOwner = currentOwnerRef::get,
+                                handshake = handshake,
+                                plan = plan,
+                                userConfirmedStart = true,
+                                scope = callScope,
+                            )
+                        }
+                    kotlinx.coroutines.withTimeout(3_000L) { sessionRequested.await() }
+                    currentOwnerRef.set(owner.copy(accountKey = "acct-2", authGeneration = 2L))
+                    mediaSession.stop("切换账号")
+                    allowSessionReply.complete(Unit)
+                    openJob.join()
+                    assertEquals(0, releaseCount.get())
+                    assertEquals(GptLiveTransportState.CLOSED, fakeRtc.state)
                 } finally {
                     allowSessionReply.complete(Unit)
                     mediaSession.close()
@@ -1404,7 +1544,7 @@ class LiveVoiceHandshakeTest {
                     lateinit var openJob: kotlinx.coroutines.Job
                     val receiptRef = AtomicReference<LiveVoiceReleaseReceipt?>(null)
                     openJob =
-                        scope.launch {
+                        scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                             val outcome =
                                 handshake.openSession(
                                     owner = owner,
@@ -1419,6 +1559,7 @@ class LiveVoiceHandshakeTest {
                                 )
                             receiptRef.set(outcome.releasedOnLateCancel)
                         }
+                    openJob.start()
                     kotlinx.coroutines.withTimeout(5_000L) { releaseCalled.await() }
                     openJob.join()
                     assertEquals(LiveVoiceReleaseOutcome.CONFIRMED, receiptRef.get()?.outcome)
