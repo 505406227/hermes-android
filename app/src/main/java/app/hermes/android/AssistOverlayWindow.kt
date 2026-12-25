@@ -4,12 +4,15 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.compose.material3.ColorScheme
 import app.hermes.android.designsystem.HermesBubbleBoundsSpec
 import kotlin.math.abs
@@ -42,15 +45,109 @@ internal class AssistOverlayWindow(
     private var anchor = CapsuleAnchor(1f, if (initialTop) 0f else 0.5f, CapsuleDock.Right)
     private var open = false
     private var standby = false
+    private var focusable = false
+    private var hadWindowFocus = false
+    private var backDispatcher: OnBackInvokedDispatcher? = null
+    private val backCallback =
+        OnBackInvokedCallback {
+            onBackPressed?.invoke()
+        }
     private var tracker: VelocityTracker? = null
     private val dismissZone = bubble?.let { BubbleDismissZone(context, manager, params.type, it.gestureConfig) }
     var onResize: (() -> Unit)? = null
+    var onBackPressed: (() -> Boolean)? = null
+    var onFocusLost: (() -> Boolean)? = null
+
+    val isAccessibilityOverlay: Boolean
+        get() = params.type == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 
     fun dock(asHandle: Boolean) {
         standby = asHandle
         val side = if (anchor.x < 0.5f) CapsuleDock.Left else CapsuleDock.Right
         anchor = anchor.copy(dock = side)
         position()
+    }
+
+    /** Safely toggles input focus without trapping host app keys when collapsed. */
+    fun setFocusable(enabled: Boolean): Boolean {
+        if (focusable == enabled) return !enabled || attached
+        val prevFlags = params.flags
+        val prevSoftInput = params.softInputMode
+        focusable = enabled
+        if (!enabled) {
+            hadWindowFocus = false
+            unregisterBackCallback()
+        }
+        if (enabled) {
+            params.flags =
+                (params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_SECURE
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        } else {
+            params.flags =
+                params.flags or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_SECURE
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        }
+        if (!attached) {
+            if (enabled) {
+                focusable = false
+                params.flags = prevFlags
+                params.softInputMode = prevSoftInput
+            }
+            return !enabled
+        }
+        return try {
+            manager.updateViewLayout(root, params)
+            if (enabled) registerBackCallback()
+            true
+        } catch (_: IllegalArgumentException) {
+            focusable = false
+            hadWindowFocus = false
+            unregisterBackCallback()
+            params.flags = prevFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            params.softInputMode = prevSoftInput
+            unavailable()
+            false
+        } catch (_: WindowManager.BadTokenException) {
+            focusable = false
+            hadWindowFocus = false
+            unregisterBackCallback()
+            params.flags = prevFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            params.softInputMode = prevSoftInput
+            unavailable()
+            false
+        } catch (_: SecurityException) {
+            focusable = !enabled
+            hadWindowFocus = false
+            if (focusable) registerBackCallback() else unregisterBackCallback()
+            params.flags = prevFlags
+            params.softInputMode = prevSoftInput
+            false
+        }
+    }
+
+    private fun registerBackCallback() {
+        if (backDispatcher != null || !attached) return
+        val dispatcher = root.findOnBackInvokedDispatcher() ?: return
+        runCatching {
+            dispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                backCallback,
+            )
+            backDispatcher = dispatcher
+        }
+    }
+
+    private fun unregisterBackCallback() {
+        val dispatcher = backDispatcher ?: return
+        backDispatcher = null
+        runCatching {
+            dispatcher.unregisterOnBackInvokedCallback(backCallback)
+        }
     }
 
     fun setDismissColors(scheme: ColorScheme) {
@@ -74,8 +171,32 @@ internal class AssistOverlayWindow(
                 post { if (open) position() }
             }
 
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (this@AssistOverlayWindow.focusable &&
+                    event.keyCode == KeyEvent.KEYCODE_BACK &&
+                    event.action == KeyEvent.ACTION_UP &&
+                    !event.isCanceled
+                ) {
+                    if (onBackPressed?.invoke() == true) return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (hasWindowFocus) {
+                    hadWindowFocus = true
+                } else if (hadWindowFocus && this@AssistOverlayWindow.focusable && open) {
+                    if (onFocusLost?.invoke() == true) {
+                        hadWindowFocus = false
+                    }
+                }
+            }
+
             override fun onDetachedFromWindow() {
                 super.onDetachedFromWindow()
+                hadWindowFocus = false
+                unregisterBackCallback()
                 if (open) unavailable()
             }
         }.apply {
@@ -136,9 +257,21 @@ internal class AssistOverlayWindow(
     fun attach(): Boolean {
         if (open) return false
         val screen = context.resources.displayMetrics
+        val maxWidth =
+            if (bubble != null) {
+                (screen.widthPixels * 2 / 3).coerceAtLeast(1)
+            } else {
+                (screen.widthPixels - dp(16)).coerceAtLeast(1)
+            }
+        val maxHeight =
+            if (bubble != null) {
+                (screen.heightPixels * 2 / 3).coerceAtLeast(1)
+            } else {
+                screen.heightPixels.coerceAtLeast(1)
+            }
         root.measure(
-            View.MeasureSpec.makeMeasureSpec((screen.widthPixels - dp(16)).coerceAtLeast(1), View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(screen.heightPixels, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST),
         )
         place(root.measuredWidth, root.measuredHeight)
         return try {
@@ -251,6 +384,11 @@ internal class AssistOverlayWindow(
 
     fun close() {
         open = false
+        focusable = false
+        hadWindowFocus = false
+        unregisterBackCallback()
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
         resetDrag()
         root.removeCallbacks(reposition)
         activeHandle = null
