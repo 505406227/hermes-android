@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.math.BigDecimal
 
 /** Only the typed call crosses into the accessibility controller. No command text or shell is exposed. */
 internal class PhoneComputerCall(
@@ -59,11 +60,24 @@ internal fun phoneComputerExecution(
     if (detail.length !in 2..16000) return null
     val args = computerObject(detail) ?: return null
     val action = args.opt("action") as? String ?: return null
-    if (action !in readerActions && action !in controlActions) return null
+    if (action !in readerActions && action !in controlActions && action != "wait") return null
     if (args.has("mode") && args.opt("mode") !in views) return null
     if (args.has("capture_after") && args.opt("capture_after") !is Boolean) return null
     if (args.has("modifiers") && args.optJSONArray("modifiers")?.length() != 0) return null
     if (action == "click" && args.optString("button", "left") !in allowedButtons) return null
+    if (action == "wait") {
+        if (args.has("app")) return null
+        if (args.has("seconds")) {
+            val raw = args.opt("seconds")
+            if (raw !is Number) return null
+            if (raw is BigDecimal) {
+                if (raw < BigDecimal.ZERO || raw > BigDecimal.valueOf(30)) return null
+            } else {
+                val secs = raw.toDouble()
+                if (!secs.isFinite() || java.lang.Double.compare(secs, 0.0) < 0 || secs > 30.0) return null
+            }
+        }
+    }
     return PhoneComputerProtocol(action, args, valid, perform)
 }
 
@@ -174,7 +188,9 @@ private class PhoneComputerProtocol(
                 "start_session", "end_session", "set_config" -> return@withLock ok("""{"ok":true}""")
                 "get_config" -> return@withLock ok("""{"capture_scope":"window"}""")
                 "list_apps", "list_windows" -> {
-                    if (discovered && name == "list_windows" || action !in readerActions) return@withLock refused()
+                    if (action == "wait" || discovered && name == "list_windows" || action !in readerActions) {
+                        return@withLock refused()
+                    }
                     if (name == "list_windows") discovered = true
                     if (name == "list_apps" && action != "list_apps" && request.optString("app").isBlank()) return@withLock refused()
                 }

@@ -1,15 +1,24 @@
 package app.hermes.android
 
 import java.text.Normalizer
+import java.time.DateTimeException
+import java.time.LocalDate
 import java.util.Locale
 
 internal const val MAX_PROTECTED_PAGE_LABEL_LENGTH = 120
 
-/** NFKC-normalizes and strips invisible Unicode FORMAT characters (e.g. zero-width joiners) while preserving case. */
+/** NFKC-normalizes, maps Unicode dashes/line-separators to ASCII, and strips invisible FORMAT chars while preserving case. */
 internal fun String.normalizeGuideLabelPreserveCase(): String =
     Normalizer
         .normalize(this, Normalizer.Form.NFKC)
         .filterNot { Character.getType(it) == Character.FORMAT.toInt() }
+        .map { ch ->
+            when (ch) {
+                '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212' -> '-'
+                '\u2028', '\u2029' -> ' '
+                else -> ch
+            }
+        }.joinToString("")
 
 /** NFKC-normalizes, strips Unicode FORMAT characters, and lowercases using [Locale.ROOT] for policy matching. */
 internal fun String.normalizeGuideLabel(): String = normalizeGuideLabelPreserveCase().lowercase(Locale.ROOT)
@@ -90,32 +99,51 @@ internal fun privateGuideLabel(text: String): Boolean = isSensitiveInputLabel(te
 
 private val protectedPageLabel =
     Regex(
-        """(?i)支付密碼|支付密码|交易密碼|交易密码|登入密碼|登录密码|登錄密碼|確認支付|确认支付|確認付款|确认付款|立即支付|""" +
+        """(?i)支\s*付\s*密\s*[码碼]|交\s*易\s*密\s*[码碼]|登\s*入\s*密\s*[码碼]|登\s*录\s*密\s*[码碼]|登\s*錄\s*密\s*[码碼]|""" +
+            """确\s*认\s*支\s*付|確\s*認\s*支\s*付|确\s*认\s*付\s*款|確\s*認\s*付\s*款|立\s*即\s*支\s*付|""" +
             """收付款|付款碼|付款码|收款碼|收款码|付款方式|支付方式|轉帳|转账|轉賬|汇款|匯款|""" +
             """帳戶餘額|账户余额|銀行卡|银行卡|銀行帳號|银行账号|信用卡|身份證|身份证|身分證|證件號|证件号|护照|護照|""" +
             """人臉驗證|人脸验证|人臉|人脸|面容|刷臉|刷脸|指紋|指纹|生物識別|生物识别|實名認證|实名认证|安全驗證|安全验证|""" +
             """助記詞|助记词|恢復短語|恢复短语|備份短語|备份短语|恢復密鑰|恢复密钥|一次性代碼|一次性代码|""" +
             """payment\s+method|confirm\s+payment|confirm\s+transfer|bank\s+transfer|card\s+number|""" +
-            """security\s+check|recovery\s+phrase|seed\s+phrase|reset\s+password|""" +
-            """enter\s+(?:your\s+)?(?:pin|otp|password|passcode)|two.?factor\s+authentication|\bcvv\b|\bcvc\b|""" +
+            """security\s+check|recovery\s+phrase|seed\s+phrase|reset\s+(?:your\s+)?password|""" +
+            """enter\s+(?:(?:the|a|your)\s+)?(?:\d+[-\s]?digit\s+)?(?:pin|otp|password|passcode)\b|""" +
+            """two.?factor\s+authentication|\bcvv\b|\bcvc\b|""" +
             """authenticator\s+code|passkey|biometric|face\s*id|private\s*key|secret\s*key|api\s*key|""" +
             """checkout|billing|iban|passport""",
     )
 
 private val otpPromptLabel =
     Regex(
-        """(?i)验证码|驗證碼|动态码|動態碼|校验码|校驗碼|短信码|簡訊碼|\b[2m]fa\b|双重认证|雙重認證|""" +
-            """one.?time|verification\s*code|enter\s*(?:the\s*)?\d+\s*[- ]?digit\s*code""",
+        """(?i)验\s*证\s*码|驗\s*證\s*碼|动\s*态\s*码|動\s*態\s*碼|校\s*验\s*码|校\s*驗\s*碼|""" +
+            """短\s*信\s*码|短\s*訊\s*碼|简\s*讯\s*码|簡\s*訊\s*碼|""" +
+            """双\s*重\s*认\s*证|雙\s*重\s*認\s*證|双\s*重\s*验\s*证|雙\s*重\s*驗\s*證|二\s*次\s*验\s*证|二\s*次\s*驗\s*證|""" +
+            """二\s*次\s*认\s*证|二\s*次\s*認\s*證|两\s*步\s*认\s*证|兩\s*步\s*認\s*證|""" +
+            """两\s*步\s*验\s*证|兩\s*步\s*驗\s*證|一\s*次\s*性\s*密\s*[码碼]|动\s*态\s*口\s*令|動\s*態\s*口\s*令|安\s*全\s*[码碼]|""" +
+            """(?<![a-z])p\s*i\s*n\s*(?:code|[码碼])|\b(?:atm|card|payment|wallet|security|transaction)\s*pin\b|(?:交易|支付)\s*pin|""" +
+            """(?<![a-z])(?:(?:sms|login|email|auth)\s*)?o\s*t\s*p(?=$|[^a-z]|code)|""" +
+            """(?<![a-z])[th]\s*o\s*t\s*p(?=$|[^a-z]|code)|\b[2m]\s*f\s*a(?=$|[^a-z])|""" +
+            """two[-\s]?step|2[-\s]?step|""" +
+            """one[-\s]?time\s*(?:code|pass(?:word|code)?|pin|token|key|link|verif)|""" +
+            """verification\s*code|\d+[-\s]?digit\s*(?:code|pin|passcode)""",
     )
 
 private val editablePasswordPromptLabel =
     Regex(
-        """(?i)(?:请?输入|請?輸入|填写|填寫)[^\n。！？!?;；]{0,8}(?:密码|密碼|口令)|""" +
-            """(?:enter|type|input)\s+(?:your\s+)?(?:(?:current|new|old|account|app|master|bank|wi-?fi|login)\s+)?password""",
+        """(?i)(?:请?\s*输\s*入|請?\s*輸\s*入|填\s*写|填\s*寫)[^。！？!?;；]{0,8}(?:密\s*[码碼]|口\s*令|(?<![a-z])(?:\d+\s*位\s*)?p\s*i\s*n\b)|""" +
+            """(?:enter|type|input)\s+(?:(?:the|a|your)\s+)?(?:\d+[-\s]?digit\s+)?""" +
+            """(?:(?:current|new|old|account|app|master|bank|wi-?fi|login|transaction)\s+)?""" +
+            """(?:password|passcode|pin)\b|""" +
+            """\b(?:new|current|old|confirm|login|account|app|reset)\s+pin\b""",
     )
 
 private val standaloneEditablePasswordLabel =
-    Regex("""^(?:\*\s*)?(?:password|passcode|密码|密碼|口令)(?:\s*[*])?\s*(?:[:：]\s*\*?|\*[:：]?)?$""")
+    Regex(
+        """(?i)^(?:\*\s*)?(?:password|passcode|transaction\s+pin|pin\s*code|密\s*[码碼]|口\s*令)(?:\s*[*])?\s*(?:[:：]\s*\*?|\*[:：]?)?$""" +
+            """|^(?:\*\s*)?pin(?:\s*[*])?\s*(?:[:：]\s*\*?|\*[:：])$|^(?:\*\s*pin|pin\s*\*)$""",
+    )
+
+private val uppercaseStandalonePin = Regex("""^(?:\*\s*)?PIN(?:\s*[*])?$""")
 
 private val destructiveDialogLabel =
     Regex(
@@ -195,7 +223,23 @@ internal fun isGenericAffirmativeButton(label: String): Boolean {
     return genericAffirmativeButton.matches(cleaned)
 }
 
-private val otpDigitsLabel = Regex("""^\d(?:[\s-]?\d){3,7}$""")
+private val otpDigitsLabel = Regex("""^\d(?:[\s-]{0,3}\d){3,7}$""")
+private val inlineOtpDigitsLabel = Regex("""(?<!\d)\d(?:[\s-]{0,3}\d){3,7}(?!\d|年)""")
+private val isoDateLabel = Regex("""(?<![\d-])((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})(?![\d-])""")
+private val standaloneYearPhrase = Regex("""(?<!\d)(?:19|20)\d{2}\s*年""")
+
+private fun stripValidIsoDates(text: String): String =
+    isoDateLabel.replace(text) { m ->
+        val year = m.groupValues[1].toIntOrNull() ?: return@replace m.value
+        val month = m.groupValues[2].toIntOrNull() ?: return@replace m.value
+        val day = m.groupValues[3].toIntOrNull() ?: return@replace m.value
+        try {
+            LocalDate.of(year, month, day)
+            " "
+        } catch (_: DateTimeException) {
+            m.value
+        }
+    }
 
 /**
  * Recognizes genuinely protected payment, banking, identity-verification, biometric, seed-phrase,
@@ -228,11 +272,20 @@ internal fun isProtectedSensitivePage(
             return true
         }
         if (hasVisibleEditable &&
-            (editablePasswordPromptLabel.containsMatchIn(value) || standaloneEditablePasswordLabel.matches(value))
+            (
+                editablePasswordPromptLabel.containsMatchIn(value) ||
+                    standaloneEditablePasswordLabel.matches(value) ||
+                    uppercaseStandalonePin.matches(preserved)
+            )
         ) {
             return true
         }
-        if (otpPromptLabel.containsMatchIn(value)) hasOtpPrompt = true
+        val matchesOtp = otpPromptLabel.containsMatchIn(value)
+        if (matchesOtp) {
+            hasOtpPrompt = true
+            val strippedDates = stripValidIsoDates(value).replace(standaloneYearPhrase, " ")
+            if (inlineOtpDigitsLabel.containsMatchIn(strippedDates)) return true
+        }
         if (otpDigitsLabel.matches(value)) hasOtpDigits = true
         if (hasOtpPrompt && (hasOtpDigits || hasVisibleEditable)) return true
         digits = if (value.length == 1 && value.first().isDigit()) digits + 1 else 0

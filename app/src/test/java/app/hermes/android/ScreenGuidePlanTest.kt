@@ -64,6 +64,94 @@ class ScreenGuidePlanTest {
         assertTrue(isProtectedSensitivePage(sequenceOf("Enter the 6-digit code"), hasVisibleEditable = true))
         assertTrue(isProtectedSensitivePage(sequenceOf("请输入短信验证码"), hasVisibleEditable = true))
         assertTrue(isProtectedSensitivePage(sequenceOf("2FA verification"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("验证码："), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("验证码已发送至 138****1234"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("获取验证码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("验证码登录"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("OTP"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("手机短信验证码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("语音验证码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("验证码：请输入6位数字"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("请输入\n验证码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("6位验证码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("SMS OTP"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Enter the OTP"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("PIN"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Transaction PIN"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Type your passcode"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("登录 密码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("验 证 码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("6\u2013digit code"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("6\u2011digit code"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("簡訊碼"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("简讯码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Enter 6-digit PIN"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Enter your 6-digit passcode"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Enter the password"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Enter a new password"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("PIN code"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("PIN码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("交易PIN"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("请输入\n密码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("双重验证"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("一次性密码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("动态口令"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("安全码"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("登录密碼"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("SMSOTP"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("TOTPcode"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("PIN *:"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("PIN*:"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("请输入6位PIN"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("Confirm PIN"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("二次驗證"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("二次认证"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("兩步驗證"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("兩步認證"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("動態口令"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("pin *"), hasVisibleEditable = true))
+        assertTrue(isProtectedSensitivePage(sequenceOf("* pin"), hasVisibleEditable = true))
+
+        // Inline OTP + digits and non-editable OTP/digit pairs also fail closed.
+        for (labels in listOf(
+            listOf("验证码：123456"),
+            listOf("您的验证码是482910"),
+            listOf("OTP: 123456"),
+            listOf("OTP123456"),
+            listOf("OTP: 4829-10-35"),
+            listOf("OTP: 2026-02-31"),
+            listOf("OTP: 2026-02-30"),
+            listOf("OTP: 2025-02-29"),
+            listOf("OTP: 2026-04-31"),
+            listOf("OTP: 2026-02-29"),
+            listOf("OTP: 1900-02-29"),
+            listOf("OTP: 2026-13-01"),
+            listOf("OTP: 2026-00-10"),
+            listOf("OTP: 12-2026-12-25"),
+            listOf("OTP: 2026-12-25-99"),
+            listOf("OTP: 123\u2011456"),
+            listOf("OTP: 123  456"),
+            listOf("OTP", "123456"),
+            listOf("6-digit code", "123456"),
+            listOf("Enter 6-digit PIN", "123456"),
+            listOf("PIN code", "123456"),
+            listOf("PIN码", "123456"),
+            listOf("簡訊碼", "12-34-56"),
+        )) {
+            assertTrue("Expected OTP/code protected: $labels", isProtectedSensitivePage(labels.asSequence(), hasVisibleEditable = false))
+        }
+
+        // Ordinary non-sensitive labels mentioning promotions, valid dates, or a "Pin" button stay readable.
+        assertFalse(isProtectedSensitivePage(sequenceOf("One-time offer valid through 2026"), hasVisibleEditable = false))
+        assertFalse(isProtectedSensitivePage(sequenceOf("One-time code valid on 2026-12-25"), hasVisibleEditable = false))
+        assertFalse(isProtectedSensitivePage(sequenceOf("One-time code valid on 2024-02-29"), hasVisibleEditable = false))
+        assertFalse(isProtectedSensitivePage(sequenceOf("One-time code valid on 2000-02-29"), hasVisibleEditable = false))
+        assertFalse(isProtectedSensitivePage(sequenceOf("关于 2FA 机制，我们在 2026 年讨论过"), hasVisibleEditable = false))
+        assertFalse(isProtectedSensitivePage(sequenceOf("no tp"), hasVisibleEditable = true))
+        assertFalse(isProtectedSensitivePage(sequenceOf("spin code"), hasVisibleEditable = true))
+        assertFalse(isProtectedSensitivePage(sequenceOf("请输入spin"), hasVisibleEditable = true))
+        assertFalse(isProtectedSensitivePage(sequenceOf("enter pinned"), hasVisibleEditable = true))
+        assertFalse(isProtectedSensitivePage(sequenceOf("Pin"), hasVisibleEditable = true))
 
         // Ordinary chat messages, invalid Luhn numbers, >120 char paragraphs, 40-char hashes, and URLs stay readable.
         for (labels in listOf(
