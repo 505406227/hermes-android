@@ -51,39 +51,254 @@ class GuideVisualTest {
     }
 
     @Test
-    fun canvasMayHaveNoLabelsButSensitiveOrSplitLabelsFailClosed() {
+    fun dockedImeShrinksViewportWithoutBlockingScreenshotsOrMovingSafeOrigin() {
+        val full = geometry.copy(window = display, root = display, localRoot = display)
+        val dockedIme = GuideVisualBox(0, 1400, 1080, 2200)
+        val withIme = full.copy(imeBounds = dockedIme)
+        val expectedVisible = GuideVisualBox(0, 88, 1080, 1400)
+        assertEquals(expectedVisible, withIme.visible)
+        assertTrue(withIme.allows(expectedVisible, viewport = true))
+        assertEquals(expectedVisible, withIme.crop(expectedVisible, display.width, display.height, viewport = true))
+        assertFalse(withIme.allows(GuideVisualBox(50, 1300, 200, 1450)))
+
+        // A floating IME does not trim the bottom edge of the viewport.
+        val floatingIme = GuideVisualBox(100, 900, 700, 1300)
+        assertEquals(content, full.copy(imeBounds = floatingIme).visible)
+    }
+
+    @Test
+    fun canvasMayHaveNoLabelsAndChatTextDoesNotFalseBlockWhileProtectedScreensFailClosed() {
         assertFalse(unsafeVisualText(emptyList()))
         assertFalse(unsafeVisualText(listOf("What is the size of the device in the picture?", "规格", "下一页")))
+        assertFalse(unsafeVisualText(listOf("聊天记录", "不要把密码发给陌生人", "a".repeat(40))))
+        assertFalse(unsafeVisualText(listOf("讨论：提交哈希 ${"a1b2c3d4e5".repeat(4)} 与验证码机制", "查看详情")))
+        assertFalse(unsafeVisualText(listOf("a".repeat(32))))
+        assertFalse(unsafeVisualText(listOf("登录", "更多")))
         for (words in listOf(
-            listOf("验", "证", "码"), listOf("支\u200B", " 付"), listOf("信用卡"),
-            listOf("验证码", "下一页"), listOf("1", "2", "3", "4"), listOf("one time password"),
-            listOf("１", "２", "３", "４"), listOf("private", "security", "code"), listOf("指", "纹"),
-            listOf("Authenticate"), listOf("a".repeat(32)), listOf("登录", "更多"),
+            listOf("验", "证", "码"),
+            listOf("支\u200B", " 付"),
+            listOf("转", "账"),
+            listOf("人", "脸"),
+            listOf("信用卡"),
+            listOf("验证码", "123456"),
+            listOf("验证码", "123 456"),
+            listOf("1", "2", "3", "4"),
+            listOf("one time password", "123456"),
+            listOf("１", "２", "３", "４"),
+            listOf("private", "security", "code"),
+            listOf("指", "纹"),
+            listOf("确认支付"),
+            listOf("转账"),
+            listOf("生物识别"),
+            listOf("sk-1234567890abcdef123456"),
+            listOf("4111 1111 1111 1111"),
+            listOf("助记词"),
+            listOf("账", "户", "余", "额"),
+            listOf("付", "款", "码"),
+            listOf("收", "款", "碼"),
+            listOf("证", "件", "号"),
+            listOf("实", "名", "认", "证"),
+            listOf("安", "全", "验", "证"),
+            listOf("登", "錄", "密", "碼"),
+            listOf("支", "付", "方", "式"),
+            listOf("付", "款", "方", "式"),
+            listOf("面", "容"),
+            listOf("护", "照"),
+            listOf("check", "out"),
+            listOf("pass", "port"),
+            listOf("长聊天前缀 ".repeat(30) + "sk-1234567890abcdef123456"),
+            listOf("长聊天前缀 ".repeat(30) + "4111 1111 1111 1111"),
         )) {
-            assertTrue(unsafeVisualText(words))
+            assertTrue("Expected unsafeVisualText=true for $words", unsafeVisualText(words))
+        }
+        assertTrue(unsafeVisualText(listOf("验证码"), hasVisibleEditable = true))
+        assertFalse(unsafeVisualText(listOf("验证码"), hasVisibleEditable = false))
+        assertTrue(unsafeVisualText(listOf("Enter the 6-digit code"), hasVisibleEditable = true))
+        assertFalse(unsafeVisualText(listOf("Enter the 6-digit code"), hasVisibleEditable = false))
+        assertTrue(isSensitiveToggleLabel("指纹解锁"))
+        assertTrue(isSensitiveToggleLabel("自动续费"))
+        assertFalse(
+            unsafeVisualText(
+                listOf("这里是一段非常长的聊天记录正文，超过一百二十个字符后不会因为偶然提到密码或者验证码或者转账等字眼就被当成系统支付确认横幅或敏感认证界面。".repeat(2)),
+                hasVisibleEditable = true,
+            ),
+        )
+    }
+
+    @Test
+    fun clipToPreservesPartiallyOffScreenNegativeSensitiveBoxes() {
+        val offLeft = GuideVisualBox(-120, 200, 180, 320)
+        val offTop = GuideVisualBox(40, -50, 280, 90)
+        val completelyOutside = GuideVisualBox(-200, -100, -10, -20)
+        assertEquals(GuideVisualBox(0, 200, 180, 320), offLeft.clipTo(display))
+        assertEquals(GuideVisualBox(40, 0, 280, 90), offTop.clipTo(display))
+        assertNull(completelyOutside.clipTo(display))
+        assertNull(GuideVisualBox(100, 100, 100, 200).clipTo(display))
+    }
+
+    @Test
+    fun tileBoundsProducesExactContiguousPartitionsForNonDivisibleDimensions() {
+        for (size in listOf(1, 7, 8, 1081, 2399)) {
+            val cols = tileBounds(size, VISUAL_TILE_COLS)
+            assertEquals(VISUAL_TILE_COLS + 1, cols.size)
+            assertEquals(0, cols.first())
+            assertEquals(size, cols.last())
+            for (i in 0 until VISUAL_TILE_COLS) {
+                assertTrue(cols[i] <= cols[i + 1])
+            }
         }
     }
 
     @Test
-    fun allowOnlyANamedNavigationLineUnderTheChosenPoint() {
+    fun allowDailyClickableLinesWhileBlockingHighRiskTargets() {
         val text = GuideVisualBox(22, 12, 110, 38)
         val button = GuideVisualHit("规格", text)
+        val save = GuideVisualHit("保存", text)
         assertSame(button, visualTapTarget(selection, 22, 12, listOf(button)))
         assertSame(button, visualTapTarget(selection, 109, 37, listOf(button)))
+        assertSame(save, visualTapTarget(selection, 50, 20, listOf(save)))
         assertNull(visualTapTarget(selection, 110, 12, listOf(button)))
         assertNull(visualTapTarget(selection, -1, 12, listOf(button)))
         assertNull(visualTapTarget(selection, 26, 13, emptyList()))
         assertNull(visualTapTarget(selection, 24, 13, listOf(button, GuideVisualHit("下一页", text))))
         assertNull(visualTapTarget(selection, 24, 13, listOf(GuideVisualHit("规格", text.copy(right = 191)))))
-        for (label in listOf("规格", "下一页", "下一 页", "Next Page", "ＳＰＥＣＳ")) {
-            assertTrue(safeVisualNavigation(label))
+        for (label in listOf("规格", "下一页", "下一 页", "Next Page", "ＳＰＥＣＳ", "保存", "确认", "发送", "分享", "跳过", "启用")) {
+            assertTrue(
+                "Expected clickable OCR target: $label",
+                visualTapTarget(selection, 24, 13, listOf(GuideVisualHit(label, text))) != null,
+            )
         }
-        for (label in listOf("确认", "下一步", "继续支付", "规格 · 购买", "下一页并提交", "删除", "发送", "Allow", "x", "")) {
-            assertNull(visualTapTarget(selection, 24, 13, listOf(GuideVisualHit(label, text))))
+        for (label in listOf(
+            "继续支付",
+            "规格 · 购买",
+            "删除",
+            "Allow",
+            "授权",
+            "配对",
+            "转账",
+            "Reset",
+            "自动续费",
+            "Face ID",
+            "USB debugging",
+            "Diagnostics",
+            "",
+        )) {
+            assertNull("Expected blocked OCR target: $label", visualTapTarget(selection, 24, 13, listOf(GuideVisualHit(label, text))))
         }
     }
 
-    @Test fun aNewReadOfTheSamePageHasDistinctVisualAuthority() {
+    @Test
+    fun evidenceWindowSecurityCheckIgnoresDynamicTreeTextAndChecksBoundsRotationAndRedactedBoxes() {
+        val owner = GuideVisualOwner(page, Any())
+        val boxB = GuideVisualBox(300, 400, 500, 480)
+        val base = GuideVisualEvidence(owner, geometry, "tree-hash-1", viewport = true, redactedBoxes = listOf(selection, boxB))
+        val updatedText = base.copy(tree = "tree-hash-2")
+        val reorderedRedacted = base.copy(redactedBoxes = listOf(boxB, selection, boxB))
+        val addedRedacted = base.copy(redactedBoxes = listOf(selection, boxB, GuideVisualBox(10, 10, 40, 40)))
+        val movedRedacted = base.copy(redactedBoxes = listOf(selection.copy(top = selection.top + 1), boxB))
+        val rotated = base.copy(geometry = geometry.copy(rotation = 1))
+        val differentOwner = base.copy(owner = GuideVisualOwner(page, Any()))
+        val resized = base.copy(geometry = geometry.copy(content = content.copy(bottom = 1800)))
+        val nonViewport = base.copy(viewport = false)
+        val editableChanged = base.copy(hasVisibleEditable = true)
+        assertTrue(base.sameWindowAndSecurity(updatedText))
+        assertTrue(base.sameWindowAndSecurity(reorderedRedacted))
+        assertFalse(base.sameWindowAndSecurity(addedRedacted))
+        assertFalse(base.sameWindowAndSecurity(movedRedacted))
+        assertFalse(base.sameWindowAndSecurity(rotated))
+        assertFalse(base.sameWindowAndSecurity(differentOwner))
+        assertFalse(base.sameWindowAndSecurity(resized))
+        assertFalse(base.sameWindowAndSecurity(nonViewport))
+        assertFalse(base.sameWindowAndSecurity(editableChanged))
+        // Innocent >56-char subtitle must not trip containsForbiddenGuideAction (no length cap on descendants/overlaps).
+        val longInnocentSubtitle =
+            "This is a completely harmless product description sentence that exceeds fifty-six characters comfortably."
+        assertFalse(containsForbiddenGuideAction(longInnocentSubtitle))
+        // Round 6 audit MEDIUM-1: split password/密码 fragments gated on hasVisibleEditable.
+        assertTrue(unsafeVisualText(listOf("密", "码"), hasVisibleEditable = true))
+        assertTrue(unsafeVisualText(listOf("Ｐａｓｓ", "ｗｏｒｄ"), hasVisibleEditable = true))
+        assertFalse(unsafeVisualText(listOf("密", "码"), hasVisibleEditable = false))
+        assertFalse(unsafeVisualText(listOf("Ｐａｓｓ", "ｗｏｒｄ"), hasVisibleEditable = false))
+    }
+
+    @Test
+    fun allowsOnlyInactiveSmallSystemUiEdgeDockedFloatingButton() {
+        val screen = GuideVisualBox(0, 0, 1080, 2400)
+        val density = 2.625f
+        val rightButton = GuideVisualBox(953, 1710, 1080, 1837)
+        val imeShiftedButton = GuideVisualBox(953, 1222, 1080, 1349)
+        val leftButton = GuideVisualBox(0, 800, 127, 927)
+        assertTrue(isAllowedSystemEdgeFloatingButton(false, false, false, "com.android.systemui", rightButton, screen, density))
+        assertTrue(isAllowedSystemEdgeFloatingButton(false, false, false, "com.android.systemui", imeShiftedButton, screen, density))
+        assertTrue(isAllowedSystemEdgeFloatingButton(false, false, false, "com.android.systemui", leftButton, screen, density))
+        // Reject active, focused, PiP, non-SystemUI overlays, oversized, centered, or narrow split-screen windows.
+        assertFalse(isAllowedSystemEdgeFloatingButton(true, false, false, "com.android.systemui", rightButton, screen, density))
+        assertFalse(isAllowedSystemEdgeFloatingButton(false, true, false, "com.android.systemui", rightButton, screen, density))
+        assertFalse(isAllowedSystemEdgeFloatingButton(false, false, true, "com.android.systemui", rightButton, screen, density))
+        assertFalse(isAllowedSystemEdgeFloatingButton(false, false, false, "com.example.overlay", rightButton, screen, density))
+        assertFalse(isAllowedSystemEdgeFloatingButton(false, false, false, null, rightButton, screen, density))
+        assertFalse(
+            isAllowedSystemEdgeFloatingButton(
+                false,
+                false,
+                false,
+                "com.android.systemui",
+                GuideVisualBox(800, 1000, 1080, 1280),
+                screen,
+                density,
+            ),
+        )
+        assertFalse(
+            isAllowedSystemEdgeFloatingButton(
+                false,
+                false,
+                false,
+                "com.android.systemui",
+                GuideVisualBox(400, 1000, 527, 1127),
+                screen,
+                density,
+            ),
+        )
+        assertFalse(
+            isAllowedSystemEdgeFloatingButton(
+                false,
+                false,
+                false,
+                "com.android.systemui",
+                GuideVisualBox(300, 1000, 427, 1127),
+                GuideVisualBox(0, 0, 427, 1200),
+                density,
+            ),
+        )
+        // Reject when the target split-screen pane is narrower than bounds.width * 4 even on a wide display.
+        assertFalse(
+            isAllowedSystemEdgeFloatingButton(
+                false,
+                false,
+                false,
+                "com.android.systemui",
+                rightButton,
+                screen,
+                density,
+                targetWindow = GuideVisualBox(600, 0, 1080, 2400),
+            ),
+        )
+        assertTrue(
+            isAllowedSystemEdgeFloatingButton(
+                false,
+                false,
+                false,
+                "com.android.systemui",
+                rightButton,
+                screen,
+                density,
+                targetWindow = screen,
+            ),
+        )
+    }
+
+    @Test
+    fun aNewReadOfTheSamePageHasDistinctVisualAuthority() {
         val page = GuideWindow("shop", 12)
         assertFalse(GuideVisualOwner(page, Any()) == GuideVisualOwner(page, Any()))
     }

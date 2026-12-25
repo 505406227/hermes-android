@@ -2,7 +2,7 @@ package app.hermes.android
 
 import okio.ByteString.Companion.encodeUtf8
 
-internal enum class PhoneStep { Forward, Backward, Open, Focus, Insert }
+internal enum class PhoneStep { Forward, Backward, ScrollLeft, ScrollRight, Open, LongClick, Focus, Insert }
 
 internal fun phoneTextDigest(text: String): String = text.encodeUtf8().sha256().hex()
 
@@ -34,6 +34,8 @@ internal data class PhoneElement(
     val steps: Set<PhoneStep> = emptySet(),
     val focused: Boolean = false,
     val editor: PhoneEditorProof? = null,
+    val checkable: Boolean = false,
+    val checked: Boolean = false,
 ) {
     override fun toString() = "PhoneElement($role)"
 }
@@ -45,6 +47,15 @@ internal data class PhoneFrame(
     val elements: List<PhoneElement>,
     val truncated: Boolean = false,
     val packageName: String = "",
+    val redactedBoxes: List<GuideVisualBox> = emptyList(),
+    val hasVisibleEditable: Boolean = false,
+    val destructiveDialog: Boolean = false,
 ) {
+    fun sameWindow(other: PhoneFrame): Boolean =
+        window == other.window &&
+            packageName == other.packageName &&
+            display == other.display &&
+            rotation == other.rotation
+
     override fun toString() = "PhoneFrame(size=${elements.size}, truncated=$truncated)"
 }
