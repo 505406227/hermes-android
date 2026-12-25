@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +19,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.concurrent.ConcurrentHashMap
@@ -122,7 +124,56 @@ class PhoneAssistService : AccessibilityService() {
         @Volatile
         private var autonomousDesired: AutonomousGuideSpec? = null
 
+        private const val STOPPED_AUTONOMOUS_PREFS = "phone_assist_stopped_autonomous"
+        private const val STOPPED_AUTONOMOUS_KEY = "keys"
+        private val stoppedStoreLock = Any()
+
+        @Volatile
+        private var stoppedAutonomousPrefs: SharedPreferences? = null
+
+        private val stoppedAutonomousLoaded = AtomicBoolean(false)
+
         private val stoppedAutonomousKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        internal var stoppedAutonomousRevision by mutableIntStateOf(0)
+            private set
+
+        internal var isStoppedAutonomousLoaded by mutableStateOf(false)
+            private set
+
+        private fun bumpStoppedAutonomousRevision() {
+            runOnMain { stoppedAutonomousRevision++ }
+        }
+
+        /** Loads and binds persistent storage for user-stopped autonomous grant keys. */
+        internal fun initStoppedAutonomousStore(context: Context) {
+            if (stoppedAutonomousLoaded.get() && stoppedAutonomousPrefs != null) return
+            val added =
+                synchronized(stoppedStoreLock) {
+                    if (stoppedAutonomousLoaded.get() && stoppedAutonomousPrefs != null) return@synchronized false
+                    val prefs =
+                        context.applicationContext.getSharedPreferences(STOPPED_AUTONOMOUS_PREFS, Context.MODE_PRIVATE)
+                    stoppedAutonomousPrefs = prefs
+                    val stored = prefs.getStringSet(STOPPED_AUTONOMOUS_KEY, null).orEmpty()
+                    val hasUnsavedLocal = stoppedAutonomousKeys.any { it !in stored }
+                    val changed = stoppedAutonomousKeys.addAll(stored)
+                    if (hasUnsavedLocal) {
+                        prefs.edit().putStringSet(STOPPED_AUTONOMOUS_KEY, stoppedAutonomousKeys.toSet()).commit()
+                    }
+                    stoppedAutonomousLoaded.set(true)
+                    changed
+                }
+            runOnMain {
+                isStoppedAutonomousLoaded = true
+                if (added) stoppedAutonomousRevision++
+            }
+        }
+
+        private fun persistStoppedAutonomousKeys() {
+            synchronized(stoppedStoreLock) {
+                stoppedAutonomousPrefs?.edit()?.putStringSet(STOPPED_AUTONOMOUS_KEY, stoppedAutonomousKeys.toSet())?.commit()
+            }
+        }
 
         private fun runOnMain(block: () -> Unit) {
             val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
@@ -188,6 +239,7 @@ class PhoneAssistService : AccessibilityService() {
             nowWallMs: Long = System.currentTimeMillis(),
             activeTaskId: String? = null,
             activeSessionId: String? = null,
+            primarySubject: MobileGrantSubject? = null,
         ) {
             if (source == null || subjects.isEmpty()) {
                 syncAutonomousGuideGrant(null, null)
@@ -200,7 +252,8 @@ class PhoneAssistService : AccessibilityService() {
                     nowWallMs = nowWallMs,
                     activeTaskId = activeTaskId,
                     activeSessionId = activeSessionId,
-                )
+                    primarySubject = primarySubject,
+                )?.takeIf { !it.first.dataScope.allowSystemUiControl }
             syncAutonomousGuideGrant(
                 source = source,
                 grant = resolved?.second,
@@ -227,7 +280,13 @@ class PhoneAssistService : AccessibilityService() {
                     expiresAtWallMs = expiresAtWallMs,
                     grantCreatedAtWallMs = grantCreatedAtWallMs,
                 )
-            stoppedAutonomousKeys.remove(stopKey)
+            val removed =
+                synchronized(stoppedStoreLock) {
+                    val changed = stoppedAutonomousKeys.remove(stopKey)
+                    if (changed) persistStoppedAutonomousKeys()
+                    changed
+                }
+            if (removed) bumpStoppedAutonomousRevision()
         }
 
         internal fun clearStoppedAutonomousGrant(
@@ -256,16 +315,31 @@ class PhoneAssistService : AccessibilityService() {
          * transport reconnect.
          */
         internal fun clearStoppedAutonomousGrants(accountIdentity: String? = null) {
-            if (accountIdentity == null) {
-                stoppedAutonomousKeys.clear()
-            } else {
-                val prefix = "$accountIdentity\u0000"
-                stoppedAutonomousKeys.removeIf { it.startsWith(prefix) }
-            }
+            val changed =
+                synchronized(stoppedStoreLock) {
+                    val removed =
+                        if (accountIdentity == null) {
+                            val hadKeys = stoppedAutonomousKeys.isNotEmpty()
+                            stoppedAutonomousKeys.clear()
+                            hadKeys
+                        } else {
+                            val prefix = "$accountIdentity\u0000"
+                            stoppedAutonomousKeys.removeIf { it.startsWith(prefix) }
+                        }
+                    if (removed) persistStoppedAutonomousKeys()
+                    removed
+                }
+            if (changed) bumpStoppedAutonomousRevision()
         }
 
         internal fun markAutonomousStopKey(stopKey: String) {
-            stoppedAutonomousKeys.add(stopKey)
+            val added =
+                synchronized(stoppedStoreLock) {
+                    val changed = stoppedAutonomousKeys.add(stopKey)
+                    if (changed) persistStoppedAutonomousKeys()
+                    changed
+                }
+            if (added) bumpStoppedAutonomousRevision()
         }
 
         internal fun isAutonomousStopKeyRecorded(stopKey: String): Boolean = stopKey in stoppedAutonomousKeys
@@ -282,6 +356,7 @@ class PhoneAssistService : AccessibilityService() {
         val eligible: Set<String>,
         val systemUiPackages: Set<String>,
         val imePackage: String?,
+        val settingsPackages: Set<String> = emptySet(),
         val autonomous: Boolean = false,
         val autonomousStopKey: String? = null,
         val expiresAtWallMs: Long? = null,
@@ -317,6 +392,7 @@ class PhoneAssistService : AccessibilityService() {
         }
     private var screenOff: AutoCloseable? = null
     private var userPresentReceiver: BroadcastReceiver? = null
+    private var packageChangesReceiver: BroadcastReceiver? = null
     private val shortcut =
         object : AccessibilityButtonController.AccessibilityButtonCallback() {
             override fun onClicked(controller: AccessibilityButtonController) {
@@ -335,6 +411,7 @@ class PhoneAssistService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        initStoppedAutonomousStore(this)
         if (active !== this) active?.finishSessionInternal(markAutonomousStopped = false)
         active = this
         accessibilityButtonController.registerAccessibilityButtonCallback(shortcut, handler)
@@ -360,6 +437,33 @@ class PhoneAssistService : AccessibilityService() {
                     Context.RECEIVER_NOT_EXPORTED,
                 )
                 userPresentReceiver = receiver
+            }
+        }
+        if (packageChangesReceiver == null) {
+            val receiver =
+                object : BroadcastReceiver() {
+                    override fun onReceive(
+                        context: Context,
+                        intent: Intent,
+                    ) {
+                        invalidateSettingsPackagesCache()
+                    }
+                }
+            val filter =
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_PACKAGE_ADDED)
+                    addAction(Intent.ACTION_PACKAGE_REMOVED)
+                    addAction(Intent.ACTION_PACKAGE_REPLACED)
+                    addAction(Intent.ACTION_PACKAGE_CHANGED)
+                    addDataScheme("package")
+                }
+            runCatching {
+                registerReceiver(
+                    receiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+                packageChangesReceiver = receiver
             }
         }
         applyAutonomousDesired()
@@ -389,7 +493,7 @@ class PhoneAssistService : AccessibilityService() {
         }
         val systemUiPkgs = phoneAssistSystemUiPackages(this)
         val resolvedGrant = spec.grant.resolveForDevice(packageName, systemUiPkgs)
-        if (!resolvedGrant.valid) {
+        if (!resolvedGrant.valid || resolvedGrant.allowSystemUi || resolvedGrant.allowSystemUiControl) {
             if (task?.autonomous == true) finishSessionInternal(markAutonomousStopped = false)
             return
         }
@@ -440,7 +544,9 @@ class PhoneAssistService : AccessibilityService() {
         if (expiresAtWallMs != null && System.currentTimeMillis() >= expiresAtWallMs) return false
         val systemUiPackages = phoneAssistSystemUiPackages(this)
         val imePackage = phoneAssistImePackage(this)
-        val hardBlocked = phoneAssistHardSecurityPackages() + setOfNotNull(imePackage)
+        val settingsPackages = phoneAssistSettingsPackages(this)
+        val homePackages = phoneAssistHomePackages(this)
+        val hardBlocked = phoneAssistHardSecurityPackages() + settingsPackages + setOfNotNull(imePackage)
         // Check the component without loading and sorting labels for every installed app.
         val launchers =
             phoneAssistLaunchers(
@@ -462,6 +568,7 @@ class PhoneAssistService : AccessibilityService() {
             } else {
                 buildSet {
                     addAll(launchers.map { it.activityInfo.packageName })
+                    addAll(homePackages)
                     if (grant.allowSelfApp) add(packageName)
                     if (grant.allowSystemUi) addAll(systemUiPackages)
                     removeAll(hardBlocked)
@@ -480,6 +587,7 @@ class PhoneAssistService : AccessibilityService() {
                 eligible = eligible,
                 systemUiPackages = systemUiPackages,
                 imePackage = imePackage,
+                settingsPackages = settingsPackages,
                 autonomous = autonomous,
                 autonomousStopKey = autonomousStopKey,
                 expiresAtWallMs = expiresAtWallMs,
@@ -527,7 +635,7 @@ class PhoneAssistService : AccessibilityService() {
         val ended = task
         task = null
         if (markAutonomousStopped && ended?.autonomous == true && ended.autonomousStopKey != null) {
-            stoppedAutonomousKeys.add(ended.autonomousStopKey)
+            markAutonomousStopKey(ended.autonomousStopKey)
         }
         ended?.revocation?.dispose()
         handler.removeCallbacks(checkGrant)
@@ -588,13 +696,16 @@ class PhoneAssistService : AccessibilityService() {
         val current = task?.takeIf { it.client === client } ?: return false
         val grant = current.grant ?: return false
         if (!client.handsOn || !permitted(current)) return false
+        val liveIme = phoneAssistImePackage(this) ?: current.imePackage
+        val liveSettings = current.settingsPackages + phoneAssistSettingsPackages(this)
         val access =
             evaluateScreenPackageAccess(
                 pkg = pkg,
                 grant = grant,
                 selfPackage = packageName,
-                systemUiPackages = current.systemUiPackages,
-                imePackage = current.imePackage,
+                systemUiPackages = current.systemUiPackages + liveSettings,
+                imePackage = liveIme,
+                settingsPackages = liveSettings,
             )
         if (!access.canControl || !grant.allowsStep(pkg, step)) return false
         val expected = GuideWindow(pkg, window)
@@ -624,13 +735,16 @@ class PhoneAssistService : AccessibilityService() {
         val pkg = root.packageName?.toString() ?: return null
         val grant = current.grant ?: return null
         if (pkg !in current.eligible || root.sensitive()) return null
+        val liveIme = phoneAssistImePackage(this) ?: current.imePackage
+        val liveSettings = current.settingsPackages + phoneAssistSettingsPackages(this)
         val access =
             evaluateScreenPackageAccess(
                 pkg = pkg,
                 grant = grant,
                 selfPackage = packageName,
-                systemUiPackages = current.systemUiPackages,
-                imePackage = current.imePackage,
+                systemUiPackages = current.systemUiPackages + liveSettings,
+                imePackage = liveIme,
+                settingsPackages = liveSettings,
             )
         if (!access.canRead) return null
         return GuideWindow(pkg, root.windowId)
@@ -705,6 +819,11 @@ class PhoneAssistService : AccessibilityService() {
             runCatching { unregisterReceiver(receiver) }
         }
         userPresentReceiver = null
+        packageChangesReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        packageChangesReceiver = null
+        invalidateSettingsPackagesCache()
     }
 
     override fun onDestroy() {
