@@ -237,6 +237,7 @@ internal class AndroidLiveVoiceAudioRouter(
     private var previousMode: Int? = null
     private var focusRequest: AudioFocusRequest? = null
     private var acquired = false
+    private var deviceTouched = false
     private var closed = false
 
     override fun acquire(speakerphone: Boolean) {
@@ -290,9 +291,12 @@ internal class AndroidLiveVoiceAudioRouter(
                 }
             val preferred = devices.firstOrNull { it.type == targetType }
             if (preferred != null) {
-                manager.setCommunicationDevice(preferred)
+                if (manager.setCommunicationDevice(preferred)) {
+                    deviceTouched = true
+                }
             } else if (!enabled) {
                 manager.clearCommunicationDevice()
+                deviceTouched = false
             }
         }
     }
@@ -301,9 +305,14 @@ internal class AndroidLiveVoiceAudioRouter(
         val manager = audioManager ?: return
         synchronized(routerLock) {
             closed = true
+            if (acquired || deviceTouched) {
+                runCatching {
+                    manager.clearCommunicationDevice()
+                    deviceTouched = false
+                }
+            }
             if (!acquired) return
             acquired = false
-            runCatching { manager.clearCommunicationDevice() }
             previousMode?.let { prev -> runCatching { manager.mode = prev } }
             previousMode = null
             focusRequest?.let { req -> runCatching { manager.abandonAudioFocusRequest(req) } }
@@ -722,8 +731,11 @@ internal class LiveVoiceMediaSession(
                         runCatching { rtc.close("cancelled_during_open") }
                     }
                     val lateReceipt =
-                        if (handshakeResult.releasedOnLateCancel == null) {
-                            withContext(NonCancellable) {
+                        if (handshakeResult.releasedOnLateCancel == null &&
+                            handshakeResult.releaseHandle.applicable &&
+                            owner.matches(currentOwner())
+                        ) {
+                            withContext(NonCancellable + Dispatchers.IO) {
                                 withTimeoutOrNull(5_000L) {
                                     runCatching { handshakeResult.releaseHandle.releaseOnce(currentOwner = currentOwner) }.getOrNull()
                                 }
