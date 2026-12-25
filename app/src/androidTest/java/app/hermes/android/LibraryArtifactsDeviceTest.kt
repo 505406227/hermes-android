@@ -89,7 +89,7 @@ class LibraryArtifactsDeviceTest {
             }
             ui.onNodeWithText("budget.txt").assertIsDisplayed()
             ui.onNodeWithText("无法在手机上安全暂存", substring = true).assertIsDisplayed()
-            ui.onNodeWithText("分块另存").assertDoesNotExist()
+            ui.onNodeWithText("另存到其他位置").assertDoesNotExist()
             ui.runOnIdle { allowed.value = false }
             ui.onNodeWithTag("large-generated-file").assertDoesNotExist()
         } finally {
@@ -1386,9 +1386,8 @@ class LibraryArtifactsDeviceTest {
 
             ui.onNodeWithTag("large-generated-file").assertIsDisplayed()
             ui.onNodeWithText("report.md").assertIsDisplayed()
-            ui.onNodeWithText("保存原件需另留 32 MiB 空间", substring = true).assertIsDisplayed()
             ui.onNodeWithText("保存到下载").assertIsDisplayed()
-            ui.onNodeWithText("分块另存").assertIsDisplayed()
+            ui.onNodeWithText("另存到其他位置").assertIsDisplayed()
 
             ui.runOnIdle {
                 assertEquals(u2, proof.indexOwner)
@@ -1398,15 +1397,14 @@ class LibraryArtifactsDeviceTest {
             }
 
             ui.onNodeWithText("已在手机上编辑").assertIsDisplayed()
-            ui.onNodeWithText("保存原件需另留 32 MiB 空间", substring = true).assertDoesNotExist()
             ui.onNodeWithText("保存到下载").assertDoesNotExist()
-            ui.onNodeWithText("分块另存").assertDoesNotExist()
+            ui.onNodeWithText("另存到其他位置").assertDoesNotExist()
 
             ui.onNodeWithTag("large-generated-file").performClick()
             ui.onNodeWithText("查看已保存的版本").assertIsDisplayed()
             ui.onNodeWithText("原文件已更新", substring = true).assertIsDisplayed()
             ui.onNodeWithText("保存到下载").assertDoesNotExist()
-            ui.onNodeWithText("分块另存").assertDoesNotExist()
+            ui.onNodeWithText("另存到其他位置").assertDoesNotExist()
             ui.onNodeWithText("另存").assertDoesNotExist()
             ui.onNodeWithText("添加附件").assertDoesNotExist()
             ui.onNodeWithTag("report-export-md").assertDoesNotExist()
@@ -1420,7 +1418,7 @@ class LibraryArtifactsDeviceTest {
             }
             ui.onNodeWithText("已在手机上编辑").assertIsDisplayed()
             ui.onNodeWithText("保存到下载").assertDoesNotExist()
-            ui.onNodeWithText("分块另存").assertDoesNotExist()
+            ui.onNodeWithText("另存到其他位置").assertDoesNotExist()
             assertEquals(0, h.downloads.get())
         }
     }

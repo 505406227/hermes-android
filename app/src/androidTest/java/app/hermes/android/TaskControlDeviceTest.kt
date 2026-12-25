@@ -329,7 +329,7 @@ class TaskControlDeviceTest {
                 )
             }
         }
-        ui.onNodeWithContentDescription("刷新子任务记录").performClick()
+        ui.onNodeWithContentDescription("刷新子任务记录").assertDoesNotExist()
         ui.onNodeWithText("详情").performClick()
         ui.onNodeWithText("上游公开片段").assertDoesNotExist()
         ui.onNodeWithContentDescription("展开思考内容").performScrollTo().performClick()
@@ -345,7 +345,7 @@ class TaskControlDeviceTest {
             ui.onNodeWithText(label).assertDoesNotExist()
         }
         ui.onNodeWithContentDescription("刷新子任务记录").assertDoesNotExist()
-        ui.runOnIdle { assertEquals(1, refreshes) }
+        ui.runOnIdle { assertEquals(0, refreshes) }
     }
 
     @Test fun processChoiceNeverExpandsToItsParent() {
@@ -407,7 +407,7 @@ class TaskControlDeviceTest {
                 WaitingForTask(live, onDeviceEngine = true, onReviewRunning = { review = it }, onStop = { stop = it })
             }
         }
-        ui.onNodeWithText("本机 Hermes 已接收。尚未收到模型回复。").assertIsDisplayed()
+        ui.onNodeWithText("正在等待回复…").assertIsDisplayed()
         ui.onNodeWithTag("task.wait.review").performClick()
         ui.runOnIdle {
             assertSame(live, review)

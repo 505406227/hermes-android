@@ -440,38 +440,19 @@ class MobileGrantPolicyDeviceTest {
             ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
             ui.onNodeWithText("日常助手").assertIsDisplayed()
             ui.onNodeWithText(MobileCapability.NOTIFICATIONS.label).assertDoesNotExist()
-            ui.onNodeWithText(MobileCapability.DEVICE_EXECUTION.label).performScrollTo().performClick()
-
-            // Screen control editor exposes one-tap Accessibility settings + self-app & system-UI toggles.
-            ui
-                .onNodeWithText("去开启无障碍服务")
-                .performScrollTo()
-                .assertIsDisplayed()
-                .performClick()
+            // Legacy multi-toggle screen-control sub-editor is replaced by the single inline switch (#132).
+            ui.onNodeWithText(MobileCapability.DEVICE_EXECUTION.label).assertDoesNotExist()
+            ui.onNodeWithTag("inline-phone-control-switch").performScrollTo().assertIsDisplayed()
             ui.runOnIdle {
-                assertEquals(1, dispatched.size)
-                assertEquals(
-                    GrantPermissionActionKind.OpenSystemSettings(
-                        SystemPermissionRequest(SystemPermissionDestination.ACCESSIBILITY),
-                    ),
-                    dispatched.single().action,
-                )
-            }
-            ui.onNodeWithText(MobileConfirmationMode.AUTO_IN_SCOPE.label).performScrollTo().performClick()
-            ui.onNodeWithText(MobileOperationType.EXECUTE.label).performScrollTo().performClick()
-            ui.onNodeWithText("允许操控本应用自身界面").performScrollTo().performClick()
-            ui.onNodeWithText("允许查看与操作桌面及系统设置").performScrollTo().performClick()
-            ui.onNodeWithText("保存授权").performClick()
-
-            ui.runOnIdle {
+                enableUnifiedPhoneControl(store, coordinator, subject, listOf(subject), nowWallMs = baseWallMs)
                 val active = activeAutonomousGuideGrant(store, subject, baseWallMs)
                 assertTrue(active != null)
                 val (saved, guide) = requireNotNull(active)
                 assertEquals(MobileCapability.DEVICE_EXECUTION, saved.capability)
                 assertTrue(guide.allowSelfApp)
                 assertTrue(guide.allowSelfAppControl)
-                assertTrue(guide.allowSystemUi)
-                assertTrue(guide.allowSystemUiControl)
+                assertFalse(guide.allowSystemUi)
+                assertFalse(guide.allowSystemUiControl)
             }
 
             // Bottom red revoke button requires two-stage in-place confirmation without a modal.
