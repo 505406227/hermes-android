@@ -1,6 +1,10 @@
 package app.hermes.android
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -288,7 +292,11 @@ internal class LiveVoiceHandshake(
         if (isCancelledBeforeReturn() || !owner.matches(currentOwner())) {
             val receipt =
                 if (handle.applicable && owner.matches(currentOwner())) {
-                    handle.releaseOnce(currentOwner = currentOwner)
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        withTimeoutOrNull(5_000L) {
+                            handle.releaseOnce(currentOwner = currentOwner)
+                        }
+                    }
                 } else {
                     null
                 }
@@ -301,7 +309,11 @@ internal class LiveVoiceHandshake(
         }
         if (grant.resolvedEngine != engine) {
             if (handle.applicable && owner.matches(currentOwner())) {
-                handle.releaseOnce(currentOwner = currentOwner)
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(5_000L) {
+                        handle.releaseOnce(currentOwner = currentOwner)
+                    }
+                }
             }
             throw ApiException("服务端返回的语音引擎与确认目标不一致", 502)
         }
@@ -309,7 +321,11 @@ internal class LiveVoiceHandshake(
             val answer = grant.sdpAnswer
             if (answer.isNullOrEmpty() || !answer.startsWith("v=0") || answer.toByteArray(Charsets.UTF_8).size > MAX_LIVE_SDP_BYTES) {
                 if (handle.applicable && owner.matches(currentOwner())) {
-                    handle.releaseOnce(currentOwner = currentOwner)
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        withTimeoutOrNull(5_000L) {
+                            handle.releaseOnce(currentOwner = currentOwner)
+                        }
+                    }
                 }
                 throw ApiException("GPT-Live 未返回合法的 WebRTC SDP 应答", 502)
             }

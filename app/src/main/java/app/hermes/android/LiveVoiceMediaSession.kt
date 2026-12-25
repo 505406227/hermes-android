@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -231,37 +233,53 @@ internal class AndroidLiveVoiceAudioRouter(
     private val context: Context,
 ) : LiveVoiceAudioRouter {
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
+    private val routerLock = Any()
     private var previousMode: Int? = null
     private var focusRequest: AudioFocusRequest? = null
-    private val acquired = AtomicBoolean(false)
+    private var acquired = false
+    private var closed = false
 
     override fun acquire(speakerphone: Boolean) {
         val manager = audioManager ?: return
-        if (!acquired.compareAndSet(false, true)) {
-            setSpeakerphone(speakerphone)
-            return
+        synchronized(routerLock) {
+            if (closed) return
+            if (acquired) {
+                setSpeakerphoneLocked(manager, speakerphone)
+                return
+            }
+            acquired = true
+            previousMode = runCatching { manager.mode }.getOrNull()
+            val attrs =
+                AudioAttributes
+                    .Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            val req =
+                AudioFocusRequest
+                    .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+            focusRequest = req
+            runCatching { manager.requestAudioFocus(req) }
+            runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
+            setSpeakerphoneLocked(manager, speakerphone)
         }
-        previousMode = runCatching { manager.mode }.getOrNull()
-        val attrs =
-            AudioAttributes
-                .Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        val req =
-            AudioFocusRequest
-                .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                .setAudioAttributes(attrs)
-                .setAcceptsDelayedFocusGain(false)
-                .build()
-        focusRequest = req
-        runCatching { manager.requestAudioFocus(req) }
-        runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
-        setSpeakerphone(speakerphone)
     }
 
     override fun setSpeakerphone(enabled: Boolean) {
         val manager = audioManager ?: return
+        synchronized(routerLock) {
+            if (closed) return
+            setSpeakerphoneLocked(manager, enabled)
+        }
+    }
+
+    private fun setSpeakerphoneLocked(
+        manager: AudioManager,
+        enabled: Boolean,
+    ) {
         runCatching {
             val devices = manager.availableCommunicationDevices
             val targetType =
@@ -280,13 +298,17 @@ internal class AndroidLiveVoiceAudioRouter(
     }
 
     override fun close() {
-        if (!acquired.compareAndSet(true, false)) return
         val manager = audioManager ?: return
-        runCatching { manager.clearCommunicationDevice() }
-        previousMode?.let { prev -> runCatching { manager.mode = prev } }
-        previousMode = null
-        focusRequest?.let { req -> runCatching { manager.abandonAudioFocusRequest(req) } }
-        focusRequest = null
+        synchronized(routerLock) {
+            closed = true
+            if (!acquired) return
+            acquired = false
+            runCatching { manager.clearCommunicationDevice() }
+            previousMode?.let { prev -> runCatching { manager.mode = prev } }
+            previousMode = null
+            focusRequest?.let { req -> runCatching { manager.abandonAudioFocusRequest(req) } }
+            focusRequest = null
+        }
     }
 }
 
@@ -357,7 +379,11 @@ internal class LiveVoiceMediaSession(
     private val speakerphoneFlag = AtomicBoolean(true)
     private val transportConnectedFlag = AtomicBoolean(false)
     private val commitUtteranceSignal = AtomicBoolean(false)
+    private val lifecycleLock = Any()
     private val closed = AtomicBoolean(false)
+    private val sessionGeneration = AtomicLong(0L)
+
+    private fun isActiveSession(myGen: Long): Boolean = !closed.get() && sessionGeneration.get() == myGen
 
     private val activeJob = AtomicReference<Job?>(null)
     private val activeSpeakJob = AtomicReference<Job?>(null)
@@ -391,23 +417,32 @@ internal class LiveVoiceMediaSession(
         scope: CoroutineScope,
         onEnded: () -> Unit = {},
     ) {
-        stopResourcesOnly()
-        closed.set(false)
-        mutedFlag.set(false)
-        commitUtteranceSignal.set(false)
-        lastErrorRef.set(null)
-        activeEngineRef.set(grant.resolvedEngine)
-        activeProfileRef.set(profile)
+        val (myGen, drained) =
+            resetLifecycle(markClosed = false) {
+                mutedFlag.set(false)
+                commitUtteranceSignal.set(false)
+                lastErrorRef.set(null)
+                activeEngineRef.set(grant.resolvedEngine)
+                activeProfileRef.set(profile)
+            }
+        closeDrainedResources(drained)
 
         synchronized(controllerLock) {
+            if (!isActiveSession(myGen)) return
             controller.setSpeakerphone(speakerphoneFlag.get())
             controller.beginConnecting()
             publishLocked()
         }
 
+        val endedOnce = AtomicBoolean(false)
+
+        fun notifyEndedOnce() {
+            if (endedOnce.compareAndSet(false, true)) onEnded()
+        }
+
         val job =
             scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                if (closed.get()) return@launch
+                if (!isActiveSession(myGen)) return@launch
                 try {
                     if (grant.resolvedEngine != LiveVoiceChatMode.CHAINED && grant.transportUrl.isNullOrBlank()) {
                         val msg =
@@ -416,58 +451,124 @@ internal class LiveVoiceMediaSession(
                             } else {
                                 "${grant.resolvedEngine.label} 缺少实时语音传输地址，未静默切换为串联模式"
                             }
-                        failSession(msg)
+                        failSession(msg, expectedGen = myGen)
                         return@launch
                     }
 
                     val router = audioRouterFactory()
-                    audioRouterRef.set(router)
+                    val routerInstalled =
+                        synchronized(lifecycleLock) {
+                            if (isActiveSession(myGen)) {
+                                audioRouterRef.set(router)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (!routerInstalled) {
+                        runCatching { router.close() }
+                        return@launch
+                    }
                     router.acquire(speakerphoneFlag.get())
+                    if (!isActiveSession(myGen)) {
+                        runCatching { router.close() }
+                        return@launch
+                    }
 
                     val capture = captureFactory(liveVoiceInputSampleRate(grant.resolvedEngine))
-                    captureRef.set(capture)
+                    val captureInstalled =
+                        synchronized(lifecycleLock) {
+                            if (isActiveSession(myGen)) {
+                                captureRef.set(capture)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (!captureInstalled) {
+                        runCatching { capture.close() }
+                        return@launch
+                    }
 
                     if (grant.resolvedEngine != LiveVoiceChatMode.CHAINED) {
                         val playback = playbackFactory(DEFAULT_LIVE_OUTPUT_RATE)
-                        playbackRef.set(playback)
-                        runDirectLiveWebSocket(grant, profile, capture, playback)
-                    } else {
-                        runChainedVoiceLoop(grant, profile, chatSessionId, capture)
-                    }
-                    if (!closed.get()) {
-                        synchronized(controllerLock) {
-                            if (controller.phase != LiveVoiceCallPhase.ERROR &&
-                                controller.phase != LiveVoiceCallPhase.ENDED
-                            ) {
-                                controller.endSession("通话已结束")
-                                publishLocked()
+                        val playbackInstalled =
+                            synchronized(lifecycleLock) {
+                                if (isActiveSession(myGen)) {
+                                    playbackRef.set(playback)
+                                    true
+                                } else {
+                                    false
+                                }
                             }
+                        if (!playbackInstalled) {
+                            runCatching { playback.close() }
+                            return@launch
+                        }
+                        runDirectLiveWebSocket(grant, profile, capture, playback, myGen)
+                    } else {
+                        runChainedVoiceLoop(grant, profile, chatSessionId, capture, myGen)
+                    }
+                    synchronized(controllerLock) {
+                        if (isActiveSession(myGen) &&
+                            controller.phase != LiveVoiceCallPhase.ERROR &&
+                            controller.phase != LiveVoiceCallPhase.ENDED
+                        ) {
+                            controller.endSession("通话已结束")
+                            publishLocked()
                         }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: SecurityException) {
-                    failSession("未获得麦克风录音权限，请在系统设置中开启权限后重试")
+                    failSession("未获得麦克风录音权限，请在系统设置中开启权限后重试", expectedGen = myGen)
                 } catch (err: Exception) {
                     val msg =
                         err.message
                             ?.let(::sanitizeLiveVoiceErrorMessage)
                             ?.takeIf { it.isNotBlank() }
                             ?: "实时语音传输异常"
-                    failSession(msg)
+                    failSession(msg, expectedGen = myGen)
                 } finally {
-                    transportConnectedFlag.set(false)
-                    closeMediaHandlesOnly()
-                    synchronized(controllerLock) { publishLocked() }
-                    onEnded()
+                    if (sessionGeneration.get() == myGen) {
+                        val drainedMedia =
+                            synchronized(lifecycleLock) {
+                                if (sessionGeneration.get() == myGen) {
+                                    transportConnectedFlag.set(false)
+                                    drainMediaHandlesLocked()
+                                } else {
+                                    null
+                                }
+                            }
+                        drainedMedia?.let(::closeDrainedResources)
+                        synchronized(controllerLock) { publishLocked() }
+                    }
+                    notifyEndedOnce()
                 }
             }
-        activeJob.set(job)
-        if (closed.get()) {
+        val started =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen)) {
+                    activeJob.set(job)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!started || !job.start()) {
             job.cancel()
+            if (started) {
+                synchronized(lifecycleLock) { activeJob.compareAndSet(job, null) }
+                synchronized(controllerLock) {
+                    if (isActiveSession(myGen)) {
+                        controller.endSession("通话启动已取消")
+                        publishLocked()
+                    }
+                }
+            }
+            notifyEndedOnce()
             return
         }
-        job.start()
     }
 
     /**
@@ -491,19 +592,29 @@ internal class LiveVoiceMediaSession(
         onEnded: () -> Unit = {},
     ): LiveVoiceHandshakeOutcome {
         require(plan.targetEngine == LiveVoiceChatMode.GPT_LIVE) { "仅 GPT-Live 支持 WebRTC 建连" }
-        stopResourcesOnly()
-        closed.set(false)
-        mutedFlag.set(false)
-        commitUtteranceSignal.set(false)
-        lastErrorRef.set(null)
-        activeEngineRef.set(LiveVoiceChatMode.GPT_LIVE)
-        activeProfileRef.set(owner.profile)
-        webRtcScopeRef.set(scope)
+        val (myGen, drained) =
+            resetLifecycle(markClosed = false) {
+                mutedFlag.set(false)
+                commitUtteranceSignal.set(false)
+                lastErrorRef.set(null)
+                activeEngineRef.set(LiveVoiceChatMode.GPT_LIVE)
+                activeProfileRef.set(owner.profile)
+                webRtcScopeRef.set(scope)
+            }
+        closeDrainedResources(drained)
 
         synchronized(controllerLock) {
-            controller.setSpeakerphone(speakerphoneFlag.get())
-            controller.beginConnecting()
-            publishLocked()
+            if (isActiveSession(myGen)) {
+                controller.setSpeakerphone(speakerphoneFlag.get())
+                controller.beginConnecting()
+                publishLocked()
+            }
+        }
+
+        val endedOnce = AtomicBoolean(false)
+
+        fun notifyEndedOnce() {
+            if (endedOnce.compareAndSet(false, true)) onEnded()
         }
 
         val dataChannelOpen = CompletableDeferred<Unit>()
@@ -515,7 +626,11 @@ internal class LiveVoiceMediaSession(
                     if (state == GptLiveConnectionState.FAILED || state == GptLiveConnectionState.CLOSED) {
                         val detail = if (state == GptLiveConnectionState.FAILED) "GPT-Live WebRTC 连接失败" else "GPT-Live 通话已断开"
                         if (!dataChannelOpen.isCompleted) {
-                            dataChannelOpen.completeExceptionally(ApiException(detail, 502))
+                            if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) {
+                                dataChannelOpen.cancel(CancellationException("live_voice_closed"))
+                            } else {
+                                dataChannelOpen.completeExceptionally(ApiException(detail, 502))
+                            }
                         }
                         closedSignal.complete(state.name.lowercase())
                     }
@@ -526,7 +641,11 @@ internal class LiveVoiceMediaSession(
                         GptLiveDataChannelState.OPEN -> dataChannelOpen.complete(Unit)
                         GptLiveDataChannelState.CLOSED -> {
                             if (!dataChannelOpen.isCompleted) {
-                                dataChannelOpen.completeExceptionally(ApiException("GPT-Live 数据通道已关闭", 502))
+                                if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) {
+                                    dataChannelOpen.cancel(CancellationException("live_voice_closed"))
+                                } else {
+                                    dataChannelOpen.completeExceptionally(ApiException("GPT-Live 数据通道已关闭", 502))
+                                }
                             }
                             closedSignal.complete("data_channel_closed")
                         }
@@ -535,34 +654,55 @@ internal class LiveVoiceMediaSession(
                 }
 
                 override fun onDataChannelMessage(message: GptLiveDataMessage) {
-                    if (closed.get() || activeWebRtcRef.get() !== rtc || message.binary) return
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc || message.binary) return
                     val events = parseLiveVoiceInboundTextFrame(message.decodeUtf8())
                     for (ev in events) {
-                        handleWebRtcInboundEvent(ev, rtc, closedSignal)
+                        handleWebRtcInboundEvent(ev, rtc, closedSignal, myGen)
                     }
                 }
 
                 override fun onAudioError(detail: String) {
-                    if (closed.get() || activeWebRtcRef.get() !== rtc) return
-                    failSession(sanitizeLiveVoiceErrorMessage(detail).ifBlank { "语音音频通道异常" })
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return
+                    failSession(sanitizeLiveVoiceErrorMessage(detail).ifBlank { "语音音频通道异常" }, rtc, myGen)
+                    closedSignal.complete("error")
                 }
 
                 override fun onClosed(reason: String) {
                     if (!dataChannelOpen.isCompleted) {
-                        dataChannelOpen.completeExceptionally(ApiException("GPT-Live 通话已关闭", 502))
+                        if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) {
+                            dataChannelOpen.cancel(CancellationException("live_voice_closed"))
+                        } else {
+                            dataChannelOpen.completeExceptionally(ApiException("GPT-Live 通话已关闭", 502))
+                        }
                     }
                     closedSignal.complete(reason)
                 }
             }
 
+        if (!isActiveSession(myGen)) {
+            throw CancellationException("live_voice_cancelled")
+        }
         rtc = webRtcSessionFactory(rtcListener)
-        activeWebRtcRef.set(rtc)
+        val rtcInstalled =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen)) {
+                    activeWebRtcRef.set(rtc)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!rtcInstalled) {
+            runCatching { rtc.stopAudioImmediately() }
+            runCatching { rtc.close("cancelled_before_open") }
+            throw CancellationException("live_voice_cancelled")
+        }
 
         var releaseHandleDelivered = false
         val outcome: LiveVoiceHandshakeOutcome =
             try {
                 val offerSdp = rtc.createOffer()
-                if (closed.get() || isCancelledBeforeReturn() || !owner.matches(currentOwner())) {
+                if (!isActiveSession(myGen) || isCancelledBeforeReturn() || !owner.matches(currentOwner())) {
                     throw CancellationException("live_voice_cancelled")
                 }
                 val handshakeResult =
@@ -573,62 +713,122 @@ internal class LiveVoiceMediaSession(
                         userConfirmedStart = userConfirmedStart,
                         sdpOffer = offerSdp,
                         history = history,
-                        isCancelledBeforeReturn = { closed.get() || isCancelledBeforeReturn() },
+                        isCancelledBeforeReturn = { !isActiveSession(myGen) || isCancelledBeforeReturn() },
                         beforeSend = beforeSend,
                     )
+                if (!isActiveSession(myGen)) {
+                    if (activeWebRtcRef.compareAndSet(rtc, null)) {
+                        runCatching { rtc.stopAudioImmediately() }
+                        runCatching { rtc.close("cancelled_during_open") }
+                    }
+                    val lateReceipt =
+                        if (handshakeResult.releasedOnLateCancel == null) {
+                            withContext(NonCancellable) {
+                                withTimeoutOrNull(5_000L) {
+                                    runCatching { handshakeResult.releaseHandle.releaseOnce(currentOwner = currentOwner) }.getOrNull()
+                                }
+                            }
+                        } else {
+                            handshakeResult.releasedOnLateCancel
+                        }
+                    return handshakeResult.copy(releasedOnLateCancel = lateReceipt)
+                }
                 releaseHandleDelivered = true
                 onReleaseHandleReady(handshakeResult.releaseHandle)
                 if (handshakeResult.releasedOnLateCancel != null ||
-                    closed.get() ||
+                    !isActiveSession(myGen) ||
                     isCancelledBeforeReturn() ||
                     !owner.matches(currentOwner())
                 ) {
-                    activeWebRtcRef.compareAndSet(rtc, null)
-                    runCatching { rtc.stopAudioImmediately() }
-                    runCatching { rtc.close("cancelled_during_open") }
-                    synchronized(controllerLock) {
-                        controller.endSession("通话已取消")
-                        publishLocked()
+                    if (activeWebRtcRef.compareAndSet(rtc, null)) {
+                        runCatching { rtc.stopAudioImmediately() }
+                        runCatching { rtc.close("cancelled_during_open") }
                     }
-                    onEnded()
+                    synchronized(controllerLock) {
+                        if (isActiveSession(myGen)) {
+                            controller.endSession("通话已取消")
+                            publishLocked()
+                        }
+                    }
+                    notifyEndedOnce()
                     return handshakeResult
                 }
-                activeWireProtocolRef.set(handshakeResult.grant.wireProtocol)
+                val wireReady =
+                    synchronized(lifecycleLock) {
+                        if (isActiveSession(myGen) && activeWebRtcRef.get() === rtc) {
+                            activeWireProtocolRef.set(handshakeResult.grant.wireProtocol)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (!wireReady) {
+                    throw CancellationException("live_voice_cancelled")
+                }
                 rtc.applyAnswer(requireNotNull(handshakeResult.grant.sdpAnswer))
                 handshakeResult
             } catch (cancelled: CancellationException) {
-                activeWebRtcRef.compareAndSet(rtc, null)
-                runCatching { rtc.stopAudioImmediately() }
-                runCatching { rtc.close("cancelled") }
-                synchronized(controllerLock) {
-                    controller.endSession("通话已取消")
-                    publishLocked()
+                if (activeWebRtcRef.compareAndSet(rtc, null)) {
+                    runCatching { rtc.stopAudioImmediately() }
+                    runCatching { rtc.close("cancelled") }
                 }
-                if (releaseHandleDelivered) onEnded()
+                synchronized(controllerLock) {
+                    if (isActiveSession(myGen)) {
+                        controller.endSession("通话已取消")
+                        publishLocked()
+                    }
+                }
+                if (releaseHandleDelivered) notifyEndedOnce()
                 throw cancelled
             } catch (err: Exception) {
-                activeWebRtcRef.compareAndSet(rtc, null)
-                runCatching { rtc.stopAudioImmediately() }
-                runCatching { rtc.close("open_failed") }
+                if (activeWebRtcRef.compareAndSet(rtc, null)) {
+                    runCatching { rtc.stopAudioImmediately() }
+                    runCatching { rtc.close("open_failed") }
+                }
                 val msg = err.message?.let(::sanitizeLiveVoiceErrorMessage)?.ifBlank { null } ?: "GPT-Live WebRTC 建连失败"
-                failSession(msg)
-                if (releaseHandleDelivered) onEnded()
+                synchronized(controllerLock) {
+                    if (isActiveSession(myGen)) {
+                        lastErrorRef.set(msg)
+                        controller.fail(msg)
+                        publishLocked()
+                    }
+                }
+                if (releaseHandleDelivered) notifyEndedOnce()
                 throw err
             }
 
         val job =
             scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                if (closed.get() || activeWebRtcRef.get() !== rtc) return@launch
+                if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return@launch
                 try {
                     val router = audioRouterFactory()
-                    audioRouterRef.set(router)
+                    val routerInstalled =
+                        synchronized(lifecycleLock) {
+                            if (isActiveSession(myGen) && activeWebRtcRef.get() === rtc) {
+                                audioRouterRef.set(router)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (!routerInstalled) {
+                        runCatching { router.close() }
+                        return@launch
+                    }
                     router.acquire(speakerphoneFlag.get())
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) {
+                        runCatching { router.close() }
+                        return@launch
+                    }
 
                     if (rtc.dataChannelState != GptLiveDataChannelState.OPEN) {
                         withTimeoutOrNull(15_000L) { dataChannelOpen.await() }
                             ?: throw ApiException("GPT-Live 数据通道建连超时", 504)
                     }
-                    if (closed.get() || activeWebRtcRef.get() !== rtc || !owner.matches(currentOwner())) {
+                    if (!isActiveSession(myGen) ||
+                        activeWebRtcRef.get() !== rtc ||
+                        !owner.matches(currentOwner())
+                    ) {
                         return@launch
                     }
                     rtc.activateAudio(
@@ -640,7 +840,12 @@ internal class LiveVoiceMediaSession(
                         ),
                     )
                     synchronized(controllerLock) {
-                        if (closed.get() || activeWebRtcRef.get() !== rtc) return@launch
+                        if (!isActiveSession(myGen) ||
+                            activeWebRtcRef.get() !== rtc ||
+                            controller.phase == LiveVoiceCallPhase.ERROR
+                        ) {
+                            return@launch
+                        }
                         transportConnectedFlag.set(true)
                         controller.onSessionEstablished(outcome.grant)
                         publishLocked()
@@ -653,50 +858,79 @@ internal class LiveVoiceMediaSession(
                         }
                     }
                     val endReason = closedSignal.await()
-                    if (!closed.get() && activeWebRtcRef.get() === rtc) {
-                        synchronized(controllerLock) {
-                            if (endReason == "failed" || endReason == "connection_failed") {
+                    synchronized(controllerLock) {
+                        if (isActiveSession(myGen) && activeWebRtcRef.get() === rtc) {
+                            if (controller.phase == LiveVoiceCallPhase.ERROR) {
+                                publishLocked()
+                            } else if (endReason == "failed" || endReason == "connection_failed") {
                                 lastErrorRef.set("GPT-Live WebRTC 连接中断")
                                 controller.fail("GPT-Live WebRTC 连接中断")
+                                publishLocked()
                             } else {
                                 controller.endSession("通话已结束")
+                                publishLocked()
                             }
-                            publishLocked()
                         }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: SecurityException) {
-                    failSession("未获得麦克风录音权限，请在系统设置中开启权限后重试")
+                    failSession("未获得麦克风录音权限，请在系统设置中开启权限后重试", rtc, myGen)
                 } catch (err: Exception) {
                     val msg =
                         err.message
                             ?.let(::sanitizeLiveVoiceErrorMessage)
                             ?.takeIf { it.isNotBlank() }
                             ?: "GPT-Live WebRTC 通话异常"
-                    failSession(msg)
+                    failSession(msg, rtc, myGen)
                 } finally {
-                    transportConnectedFlag.set(false)
                     if (activeWebRtcRef.compareAndSet(rtc, null)) {
                         runCatching { rtc.stopAudioImmediately() }
-                        runCatching { rtc.close("ended") }
+                        runCatching { rtc.close(if (!isActiveSession(myGen)) "stopped" else "ended") }
                     }
-                    closeMediaHandlesOnly()
-                    synchronized(controllerLock) { publishLocked() }
-                    onEnded()
+                    if (sessionGeneration.get() == myGen) {
+                        val drainedMedia =
+                            synchronized(lifecycleLock) {
+                                if (sessionGeneration.get() == myGen) {
+                                    transportConnectedFlag.set(false)
+                                    drainMediaHandlesLocked()
+                                } else {
+                                    null
+                                }
+                            }
+                        drainedMedia?.let(::closeDrainedResources)
+                        synchronized(controllerLock) { publishLocked() }
+                    }
+                    notifyEndedOnce()
                 }
             }
-        activeJob.set(job)
-        if (closed.get() || activeWebRtcRef.get() !== rtc) {
+        val started =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen) && activeWebRtcRef.get() === rtc) {
+                    activeJob.set(job)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!started || !job.start()) {
             job.cancel()
+            if (started) {
+                synchronized(lifecycleLock) { activeJob.compareAndSet(job, null) }
+                synchronized(controllerLock) {
+                    if (isActiveSession(myGen)) {
+                        controller.endSession("通话启动已取消")
+                        publishLocked()
+                    }
+                }
+            }
             if (activeWebRtcRef.compareAndSet(rtc, null)) {
                 runCatching { rtc.stopAudioImmediately() }
                 runCatching { rtc.close("stopped") }
             }
-            onEnded()
+            notifyEndedOnce()
             return outcome
         }
-        job.start()
         return outcome
     }
 
@@ -704,12 +938,13 @@ internal class LiveVoiceMediaSession(
         event: LiveVoiceInboundEvent,
         rtc: GptLiveWebRtcSession,
         closedSignal: CompletableDeferred<String>,
+        myGen: Long,
     ) {
-        if (closed.get() || activeWebRtcRef.get() !== rtc) return
+        if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return
         when (event) {
             is LiveVoiceInboundEvent.UserTranscript -> {
                 synchronized(controllerLock) {
-                    if (activeWebRtcRef.get() !== rtc) return
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return
                     if (event.isFinal) {
                         controller.onUserSpeechFinal(event.text)
                     } else {
@@ -720,21 +955,21 @@ internal class LiveVoiceMediaSession(
             }
             is LiveVoiceInboundEvent.AssistantTranscript -> {
                 synchronized(controllerLock) {
-                    if (activeWebRtcRef.get() !== rtc) return
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return
                     controller.onAssistantSpeechChunk(event.text, event.isFinal, event.responseId)
                     publishLocked()
                 }
             }
             LiveVoiceInboundEvent.SpeechStarted -> {
                 synchronized(controllerLock) {
-                    if (activeWebRtcRef.get() !== rtc) return
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return
                     controller.triggerBargeIn()
                     publishLocked()
                 }
             }
             is LiveVoiceInboundEvent.TurnComplete -> {
                 synchronized(controllerLock) {
-                    if (activeWebRtcRef.get() !== rtc) return
+                    if (!isActiveSession(myGen) || activeWebRtcRef.get() !== rtc) return
                     if (!controller.wasInterrupted(event.responseId) && controller.phase == LiveVoiceCallPhase.SPEAKING) {
                         controller.setMuted(mutedFlag.get())
                         publishLocked()
@@ -745,7 +980,7 @@ internal class LiveVoiceMediaSession(
                 closedSignal.complete(event.reason)
             }
             is LiveVoiceInboundEvent.Error -> {
-                failSession(event.message)
+                failSession(event.message, rtc, myGen)
                 closedSignal.complete("error")
             }
             else -> Unit
@@ -826,22 +1061,48 @@ internal class LiveVoiceMediaSession(
         scope: CoroutineScope,
     ) {
         val clean = text.trim()
-        if (clean.isEmpty() || closed.get()) return
-        val profile = activeProfileRef.get()
-        activeSpeakJob.getAndSet(null)?.cancel()
-        val job =
-            scope.launch(Dispatchers.IO) {
-                streamChainedSpeak(profile, clean)
+        if (clean.isEmpty()) return
+        val myGen =
+            synchronized(lifecycleLock) {
+                if (closed.get()) return
+                sessionGeneration.get()
             }
-        activeSpeakJob.set(job)
+        val profile = activeProfileRef.get()
+        val prevJob =
+            synchronized(lifecycleLock) {
+                if (!isActiveSession(myGen)) return
+                activeSpeakJob.getAndSet(null)
+            }
+        prevJob?.cancel()
+        val job =
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                streamChainedSpeak(profile, clean, myGen)
+            }
+        val installed =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen)) {
+                    val replaced = activeSpeakJob.getAndSet(job)
+                    replaced
+                } else {
+                    job
+                }
+            }
+        if (installed === job || !job.start()) {
+            job.cancel()
+        } else {
+            installed?.cancel()
+        }
     }
 
     fun stop(reason: String? = null) {
-        closed.set(true)
-        stopResourcesOnly()
+        val (stopGen, drained) = resetLifecycle(markClosed = true)
+        closeDrainedResources(drained)
         synchronized(controllerLock) {
-            controller.endSession(reason)
-            publishLocked()
+            if (sessionGeneration.get() == stopGen) {
+                lastErrorRef.set(null)
+                controller.endSession(reason)
+                publishLocked()
+            }
         }
     }
 
@@ -883,6 +1144,7 @@ internal class LiveVoiceMediaSession(
         profile: String,
         capture: LiveVoiceAudioCapture,
         playback: LiveVoiceAudioPlayback,
+        myGen: Long,
     ) {
         val wsRequest = buildDirectLiveWebSocketRequest(grant)
 
@@ -894,6 +1156,11 @@ internal class LiveVoiceMediaSession(
                     webSocket: WebSocket,
                     response: Response,
                 ) {
+                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) {
+                        opened.cancel(CancellationException("live_voice_closed"))
+                        runCatching { webSocket.close(1000, "cancelled") }
+                        return
+                    }
                     val initFrame =
                         grant.sessionUpdateJson?.takeIf { it.isNotBlank() }
                             ?: if (grant.resolvedEngine == LiveVoiceChatMode.GEMINI_LIVE && !grant.model.isNullOrBlank()) {
@@ -901,9 +1168,17 @@ internal class LiveVoiceMediaSession(
                             } else {
                                 null
                             }
+                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) {
+                        opened.cancel(CancellationException("live_voice_closed"))
+                        runCatching { webSocket.close(1000, "cancelled") }
+                        return
+                    }
                     initFrame?.let { webSocket.send(it) }
                     synchronized(controllerLock) {
-                        if (closed.get() || playbackRef.get() !== playback) return
+                        if (!isActiveSession(myGen) || playbackRef.get() !== playback) {
+                            opened.cancel(CancellationException("live_voice_closed"))
+                            return
+                        }
                         transportConnectedFlag.set(true)
                         controller.onSessionEstablished(grant)
                         publishLocked()
@@ -915,18 +1190,18 @@ internal class LiveVoiceMediaSession(
                     webSocket: WebSocket,
                     bytes: ByteString,
                 ) {
-                    if (closed.get() || bytes.size == 0) return
-                    handleInboundEvent(LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()), playback, closedSignal)
+                    if (!isActiveSession(myGen) || bytes.size == 0) return
+                    handleInboundEvent(LiveVoiceInboundEvent.AudioPcm(bytes.toByteArray()), playback, closedSignal, myGen)
                 }
 
                 override fun onMessage(
                     webSocket: WebSocket,
                     text: String,
                 ) {
-                    if (closed.get()) return
+                    if (!isActiveSession(myGen)) return
                     val events = parseLiveVoiceInboundTextFrame(text)
                     for (ev in events) {
-                        handleInboundEvent(ev, playback, closedSignal)
+                        handleInboundEvent(ev, playback, closedSignal, myGen)
                     }
                 }
 
@@ -968,11 +1243,23 @@ internal class LiveVoiceMediaSession(
                 ServiceScope.of(profile),
             )
         val ws = directWsHttp.openObservedSocket(services, target, wsRequest, listener)
-        activeDirectSocket.set(ws)
+        val wsInstalled =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen)) {
+                    activeDirectSocket.set(ws)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!wsInstalled) {
+            runCatching { ws.close(1000, "cancelled") }
+            return
+        }
         try {
             withTimeoutOrNull(15_000L) { opened.await() } ?: throw ApiException("实时语音通道连接超时", 504)
             var lastSentAt = clock()
-            while (currentCoroutineContext().isActive && !closed.get() && !closedSignal.isCompleted) {
+            while (currentCoroutineContext().isActive && isActiveSession(myGen) && !closedSignal.isCompleted) {
                 capture.captureProblem()?.let { problem ->
                     throw IOException(problem)
                 }
@@ -995,7 +1282,7 @@ internal class LiveVoiceMediaSession(
                 }
             }
             val failure = if (closedSignal.isCompleted) closedSignal.await() else null
-            if (failure != null && !closed.get()) {
+            if (failure != null && isActiveSession(myGen)) {
                 throw failure
             }
         } finally {
@@ -1008,19 +1295,25 @@ internal class LiveVoiceMediaSession(
         event: LiveVoiceInboundEvent,
         playback: LiveVoiceAudioPlayback,
         closedSignal: CompletableDeferred<Throwable?>? = null,
+        myGen: Long,
     ) {
-        if (closed.get() || playbackRef.get() !== playback) return
+        if (!isActiveSession(myGen) || playbackRef.get() !== playback) return
         when (event) {
             is LiveVoiceInboundEvent.AudioPcm -> {
                 synchronized(controllerLock) {
-                    if (playbackRef.get() !== playback || !controller.markAssistantSpeaking(event.responseId)) return
+                    if (!isActiveSession(myGen) ||
+                        playbackRef.get() !== playback ||
+                        !controller.markAssistantSpeaking(event.responseId)
+                    ) {
+                        return
+                    }
                     publishLocked()
                 }
                 playback.write(event.bytes)
             }
             is LiveVoiceInboundEvent.UserTranscript -> {
                 synchronized(controllerLock) {
-                    if (playbackRef.get() !== playback) return
+                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) return
                     if (event.isFinal) {
                         controller.onUserSpeechFinal(event.text)
                     } else {
@@ -1031,14 +1324,14 @@ internal class LiveVoiceMediaSession(
             }
             is LiveVoiceInboundEvent.AssistantTranscript -> {
                 synchronized(controllerLock) {
-                    if (playbackRef.get() !== playback) return
+                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) return
                     controller.onAssistantSpeechChunk(event.text, event.isFinal, event.responseId)
                     publishLocked()
                 }
             }
             LiveVoiceInboundEvent.SpeechStarted -> {
                 synchronized(controllerLock) {
-                    if (playbackRef.get() !== playback) return
+                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) return
                     if (!controller.triggerBargeIn()) {
                         interruptPlaybackHardware()
                     }
@@ -1047,7 +1340,7 @@ internal class LiveVoiceMediaSession(
             }
             is LiveVoiceInboundEvent.TurnComplete -> {
                 synchronized(controllerLock) {
-                    if (playbackRef.get() !== playback) return
+                    if (!isActiveSession(myGen) || playbackRef.get() !== playback) return
                     if (!controller.wasInterrupted(event.responseId) && controller.phase == LiveVoiceCallPhase.SPEAKING) {
                         controller.setMuted(mutedFlag.get())
                         publishLocked()
@@ -1055,7 +1348,7 @@ internal class LiveVoiceMediaSession(
                 }
             }
             is LiveVoiceInboundEvent.Error -> {
-                failSession(event.message)
+                failSession(event.message, expectedGen = myGen)
                 closedSignal?.complete(null)
             }
             is LiveVoiceInboundEvent.SessionClosed -> {
@@ -1078,26 +1371,30 @@ internal class LiveVoiceMediaSession(
         profile: String,
         chatSessionId: String?,
         capture: LiveVoiceAudioCapture,
+        myGen: Long,
     ) {
-        transportConnectedFlag.set(true)
         synchronized(controllerLock) {
+            if (!isActiveSession(myGen)) return
+            transportConnectedFlag.set(true)
             controller.onSessionEstablished(grant)
             publishLocked()
         }
-        while (currentCoroutineContext().isActive && !closed.get()) {
-            val transcript = streamChainedTranscribeOnce(profile, capture)
+        while (currentCoroutineContext().isActive && isActiveSession(myGen)) {
+            val transcript = streamChainedTranscribeOnce(profile, capture, myGen)
             if (transcript.isNullOrBlank()) {
-                if (closed.get()) break
+                if (!isActiveSession(myGen)) break
                 delay(120L)
                 continue
             }
             synchronized(controllerLock) {
+                if (!isActiveSession(myGen)) return
                 controller.onUserSpeechFinal(transcript)
                 publishLocked()
             }
             val turnHandler = onChainedUserTurn
             if (turnHandler == null) {
                 synchronized(controllerLock) {
+                    if (!isActiveSession(myGen)) return
                     controller.setMuted(mutedFlag.get())
                     publishLocked()
                 }
@@ -1109,14 +1406,15 @@ internal class LiveVoiceMediaSession(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (err: Exception) {
-                    failSession(err.message?.let(::sanitizeLiveVoiceErrorMessage) ?: "生成语音回复失败")
+                    failSession(err.message?.let(::sanitizeLiveVoiceErrorMessage) ?: "生成语音回复失败", expectedGen = myGen)
                     break
                 }
-            if (!reply.isNullOrEmpty() && !closed.get()) {
-                streamChainedSpeak(profile, reply)
+            if (!reply.isNullOrEmpty() && isActiveSession(myGen)) {
+                streamChainedSpeak(profile, reply, myGen)
             }
-            if (!closed.get()) {
+            if (isActiveSession(myGen)) {
                 synchronized(controllerLock) {
+                    if (!isActiveSession(myGen)) return
                     if (controller.phase == LiveVoiceCallPhase.INTERRUPTED_BARGE_IN) {
                         controller.resumeListeningAfterBargeIn()
                     } else if (controller.phase != LiveVoiceCallPhase.ERROR && controller.phase != LiveVoiceCallPhase.ENDED) {
@@ -1131,21 +1429,23 @@ internal class LiveVoiceMediaSession(
     private suspend fun streamChainedTranscribeOnce(
         profile: String,
         capture: LiveVoiceAudioCapture,
+        myGen: Long,
     ): String? {
         val gateway = nativeGateway
         return if (gateway != null) {
             val scoped = gateway.withProfile(profile)
-            scoped.withVoiceSocket(VoiceStreamPath.Input, { !closed.get() }) { wire ->
-                driveTranscribeOnNativeSocket(wire, capture)
+            scoped.withVoiceSocket(VoiceStreamPath.Input, { isActiveSession(myGen) }) { wire ->
+                driveTranscribeOnNativeSocket(wire, capture, myGen)
             }
         } else {
-            driveTranscribeOnDirectOriginSocket(profile, capture)
+            driveTranscribeOnDirectOriginSocket(profile, capture, myGen)
         }
     }
 
     private suspend fun driveTranscribeOnNativeSocket(
         wire: NativeVoiceSocket,
         capture: LiveVoiceAudioCapture,
+        myGen: Long,
     ): String? =
         coroutineScope {
             wire.send(JSONObject().put("sample_rate", capture.sampleRate))
@@ -1154,6 +1454,7 @@ internal class LiveVoiceMediaSession(
                 launch(Dispatchers.IO) {
                     pumpMicUntilUtteranceEnd(
                         capture = capture,
+                        myGen = myGen,
                         sendAudio = { bytes -> wire.send(bytes.toByteString()) },
                         sendEos = {
                             wire.send(JSONObject().put("eos", true))
@@ -1163,13 +1464,14 @@ internal class LiveVoiceMediaSession(
                 }
             try {
                 var finalText: String? = null
-                while (finalText == null && !closed.get()) {
+                while (finalText == null && isActiveSession(myGen)) {
                     val frame = wire.receive() as? VoiceFrame.Control ?: break
                     when (frame.data.lvString("type")) {
                         "partial" -> {
                             val partial = frame.data.lvString("text").orEmpty()
                             if (partial.isNotEmpty() && !endSent.get()) {
                                 synchronized(controllerLock) {
+                                    if (!isActiveSession(myGen)) return@synchronized
                                     controller.onUserSpeechPartial(partial)
                                     publishLocked()
                                 }
@@ -1194,6 +1496,7 @@ internal class LiveVoiceMediaSession(
     private suspend fun driveTranscribeOnDirectOriginSocket(
         profile: String,
         capture: LiveVoiceAudioCapture,
+        myGen: Long,
     ): String? =
         coroutineScope {
             val url =
@@ -1253,11 +1556,14 @@ internal class LiveVoiceMediaSession(
             var pumpJob: Job? = null
             try {
                 withTimeoutOrNull(15_000L) { opened.await() } ?: throw ApiException("语音转写通道连接超时", 504)
+                currentCoroutineContext().ensureActive()
+                if (!isActiveSession(myGen)) return@coroutineScope null
                 ws.send(JSONObject().put("sample_rate", capture.sampleRate).toString())
                 pumpJob =
                     launch(Dispatchers.IO) {
                         pumpMicUntilUtteranceEnd(
                             capture = capture,
+                            myGen = myGen,
                             sendAudio = { bytes ->
                                 if (ws.queueSize() <= MAX_LIVE_WS_QUEUE_BYTES) ws.send(bytes.toByteString())
                             },
@@ -1269,12 +1575,13 @@ internal class LiveVoiceMediaSession(
                     }
                 var finalText: String? = null
                 for (msg in frames) {
-                    if (closed.get()) break
+                    if (!isActiveSession(myGen)) break
                     when (msg.lvString("type")) {
                         "partial" -> {
                             val partial = msg.lvString("text").orEmpty()
                             if (partial.isNotEmpty() && !endSent.get()) {
                                 synchronized(controllerLock) {
+                                    if (!isActiveSession(myGen)) return@synchronized
                                     controller.onUserSpeechPartial(partial)
                                     publishLocked()
                                 }
@@ -1299,13 +1606,14 @@ internal class LiveVoiceMediaSession(
 
     private suspend fun pumpMicUntilUtteranceEnd(
         capture: LiveVoiceAudioCapture,
+        myGen: Long,
         sendAudio: suspend (ByteArray) -> Unit,
         sendEos: suspend () -> Unit,
     ) {
         var heardSpeech = false
         var sentAnyBytes = false
         var lastVoiceMs = clock()
-        while (currentCoroutineContext().isActive && !closed.get()) {
+        while (currentCoroutineContext().isActive && isActiveSession(myGen)) {
             capture.captureProblem()?.let { problem -> throw IOException(problem) }
             val chunk = capture.read()
             if (chunk == null || chunk.isEmpty()) {
@@ -1343,24 +1651,38 @@ internal class LiveVoiceMediaSession(
     private suspend fun streamChainedSpeak(
         profile: String,
         replyText: String,
+        myGen: Long,
     ) {
         synchronized(controllerLock) {
+            if (!isActiveSession(myGen)) return
             controller.onAssistantSpeechChunk(replyText, isFinal = false)
             publishLocked()
         }
         val gateway = nativeGateway
         if (gateway != null) {
             val scoped = gateway.withProfile(profile)
-            scoped.withVoiceSocket(VoiceStreamPath.Output, { !closed.get() }) { wire ->
-                activeSpeakNativeSocket.set(wire)
+            scoped.withVoiceSocket(VoiceStreamPath.Output, { isActiveSession(myGen) }) { wire ->
+                val wireInstalled =
+                    synchronized(lifecycleLock) {
+                        if (isActiveSession(myGen)) {
+                            activeSpeakNativeSocket.set(wire)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                if (!wireInstalled) {
+                    runCatching { wire.close() }
+                    return@withVoiceSocket
+                }
                 try {
                     wire.send(JSONObject().put("text", replyText).put("done", true))
                     var currentRate = DEFAULT_LIVE_OUTPUT_RATE
                     var done = false
-                    while (!done && !closed.get()) {
+                    while (!done && isActiveSession(myGen)) {
                         when (val frame = wire.receive()) {
                             is VoiceFrame.Audio -> {
-                                val playback = ensurePlayback(currentRate)
+                                val playback = ensurePlayback(currentRate, myGen) ?: break
                                 playback.write(frame.bytes.toByteArray())
                             }
                             is VoiceFrame.Control -> {
@@ -1372,7 +1694,7 @@ internal class LiveVoiceMediaSession(
                                                 ?.toInt()
                                                 ?.coerceIn(8_000, 48_000)
                                                 ?: DEFAULT_LIVE_OUTPUT_RATE
-                                        ensurePlayback(currentRate)
+                                        if (ensurePlayback(currentRate, myGen) == null) break
                                     }
                                     "end", "fallback" -> done = true
                                 }
@@ -1385,10 +1707,10 @@ internal class LiveVoiceMediaSession(
                 }
             }
         } else {
-            driveSpeakOnDirectOriginSocket(profile, replyText)
+            driveSpeakOnDirectOriginSocket(profile, replyText, myGen)
         }
         synchronized(controllerLock) {
-            if (controller.phase == LiveVoiceCallPhase.SPEAKING) {
+            if (isActiveSession(myGen) && controller.phase == LiveVoiceCallPhase.SPEAKING) {
                 controller.onAssistantSpeechChunk(replyText, isFinal = true)
                 publishLocked()
             }
@@ -1398,6 +1720,7 @@ internal class LiveVoiceMediaSession(
     private suspend fun driveSpeakOnDirectOriginSocket(
         profile: String,
         replyText: String,
+        myGen: Long,
     ) {
         val url = buildVoiceStreamUrl(origin = origin, path = VoiceStreamPath.Output, profile = profile)
         val opened = CompletableDeferred<Unit>()
@@ -1453,17 +1776,33 @@ internal class LiveVoiceMediaSession(
                     }
                 },
             )
-        activeSpeakDirectSocket.set(ws)
+        val wsInstalled =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen)) {
+                    activeSpeakDirectSocket.set(ws)
+                    true
+                } else {
+                    false
+                }
+            }
+        if (!wsInstalled) {
+            incoming.cancel()
+            runCatching { ws.close(1000, "cancelled") }
+            return
+        }
         try {
             withTimeoutOrNull(15_000L) { opened.await() } ?: throw ApiException("语音播报通道连接超时", 504)
+            currentCoroutineContext().ensureActive()
+            if (!isActiveSession(myGen)) return
             ws.send(JSONObject().put("text", replyText).put("done", true).toString())
             var currentRate = DEFAULT_LIVE_OUTPUT_RATE
             for (frame in incoming) {
                 currentCoroutineContext().ensureActive()
-                if (closed.get()) break
+                if (!isActiveSession(myGen)) break
                 when (frame) {
                     is VoiceFrame.Audio -> {
-                        ensurePlayback(currentRate).write(frame.bytes.toByteArray())
+                        val playback = ensurePlayback(currentRate, myGen) ?: break
+                        playback.write(frame.bytes.toByteArray())
                     }
                     is VoiceFrame.Control -> {
                         when (frame.data.lvString("type")) {
@@ -1474,7 +1813,7 @@ internal class LiveVoiceMediaSession(
                                         ?.toInt()
                                         ?.coerceIn(8_000, 48_000)
                                         ?: DEFAULT_LIVE_OUTPUT_RATE
-                                ensurePlayback(currentRate)
+                                if (ensurePlayback(currentRate, myGen) == null) break
                             }
                             "end", "fallback" -> break
                         }
@@ -1488,44 +1827,114 @@ internal class LiveVoiceMediaSession(
         }
     }
 
-    private fun ensurePlayback(sampleRate: Int): LiveVoiceAudioPlayback {
-        val current = playbackRef.get()
-        if (current != null && current.sampleRate == sampleRate) return current
+    private fun ensurePlayback(
+        sampleRate: Int,
+        myGen: Long,
+    ): LiveVoiceAudioPlayback? {
+        val existing =
+            synchronized(lifecycleLock) {
+                if (!isActiveSession(myGen)) return null
+                playbackRef.get()
+            }
+        if (existing != null && existing.sampleRate == sampleRate) return existing
         val replacement = playbackFactory(sampleRate)
-        val previous = playbackRef.getAndSet(replacement)
-        if (previous !== replacement) runCatching { previous?.close() }
+        val (installed, displaced) =
+            synchronized(lifecycleLock) {
+                if (isActiveSession(myGen)) {
+                    val prev = playbackRef.getAndSet(replacement)
+                    true to prev
+                } else {
+                    false to null
+                }
+            }
+        if (!installed) {
+            runCatching { replacement.close() }
+            return null
+        }
+        if (displaced !== replacement) runCatching { displaced?.close() }
         return replacement
     }
 
-    private fun failSession(reason: String) {
-        lastErrorRef.set(reason)
-        synchronized(controllerLock) {
-            controller.fail(reason)
-            publishLocked()
-        }
-    }
+    private class DrainedResources(
+        val rtc: GptLiveWebRtcSession?,
+        val speakJob: Job?,
+        val job: Job?,
+        val directSocket: WebSocket?,
+        val speakDirectSocket: WebSocket?,
+        val speakNativeSocket: NativeVoiceSocket?,
+        val capture: LiveVoiceAudioCapture?,
+        val playback: LiveVoiceAudioPlayback?,
+        val router: LiveVoiceAudioRouter?,
+    )
 
-    private fun stopResourcesOnly() {
-        transportConnectedFlag.set(false)
-        activeSpeakJob.getAndSet(null)?.cancel()
-        activeJob.getAndSet(null)?.cancel()
-        activeWebRtcRef.getAndSet(null)?.let { rtc ->
+    private fun resetLifecycle(
+        markClosed: Boolean,
+        configureActive: (() -> Unit)? = null,
+    ): Pair<Long, DrainedResources> =
+        synchronized(lifecycleLock) {
+            val gen = sessionGeneration.incrementAndGet()
+            closed.set(markClosed)
+            transportConnectedFlag.set(false)
+            webRtcScopeRef.set(null)
+            val drained =
+                DrainedResources(
+                    rtc = activeWebRtcRef.getAndSet(null),
+                    speakJob = activeSpeakJob.getAndSet(null),
+                    job = activeJob.getAndSet(null),
+                    directSocket = activeDirectSocket.getAndSet(null),
+                    speakDirectSocket = activeSpeakDirectSocket.getAndSet(null),
+                    speakNativeSocket = activeSpeakNativeSocket.getAndSet(null),
+                    capture = captureRef.getAndSet(null),
+                    playback = playbackRef.getAndSet(null),
+                    router = audioRouterRef.getAndSet(null),
+                )
+            configureActive?.invoke()
+            gen to drained
+        }
+
+    private fun drainMediaHandlesLocked(): DrainedResources =
+        DrainedResources(
+            rtc = null,
+            speakJob = null,
+            job = null,
+            directSocket = null,
+            speakDirectSocket = null,
+            speakNativeSocket = null,
+            capture = captureRef.getAndSet(null),
+            playback = playbackRef.getAndSet(null),
+            router = audioRouterRef.getAndSet(null),
+        )
+
+    private fun closeDrainedResources(drained: DrainedResources) {
+        drained.rtc?.let { rtc ->
             runCatching { rtc.stopAudioImmediately() }
             runCatching { rtc.close("stopped") }
         }
-        activeDirectSocket.getAndSet(null)?.let { ws -> runCatching { ws.close(1000, "stopped") } }
-        activeSpeakDirectSocket.getAndSet(null)?.let { ws ->
+        drained.speakJob?.cancel()
+        drained.job?.cancel()
+        drained.directSocket?.let { ws -> runCatching { ws.close(1000, "stopped") } }
+        drained.speakDirectSocket?.let { ws ->
             runCatching { ws.send("""{"stop":true}""") }
             runCatching { ws.close(1000, "stopped") }
         }
-        activeSpeakNativeSocket.getAndSet(null)?.let { wire -> runCatching { wire.close() } }
-        closeMediaHandlesOnly()
+        drained.speakNativeSocket?.let { wire -> runCatching { wire.close() } }
+        drained.capture?.let { runCatching { it.close() } }
+        drained.playback?.let { runCatching { it.close() } }
+        drained.router?.let { runCatching { it.close() } }
     }
 
-    private fun closeMediaHandlesOnly() {
-        captureRef.getAndSet(null)?.let { runCatching { it.close() } }
-        playbackRef.getAndSet(null)?.let { runCatching { it.close() } }
-        audioRouterRef.getAndSet(null)?.let { runCatching { it.close() } }
+    private fun failSession(
+        reason: String,
+        expectedRtc: GptLiveWebRtcSession? = null,
+        expectedGen: Long? = null,
+    ) {
+        synchronized(controllerLock) {
+            if (expectedGen != null && !isActiveSession(expectedGen)) return
+            if (expectedRtc != null && (closed.get() || activeWebRtcRef.get() !== expectedRtc)) return
+            lastErrorRef.set(reason)
+            controller.fail(reason)
+            publishLocked()
+        }
     }
 
     private fun snapshotLocked(): LiveVoiceMediaSnapshot =
