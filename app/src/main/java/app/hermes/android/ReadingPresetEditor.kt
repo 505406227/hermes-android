@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -124,18 +123,17 @@ internal fun ReadingPresetEditor(
         }
     }
     if (customized && confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text("恢复阅读预设？") },
-            text = { Text("将清除各项修改，并开启所有阅读选项。其他提示词保持不变。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmReset = false
-                    expanded = null
-                    save(value.restoreReadingPreset())
-                }) { Text("恢复") }
+        SettingsConfirmDialog(
+            title = "恢复阅读预设？",
+            impact = "将清除各项修改，并开启所有阅读选项。其他提示词保持不变。",
+            confirmLabel = "恢复",
+            destructive = true,
+            onConfirm = {
+                confirmReset = false
+                expanded = null
+                save(value.restoreReadingPreset())
             },
-            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("取消") } },
+            onDismiss = { confirmReset = false },
         )
     }
 }

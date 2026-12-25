@@ -146,17 +146,6 @@ internal fun ProfileSettingsAssistance(
     }
     ProfileSettingsLayout("自动化", onBack, scrollState = scroll) {
         val bot = profile ?: account?.api?.nativeGateway?.currentProfile
-        if (account != null && bot != null && signedIn) {
-            SettingsControlSection("操作手机") {
-                if (guiding) {
-                    GuideRunningRow()
-                } else {
-                    ProfileSettingsRow("允许操作手机", bot, iconRes = R.drawable.ic_phone_assist_page) {
-                        PhoneAssist.guide(context, GuideSource(account, bot))
-                    }
-                }
-            }
-        }
         SettingsControlSection("手动操作") {
             ProfileSettingSwitch(
                 "手动读取页面",
@@ -176,6 +165,12 @@ internal fun ProfileSettingsAssistance(
         }
         if (account != null && signedIn && bot != null) {
             key(account, bot) { PhoneFolderPanel(account, bot) }
+        } else {
+            SettingsSectionHeader("允许的文件夹")
+            SettingsNoticeCard(
+                text = "连接并登录后可配置允许助手访问的文件夹。",
+                tone = HermesBadgeTone.Neutral,
+            )
         }
         SettingsSectionHeader("手动分享")
         SettingsSegmentedGroup {

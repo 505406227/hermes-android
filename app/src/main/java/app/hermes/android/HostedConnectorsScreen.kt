@@ -7,16 +7,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
@@ -48,6 +44,7 @@ internal fun HostedConnectorsScreen(
     beforeSend: () -> Unit = {},
     onOpenAuthUrl: ((HttpUrl) -> Boolean)? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -268,16 +265,20 @@ internal fun HostedConnectorsScreen(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     op.targets.firstNotNullOfOrNull { it.connectUrl }?.let { url ->
-                        Button(
+                        HermesButton(
+                            text = "打开浏览器授权",
                             onClick = {
                                 if (!openAuth(url)) {
                                     error = "无法打开系统浏览器进行授权，请检查已安装的浏览器"
                                 }
                             },
-                        ) { Text("打开浏览器授权") }
+                            style = HermesButtonStyle.Primary,
+                        )
                     }
-                    FilledTonalButton(
+                    HermesButton(
+                        text = "同步授权结果",
                         enabled = !busy,
+                        style = HermesButtonStyle.Tonal,
                         onClick = {
                             busy = true
                             scope.launch {
@@ -298,9 +299,11 @@ internal fun HostedConnectorsScreen(
                                 }
                             }
                         },
-                    ) { Text("同步授权结果") }
-                    TextButton(
+                    )
+                    HermesButton(
+                        text = "取消",
                         enabled = !busy,
+                        style = HermesButtonStyle.Text,
                         onClick = {
                             busy = true
                             scope.launch {
@@ -322,17 +325,17 @@ internal fun HostedConnectorsScreen(
                                 }
                             }
                         },
-                    ) { Text("取消") }
+                    )
                 }
             }
         }
 
         if (loading && listResult == null) {
-            SettingsProgress()
+            HermesShimmerList(count = 4, lines = 2)
             return@ProfileSettingsLayout
         }
         if (listResult?.available == false) {
-            SettingsNoticeCard("当前服务器或账号未启用托管 OAuth 连接器（需要支持 connectors.* RPC 并完成 Nous 授权）。")
+            SettingsNoticeCard("当前服务器或账号未启用托管连接器。")
             return@ProfileSettingsLayout
         }
 
@@ -361,6 +364,7 @@ internal fun HostedConnectorsScreen(
                     Switch(
                         checked = connectorEnabled,
                         enabled = !busy && currentPolicy != null,
+                        colors = hermesSwitchColors(LocalPalette.current),
                         onCheckedChange = { enabled ->
                             applyPolicyChange(
                                 HostedConnectorPolicyChange.ToggleConnector(detailSlug, enabled),
@@ -370,18 +374,21 @@ internal fun HostedConnectorsScreen(
                     )
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    HermesButton(
+                        text = "连接新账号",
                         enabled = !busy,
                         onClick = {
                             connectAliasDialogSlug = detailSlug
                             connectAliasInput = ""
                             connectDialogError = null
                         },
-                    ) { Text("连接新账号") }
-                    OutlinedButton(
+                    )
+                    HermesButton(
+                        text = "刷新工具列表",
+                        style = HermesButtonStyle.Tonal,
                         enabled = !loadingTools,
                         onClick = { scope.launch { refreshTools(detailSlug, force = true) } },
-                    ) { Text("刷新工具列表") }
+                    )
                 }
             }
 
@@ -403,16 +410,20 @@ internal fun HostedConnectorsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
+                                HermesButton(
+                                    text = "重命名",
+                                    style = HermesButtonStyle.Tonal,
                                     enabled = !busy,
                                     onClick = {
                                         renameAccountTarget = account
                                         renameAliasInput = account.alias.orEmpty()
                                         renameDialogError = null
                                     },
-                                ) { Text("重命名") }
+                                )
                                 if (account.status != HostedConnectorAccountStatus.ACTIVE) {
-                                    FilledTonalButton(
+                                    HermesButton(
+                                        text = "重新授权",
+                                        style = HermesButtonStyle.Tonal,
                                         enabled = !busy,
                                         onClick = {
                                             startOAuth(
@@ -421,12 +432,15 @@ internal fun HostedConnectorsScreen(
                                                 connectionId = account.connectionId,
                                             )
                                         },
-                                    ) { Text("重新授权") }
+                                    )
                                 }
-                                TextButton(
+                                HermesButton(
+                                    text = "移除",
+                                    style = HermesButtonStyle.Text,
+                                    destructive = true,
                                     enabled = !busy,
                                     onClick = { removeAccountTarget = account },
-                                ) { Text("移除", color = MaterialTheme.colorScheme.error) }
+                                )
                             }
                         }
                     }
@@ -435,17 +449,14 @@ internal fun HostedConnectorsScreen(
 
             SettingsControlSection("工具权限策略") {
                 if (currentPolicy != null) {
-                    val layerSummary =
-                        currentPolicy.layers.joinToString(" → ") { "${it.kind}:${it.body.mode.label}" }
                     Text(
-                        "生效模式：${currentPolicy.effective.body.mode.label}" +
-                            if (layerSummary.isNotBlank()) "（$layerSummary）" else "",
+                        "生效模式：${currentPolicy.effective.body.mode.label}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (loadingTools) {
-                    SettingsProgress()
+                    HermesShimmerList(count = 2, lines = 2)
                 } else {
                     val tools = toolsListing?.tools.orEmpty()
                     if (tools.isEmpty()) {
@@ -456,7 +467,9 @@ internal fun HostedConnectorsScreen(
                                 .filter { it.facet == HostedConnectorToolFacet.DESTRUCTIVE }
                                 .map { it.slug }
                         if (destructiveSlugs.isNotEmpty() && currentPolicy != null) {
-                            OutlinedButton(
+                            HermesButton(
+                                text = "一键禁用全部高危破坏性工具",
+                                style = HermesButtonStyle.Tonal,
                                 enabled = !busy,
                                 onClick = {
                                     val nextDisabled = (disabledTools + destructiveSlugs).toList()
@@ -465,7 +478,7 @@ internal fun HostedConnectorsScreen(
                                         "已禁用全部高危破坏性工具",
                                     )
                                 },
-                            ) { Text("一键禁用全部高危破坏性工具") }
+                            )
                         }
                         tools.forEach { tool ->
                             val enabled = tool.slug !in disabledTools
@@ -487,6 +500,7 @@ internal fun HostedConnectorsScreen(
                                 Switch(
                                     checked = enabled,
                                     enabled = !busy && currentPolicy != null,
+                                    colors = hermesSwitchColors(LocalPalette.current),
                                     onCheckedChange = { allow ->
                                         val nextDisabled =
                                             if (allow) disabledTools - tool.slug else disabledTools + tool.slug
@@ -512,7 +526,14 @@ internal fun HostedConnectorsScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            val categories = remember(catalog) { catalog.map { it.category }.filter(String::isNotBlank).distinct().sorted() }
+            val categories =
+                remember(catalog) {
+                    catalog
+                        .map { it.category }
+                        .filter(String::isNotBlank)
+                        .distinct()
+                        .sorted()
+                }
             if (categories.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
@@ -561,7 +582,11 @@ internal fun HostedConnectorsScreen(
                 val accountCount = accounts.count { it.connector == item.slug && !it.disabled }
                 SettingsControlSection(item.name) {
                     if (item.description.isNotBlank()) {
-                        Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            item.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Text(
                         buildList {
@@ -573,12 +598,17 @@ internal fun HostedConnectorsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { selectedSlug = item.slug }) { Text("管理账号与策略") }
+                        HermesButton(
+                            text = "管理账号与策略",
+                            style = HermesButtonStyle.Tonal,
+                            onClick = { selectedSlug = item.slug },
+                        )
                         if (accountCount == 0) {
-                            OutlinedButton(
+                            HermesButton(
+                                text = "连接",
                                 enabled = !busy,
                                 onClick = { startOAuth(item.slug) },
-                            ) { Text("连接") }
+                            )
                         }
                     }
                 }
@@ -589,10 +619,20 @@ internal fun HostedConnectorsScreen(
     connectAliasDialogSlug?.let { slug ->
         val aliasTrimmed = connectAliasInput.trim()
         val aliasValid = aliasTrimmed.isEmpty() || isValidHostedConnectorAlias(aliasTrimmed)
-        AlertDialog(
-            onDismissRequest = { if (!busy) connectAliasDialogSlug = null },
-            title = { Text("连接 $slug 账号") },
-            text = {
+        SettingsConfirmDialog(
+            title = "连接 $slug 账号",
+            confirmLabel = "前往授权",
+            confirmEnabled = !busy && aliasValid,
+            onDismiss = { if (!busy) connectAliasDialogSlug = null },
+            onConfirm = {
+                startOAuth(
+                    slug = slug,
+                    alias = aliasTrimmed.takeIf { it.isNotEmpty() },
+                    onDialogSuccess = { connectAliasDialogSlug = null },
+                    onDialogError = { connectDialogError = it },
+                )
+            },
+            body = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("可为多账号设置别名（小写字母、数字、短横线），留空则使用默认账号名。")
                     OutlinedTextField(
@@ -613,32 +653,36 @@ internal fun HostedConnectorsScreen(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy && aliasValid,
-                    onClick = {
-                        startOAuth(
-                            slug = slug,
-                            alias = aliasTrimmed.takeIf { it.isNotEmpty() },
-                            onDialogSuccess = { connectAliasDialogSlug = null },
-                            onDialogError = { connectDialogError = it },
-                        )
-                    },
-                ) { Text("前往授权") }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { connectAliasDialogSlug = null }) { Text("取消") }
-            },
         )
     }
 
     renameAccountTarget?.let { account ->
         val aliasTrimmed = renameAliasInput.trim()
         val valid = isValidHostedConnectorAlias(aliasTrimmed)
-        AlertDialog(
-            onDismissRequest = { if (!busy) renameAccountTarget = null },
-            title = { Text("重命名连接账号") },
-            text = {
+        SettingsConfirmDialog(
+            title = "重命名连接账号",
+            confirmLabel = "保存",
+            confirmEnabled = !busy && valid,
+            onDismiss = { if (!busy) renameAccountTarget = null },
+            onConfirm = {
+                busy = true
+                renameDialogError = null
+                scope.launch {
+                    try {
+                        client.renameAccount(account.connectionId, aliasTrimmed, beforeSend)
+                        renameAccountTarget = null
+                        notice = "已更新账号别名为 $aliasTrimmed"
+                        refreshOverview()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        renameDialogError = resolveHostedConnectorErrorMessage(e, "重命名失败")
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            body = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = renameAliasInput,
@@ -655,66 +699,35 @@ internal fun HostedConnectorsScreen(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy && valid,
-                    onClick = {
-                        busy = true
-                        renameDialogError = null
-                        scope.launch {
-                            try {
-                                client.renameAccount(account.connectionId, aliasTrimmed, beforeSend)
-                                renameAccountTarget = null
-                                notice = "已更新账号别名为 $aliasTrimmed"
-                                refreshOverview()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (e: Exception) {
-                                renameDialogError = resolveHostedConnectorErrorMessage(e, "重命名失败")
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { renameAccountTarget = null }) { Text("取消") }
-            },
         )
     }
 
     removeAccountTarget?.let { account ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) removeAccountTarget = null },
-            title = { Text("移除托管连接账号？") },
-            text = { Text("将断开 ${account.alias ?: account.label}（${account.connector}）的 OAuth 授权，Agent 将无法再调用该账号下的工具。") },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        val id = account.connectionId
-                        removeAccountTarget = null
-                        busy = true
-                        error = null
-                        scope.launch {
-                            try {
-                                client.removeAccount(id, beforeSend)
-                                notice = "已移除连接账号"
-                                refreshOverview()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (e: Exception) {
-                                error = resolveHostedConnectorErrorMessage(e, "移除失败")
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认移除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { removeAccountTarget = null }) { Text("取消") }
+        SettingsConfirmDialog(
+            title = "移除托管连接账号？",
+            impact = "将断开 ${account.alias ?: account.label}（${account.connector}）的授权，Agent 将无法再调用该账号下的工具。",
+            confirmLabel = "确认移除",
+            destructive = true,
+            confirmEnabled = !busy,
+            onDismiss = { if (!busy) removeAccountTarget = null },
+            onConfirm = {
+                val id = account.connectionId
+                removeAccountTarget = null
+                busy = true
+                error = null
+                scope.launch {
+                    try {
+                        client.removeAccount(id, beforeSend)
+                        notice = "已移除连接账号"
+                        refreshOverview()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        error = resolveHostedConnectorErrorMessage(e, "移除失败")
+                    } finally {
+                        busy = false
+                    }
+                }
             },
         )
     }

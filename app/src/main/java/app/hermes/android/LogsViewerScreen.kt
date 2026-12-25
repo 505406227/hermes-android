@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
@@ -77,6 +79,7 @@ internal fun LogsViewerScreen(
     onOpenFailedTask: (taskRef: String) -> Unit = {},
     onBack: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     BackHandler(enabled = !isSplitPane, onBack = onBack)
@@ -183,7 +186,7 @@ internal fun LogsViewerScreen(
                     selected = state.componentFilter == null,
                     onClick = { onSelectComponent(null) },
                 )
-                state.availableComponents.take(12).forEach { comp ->
+                state.availableComponents.forEach { comp ->
                     HermesFilterChip(
                         label = comp,
                         selected = state.componentFilter == comp,
@@ -208,22 +211,26 @@ internal fun LogsViewerScreen(
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("实时", fontSize = 10.sp, color = scheme.onSurfaceVariant)
-                Switch(checked = state.liveFollow, onCheckedChange = onToggleLiveFollow)
+                Switch(
+                    checked = state.liveFollow,
+                    onCheckedChange = onToggleLiveFollow,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
             }
         }
 
         // Action bar: Copy / Share / Export / AI Analyze (all fail-closed redacted!)
-        Row(
+        FlowRow(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val hasLines = state.entries.isNotEmpty()
             HermesButton(
-                text = "脱敏复制",
+                text = "复制",
                 style = HermesButtonStyle.Tonal,
                 leadingIcon = AppIconName.Copy,
                 enabled = hasLines,
@@ -233,7 +240,7 @@ internal fun LogsViewerScreen(
                 },
             )
             HermesButton(
-                text = "脱敏分享",
+                text = "分享",
                 style = HermesButtonStyle.Tonal,
                 leadingIcon = AppIconName.Share,
                 enabled = hasLines,
@@ -256,7 +263,7 @@ internal fun LogsViewerScreen(
                 },
             )
             HermesButton(
-                text = "交给 AI 分析",
+                text = "AI 分析",
                 style = HermesButtonStyle.Primary,
                 leadingIcon = AppIconName.Sparkle,
                 enabled = hasLines,
@@ -291,7 +298,13 @@ internal fun LogsViewerScreen(
                 onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                if (state.entries.isEmpty()) {
+                if (state.loading && state.entries.isEmpty()) {
+                    HermesShimmerList(
+                        count = 6,
+                        lines = 2,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                } else if (state.entries.isEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,

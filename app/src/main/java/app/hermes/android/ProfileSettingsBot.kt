@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -231,10 +230,14 @@ internal fun ProfileSettingsBot(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilledTonalButton(onClick = { choosingProfile = true }) { Text("切换 Bot") }
-                FilledTonalButton(onClick = { avatarPage = true }, enabled = book != null && avatarGrant != null) {
-                    Text("头像设置")
-                }
+                HermesButton("切换 Bot", onClick = { choosingProfile = true }, style = HermesButtonStyle.Tonal)
+                HermesButton(
+                    "头像设置",
+                    onClick = { avatarPage = true },
+                    style = HermesButtonStyle.Tonal,
+                    enabled =
+                        book != null && avatarGrant != null,
+                )
             }
         }
         SettingsSectionHeader("资料与模型")

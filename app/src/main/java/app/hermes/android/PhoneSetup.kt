@@ -203,13 +203,13 @@ internal enum class PhoneStartupPhase(
     val label: String,
     val canCancel: Boolean = true,
 ) {
-    BIND("正在读取本机配置"),
+    BIND("正在准备本机设置"),
     CONFIGURE("正在保存模型服务", false),
     FORGET("正在移除配置", false),
-    UNPACK("正在准备本机运行环境"),
+    UNPACK("首次准备运行环境"),
     START("正在启动本机服务"),
     CANCEL("正在停止本机服务", false),
-    VERIFY("正在连接本机 Bot"),
+    VERIFY("正在连接本机对话"),
 }
 
 internal fun phoneStartupPhase(state: String): PhoneStartupPhase =

@@ -44,7 +44,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -82,6 +81,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.hermes.android.designsystem.HermesDesign
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.Dispatchers
@@ -418,7 +418,7 @@ internal fun groupCommandPaletteHits(
     }
     return orderedCategories.map { (category, groupHits) ->
         CommandPaletteResultGroup(
-            title = "${category.labelZh} · ${category.labelEn}",
+            title = category.labelZh,
             category = category,
             hits = groupHits,
         )
@@ -717,8 +717,13 @@ private fun TopSearchResultsBody(
     val category = controller.selectedCategory
     val questionFilter = controller.questionFilter
 
-    var ranked by remember(controller, query, revision) {
+    var ranked by remember(controller) {
         mutableStateOf<List<CommandPaletteSearchHit>?>(null)
+    }
+    LaunchedEffect(controller.visible) {
+        if (controller.visible) {
+            onRefresh?.invoke()
+        }
     }
     LaunchedEffect(controller, query, revision) {
         ranked = controller.allDisplayHits()
@@ -857,7 +862,23 @@ private fun TopSearchResultsBody(
                     }
                     if (notice != null && scrollFilters) {
                         item("notice") {
-                            SettingsNoticeCard(text = notice, tone = HermesBadgeTone.Warning)
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(LocalHermesSemanticColors.current.warningContainer)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = notice,
+                                    color = LocalHermesSemanticColors.current.onWarningContainer,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
 
@@ -981,16 +1002,6 @@ private fun TopSearchResultsBody(
                             }
                         }
                     } else {
-                        if (scopeLabel != null) {
-                            item("scope") {
-                                Text(
-                                    scopeLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
                         if (onSearchHistory != null && query.isNotBlank()) {
                             item("all-history") {
                                 TextButton(
@@ -1008,13 +1019,15 @@ private fun TopSearchResultsBody(
                                 ) { Text("查本机和当前实例中的对话") }
                             }
                         }
-                        if (onRefresh != null && query.isBlank()) {
-                            item("refresh") {
-                                TextButton(onClick = onRefresh) { Text("刷新项目、计划和扩展") }
-                            }
-                        }
                         if (ranked == null) {
-                            item(key = "searching") { ResponseWaitingDots(LocalPalette.current, "正在搜索") }
+                            item(key = "searching") {
+                                HermesShimmerList(
+                                    count = 4,
+                                    lines = 2,
+                                    showLeadingCircle = true,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
                         } else if (groups.isEmpty()) {
                             item(key = "empty") {
                                 CommandPaletteEmptyResults(
@@ -1061,33 +1074,24 @@ private fun TopSearchResultsBody(
 private fun CommandPaletteConfirmDialog(controller: CommandPaletteController) {
     val confirmItem = controller.pendingConfirmation ?: return
     val reviewNumber = controller.confirmationNumber
-    AlertDialog(
-        onDismissRequest = { controller.dismissPendingConfirmation(reviewNumber) },
-        title = {
-            Text(if (confirmItem.target is CommandPaletteTarget.SelectModel) "切换当前模型？" else confirmItem.title)
-        },
-        text = {
+    HermesConfirmDialog(
+        title = if (confirmItem.target is CommandPaletteTarget.SelectModel) "切换当前模型？" else confirmItem.title,
+        confirmLabel =
+            when (confirmItem.target) {
+                is CommandPaletteTarget.SelectModel -> "确认切换"
+                is CommandPaletteTarget.RunSystemAction -> "打开"
+                else -> "确认执行"
+            },
+        cancelLabel = "取消",
+        onConfirm = { controller.confirmPending(confirmItem, reviewNumber) },
+        onDismiss = { controller.dismissPendingConfirmation(reviewNumber) },
+        body = {
             Text(
                 confirmItem.confirmationMessage ?: "确认执行「${confirmItem.title}」吗？",
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        },
-        dismissButton = {
-            TextButton(onClick = { controller.dismissPendingConfirmation(reviewNumber) }) {
-                Text("取消")
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { controller.confirmPending(confirmItem, reviewNumber) }) {
-                Text(
-                    when (confirmItem.target) {
-                        is CommandPaletteTarget.SelectModel -> "确认切换"
-                        is CommandPaletteTarget.RunSystemAction -> "打开"
-                        else -> "确认执行"
-                    },
-                )
-            }
         },
     )
 }
@@ -1236,7 +1240,7 @@ private fun TopSearchTimelineNodeRow(
         }
         if (onToggleBookmark != null) {
             HermesIconButton(
-                icon = if (node.bookmarked) AppIconName.Star else AppIconName.StarOff,
+                icon = if (node.bookmarked) AppIconName.StarFill else AppIconName.Star,
                 contentDescription = if (node.bookmarked) "取消重点标记" else "标记为重点提问",
                 compact = true,
                 selected = node.bookmarked,

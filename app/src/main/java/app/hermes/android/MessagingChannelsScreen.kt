@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -60,6 +62,7 @@ internal fun MessagingChannelsScreen(
     profile: String? = null,
     onBack: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<MessagingPlatformsSnapshot?>(null) }
     var pairing by remember { mutableStateOf<PairingSnapshot?>(null) }
@@ -157,9 +160,6 @@ internal fun MessagingChannelsScreen(
         refreshing = refreshing,
         onRefresh = { revision++ },
     ) {
-        profile?.takeIf(String::isNotBlank)?.let { targetProfile ->
-            SettingsNoticeCard("当前作用域：Agent @$targetProfile 的独立消息渠道配置", tone = HermesBadgeTone.Secondary)
-        }
         banner?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
         error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
@@ -217,7 +217,7 @@ internal fun MessagingChannelsScreen(
 
         val current = snapshot
         if (current == null && refreshing) {
-            SettingsProgress()
+            HermesShimmerList(count = 4, lines = 2)
             return@ProfileSettingsLayout
         }
 
@@ -395,7 +395,7 @@ private fun channelStateBadge(item: MessagingPlatformItem): Pair<String, HermesB
         item.state == "gateway_stopped" -> "网关未运行" to HermesBadgeTone.Neutral
         !item.enabled -> "已停用" to HermesBadgeTone.Neutral
         !item.configured -> "待配置" to HermesBadgeTone.Warning
-        else -> item.state to HermesBadgeTone.Neutral
+        else -> "未连接" to HermesBadgeTone.Neutral
     }
 
 @Composable
@@ -437,15 +437,17 @@ private fun MessagingPlatformDetailScreen(
         backEnabled = !busy,
     ) {
         val (badgeText, badgeTone) = channelStateBadge(platform)
-        SettingsNoticeCard(
-            text =
-                buildString {
-                    append("当前状态：$badgeText")
-                    platform.errorMessage?.let { append("\n最近错误：$it") }
-                    platform.ingressUrl?.let { append("\n回调地址：$it") }
-                },
-            tone = badgeTone,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HermesTonalBadge(text = badgeText, tone = badgeTone, tabular = false)
+            platform.ingressUrl?.let { url ->
+                Text(url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        platform.errorMessage?.let { SettingsNoticeCard("最近错误：$it", tone = HermesBadgeTone.Danger) }
         saveFeedback?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Success) }
         error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
         testResult?.let { result ->
@@ -464,7 +466,7 @@ private fun MessagingPlatformDetailScreen(
                 tone = tone,
             )
         }
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
 
         if (platform.id == "telegram") {
             HermesButton(
@@ -486,7 +488,14 @@ private fun MessagingPlatformDetailScreen(
             title = "启用 ${platform.displayTitle}",
             subtitle = if (platform.relayExclusive) "团队网关独占该渠道，开启直连可能与中继冲突" else "保存后将尝试自动通知网关热加载",
             modifier = Modifier.hermesSegmentedCard(0, 1),
-            trailingContent = { Switch(checked = enabled, onCheckedChange = null, enabled = !busy) },
+            trailingContent = {
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = null,
+                    enabled = !busy,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
+            },
             enabled = !busy,
             onClick = { enabled = !enabled },
         )
@@ -899,31 +908,28 @@ private fun MessagingPairingAndRelaySection(
     }
 
     confirmRevoke?.let { user ->
-        AlertDialog(
-            onDismissRequest = { confirmRevoke = null },
-            title = { Text("撤销配对授权？") },
-            text = { Text("将移除 ${user.platform} 用户 ${user.username.ifBlank { user.userId }} 的访问权限。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmRevoke = null
-                        busy = true
-                        scope.launch {
-                            try {
-                                client.revokePairing(user.platform, user.userId, profile = profile)
-                                onChanged("已撤销 ${user.userId} 的配对授权")
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (ex: Exception) {
-                                onError(ex.message ?: "撤销授权失败")
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认撤销") }
+        SettingsConfirmDialog(
+            title = "撤销配对授权？",
+            impact = "将移除 ${user.platform} 用户 ${user.username.ifBlank { user.userId }} 的访问权限。",
+            confirmLabel = "确认撤销",
+            destructive = true,
+            onDismiss = { confirmRevoke = null },
+            onConfirm = {
+                confirmRevoke = null
+                busy = true
+                scope.launch {
+                    try {
+                        client.revokePairing(user.platform, user.userId, profile = profile)
+                        onChanged("已撤销 ${user.userId} 的配对授权")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (ex: Exception) {
+                        onError(ex.message ?: "撤销授权失败")
+                    } finally {
+                        busy = false
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text("取消") } },
         )
     }
 }

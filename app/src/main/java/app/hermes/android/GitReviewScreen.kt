@@ -51,8 +51,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesBannerAction
 import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 
@@ -163,6 +166,7 @@ internal fun GitReviewScreen(
     onDismissReceipt: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scheme = MaterialTheme.colorScheme
     val semantic = LocalHermesSemanticColors.current
     BackHandler(enabled = !isSplitPane, onBack = onBack)
@@ -220,8 +224,7 @@ internal fun GitReviewScreen(
             ) {
                 GitInlineBanner(
                     text = state.error ?: GIT_REVOKED_MESSAGE,
-                    containerColor = semantic.dangerContainer,
-                    contentColor = semantic.onDangerContainer,
+                    tone = HermesStateTone.Error,
                     horizontalPadding = 0.dp,
                 )
                 HermesButton(text = "返回", style = HermesButtonStyle.Tonal, onClick = onBack)
@@ -557,8 +560,7 @@ private fun GitStatusBannerHost(
         !state.busyAction.isNullOrBlank() ->
             GitInlineBanner(
                 text = state.busyAction,
-                containerColor = scheme.secondaryContainer,
-                contentColor = scheme.onSecondaryContainer,
+                tone = HermesStateTone.Live,
                 tag = "git-busy-banner",
             )
         state.receipt != null ->
@@ -572,15 +574,13 @@ private fun GitStatusBannerHost(
         !state.error.isNullOrBlank() ->
             GitInlineBanner(
                 text = state.error,
-                containerColor = semantic.dangerContainer,
-                contentColor = semantic.onDangerContainer,
+                tone = HermesStateTone.Error,
                 tag = "git-error-banner",
             )
         !state.notice.isNullOrBlank() ->
             GitInlineBanner(
                 text = state.notice,
-                containerColor = semantic.successContainer,
-                contentColor = semantic.onSuccessContainer,
+                tone = HermesStateTone.Ok,
                 tag = "git-notice-banner",
             )
     }
@@ -1171,10 +1171,13 @@ private fun GitPendingActionDialog(
                         "\n注意：该文件属于原有未提交改动，并非本轮新增。"
                     else -> ""
                 }
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("确认撤销文件修改") },
+                title = { Text("确认撤销文件修改", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
                     Text(
                         "$targetLine\n文件：${action.file}\n\n" +
@@ -1182,14 +1185,17 @@ private fun GitPendingActionDialog(
                     )
                 },
                 confirmButton = { HermesButton("确认撤销", style = HermesButtonStyle.Danger, onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
         }
-        is GitPendingAction.RevertAll ->
+        is GitPendingAction.RevertAll -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("确认撤销工作区全部修改") },
+                title = { Text("确认撤销工作区全部修改", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
                     Text(
                         "$targetLine\n影响范围：已暂存 ${action.stagedCount} · 未暂存 ${action.unstagedCount} · 未跟踪 ${action.untrackedCount}\n\n" +
@@ -1197,37 +1203,49 @@ private fun GitPendingActionDialog(
                     )
                 },
                 confirmButton = { HermesButton("确认撤销全部", style = HermesButtonStyle.Danger, onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
-        is GitPendingAction.Push ->
+        }
+        is GitPendingAction.Push -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("确认推送到远端") },
+                title = { Text("确认推送到远端", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
                     val aheadHint =
                         if (action.ahead > 0) "领先远端 ${action.ahead} 个提交" else "领先 0 个提交（若为新分支将建立远端追踪）"
                     Text("$targetLine\n状态：$aheadHint\n\n推送将更新远端分支，确认继续？")
                 },
                 confirmButton = { HermesButton("确认推送", onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
-        is GitPendingAction.CreatePr ->
+        }
+        is GitPendingAction.CreatePr -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("确认创建 Pull Request") },
+                title = { Text("确认创建 Pull Request", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
-                    Text("$targetLine\n待推送提交：${action.ahead}\n\n将推送当前分支并调用 gh pr create --fill 创建 PR，确认继续？")
+                    Text("$targetLine\n待推送提交：${action.ahead}\n\n将推送当前分支并创建 PR，确认继续？")
                 },
                 confirmButton = { HermesButton("创建 PR", onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
-        is GitPendingAction.SwitchBranch ->
+        }
+        is GitPendingAction.SwitchBranch -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("确认切换分支") },
+                title = { Text("确认切换分支", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
                     Text(
                         "$targetLine\n切换至：${action.branch}\n\n" +
@@ -1235,13 +1253,17 @@ private fun GitPendingActionDialog(
                     )
                 },
                 confirmButton = { HermesButton("继续切换", onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
-        is GitPendingAction.SwitchToWorktreeForBranch ->
+        }
+        is GitPendingAction.SwitchToWorktreeForBranch -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("切换到已有工作树") },
+                title = { Text("切换到已有工作树", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
                     Text(
                         "分支 ${action.branch} 已在另一个工作树检出：\n${action.worktreePath}\n\n" +
@@ -1249,13 +1271,17 @@ private fun GitPendingActionDialog(
                     )
                 },
                 confirmButton = { HermesButton("切换工作树", onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
-        is GitPendingAction.RemoveWorktree ->
+        }
+        is GitPendingAction.RemoveWorktree -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("确认移除工作树") },
+                title = { Text("确认移除工作树", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = {
                     val activeHint =
                         if (action.isActiveWorktree) "\n注意：这是当前正在查看的工作树，移除后将自动切回主工作树。" else ""
@@ -1268,17 +1294,22 @@ private fun GitPendingActionDialog(
                     }
                 },
                 confirmButton = { HermesButton("移除", style = HermesButtonStyle.Danger, onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
-        is GitPendingAction.AddWorktreeForceDisk ->
+        }
+        is GitPendingAction.AddWorktreeForceDisk -> {
+            val dialogScheme = MaterialTheme.colorScheme
             AlertDialog(
                 modifier = Modifier.testTag("git-confirm-dialog"),
+                containerColor = dialogScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
                 onDismissRequest = onDismiss,
-                title = { Text("磁盘空间不足") },
+                title = { Text("磁盘空间不足", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
                 text = { Text("$targetLine\n\n${action.lowDisk.message}") },
                 confirmButton = { HermesButton("忽略空间限制并创建", style = HermesButtonStyle.Danger, onClick = onConfirm) },
-                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+                dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
             )
+        }
     }
 }
 
@@ -1326,10 +1357,13 @@ private fun GitCommitDialog(
     val displayMessage = if (onMessageChange != null) message else localMessage
     var alsoPush by remember(targetSummary) { mutableStateOf(false) }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         modifier = Modifier.testTag("git-commit-dialog"),
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
         onDismissRequest = onDismiss,
-        title = { Text("提交到 $branchName") },
+        title = { Text("提交到 $branchName", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(text = "目标：$targetSummary", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1363,7 +1397,11 @@ private fun GitCommitDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("提交后立即推送", fontSize = 13.sp)
-                    Switch(checked = alsoPush, onCheckedChange = { alsoPush = it })
+                    Switch(
+                        checked = alsoPush,
+                        onCheckedChange = { alsoPush = it },
+                        colors = hermesSwitchColors(LocalPalette.current),
+                    )
                 }
             }
         },
@@ -1374,7 +1412,7 @@ private fun GitCommitDialog(
                 onClick = { onConfirm(displayMessage.trim(), alsoPush) },
             )
         },
-        dismissButton = { HermesButton("取消", style = HermesButtonStyle.Text, onClick = onDismiss) },
+        dismissButton = { HermesButton("取消", style = HermesButtonStyle.Tonal, onClick = onDismiss) },
     )
 }
 
@@ -1396,9 +1434,12 @@ private fun GitBranchPickerDialog(
         }
     val normActive = remember(activeRepoPath) { normalizeGitRepoPath(activeRepoPath) }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("切换分支") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("切换分支", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (sectionError != null) {
@@ -1458,9 +1499,12 @@ private fun GitWorktreeDialog(
     onDismiss: () -> Unit,
 ) {
     val normActive = remember(activePath) { normalizeGitRepoPath(activePath) }
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Git 工作树") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("Git 工作树", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (sectionError != null) {
@@ -1521,9 +1565,12 @@ private fun GitAddWorktreeDialog(
     var base by remember(defaultBase) { mutableStateOf(defaultBase) }
     var existingBranch by remember { mutableStateOf("") }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新建工作树") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("新建工作树", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("目录名（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1577,9 +1624,12 @@ private fun GitRepoPickerDialog(
     val normActive = remember(activeRepoPath) { normalizeGitRepoPath(activeRepoPath) }
     var customPath by remember(activeRepoPath) { mutableStateOf("") }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("切换 Git 仓库") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("切换 Git 仓库", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (discoveredRepos.isNotEmpty()) {
@@ -1627,36 +1677,29 @@ private fun GitReceiptBanner(
     onReconcileRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val semantic = LocalHermesSemanticColors.current
-    val (bg, fg) =
+    val tone =
         when (receipt) {
-            is TaskReceipt.Completed -> semantic.successContainer to semantic.onSuccessContainer
-            is TaskReceipt.Refused -> semantic.dangerContainer to semantic.onDangerContainer
+            is TaskReceipt.Completed -> HermesStateTone.Ok
+            is TaskReceipt.Refused -> HermesStateTone.Error
             is TaskReceipt.Unconfirmed,
             is TaskReceipt.Acknowledged,
-            -> semantic.warningContainer to semantic.onWarningContainer
+            -> HermesStateTone.Warn
         }
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(bg)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag("git-receipt-banner"),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(text = receipt.message, color = fg, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val actions =
+        buildList {
             if (needsReconciliation || receipt is TaskReceipt.Unconfirmed || receipt is TaskReceipt.Acknowledged) {
-                HermesButton("刷新核对", style = HermesButtonStyle.Tonal, enabled = !loading, onClick = onReconcileRefresh)
+                add(HermesBannerAction(label = "刷新状态", enabled = !loading, onClick = onReconcileRefresh))
             }
             if (!needsReconciliation) {
-                HermesButton("知道了", style = HermesButtonStyle.Text, onClick = onDismiss)
+                add(HermesBannerAction(label = "知道了", onClick = onDismiss))
             }
         }
-    }
+    HermesStateBanner(
+        title = receipt.message,
+        tone = tone,
+        actions = actions,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("git-receipt-banner"),
+    )
 }
 
 @Composable
@@ -1699,21 +1742,16 @@ private fun GitGuidanceCard(
 @Composable
 private fun GitInlineBanner(
     text: String,
-    containerColor: Color,
-    contentColor: Color,
+    tone: HermesStateTone,
     horizontalPadding: Dp = 16.dp,
     tag: String? = null,
 ) {
-    Box(
+    HermesStateBanner(
+        title = text,
+        tone = tone,
         modifier =
             Modifier
-                .fillMaxWidth()
                 .padding(horizontal = horizontalPadding, vertical = 4.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(containerColor)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
                 .then(if (tag != null) Modifier.testTag(tag) else Modifier),
-    ) {
-        Text(text = text, color = contentColor, fontSize = 12.sp)
-    }
+    )
 }

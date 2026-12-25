@@ -51,7 +51,7 @@ internal fun OnboardingFlowScreen(
     var showBots by rememberSaveable { mutableStateOf(false) }
     var problem by remember(activeBot, availableBots) { mutableStateOf<String?>(null) }
     val dims = HermesDesign.dimens
-    ProfileSettingsLayout(title = "使用帮助", onBack = onClose) {
+    ProfileSettingsLayout(title = "使用指南", onBack = onClose) {
         Column(
             Modifier.fillMaxWidth().testTag("usage-help"),
             verticalArrangement = Arrangement.spacedBy(dims.spacing.sm),
@@ -102,9 +102,9 @@ internal fun OnboardingFlowScreen(
                 }
                 SettingsSectionHeader("连接和权限")
                 SettingsSegmentedGroup {
-                    ProfileSettingsRow("配置模型供应商", index = 0, count = 3) { onOpen(ParityRoute.Providers) }
-                    ProfileSettingsRow("管理 Bot 和默认模型", index = 1, count = 3, onClick = onManageBot)
-                    ProfileSettingsRow("手机配对与授权", index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
+                    ProfileSettingsRow("配置 AI 服务商与密钥", index = 0, count = 3) { onOpen(ParityRoute.Providers) }
+                    ProfileSettingsRow("管理助手和默认模型", index = 1, count = 3, onClick = onManageBot)
+                    ProfileSettingsRow("手机数据权限", index = 2, count = 3) { onOpen(ParityRoute.MobileGrants) }
                 }
             }
             ProfileSettingsRow("切换运行方式或服务器", onClick = onSwitchServer)
@@ -121,7 +121,11 @@ internal fun OnboardingFlowScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("连续尝试手势未完成时提示", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = settings.hintsEnabled, onCheckedChange = null)
+                Switch(
+                    checked = settings.hintsEnabled,
+                    onCheckedChange = null,
+                    colors = hermesSwitchColors(LocalPalette.current),
+                )
             }
             TextButton(onClick = { showTips = !showTips }) { Text(if (showTips) "收起操作提示" else "重看操作提示") }
             if (showTips) {

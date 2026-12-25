@@ -46,6 +46,7 @@ internal fun ProfileSettingsLocation(
     onPreview: () -> Unit,
     available: Boolean = true,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val access = rememberPhoneLocationAccess()
     val active = available && value.everyEnabled && value.location

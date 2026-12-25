@@ -13,7 +13,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,7 +25,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesBannerAction
+import app.hermes.android.designsystem.HermesEmptyState
+import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -259,6 +262,7 @@ internal fun MobileProjectsScreen(
                 catalog.refresh()
             },
             restore = target.original?.archived == true,
+            botLabels = profiles.summaries.mapValues { it.value.label },
         )
         return
     }
@@ -286,6 +290,7 @@ internal fun MobileProjectsScreen(
             onUnauthorized = onUnauthorized,
             onBack = { organizing = false },
             onSuccess = { organizing = false },
+            ownerLabel = profiles.summaries[project.profile]?.label ?: project.profile,
         )
         return
     }
@@ -335,21 +340,34 @@ internal fun MobileProjectsScreen(
                         )
                     }
                     if (browser?.showing == true) {
-                        ProjectFilePane(browser, access, onUnauthorized)
+                        ProjectFilePane(
+                            browser = browser,
+                            access = access,
+                            onUnauthorized = onUnauthorized,
+                            ownerLabel = profiles.summaries[project.profile]?.label ?: project.profile,
+                        )
                     } else {
                         sessionState.SaveableStateProvider(project.key) {
-                            ProjectDetails(gateway, catalog, listing, rows, { onOpen(it, project) }, onUnauthorized)
+                            ProjectDetails(
+                                gateway = gateway,
+                                catalog = catalog,
+                                listing = listing,
+                                rows = rows,
+                                onOpen = { onOpen(it, project) },
+                                onUnauthorized = onUnauthorized,
+                                botLabel = profiles.summaries[project.profile]?.label ?: project.profile,
+                                botLabels = profiles.summaries.mapValues { it.value.label },
+                            )
                         }
                     }
                 }
             }
         } else {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("搜索项目或 Bot") },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                singleLine = true,
+            CatalogSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = "搜索项目或 Bot",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
             val latestById =
                 buildMap {
@@ -367,12 +385,35 @@ internal fun MobileProjectsScreen(
                     Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item {
-                        when {
-                            catalog.loading && matching.isEmpty() -> SettingsProgress()
-                            grants.isEmpty() -> Text("暂无可用 Bot")
-                            catalog.failures > 0 && matching.isEmpty() -> TextButton(onClick = { catalog.refresh() }) { Text("重试") }
-                            matching.isEmpty() -> Text(if (query.isBlank()) "暂无项目" else "未找到匹配的项目")
+                    if (matching.isEmpty()) {
+                        item {
+                            when {
+                                catalog.loading ->
+                                    HermesShimmerList(
+                                        count = 4,
+                                        lines = 2,
+                                        showLeadingCircle = true,
+                                    )
+                                grants.isEmpty() ->
+                                    HermesEmptyState(
+                                        icon = HermesIcon.Bot,
+                                        title = "暂无可用 Bot",
+                                        description = "先连接或授权 Bot 后即可查看项目",
+                                    )
+                                catalog.failures > 0 ->
+                                    HermesEmptyState(
+                                        icon = HermesIcon.Folder,
+                                        title = "项目列表加载失败",
+                                        description = "请检查连接后重试",
+                                        primaryAction = HermesBannerAction(label = "重试", onClick = { catalog.refresh() }),
+                                    )
+                                else ->
+                                    HermesEmptyState(
+                                        icon = if (query.isBlank()) HermesIcon.Folder else HermesIcon.Search,
+                                        title = if (query.isBlank()) "暂无项目" else "未找到匹配的项目",
+                                        description = if (query.isBlank()) "点击右上角新建项目或下拉刷新" else "试试更换搜索关键词",
+                                    )
+                            }
                         }
                     }
                     items(matching, key = { it.project.key }) { card ->
@@ -460,6 +501,8 @@ private fun ProjectDetails(
     rows: List<MessageFeedRow>,
     onOpen: (MessageFeedRow) -> Unit,
     onUnauthorized: () -> Unit,
+    botLabel: String = listing.project.profile,
+    botLabels: Map<String, String> = emptyMap(),
 ) {
     val project = listing.project
     var search by rememberSaveable(project.id, project.profile) { mutableStateOf("") }
@@ -474,11 +517,11 @@ private fun ProjectDetails(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                Text(project.profile, color = MaterialTheme.colorScheme.primary)
+                Text(botLabel, color = MaterialTheme.colorScheme.primary)
                 if (project.description.isNotBlank()) Text(project.description)
                 project.record?.let { record ->
                     val permitted = catalog.visible.filter { catalog.grants[it] != null }.toSet()
-                    Text("共享成员 · ${record.sharingSummary(permitted)}", style = MaterialTheme.typography.bodySmall)
+                    Text("共享成员 · ${record.sharingSummary(permitted, botLabels)}", style = MaterialTheme.typography.bodySmall)
                 }
                 val primary = project.record?.primary
                 if (primary != null) {
@@ -488,21 +531,30 @@ private fun ProjectDetails(
                 } else if (project.directories.isNotEmpty()) {
                     Text(project.directories.distinct().joinToString(" · "))
                 }
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    label = { Text("搜索项目会话") },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    singleLine = true,
+                CatalogSearchBar(
+                    query = search,
+                    onQueryChange = { search = it },
+                    placeholder = "搜索项目会话",
+                    modifier = Modifier.padding(vertical = 8.dp),
                 )
             }
             items(matches, key = { it.key }) { row -> ProfileSettingsRow(row.item.title, row.summary.preview) { onOpen(row) } }
             if (matches.isEmpty()) {
                 item {
                     when {
-                        empty == null -> SettingsProgress()
-                        available.isEmpty() -> Text(empty)
-                        else -> Text("没有匹配的会话")
+                        empty == null -> HermesShimmerList(count = 3, lines = 2)
+                        available.isEmpty() ->
+                            HermesEmptyState(
+                                icon = HermesIcon.Inbox,
+                                title = empty,
+                                description = "下拉刷新或新建项目会话",
+                            )
+                        else ->
+                            HermesEmptyState(
+                                icon = HermesIcon.Search,
+                                title = "没有匹配的会话",
+                                description = "试试更换搜索关键词",
+                            )
                     }
                 }
             }

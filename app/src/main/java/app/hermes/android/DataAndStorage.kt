@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesWallpaperKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -141,9 +141,12 @@ private fun TemporaryFileRows(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Button(onClick = { remove(selected) }, enabled = enabled && bytes > 0, modifier = Modifier.fillMaxWidth()) {
-        Text("清理 ${Formatter.formatShortFileSize(context, bytes)}")
-    }
+    HermesButton(
+        text = "清理 ${Formatter.formatShortFileSize(context, bytes)}",
+        onClick = { remove(selected) },
+        enabled = enabled && bytes > 0,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -151,6 +154,7 @@ internal fun DataAndStorage(
     access: StorageAccess,
     onBack: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val context = LocalContext.current
     val resolver = context.contentResolver
     val scope = rememberCoroutineScope()
@@ -347,7 +351,11 @@ internal fun DataAndStorage(
     ) {
         report?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Warning) }
         val snapshot = summary
-        if (busy || snapshot == null) SettingsProgress()
+        if (snapshot == null) {
+            HermesShimmerList(count = 4, lines = 2)
+        } else if (busy) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
+        }
         if (snapshot != null) {
             TemporaryFileRows(snapshot.temporary, choices, { choices = it }, !busy && !checking, { revision++ }) { selected ->
                 val reviewed = snapshot.temporary
@@ -412,34 +420,33 @@ internal fun DataAndStorage(
 
     deleting?.let { part ->
         val snapshot = summary ?: return@let
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("清理${part.label}？") },
-            text = { Text(part.description) },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = null
-                    execute("清理未完成，请重新检查。") {
-                        val done =
-                            withContext(Dispatchers.IO) {
-                                if (!access.current()) return@withContext false
-                                when (part) {
-                                    OfflinePart.Photos -> access.photos?.clear(requireNotNull(snapshot.photos)) == true
-                                    OfflinePart.Workspace -> {
-                                        val caches = access.workbench.savedPreviews()
-                                        caches.sumOf { it.offlineCount() } == snapshot.workspaceRows &&
-                                            caches.all { access.current() && it.clearOffline() }
-                                    }
-                                    else -> access.search.removeOffline(requireNotNull(snapshot.chat), part)
+        SettingsConfirmDialog(
+            title = "清理${part.label}？",
+            impact = part.description,
+            confirmLabel = "确认清理",
+            destructive = true,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                deleting = null
+                execute("清理未完成，请重新检查。") {
+                    val done =
+                        withContext(Dispatchers.IO) {
+                            if (!access.current()) return@withContext false
+                            when (part) {
+                                OfflinePart.Photos -> access.photos?.clear(requireNotNull(snapshot.photos)) == true
+                                OfflinePart.Workspace -> {
+                                    val caches = access.workbench.savedPreviews()
+                                    caches.sumOf { it.offlineCount() } == snapshot.workspaceRows &&
+                                        caches.all { access.current() && it.clearOffline() }
                                 }
+                                else -> access.search.removeOffline(requireNotNull(snapshot.chat), part)
                             }
-                        if (access.current()) {
-                            report = if (done) null else "部分记录未清理，请重试。"
-                            revision++
                         }
+                    if (access.current()) {
+                        report = if (done) null else "部分记录未清理，请重试。"
+                        revision++
                     }
-                }) { Text("确认清理") }
+                }
             },
         )
     }
@@ -471,7 +478,7 @@ internal fun PersonalSettingsReview(
     ) {
         if (report != null) SettingsNoticeCard(report)
         if (same) SettingsNoticeCard("与当前配置相同")
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         if (review != null && review.skipped > 0) SettingsNoticeCard("${review.skipped} 个不支持的项目将跳过")
         if (review?.imageMissing == true) SettingsNoticeCard("个人配置没有附带图片，应用后将使用纯色背景。")
         if (before == null || before.appearance != contents.appearance) {

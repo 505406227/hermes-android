@@ -101,6 +101,16 @@ private fun AdvancedModelWorkspace.editFallback(
         val validEnv = env.isBlank() || Regex("[A-Za-z_][A-Za-z0-9_]*").matches(env.trim())
         ModelEditorPane(if (item == null) "添加备用模型" else "编辑备用模型", ::close) {
             if (item?.preserved != null) ModelSettingNote("此项保留了其他配置。要更换服务地址，请新建备用模型。")
+            SubModelCatalogPickerButton(
+                catalog = modelCatalog,
+                provider = provider,
+                model = model,
+                enabled = addressAllowed,
+                onSelect = { chosenProvider, chosenModel ->
+                    provider = chosenProvider
+                    model = chosenModel
+                },
+            )
             ModelSettingField("服务商 ID", provider, addressAllowed) { provider = it }
             ModelSettingField("模型 ID", model, writable) { model = it }
             ModelSettingField("接口地址，可留空", address, addressAllowed) { address = it }
@@ -305,6 +315,16 @@ private fun AdvancedModelWorkspace.editTask(slot: AuxiliaryTaskSlot) {
                     address = ""
                     effort = null
                 }, enabled = writable) { Text("恢复自动选择") }
+                SubModelCatalogPickerButton(
+                    catalog = modelCatalog,
+                    provider = provider,
+                    model = model,
+                    enabled = writable,
+                    onSelect = { chosenProvider, chosenModel ->
+                        provider = chosenProvider
+                        model = chosenModel
+                    },
+                )
                 ModelSettingField("服务商 ID", provider, writable) { provider = it }
                 ModelSettingField("模型 ID", model, writable) { model = it }
                 ModelSettingField("接口地址，可留空", address, writable) { address = it }

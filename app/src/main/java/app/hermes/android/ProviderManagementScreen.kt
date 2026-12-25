@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -21,8 +22,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,6 +81,7 @@ internal fun ProviderManagementScreen(
     onOpenVerificationUrl: (String) -> Boolean = { false },
     initialProvider: String? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val page = modelPageGate(client.access, "模型服务商", onBack) ?: return
     val scope = rememberCoroutineScope()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -287,7 +292,9 @@ internal fun ProviderManagementScreen(
             enabled = !busy,
         ) { choose(ProviderTab.entries[it]) }
         ModelAccessNotice(client.access, page)
-        if (loading || busy) SettingsProgress()
+        if (loading || busy) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
+        }
         if (page.remote) errorNotice?.let { ModelFeedback(it, error = true) }
         statusNotice?.let { ModelFeedback(it) }
         val ready = page.remote && !busy && !loading && errorNotice == null
@@ -586,7 +593,7 @@ internal fun ProviderManagementScreen(
             pendingRemoveAccount = null
         }
         ModelEditorPane("${provider.name} 的账号", ::close) {
-            if (list == null && issue == null) SettingsProgress()
+            if (list == null && issue == null) HermesShimmerList(count = 2, lines = 2)
             issue?.let {
                 ModelFeedback(it, error = true)
                 TextButton(onClick = { revision++ }) { Text("重试") }
@@ -813,7 +820,7 @@ private fun OAuthTabContent(
         if (ready) Text("此实例没有可用的账号授权。可在服务商目录中选择密钥。")
         return
     }
-    if (!ready) Text("正在核对授权状态。请刷新后再操作。")
+    if (!ready) Text("正在读取授权状态，请稍后刷新。")
     if (ready && requested != null && providers.none { it.id == requested }) {
         Text("此实例未提供 $requested 的登录方式。可选择其他服务商。")
     }
@@ -1263,7 +1270,7 @@ private fun CatalogSetupDialog(
         }
         if (entry.notes.isNotBlank()) Text(entry.notes, style = MaterialTheme.typography.bodySmall)
         if (entry.quotaEndpointNote.isNotBlank()) Text(entry.quotaEndpointNote, style = MaterialTheme.typography.bodySmall)
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         issue?.let { ModelFeedback(it, error = true) }
         note?.let { ModelFeedback(it) }
         ModelActions {
@@ -1547,7 +1554,7 @@ private fun CustomEndpointEditorDialog(
         )
         ModelToggle("允许 Hermes 读取模型目录", discoverModels, !busy) { discoverModels = it }
         ModelToggle("保存后设为默认模型端点", makeDefault, !busy) { makeDefault = it }
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         issue?.let { ModelFeedback(it, error = true) }
         ModelActions {
             HermesButton("保存", {
@@ -1670,7 +1677,7 @@ private fun OAuthSessionDialog(
             )
         }
         if (interrupted) TextButton(onClick = onCheck, enabled = !busy) { Text("重新核对状态") }
-        if (busy) SettingsProgress()
+        if (busy) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
         problem?.let { ModelFeedback(it, error = true) }
         TextButton(onClick = if (terminal) onClose else onCancel, enabled = !busy) {
             Text(if (terminal) "关闭" else "取消授权")

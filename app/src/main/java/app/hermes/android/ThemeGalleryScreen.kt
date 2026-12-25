@@ -19,17 +19,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -55,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesFontFamilyMode
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesThemePack
 import app.hermes.android.designsystem.HermesThemePackSpec
 import kotlinx.coroutines.CancellationException
@@ -355,7 +354,7 @@ internal fun ThemeGalleryScreen(
 
         CollapsibleAppearanceSection(
             title = "强调色与润色",
-            summary = if (activePack.tintBackground) "$accentSummary · OKLCH 已开启" else accentSummary,
+            summary = if (activePack.tintBackground) "$accentSummary · 背景微调已开启" else accentSummary,
             expanded = showAccentAdvanced,
             onToggle = { showAccentAdvanced = !showAccentAdvanced },
         ) {
@@ -420,23 +419,12 @@ internal fun ThemeGalleryScreen(
                     Text("应用")
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("OKLCH 背景与表面润色", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "保持明暗对比度不变，让背景与卡片随强调色自然协调",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = activePack.tintBackground,
-                    onCheckedChange = { onApplyPack(activePack.copy(tintBackground = it)) },
-                )
-            }
+            ProfileSettingSwitch(
+                title = "背景随强调色微调",
+                supporting = "保持明暗对比度不变，让背景与卡片随强调色自然协调",
+                checked = activePack.tintBackground,
+                onCheckedChange = { onApplyPack(activePack.copy(tintBackground = it)) },
+            )
         }
 
         CollapsibleAppearanceSection(
@@ -481,37 +469,19 @@ internal fun ThemeGalleryScreen(
                 }
             }
         }
-        Text(
-            "导入 VS Code 主题时只读取配色，不执行脚本。所有导入先预览再应用，可在右上角菜单导出含本机壁纸的主题包。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     pendingRemove?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingRemove = null },
-            title = { Text("移除正在使用的主题") },
-            text = {
-                Text(
-                    "移除「${target.spec.displayName}」后，配色将切回「窗光（默认）」，你的字号、字体、动效与壁纸偏好会保留。移除后可点击「撤销」恢复。",
-                )
+        SettingsConfirmDialog(
+            title = "移除正在使用的主题",
+            impact = "移除「${target.spec.displayName}」后，配色将切回「窗光（默认）」，你的字号、字体、动效与壁纸偏好会保留。移除后可点击「撤销」恢复。",
+            confirmLabel = "移除并切回窗光",
+            destructive = true,
+            onConfirm = {
+                pendingRemove = null
+                onRemoveInstalled(target.key)
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRemove = null
-                        onRemoveInstalled(target.key)
-                    },
-                ) {
-                    Text("移除并切回窗光")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRemove = null }) {
-                    Text("取消")
-                }
-            },
+            onDismiss = { pendingRemove = null },
         )
     }
 
@@ -659,9 +629,14 @@ private fun VsCodeMarketplaceSheet(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = ::cancelAllAndDismiss,
         sheetState = sheetState,
+        containerColor = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
             modifier =
@@ -795,9 +770,7 @@ private fun VsCodeMarketplaceSheet(
                     }
                 }
                 if (searching) {
-                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(28.dp))
-                    }
+                    HermesShimmerList(count = 3, lines = 2)
                 }
                 if (results.isNotEmpty()) {
                     val label = cachedQuery.orEmpty().ifBlank { "热门主题" }

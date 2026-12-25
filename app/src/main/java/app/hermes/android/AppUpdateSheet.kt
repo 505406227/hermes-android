@@ -231,6 +231,7 @@ private fun AppUpdateSheet(
     automatic: Boolean,
     dismiss: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val browser = LocalUriHandler.current
@@ -574,9 +575,13 @@ private fun UpdatePackageActions(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (verifying) {
-                    LinearProgressIndicator(modifier = Modifier.weight(1f))
+                    LinearProgressIndicator(modifier = Modifier.weight(1f), trackColor = scheme.surfaceContainerHighest)
                 } else {
-                    LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
+                    LinearProgressIndicator(
+                        progress = { state.progress / 100f },
+                        modifier = Modifier.weight(1f),
+                        trackColor = scheme.surfaceContainerHighest,
+                    )
                 }
                 Text(
                     "${state.progress}%",
@@ -640,13 +645,17 @@ private fun UpdatePackageActions(
             else -> null
         }
     if (preparing) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), trackColor = scheme.surfaceContainerHighest)
     } else if (resume) {
         val total = if (state.totalBytes > 0L) state.totalBytes else target.bytes
         val done = state.downloadedBytes.coerceIn(0L, total)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.weight(1f))
+                LinearProgressIndicator(
+                    progress = { state.progress / 100f },
+                    modifier = Modifier.weight(1f),
+                    trackColor = scheme.surfaceContainerHighest,
+                )
                 Text(
                     "${state.progress}%",
                     style = MaterialTheme.typography.labelLarge.tabular(),

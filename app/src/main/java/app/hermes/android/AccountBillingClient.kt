@@ -1043,7 +1043,12 @@ private fun JSONObject.optNumberDouble(vararg keys: String): Double? {
         val raw = opt(key)
         when (raw) {
             is Number -> raw.toDouble().takeIf(Double::isFinite)?.let { return it }
-            is String -> raw.trim().toDoubleOrNull()?.takeIf(Double::isFinite)?.let { return it }
+            is String ->
+                raw
+                    .trim()
+                    .toDoubleOrNull()
+                    ?.takeIf(Double::isFinite)
+                    ?.let { return it }
         }
     }
     return null
@@ -1062,7 +1067,7 @@ internal fun defaultBillingErrorMessage(code: String): String =
         KnownBillingRefusalCode.TEMPORARILY_UNAVAILABLE,
         -> "结算服务暂时不可用，可安全重试且不会重复扣款"
         KnownBillingRefusalCode.IDEMPOTENCY_CONFLICT -> "检测到冲突的提交请求，请刷新最新账单状态"
-        KnownBillingRefusalCode.INSUFFICIENT_SCOPE -> "需要重新验证账单操作权限（billing:manage）"
+        KnownBillingRefusalCode.INSUFFICIENT_SCOPE -> "需要重新验证账单操作权限"
         KnownBillingRefusalCode.MONTHLY_CAP_EXCEEDED -> "已达到月度支出上限，请在 Portal 调整上限"
         KnownBillingRefusalCode.NO_PAYMENT_METHOD -> "尚未绑定支付方式，请前往 Nous Portal 添加"
         KnownBillingRefusalCode.ORG_ACCESS_DENIED,

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,12 +28,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.HermesWallpaperArea
 
 internal class MessageHomeActions(
@@ -72,6 +73,7 @@ internal fun ConversationPane(
     active: Boolean,
     onNew: () -> Unit,
     showAll: () -> Unit,
+    onRetry: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -104,6 +106,7 @@ internal fun ConversationPane(
                         !profiles.directoryVerified -> null
                         else -> "还没有最近对话"
                     },
+                onRetry = onRetry?.takeIf { profiles.directoryError.isNotBlank() && !profiles.directoryDenied },
             )
         }
     }
@@ -158,7 +161,6 @@ internal fun MobileHome(
     peerCoordinator: GroupPeerCoordinator? = null,
 ) {
     val page = navigation.page
-    val colors = MaterialTheme.colorScheme
     val minimal = mode == UsageMode.Minimal
     val historyActions = remember(page) { ConversationSwipes() }
 
@@ -220,6 +222,7 @@ internal fun MobileHome(
                             emptyText = error ?: if (archived) "暂无归档记录" else "暂无历史对话",
                             active = !covered,
                             swiped = historyActions,
+                            onRetry = home.refresh.takeIf { error != null && !profiles.directoryDenied },
                         )
                     }
                 }
@@ -288,20 +291,12 @@ internal fun MobileHome(
                         )
                         if (navigation.filter == ConversationFilter.Recent && filter == null) home.recheck()
                         state.hint?.let { hint ->
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.surfaceContainerHigh)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    hint,
-                                    color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
+                            HermesStateBanner(
+                                title = hint,
+                                tone = HermesStateTone.Neutral,
+                                icon = HermesIcon.Info,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
                         }
                     },
                 ) {
@@ -346,6 +341,17 @@ internal fun MobileHome(
                                 state = positionState,
                                 active = pager.settledPage == index && !covered,
                                 underNavigation = false,
+                                onRetry =
+                                    if (error != null && !profiles.directoryDenied) {
+                                        {
+                                            if (filter != null && navigation.filter == ConversationFilter.Recent && !catalog.loading) {
+                                                catalog.refresh()
+                                            }
+                                            home.refresh()
+                                        }
+                                    } else {
+                                        null
+                                    },
                             )
                         }
                     }

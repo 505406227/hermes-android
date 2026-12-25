@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -119,9 +120,13 @@ internal fun SkillCuratorSheet(
         }
     }
 
+    val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = sheetScheme.surfaceContainerHigh,
+        contentColor = sheetScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
@@ -139,7 +144,7 @@ internal fun SkillCuratorSheet(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "技能养护器 (Skill Curator)",
+                        text = "技能养护",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -170,7 +175,7 @@ internal fun SkillCuratorSheet(
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
             when {
-                loading && status == null -> SettingsProgress()
+                loading && status == null -> HermesShimmerList(count = 3, lines = 2)
                 section == 0 -> {
                     val cur = status
                     Column(
@@ -217,6 +222,7 @@ internal fun SkillCuratorSheet(
                                         Switch(
                                             checked = cur.paused,
                                             enabled = !busy,
+                                            colors = hermesSwitchColors(LocalPalette.current),
                                             onCheckedChange = { paused ->
                                                 scope.launch {
                                                     busy = true
@@ -235,7 +241,6 @@ internal fun SkillCuratorSheet(
                                                     }
                                                 }
                                             },
-                                            colors = hermesSwitchColors(LocalPalette.current),
                                         )
                                     },
                                 )
@@ -421,7 +426,11 @@ internal fun SkillCuratorSheet(
                             )
                         }
                         if (archivedNodes.isEmpty()) {
-                            SettingsNoticeCard("学习图谱中暂无已归档技能。你也可以发送 /curator list-archived 核对历史归档。")
+                            Text(
+                                "暂无已归档技能。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         } else {
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
@@ -500,9 +509,13 @@ internal fun SkillEditorSheet(
         }
     }
 
+    val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
+        containerColor = sheetScheme.surfaceContainerHigh,
+        contentColor = sheetScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
@@ -618,7 +631,7 @@ internal fun SkillEditorSheet(
             }
 
             if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 3, lines = 2)
             } else {
                 OutlinedTextField(
                     value = content,
@@ -722,9 +735,12 @@ internal fun SkillWriteApprovalDialog(
         }
     }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("技能写入审批") },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("技能写入审批", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -734,20 +750,21 @@ internal fun SkillWriteApprovalDialog(
                 )
                 error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
                 if (loading) {
-                    SettingsProgress()
+                    HermesShimmerList(count = 2, lines = 1)
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "启用 skills.write_approval",
+                            text = "启用技能写入审批",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
                         Switch(
                             checked = enabled,
                             enabled = !busy,
+                            colors = hermesSwitchColors(LocalPalette.current),
                             onCheckedChange = { next ->
                                 scope.launch {
                                     busy = true
@@ -763,7 +780,6 @@ internal fun SkillWriteApprovalDialog(
                                     }
                                 }
                             },
-                            colors = hermesSwitchColors(LocalPalette.current),
                         )
                     }
                 }
@@ -852,9 +868,13 @@ internal fun SkillHubBrowseSheet(
         if (initial == null) loadOfficialOrFeatured() else loading = false
     }
 
+    val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = sheetScheme.surfaceContainerHigh,
+        contentColor = sheetScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
@@ -867,7 +887,7 @@ internal fun SkillHubBrowseSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "技能市场 (Skills Hub)",
+                text = "技能市场",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -946,7 +966,7 @@ internal fun SkillHubBrowseSheet(
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
             if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 3, lines = 2)
             } else if (entries.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
@@ -1094,9 +1114,12 @@ internal fun SkillHubBrowseSheet(
     }
 
     preview?.let { item ->
+        val dialogScheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { preview = null },
-            title = { Text(item.name) },
+            containerColor = dialogScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(item.name, style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
             text = {
                 Column(
                     modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -1125,14 +1148,17 @@ internal fun SkillHubBrowseSheet(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { preview = null }) { Text("关闭") } },
+            confirmButton = { HermesButton("关闭", style = HermesButtonStyle.Tonal, onClick = { preview = null }) },
         )
     }
 
     scan?.let { result ->
+        val dialogScheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { scan = null },
-            title = { Text("安全扫描：${result.name}") },
+            containerColor = dialogScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("安全扫描：${result.name}", style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
             text = {
                 Column(
                     modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -1168,7 +1194,7 @@ internal fun SkillHubBrowseSheet(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { scan = null }) { Text("确定") } },
+            confirmButton = { HermesButton("确定", onClick = { scan = null }) },
         )
     }
 }
@@ -1199,12 +1225,11 @@ internal fun copyTextWithToast(
     context: Context,
     label: String,
     text: String,
-    toastMessage: String,
+    @Suppress("UNUSED_PARAMETER") toastMessage: String,
 ) {
     try {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
     } catch (_: RuntimeException) {
         Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
     }

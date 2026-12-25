@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -75,7 +76,7 @@ private fun <T : Any> ApprovalSetting(
             }
         }
     } else if (accessible && error.isEmpty()) {
-        SettingsProgress()
+        HermesShimmerList(count = 3, lines = 1)
     }
     if (error.isNotEmpty()) {
         SettingsNoticeCard(text = error, tone = HermesBadgeTone.Warning)

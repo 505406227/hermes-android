@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -62,6 +64,7 @@ internal fun PluginCenterScreen(
     focus: RouteFocus? = null,
     onBack: (() -> Unit)? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     var subTab by remember(profile, focus) {
         mutableStateOf(if (focus is RouteFocus.Plugin || focus is RouteFocus.InstallPlugin || focus == RouteFocus.Plugins) 1 else 0)
     }
@@ -141,12 +144,6 @@ private fun ToolsetsPane(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
     ) {
-        item {
-            SettingsNoticeCard(
-                text = "工具集直接写入当前 Bot 的 config.yaml 与 .env，按平台启停内置与插件注册的工具能力。",
-                tone = HermesBadgeTone.Neutral,
-            )
-        }
         notice?.let { msg -> item { SettingsNoticeCard(msg, tone = HermesBadgeTone.Success) } }
         error?.let { msg ->
             item {
@@ -165,7 +162,7 @@ private fun ToolsetsPane(
             }
         }
         if (loading && toolsets.isEmpty()) {
-            item { SettingsProgress() }
+            item { HermesShimmerList(count = 4, lines = 2) }
         } else if (shown.isEmpty()) {
             item { SettingsNoticeCard(if (filter == null) "暂无可配置的工具集" else "未找到这个工具集。请刷新。") }
         } else {
@@ -189,6 +186,7 @@ private fun ToolsetsPane(
                             Switch(
                                 checked = item.enabled,
                                 enabled = busyName == null,
+                                colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
                                     scope.launch {
                                         busyName = item.name
@@ -209,7 +207,6 @@ private fun ToolsetsPane(
                                         }
                                     }
                                 },
-                                colors = hermesSwitchColors(LocalPalette.current),
                             )
                         }
                     },
@@ -328,9 +325,13 @@ private fun ToolsetConfigSheet(
 
     LaunchedEffect(profile, toolset.name) { loadDetail() }
 
+    val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
+        containerColor = sheetScheme.surfaceContainerHigh,
+        contentColor = sheetScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         SecureDialogWindowEffect()
@@ -359,7 +360,7 @@ private fun ToolsetConfigSheet(
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
             if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 3, lines = 2)
             } else {
                 val cfg = config
                 if (cfg != null && cfg.providers.isNotEmpty()) {
@@ -417,7 +418,7 @@ private fun ToolsetConfigSheet(
                                                             if (res.needsNousAuth) {
                                                                 "已选择 ${prov.name}（$cap），但当前账号需要 Nous 订阅权限"
                                                             } else {
-                                                                "已将 web.$cap 切换为 ${prov.name}"
+                                                                "已将${if (cap == "search") "搜索" else "抓取"}切换为 ${prov.name}"
                                                             }
                                                         loadDetail()
                                                         onUpdated()
@@ -473,11 +474,11 @@ private fun ToolsetConfigSheet(
                                                 error = null
                                                 try {
                                                     val receipt = client.runToolsetPostSetup(profile, toolset.name, prov.postSetup)
-                                                    notice = "已触发 post-setup：${receipt.key ?: prov.postSetup}"
+                                                    notice = "已执行安装后配置"
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (err: Exception) {
-                                                    error = err.message ?: "post-setup 执行失败"
+                                                    error = err.message ?: "安装后配置执行失败"
                                                 } finally {
                                                     busy = false
                                                 }
@@ -691,6 +692,7 @@ private fun PluginsHubPane(
                             Switch(
                                 checked = cfg.autoApply,
                                 enabled = !busy,
+                                colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enabled ->
                                     scope.launch {
                                         busy = true
@@ -707,7 +709,6 @@ private fun PluginsHubPane(
                                         }
                                     }
                                 },
-                                colors = hermesSwitchColors(LocalPalette.current),
                             )
                         },
                     )
@@ -771,7 +772,7 @@ private fun PluginsHubPane(
         error?.let { item { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) } }
 
         if (loading && hub == null && catalog == null) {
-            item { SettingsProgress() }
+            item { HermesShimmerList(count = 4, lines = 2) }
         } else if (!showCatalog) {
             val plugins = hub?.plugins.orEmpty().filter { filter == null || it.name == filter }
             filter?.let { target ->
@@ -815,6 +816,7 @@ private fun PluginsHubPane(
                             Switch(
                                 checked = plugin.runtimeStatus == "enabled",
                                 enabled = !busy,
+                                colors = hermesSwitchColors(LocalPalette.current),
                                 onCheckedChange = { enable ->
                                     scope.launch {
                                         busy = true
@@ -844,7 +846,6 @@ private fun PluginsHubPane(
                                         }
                                     }
                                 },
-                                colors = hermesSwitchColors(LocalPalette.current),
                             )
                         }
                         if (!plugin.removedReason.isNullOrBlank()) {
@@ -1033,15 +1034,49 @@ private fun PluginsHubPane(
     if (showInstallDialog) {
         var identifier by remember { mutableStateOf(requestedInstall?.let { it.repo ?: it.name }.orEmpty()) }
         var ref by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = {
+        SettingsConfirmDialog(
+            title = "安装 Agent 插件",
+            confirmLabel = "安装",
+            confirmEnabled = !busy && identifier.isNotBlank(),
+            onDismiss = {
                 if (!busy) {
                     showInstallDialog = false
                     requestedInstall = null
                 }
             },
-            title = { Text("安装 Agent 插件") },
-            text = {
+            onConfirm = {
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        val cleanId = identifier.trim()
+                        val cleanRef = ref.trim().ifEmpty { null }
+                        val res = client.installAgentPlugin(identifier = cleanId, ref = cleanRef)
+                        showInstallDialog = false
+                        requestedInstall = null
+                        if (res.consentRequired || res.scanBlocked) {
+                            pendingConsent =
+                                PendingPluginConsent.Install(
+                                    displayName = cleanId,
+                                    identifier = cleanId,
+                                    catalogName = null,
+                                    ref = cleanRef,
+                                    outcome = res,
+                                )
+                        } else {
+                            notice = "已安装插件：${res.pluginName}"
+                            loadAll()
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        error = err.message ?: "安装插件失败"
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            body = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     requestedInstall?.let { request ->
                         Text("来自外部链接 · " + listOfNotNull(request.name, request.source).joinToString(" · "))
@@ -1064,80 +1099,34 @@ private fun PluginsHubPane(
                     )
                 }
             },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = {
-                    showInstallDialog = false
-                    requestedInstall = null
-                }) { Text("取消") }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy && identifier.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = null
-                            try {
-                                val cleanId = identifier.trim()
-                                val cleanRef = ref.trim().ifEmpty { null }
-                                val res = client.installAgentPlugin(identifier = cleanId, ref = cleanRef)
-                                showInstallDialog = false
-                                requestedInstall = null
-                                if (res.consentRequired || res.scanBlocked) {
-                                    pendingConsent =
-                                        PendingPluginConsent.Install(
-                                            displayName = cleanId,
-                                            identifier = cleanId,
-                                            catalogName = null,
-                                            ref = cleanRef,
-                                            outcome = res,
-                                        )
-                                } else {
-                                    notice = "已安装插件：${res.pluginName}"
-                                    loadAll()
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "安装插件失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("安装") }
-            },
         )
     }
 
     confirmRemove?.let { plugin ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmRemove = null },
-            title = { Text("卸载插件 ${plugin.name}？") },
-            text = { Text("卸载后将从当前主机移除该插件文件并停用其扩展能力。") },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmRemove = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = null
-                            try {
-                                client.removeAgentPlugin(plugin.name)
-                                confirmRemove = null
-                                notice = "已卸载插件 ${plugin.name}"
-                                loadAll()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "卸载失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认卸载", color = MaterialTheme.colorScheme.error) }
+        SettingsConfirmDialog(
+            title = "卸载插件 ${plugin.name}？",
+            impact = "卸载后将从当前主机移除该插件文件并停用其扩展能力。",
+            confirmLabel = "确认卸载",
+            destructive = true,
+            confirmEnabled = !busy,
+            onDismiss = { if (!busy) confirmRemove = null },
+            onConfirm = {
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        client.removeAgentPlugin(plugin.name)
+                        confirmRemove = null
+                        notice = "已卸载插件 ${plugin.name}"
+                        loadAll()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        error = err.message ?: "卸载失败"
+                    } finally {
+                        busy = false
+                    }
+                }
             },
         )
     }
@@ -1146,10 +1135,50 @@ private fun PluginsHubPane(
         val outcome = pending.outcome
         val isInstall = pending is PendingPluginConsent.Install
         val verb = if (isInstall) "安装" else "更新"
-        AlertDialog(
-            onDismissRequest = { if (!busy) pendingConsent = null },
-            title = { Text(if (outcome.scanBlocked) "安全扫描警告：${pending.displayName}" else "权限变更确认：${pending.displayName}") },
-            text = {
+        SettingsConfirmDialog(
+            title = if (outcome.scanBlocked) "安全扫描警告：${pending.displayName}" else "权限变更确认：${pending.displayName}",
+            confirmLabel = "确认继续",
+            destructive = outcome.scanBlocked,
+            confirmEnabled = !busy,
+            onDismiss = { if (!busy) pendingConsent = null },
+            onConfirm = {
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        when (pending) {
+                            is PendingPluginConsent.Install -> {
+                                client.installAgentPlugin(
+                                    identifier = pending.identifier,
+                                    catalogName = pending.catalogName,
+                                    force = outcome.scanBlocked,
+                                    ref = pending.ref,
+                                    inspectedSha = outcome.consentSha,
+                                    consentSha = if (outcome.consentRequired) outcome.consentSha else null,
+                                    consentHash = if (outcome.consentRequired) outcome.consentHash else null,
+                                )
+                            }
+                            is PendingPluginConsent.Update -> {
+                                client.updateAgentPlugin(
+                                    name = pending.displayName,
+                                    acceptCapabilities = outcome.consentRequired,
+                                    force = outcome.scanBlocked,
+                                )
+                            }
+                        }
+                        pendingConsent = null
+                        notice = "已确认并$verb ${pending.displayName}"
+                        loadAll()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        error = err.message ?: "${verb}失败"
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            body = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text =
@@ -1164,49 +1193,6 @@ private fun PluginsHubPane(
                         Text("• $w", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-            },
-            dismissButton = { TextButton(enabled = !busy, onClick = { pendingConsent = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = null
-                            try {
-                                when (pending) {
-                                    is PendingPluginConsent.Install -> {
-                                        client.installAgentPlugin(
-                                            identifier = pending.identifier,
-                                            catalogName = pending.catalogName,
-                                            force = outcome.scanBlocked,
-                                            ref = pending.ref,
-                                            inspectedSha = outcome.consentSha,
-                                            consentSha = if (outcome.consentRequired) outcome.consentSha else null,
-                                            consentHash = if (outcome.consentRequired) outcome.consentHash else null,
-                                        )
-                                    }
-                                    is PendingPluginConsent.Update -> {
-                                        client.updateAgentPlugin(
-                                            name = pending.displayName,
-                                            acceptCapabilities = outcome.consentRequired,
-                                            force = outcome.scanBlocked,
-                                        )
-                                    }
-                                }
-                                pendingConsent = null
-                                notice = "已确认并$verb ${pending.displayName}"
-                                loadAll()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "${verb}失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认继续") }
             },
         )
     }
@@ -1260,16 +1246,10 @@ private fun ConnectorsPane(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(HermesSegmentedGap),
     ) {
-        item {
-            SettingsNoticeCard(
-                text = "托管连接器通过 Gateway 的 connectors.* RPC 管理第三方账号 OAuth 授权与访问策略，与 MCP 服务及 Python 插件相互独立。",
-                tone = HermesBadgeTone.Neutral,
-            )
-        }
         if (!client.supportsConnectorsRpc) {
             item {
                 SettingsNoticeCard(
-                    text = "当前页面未绑定实时 Gateway RPC 会话，托管连接器发现与授权需在已连接 Gateway 通道下使用。",
+                    text = "当前页面未连接实时服务通道，请连接后管理托管连接器。",
                     tone = HermesBadgeTone.Warning,
                 )
             }
@@ -1296,7 +1276,7 @@ private fun ConnectorsPane(
             error?.let { item { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) } }
             val activeRows = if (showCatalog) catalog else connectors
             if (loading && activeRows.isEmpty()) {
-                item { SettingsProgress() }
+                item { HermesShimmerList(count = 4, lines = 2) }
             } else if (activeRows.isEmpty()) {
                 item { SettingsNoticeCard(if (showCatalog) "连接器目录暂无条目" else "当前 Bot 暂无已配置的托管连接器") }
             } else {
@@ -1309,7 +1289,7 @@ private fun ConnectorsPane(
                         onClick = { selected = connector },
                         trailingContent = {
                             HermesTonalBadge(
-                                text = connector.status.ifBlank { "可用" },
+                                text = localizeConnectorStatus(connector.status),
                                 tone = if (connector.accounts.isNotEmpty()) HermesBadgeTone.Success else HermesBadgeTone.Neutral,
                                 tabular = false,
                             )
@@ -1390,9 +1370,12 @@ private fun ConnectorDetailDialog(
 
     LaunchedEffect(profile, connector.id) { loadDetails() }
 
+    val dialogScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(connector.name) },
+        containerColor = dialogScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(connector.name, style = MaterialTheme.typography.titleMedium, color = dialogScheme.onSurface) },
         text = {
             Column(
                 modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
@@ -1443,7 +1426,7 @@ private fun ConnectorDetailDialog(
                 )
 
                 if (loading) {
-                    SettingsProgress()
+                    HermesShimmerList(count = 2, lines = 2)
                 } else {
                     Text("已授权账号（${accounts.size}）", style = MaterialTheme.typography.labelMedium)
                     if (accounts.isEmpty()) {
@@ -1477,42 +1460,50 @@ private fun ConnectorDetailDialog(
                 }
             }
         },
-        confirmButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("完成") } },
+        confirmButton = { HermesButton("完成", enabled = !busy, onClick = onDismiss) },
     )
 
     confirmRemoveAccount?.let { acc ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmRemoveAccount = null },
-            title = { Text("移除账号 ${acc.label.ifBlank { acc.id }}？") },
-            text = { Text("移除后该 Bot 将不再使用此账号访问 ${connector.name}。") },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmRemoveAccount = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = null
-                            try {
-                                client.removeConnectorAccount(profile, connector.id, acc.id)
-                                confirmRemoveAccount = null
-                                info = "已移除账号 ${acc.label.ifBlank { acc.id }}"
-                                onChanged("已移除 ${connector.name} 账号")
-                                loadDetails()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                error = err.message ?: "移除账号失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("确认移除", color = MaterialTheme.colorScheme.error) }
+        SettingsConfirmDialog(
+            title = "移除账号 ${acc.label.ifBlank { acc.id }}？",
+            impact = "移除后该 Bot 将不再使用此账号访问 ${connector.name}。",
+            confirmLabel = "确认移除",
+            destructive = true,
+            confirmEnabled = !busy,
+            onDismiss = { if (!busy) confirmRemoveAccount = null },
+            onConfirm = {
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        client.removeConnectorAccount(profile, connector.id, acc.id)
+                        confirmRemoveAccount = null
+                        info = "已移除账号 ${acc.label.ifBlank { acc.id }}"
+                        onChanged("已移除 ${connector.name} 账号")
+                        loadDetails()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        error = err.message ?: "移除账号失败"
+                    } finally {
+                        busy = false
+                    }
+                }
             },
         )
     }
 }
+
+private fun localizeConnectorStatus(raw: String): String =
+    when (raw.trim().lowercase()) {
+        "connected", "active" -> "已连接"
+        "disconnected", "unconfigured" -> "未连接"
+        "expired", "needs_reauth", "reauth_required" -> "需重新授权"
+        "pending" -> "待授权"
+        "error", "failed" -> "异常"
+        "" -> "可用"
+        else -> "可用"
+    }
 
 @Composable
 internal fun SecureDialogWindowEffect() {

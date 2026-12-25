@@ -27,6 +27,7 @@ internal fun ProfileSettingsPrompts(
     owner: String? = null,
     onBack: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     key(owner, profile) {
         PromptPreferencesContent(preferences, chatContract, profile, owner.orEmpty(), onBack)
     }

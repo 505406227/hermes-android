@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
@@ -145,7 +146,7 @@ internal fun StarMapScreen(
         HermesPageTopBar("记忆星图 · $label", onBack) {
             HermesIconButton(
                 icon = AppIconName.Share,
-                contentDescription = "分享星图布局 (HML v3)",
+                contentDescription = "分享星图布局",
                 onClick = { showLayoutShareDialog = true },
             )
             HermesIconButton(
@@ -172,7 +173,7 @@ internal fun StarMapScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SettingsNoticeCard(
-                        text = "当前正在预览导入的 HML v3 布局（仅结构，不含个人记忆正文）",
+                        text = "正在预览导入的布局（仅结构，不含记忆正文）",
                         tone = HermesBadgeTone.Primary,
                         modifier = Modifier.weight(1f),
                     )
@@ -262,8 +263,8 @@ internal fun StarMapScreen(
                     .background(MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             if (loading && liveGraph == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    SettingsProgress()
+                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                    HermesShimmerList(count = 4, lines = 2)
                 }
             } else if (filteredGraph.nodes.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -600,9 +601,13 @@ private fun StarMapNodeInspectorSheet(
         }
     }
 
+    val sheetScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
+        containerColor = sheetScheme.surfaceContainerHigh,
+        contentColor = sheetScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { HermesBottomSheetHandle() },
     ) {
         Column(
@@ -665,9 +670,9 @@ private fun StarMapNodeInspectorSheet(
             error?.let { SettingsNoticeCard(it, tone = HermesBadgeTone.Danger) }
 
             if (readOnlyPreview) {
-                SettingsNoticeCard("导入的 HML v3 布局预览不包含正文内容，也不支持编辑或删除。")
+                SettingsNoticeCard("导入的布局预览不包含正文内容，也不支持编辑或删除。")
             } else if (loading) {
-                SettingsProgress()
+                HermesShimmerList(count = 3, lines = 2)
             } else if (editing) {
                 OutlinedTextField(
                     value = draftContent,
@@ -768,41 +773,35 @@ private fun StarMapNodeInspectorSheet(
 
     if (confirmDelete) {
         val isSkill = node.kind == StarMapNodeKind.SKILL
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmDelete = false },
-            title = { Text(if (isSkill) "归档技能 ${node.label}？" else "永久删除该记忆条目？") },
-            text = {
-                Text(
-                    if (isSkill) {
-                        "归档后该技能不会自动加载，但随时可通过技能养护器（/curator restore）恢复。已固定技能需先取消固定。"
-                    } else {
-                        "删除后该条目将从 ${node.memorySource.fileName.ifBlank { "MEMORY.md" }} 永久移除，无法撤销。"
-                    },
-                )
-            },
-            dismissButton = { TextButton(enabled = !busy, onClick = { confirmDelete = false }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = null
-                            try {
-                                client.deleteLearningNode(profile, node.id)
-                                confirmDelete = false
-                                onMutated()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (err: Exception) {
-                                confirmDelete = false
-                                error = err.message ?: "操作失败"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text(if (isSkill) "确认归档" else "确认永久删除", color = MaterialTheme.colorScheme.error) }
+        SettingsConfirmDialog(
+            title = if (isSkill) "归档技能 ${node.label}？" else "永久删除该记忆条目？",
+            impact =
+                if (isSkill) {
+                    "归档后该技能不会自动加载，随时可在技能养护中恢复。已固定技能需先取消固定。"
+                } else {
+                    "删除后该条目将从 ${node.memorySource.fileName.ifBlank { "记忆" }} 永久移除，无法撤销。"
+                },
+            confirmLabel = if (isSkill) "确认归档" else "确认永久删除",
+            destructive = true,
+            confirmEnabled = !busy,
+            onDismiss = { if (!busy) confirmDelete = false },
+            onConfirm = {
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        client.deleteLearningNode(profile, node.id)
+                        confirmDelete = false
+                        onMutated()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        confirmDelete = false
+                        error = err.message ?: "操作失败"
+                    } finally {
+                        busy = false
+                    }
+                }
             },
         )
     }
@@ -824,9 +823,12 @@ private fun StarMapLayoutShareDialog(
     var importText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
 
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("分享星图布局 (HML v3)") },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("分享星图布局", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HermesSegmentedControl(
@@ -837,7 +839,7 @@ private fun StarMapLayoutShareDialog(
                 )
                 if (tab == 0) {
                     SettingsNoticeCard(
-                        text = "隐私保护：HML v3 分享码仅包含节点类型、相对时间位置、使用次数/状态/固定标记、≤64 字标题、分类与连线，绝不包含个人记忆正文。",
+                        text = "隐私保护：分享码仅包含节点类型、相对位置、状态、标题、分类与连线，不包含个人记忆正文。",
                         tone = HermesBadgeTone.Success,
                     )
                     Box(
@@ -854,11 +856,11 @@ private fun StarMapLayoutShareDialog(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         HermesButton(
-                            text = "复制 HML 码",
+                            text = "复制布局码",
                             leadingIcon = AppIconName.Copy,
                             style = HermesButtonStyle.Tonal,
                             modifier = Modifier.weight(1f),
-                            onClick = { copyTextWithToast(context, "Hermes 星图布局码", encoded, "已复制 HML v3 布局码") },
+                            onClick = { copyTextWithToast(context, "Hermes 星图布局码", encoded, "已复制布局码") },
                         )
                         HermesButton(
                             text = "系统分享",
@@ -882,8 +884,8 @@ private fun StarMapLayoutShareDialog(
                             importText = it
                             importError = null
                         },
-                        label = { Text("粘贴 HML v3 分享码") },
-                        placeholder = { Text("HML...") },
+                        label = { Text("粘贴布局分享码") },
+                        placeholder = { Text("粘贴分享码") },
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth(),
@@ -901,7 +903,7 @@ private fun StarMapLayoutShareDialog(
                             val decoded = StarMapShareCodec.decode(importText)
                             onImportPreview(decoded)
                         } catch (err: StarMapShareCodeException) {
-                            importError = err.message ?: "无效的 HML v3 分享码"
+                            importError = err.message ?: "无效的布局分享码"
                         }
                     },
                 ) { Text("解析预览") }
@@ -922,15 +924,23 @@ private fun StarMapRawExportDialog(
     val context = LocalContext.current
     var confirmed by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("导出原始星图与记忆数据") },
-        text = {
+    SettingsConfirmDialog(
+        title = "导出原始星图与记忆数据",
+        confirmLabel = "确认导出 JSON",
+        destructive = true,
+        confirmEnabled = confirmed,
+        onDismiss = onDismiss,
+        onConfirm = {
+            val raw = formatRawStarMapExportJson(graph)
+            copyTextWithToast(context, "Hermes 原始记忆备份", raw, "已复制原始 JSON 备份到剪贴板")
+            onDismiss()
+        },
+        body = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsNoticeCard(
                     text =
-                        "高敏感隐私提醒：原始 JSON 导出将包含你的个人 MEMORY.md 与 USER.md 完整正文（共 ${graph.memory.size} 条），请勿公开分享！" +
-                            "如需分享星图结构，请改用“分享星图布局 (HML v3)”。",
+                        "高敏感隐私提醒：原始 JSON 导出将包含你的个人记忆完整正文（共 ${graph.memory.size} 条），请勿公开分享！" +
+                            "如需分享星图结构，请改用“分享星图布局”。",
                     tone = HermesBadgeTone.Danger,
                 )
                 Row(
@@ -944,17 +954,6 @@ private fun StarMapRawExportDialog(
                     )
                 }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = {
-            TextButton(
-                enabled = confirmed,
-                onClick = {
-                    val raw = formatRawStarMapExportJson(graph)
-                    copyTextWithToast(context, "Hermes 原始记忆备份", raw, "已复制原始 JSON 备份到剪贴板")
-                    onDismiss()
-                },
-            ) { Text("确认导出 JSON") }
         },
     )
 }

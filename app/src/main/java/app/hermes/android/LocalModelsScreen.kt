@@ -1,6 +1,12 @@
 package app.hermes.android
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -12,9 +18,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -513,6 +523,7 @@ internal fun LocalModelsScreen(
     onBack: () -> Unit,
     beforeSend: () -> Unit = {},
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val page = modelPageGate(client.access, "实例模型", onBack) ?: return
     key(client) {
         val scope = rememberCoroutineScope()
@@ -560,7 +571,11 @@ internal fun LocalModelsScreen(
                 host.tab.ordinal,
                 enabled = !host.writing && !host.loading && !host.revoked,
             ) { visit(LocalModelsTab.entries[it]) }
-            if (host.loading || host.writing) SettingsProgress()
+            if (host.loading && host.status == null) {
+                HermesShimmerList(count = 3, lines = 2)
+            } else if (host.loading || host.writing) {
+                HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
+            }
             ModelAccessNotice(client.access, page)
             host.problem?.let { ModelFeedback(it, true) }
             host.progressIssue?.let { ModelFeedback(it, true) }
@@ -573,17 +588,31 @@ internal fun LocalModelsScreen(
                 (status == null || host.staleStatus || host.needsReview) &&
                 (host.tab != LocalModelsTab.JOBS || host.needsReview)
             ) {
-                ModelSettingNote(
-                    if (status == null) {
-                        "查看共享服务和模型文件后，才可更改实例模型。"
-                    } else {
-                        "实例状态可能已变化。请重新读取，再更改模型或服务。"
-                    },
-                )
-                TextButton(
-                    onClick = host::requestRead,
-                    enabled = host.idle && !offline,
-                ) { Text("查看实例模型") }
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .hermesSegmentedCard(index = 0, count = 1)
+                            .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text =
+                            if (status == null) {
+                                "查看共享服务和模型文件后，才可更改实例模型。"
+                            } else {
+                                "实例状态可能已变化。请重新读取，再更改模型或服务。"
+                            },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    HermesButton(
+                        text = "查看实例模型",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = host.idle && !offline,
+                        onClick = host::requestRead,
+                    )
+                }
             }
             when {
                 host.revoked -> Unit

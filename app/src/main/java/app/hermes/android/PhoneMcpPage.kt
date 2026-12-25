@@ -5,11 +5,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -34,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.gateway.PublicLinks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -47,6 +51,7 @@ internal fun PhoneMcpPage(
     initialServer: String? = null,
     close: () -> Unit,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val scope = rememberCoroutineScope()
     val rows = directory.rows
     val busy = directory.changing
@@ -112,7 +117,7 @@ internal fun PhoneMcpPage(
         if (rows == null) {
             item {
                 if (directory.loading || !directory.failed) {
-                    SettingsProgress()
+                    HermesShimmerList(count = 3, lines = 2)
                 } else {
                     Text("无法读取 MCP 服务", color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = ::refresh) { Text("重试") }
@@ -181,6 +186,7 @@ internal fun PhoneMcpPage(
                     .orEmpty()
             }
         val scheme = MaterialTheme.shapes.large
+        val colors = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = {
                 if (!busy) {
@@ -188,7 +194,9 @@ internal fun PhoneMcpPage(
                     close()
                 }
             },
-            title = { Text("添加 MCP 服务") },
+            containerColor = colors.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("添加 MCP 服务", style = MaterialTheme.typography.titleMedium, color = colors.onSurface) },
             text = {
                 val window =
                     (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)
@@ -246,21 +254,27 @@ internal fun PhoneMcpPage(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = {
-                    failed = false
-                    close()
-                }) { Text("取消") }
+                HermesButton(
+                    text = "取消",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !busy,
+                    onClick = {
+                        failed = false
+                        close()
+                    },
+                )
             },
             confirmButton = {
-                TextButton(
+                HermesButton(
+                    text = "添加",
                     enabled = writable && endpoint != null && nativeProfileName.matches(label) && entries.none { it.name == label },
                     onClick = {
-                        val host = endpoint?.host ?: return@TextButton
+                        val host = endpoint?.host ?: return@HermesButton
                         change({ list -> list + PhoneServer(label, host, true) }) {
                             manager.add(label, url, secret.text.toString().trim())
                         }
                     },
-                ) { Text("添加") }
+                )
             },
         )
     }
@@ -270,9 +284,18 @@ internal fun PhoneMcpPage(
             failed = false
             if (confirm) confirm = false else selected = null
         }
+        val colors = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = ::back,
-            title = { Text(if (confirm) "移除 ${server.name}？" else server.name) },
+            containerColor = colors.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    if (confirm) "移除 ${server.name}？" else server.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+            },
             text = {
                 if (directory.needsCheck) {
                     TextButton(onClick = ::refresh, enabled = !directory.loading) { Text("核对服务列表") }
@@ -288,7 +311,7 @@ internal fun PhoneMcpPage(
                                 Text("无法读取工具", color = MaterialTheme.colorScheme.error)
                                 TextButton(onClick = { toolRevision++ }) { Text("重试") }
                             }
-                            current == null -> SettingsProgress()
+                            current == null -> HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(16.dp))
                             current.isEmpty() -> Text("暂无可用工具")
                             else -> current.forEach { Text(it, Modifier.padding(top = 8.dp)) }
                         }
@@ -296,12 +319,22 @@ internal fun PhoneMcpPage(
                 }
             },
             dismissButton = {
-                TextButton(enabled = writable && server in entries, onClick = {
-                    if (confirm) change({ list -> list - server }) { manager.remove(server) } else confirm = true
-                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+                HermesButton(
+                    text = "移除",
+                    style = HermesButtonStyle.Danger,
+                    enabled = writable && server in entries,
+                    onClick = {
+                        if (confirm) change({ list -> list - server }) { manager.remove(server) } else confirm = true
+                    },
+                )
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = ::back) { Text(if (confirm) "取消" else "完成") }
+                HermesButton(
+                    text = if (confirm) "取消" else "完成",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !busy,
+                    onClick = ::back,
+                )
             },
         )
     }

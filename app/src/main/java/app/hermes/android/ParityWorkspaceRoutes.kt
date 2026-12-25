@@ -39,10 +39,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
@@ -157,88 +162,113 @@ internal data class ParityRouteCatalogEntry(
 internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
     listOf(
         ParityRouteCatalogEntry(
+            route = ParityRoute.BotDistribution(importing = false),
+            group = ParityRouteGroup.MODELS_AND_PROVIDERS,
+            title = "导入与导出 Bot",
+            subtitle = "导出当前 Bot 配置包或从文件导入 Bot",
+            keywords = listOf("bot", "agent", "import", "export", "distribution", "导入", "导出", "助手", "备份助手", "分享助手", "迁移"),
+        ),
+        ParityRouteCatalogEntry(
             route = ParityRoute.AccountPlan,
             group = ParityRouteGroup.ACCOUNT_AND_CONNECTION,
             title = "账号与套餐额度",
             subtitle = "Nous 订阅、余额充值、自动续费与免费额度",
-            keywords = listOf("account", "plan", "billing", "nous", "quota", "账号", "套餐", "充值"),
+            keywords = listOf("account", "plan", "billing", "nous", "quota", "账号", "套餐", "充值", "订阅", "续费", "会员", "余额"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.GatewayConnections,
             group = ParityRouteGroup.ACCOUNT_AND_CONNECTION,
             title = "多 Gateway 与云端连接",
             subtitle = "URL / SSH 隧道、OAuth 与云端智能体实例",
-            keywords = listOf("gateway", "ssh", "cloud", "server", "connection", "网关", "服务器"),
+            keywords = listOf("gateway", "ssh", "cloud", "server", "connection", "网关", "服务器", "远程电脑", "连电脑", "切换服务器", "家里电脑"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.Providers,
             group = ParityRouteGroup.MODELS_AND_PROVIDERS,
             title = "模型供应商与凭据池",
             subtitle = "四层供应商目录、自定义端点、OAuth 与 Key 轮换",
-            keywords = listOf("provider", "api", "key", "ollama", "lmstudio", "供应商"),
+            keywords =
+                listOf(
+                    "provider",
+                    "api",
+                    "key",
+                    "ollama",
+                    "lmstudio",
+                    "供应商",
+                    "模型",
+                    "密钥",
+                    "填密钥",
+                    "换模型",
+                    "deepseek",
+                    "openai",
+                    "claude",
+                    "gemini",
+                    "api key",
+                    "服务商",
+                ),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.ModelAdvanced,
             group = ParityRouteGroup.MODELS_AND_PROVIDERS,
             title = "高级模型与辅助路由",
             subtitle = "9 级思考深度、快速模式、故障转移、MoA 与子代理路由",
-            keywords = listOf("model", "reasoning", "auxiliary", "moa", "fallback", "模型", "推理"),
+            keywords = listOf("model", "reasoning", "auxiliary", "moa", "fallback", "模型", "推理", "思考", "思考深度", "备用模型", "故障转移", "快速模式"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.LocalModels,
             group = ParityRouteGroup.MODELS_AND_PROVIDERS,
             title = "本机 llama.cpp 模型",
             subtitle = "硬件适配检测、HuggingFace GGUF 下载与本机推理服务",
-            keywords = listOf("local", "llama", "gguf", "huggingface", "本机模型"),
+            keywords = listOf("local", "llama", "gguf", "huggingface", "本机模型", "离线模型", "本地模型", "手机模型", "下载模型"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.Plugins,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "插件与远程能力中心",
             subtitle = "安装、启停与配置远程插件、MCP 与工具集",
-            keywords = listOf("plugin", "mcp", "toolset", "插件", "工具"),
+            keywords = listOf("plugin", "mcp", "toolset", "插件", "工具", "扩展", "插件中心", "扩展工具"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.SkillCurator,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "技能策展与编辑 (Skill Curator)",
             subtitle = "浏览 Skill Hub、审计、编辑与安装 Bot 技能",
-            keywords = listOf("skill", "curator", "hub", "技能"),
+            keywords = listOf("skill", "curator", "hub", "技能", "安装技能", "技能商店", "管理技能", "新技能"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.MemoryEditor,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "记忆与用户画像编辑器",
             subtitle = "管理长期记忆条目、画像字段与外部记忆提供方",
-            keywords = listOf("memory", "profile", "honcho", "记忆", "画像"),
+            keywords = listOf("memory", "profile", "honcho", "记忆", "画像", "忘记", "删除记忆", "纠正", "习惯", "偏好", "记住", "关于我"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.StarMap,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "知识星图 (Star Map)",
             subtitle = "交互式知识图谱探索与脱敏 HML v3 布局分享",
-            keywords = listOf("star", "map", "graph", "learning", "星图", "图谱"),
+            keywords = listOf("star", "map", "graph", "learning", "星图", "图谱", "记忆关系", "关系图", "知识点"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.HostedConnectors,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "托管 OAuth 连接器",
             subtitle = "连接 GitHub / Google / Notion 等外部账号与工具策略",
-            keywords = listOf("connector", "oauth", "integration", "连接器"),
+            keywords = listOf("connector", "oauth", "integration", "连接器", "第三方账号", "授权账号", "github", "google", "notion"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.MessagingChannels,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "消息渠道网关",
             subtitle = "配置 Telegram / WhatsApp / Slack / Discord 等多平台渠道",
-            keywords = listOf("channel", "telegram", "whatsapp", "discord", "slack", "消息渠道"),
+            keywords = listOf("channel", "telegram", "whatsapp", "discord", "slack", "消息渠道", "聊天软件", "绑定", "飞书", "feishu", "接入"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.TelegramQuickSetup,
             group = ParityRouteGroup.CAPABILITIES_AND_MEMORY,
             title = "Telegram 快捷配对",
             subtitle = "二维码与一键授权快速绑定 Telegram 机器人",
-            keywords = listOf("telegram", "qr", "pair", "配对"),
+            keywords = listOf("telegram", "qr", "pair", "配对", "tg", "绑定telegram", "扫码", "聊天软件"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.CommandCenter,
@@ -266,7 +296,7 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
             group = ParityRouteGroup.WORKSPACE_AND_INBOX,
             title = "模型用量与费用分析",
             subtitle = "Token 消耗趋势、模型占比与实时会话指标",
-            keywords = listOf("analytics", "usage", "cost", "token", "用量", "统计"),
+            keywords = listOf("analytics", "usage", "cost", "token", "用量", "统计", "账单", "花钱", "花费", "费用", "额度", "多少钱"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.TaskTemplates,
@@ -287,35 +317,54 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
             title = "外观与主题",
             subtitle = "实时预览、明暗底色、皮肤与壁纸，或导入主题包",
-            keywords = listOf("theme", "gallery", "主题", "主题库", "外观", "配色", "深色", "壁纸", "字号", "阅读"),
+            keywords =
+                listOf(
+                    "theme",
+                    "gallery",
+                    "主题",
+                    "主题库",
+                    "外观",
+                    "配色",
+                    "深色",
+                    "黑夜",
+                    "暗色",
+                    "夜间",
+                    "亮色",
+                    "调大字",
+                    "字体大小",
+                    "护眼",
+                    "壁纸",
+                    "字号",
+                    "阅读",
+                ),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.LanguageSettings,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
             title = "应用语言与 RTL 方向",
             subtitle = "Android 14 原生应用级语言切换（简体中文 / English / العربية）",
-            keywords = listOf("language", "locale", "i18n", "rtl", "arabic", "语言"),
+            keywords = listOf("language", "locale", "i18n", "rtl", "arabic", "语言", "英文", "中文", "文字方向", "排版"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.AutoArchive,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
             title = "会话自动归档策略",
             subtitle = "配置静默会话自动归档天数并预览影响范围",
-            keywords = listOf("archive", "cleanup", "归档"),
+            keywords = listOf("archive", "cleanup", "归档", "自动清理", "旧对话"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.MobileGrants,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
             title = "手机能力自主授权与账本",
             subtitle = "细粒度日历、提醒、健康、通讯录、定位与后台执行授权",
-            keywords = listOf("mobile", "grant", "permission", "health", "calendar", "手机授权"),
+            keywords = listOf("mobile", "grant", "permission", "health", "calendar", "手机授权", "日历", "提醒", "通讯录", "定位", "后台", "手机数据权限"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.OnboardingReplay,
             group = ParityRouteGroup.EXPERIENCE_AND_PRIVACY,
             title = "使用帮助",
             subtitle = "试用对话示例，重看或关闭操作提示",
-            keywords = listOf("onboarding", "guide", "tips", "help", "引导", "手势", "版本说明", "重看"),
+            keywords = listOf("onboarding", "guide", "tips", "help", "引导", "手势", "版本说明", "重看", "教程", "使用指南", "新手"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.WorkspaceFiles(),
@@ -355,23 +404,23 @@ internal val PARITY_ROUTE_CATALOG: List<ParityRouteCatalogEntry> =
         ParityRouteCatalogEntry(
             route = ParityRoute.VaultAndConfig(),
             group = ParityRouteGroup.DEVELOPER_TOOLS,
-            title = "密钥库、环境变量与配置",
+            title = "高级环境配置",
             subtitle = "Vault 保管库、Env、YAML 编辑器、回滚快照与 Webhooks",
-            keywords = listOf("vault", "env", "yaml", "config", "webhook", "密钥", "配置"),
+            keywords = listOf("vault", "env", "yaml", "config", "webhook", "密钥", "配置", "环境变量", "配置文件", "高级环境配置", "外部通知"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.SystemDiagnostics,
             group = ParityRouteGroup.SYSTEM_AND_DIAGNOSTICS,
             title = "系统状态、诊断与备份",
             subtitle = "Gateway 启停、Doctor、安全审计、备份恢复与脱敏反馈",
-            keywords = listOf("diagnostics", "doctor", "audit", "backup", "status", "诊断", "备份"),
+            keywords = listOf("diagnostics", "doctor", "audit", "backup", "status", "诊断", "备份", "健康检查", "重启", "服务状态", "恢复"),
         ),
         ParityRouteCatalogEntry(
             route = ParityRoute.LogsViewer,
             group = ParityRouteGroup.SYSTEM_AND_DIAGNOSTICS,
             title = "运行日志查看器",
             subtitle = "实时追踪脱敏服务端日志、按级别筛选并交给 AI 分析",
-            keywords = listOf("logs", "viewer", "debug", "日志"),
+            keywords = listOf("logs", "viewer", "debug", "日志", "报错", "错误日志", "闪退", "排查"),
         ),
     )
 
@@ -1229,8 +1278,12 @@ internal fun ParityKanbanSplitPane(
 ) {
     val authorizedSet = remember(authorizedBots) { authorizedBots.mapTo(mutableSetOf()) { it.first } }
     LaunchedEffect(uiAuth) {
-        if (!wave2.kanbanAvailable && !wave2.kanbanSnapshot.loading) {
-            wave2.probeAndLoadKanban(authGen = uiAuth, onUnauthorized = onUnauthorized)
+        if (!wave2.kanbanSnapshot.loading) {
+            wave2.probeAndLoadKanban(
+                authGen = uiAuth,
+                preferredSlug = wave2.kanbanSnapshot.activeBoardSlug,
+                onUnauthorized = onUnauthorized,
+            )
         }
     }
     KanbanBoardScreen(
@@ -1287,6 +1340,7 @@ internal fun ParityAnalyticsSplitPane(
         }
     var statusBarConfig by remember(statusBarStore) { mutableStateOf(statusBarStore.load()) }
     var enhanced by remember(owner, days) { mutableStateOf<EnhancedAnalyticsSnapshot?>(null) }
+    var enhancedLoading by remember(owner, days) { mutableStateOf(false) }
     var agentBreakdown by remember(owner, days) { mutableStateOf<List<AgentUsageBreakdown>>(emptyList()) }
     var refreshNonce by remember(owner) { mutableIntStateOf(0) }
     val activeLabel =
@@ -1296,43 +1350,61 @@ internal fun ParityAnalyticsSplitPane(
 
     LaunchedEffect(owner, days, online, refreshNonce) {
         wave2.usage.prepare(owner, online = online, onUnauthorized = onUnauthorized)
-        if (!online) return@LaunchedEffect
-        val primaryResult =
-            wave2.analytics.fetchEnhancedAnalytics(
-                profile = owner.profile,
-                days = days,
-                agentLabel = activeLabel,
-                onUsage = { partial ->
-                    enhanced = partial
-                    if (agentBreakdown.isEmpty()) agentBreakdown = partial.agents
-                },
-            )
-        when (primaryResult) {
-            is CachedProbeResult.Available -> {
-                enhanced = primaryResult.value
-                val collected = primaryResult.value.agents.toMutableList()
-                val others = authorizedBots.filter { it.first != owner.profile }.take(8)
-                for ((otherProfile, otherLabel) in others) {
-                    val otherRes =
-                        runCatching {
-                            wave2.analytics.fetchEnhancedAnalytics(
-                                profile = otherProfile,
-                                days = days,
-                                agentLabel = otherLabel,
-                            )
-                        }.getOrNull()
-                    if (otherRes is CachedProbeResult.Available) {
-                        collected.addAll(otherRes.value.agents)
+        if (!online) {
+            enhancedLoading = false
+            return@LaunchedEffect
+        }
+        enhancedLoading = true
+        try {
+            val primaryResult =
+                wave2.analytics.fetchEnhancedAnalytics(
+                    profile = owner.profile,
+                    days = days,
+                    agentLabel = activeLabel,
+                    onUsage = { partial ->
+                        enhanced = partial
+                        if (agentBreakdown.isEmpty()) agentBreakdown = partial.agents
+                    },
+                )
+            when (primaryResult) {
+                is CachedProbeResult.Available -> {
+                    enhanced = primaryResult.value
+                    val collected = primaryResult.value.agents.toMutableList()
+                    val others = authorizedBots.filter { it.first != owner.profile }
+                    val gate = Semaphore(4)
+                    val extraResults =
+                        coroutineScope {
+                            others
+                                .map { (otherProfile, otherLabel) ->
+                                    async {
+                                        gate.withPermit {
+                                            runCatching {
+                                                wave2.analytics.fetchEnhancedAnalytics(
+                                                    profile = otherProfile,
+                                                    days = days,
+                                                    agentLabel = otherLabel,
+                                                )
+                                            }.getOrNull()
+                                        }
+                                    }
+                                }.awaitAll()
+                        }
+                    for (otherRes in extraResults) {
+                        if (otherRes is CachedProbeResult.Available) {
+                            collected.addAll(otherRes.value.agents)
+                        }
+                    }
+                    agentBreakdown = collected.distinctBy { it.profile }
+                }
+                is CachedProbeResult.TransientFailure -> {
+                    if ((primaryResult.error as? ApiException)?.httpCode == 401) {
+                        onUnauthorized(uiAuth)
                     }
                 }
-                agentBreakdown = collected.distinctBy { it.profile }
+                else -> Unit
             }
-            is CachedProbeResult.TransientFailure -> {
-                if ((primaryResult.error as? ApiException)?.httpCode == 401) {
-                    onUnauthorized(uiAuth)
-                }
-            }
-            else -> Unit
+        } finally {
+            enhancedLoading = false
         }
     }
 
@@ -1354,6 +1426,7 @@ internal fun ParityAnalyticsSplitPane(
         },
         onBack = onBack,
         enhanced = enhanced,
+        enhancedLoading = enhancedLoading,
         liveMetrics = resolvedLiveMetrics,
         agentBreakdown = agentBreakdown,
         statusBarConfig = statusBarConfig,
@@ -1381,7 +1454,7 @@ internal fun ParityRoutinesInboxSplitPane(
     val profileLabels = remember(authorizedBots) { authorizedBots.toMap() }
     val combined = combineRoutinesInboxSnapshots(sprint.routinesSnapshots, allowedSet)
     LaunchedEffect(allowedProfiles, uiAuth) {
-        if (allowedProfiles.isNotEmpty() && combined.items.isEmpty() && !combined.loading) {
+        if (allowedProfiles.isNotEmpty() && !combined.loading) {
             sprint.refreshRoutinesInbox(allowedProfiles, uiAuth, onUnauthorized)
         }
     }
@@ -1471,7 +1544,6 @@ internal fun ParityRouteHost(
     val copyText: (String) -> Unit = { text ->
         val clip = context.getSystemService(ClipboardManager::class.java)
         clip?.setPrimaryClip(ClipData.newPlainText("Hermes", text))
-        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
     }
 
     val fileBack = remember(route, routeFocus) { WorkspaceFileBack() }
@@ -1519,11 +1591,14 @@ internal fun ParityRouteHost(
                 ParityAccountPlanRoute(
                     api = api,
                     profile = activeProfile,
+                    sprint = sprint,
                     wave2 = wave2,
+                    uiAuth = uiAuth,
                     onBack = onDismiss,
                     onOpenBrowser = { url -> openExternalUrl(url.toString()) },
                     onSwitchServer = onSwitchServer,
                     onSignOut = onSignOut,
+                    onUnauthorized = onUnauthorized,
                 )
             ParityRoute.GatewayConnections ->
                 ParityGatewayConnectionsRoute(
@@ -1572,6 +1647,7 @@ internal fun ParityRouteHost(
                                     preferencesStore = sprint.modelDefaults(activeProfile),
                                     initialTab = (routeFocus as? RouteFocus.ModelTab)?.tab ?: ModelAdvancedTab.PREFERENCES,
                                     profile = activeProfile,
+                                    modelCatalog = sprint.modelCatalogFor(activeProfile, uiAuth),
                                     onBack = onDismiss,
                                 )
                             } else {
@@ -1841,6 +1917,17 @@ internal fun ParityRouteHost(
                     onBack = onDismiss,
                 )
             ParityRoute.LanguageSettings -> {
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner, localeManager) {
+                    val observer =
+                        LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                localeManager.syncFromSystem()
+                            }
+                        }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 val selected by localeManager.currentSelection.collectAsState()
                 val effective by localeManager.effectiveLocale.collectAsState()
                 LanguageSettingsSheet(
@@ -2146,11 +2233,14 @@ private fun ParityOriginNoticeScreen(
 private fun ParityAccountPlanRoute(
     api: Api,
     profile: String,
+    sprint: SprintWorkspaceController,
     wave2: Wave2WorkspaceController,
+    uiAuth: Int,
     onBack: () -> Unit,
     onOpenBrowser: (HttpUrl) -> Unit,
     onSwitchServer: () -> Unit,
     onSignOut: () -> Unit,
+    onUnauthorized: (Int) -> Unit,
 ) {
     val client =
         remember(api, profile) {
@@ -2173,18 +2263,118 @@ private fun ParityAccountPlanRoute(
                     ),
                 accountDisplayName = api.userId,
                 loading = true,
+                initialized = false,
             ),
         )
     }
 
+    fun Throwable.asBillingError(): BillingEnvelopeError {
+        val code =
+            when {
+                this is ApiException && httpCode == 401 -> KnownBillingRefusalCode.SESSION_REVOKED.wireCode
+                this is ApiException && httpCode == 429 -> KnownBillingRefusalCode.RATE_LIMITED.wireCode
+                this is ApiException && httpCode == 403 -> KnownBillingRefusalCode.ROLE_REQUIRED.wireCode
+                else -> KnownBillingRefusalCode.TEMPORARILY_UNAVAILABLE.wireCode
+            }
+        return BillingEnvelopeError(
+            code = code,
+            message = message?.takeIf(String::isNotBlank) ?: defaultBillingErrorMessage(code),
+        )
+    }
+
+    suspend fun collectProviderQuotas(): Map<String, ProviderQuota> {
+        val catalog = sprint.modelCatalogFor(profile, uiAuth) ?: return uiState.overview.providerQuotas
+        val providers = catalog.uniqueRoutes().filter { it.authenticated && it.quota != null }
+        if (providers.isEmpty()) return emptyMap()
+        val collected = linkedMapOf<String, ProviderQuota>()
+        providers.forEach { route ->
+            val inline = route.quota
+            if (inline != null && !inline.onDemand) {
+                collected[route.slug] = inline
+            }
+        }
+        val onDemandSlugs = providers.filter { it.quota?.onDemand == true }.map { it.slug }.toSet()
+        if (onDemandSlugs.isNotEmpty()) {
+            val watch = sprint.modelCatalogWatch(profile, uiAuth, wave2.hermesFeatures(api), onUnauthorized)
+            val fetched = runCatching { watch?.quota?.read(onDemandSlugs) }.getOrNull()
+            fetched?.providers?.forEach { (slug, quota) ->
+                if (quota != null) collected[slug] = quota
+            }
+        }
+        return collected
+    }
+
     suspend fun refreshOverview(): Result<Unit> {
-        uiState = uiState.copy(loading = true, notice = null)
+        uiState = uiState.copy(loading = true, notice = null, lastError = null)
         return runCatching {
-            val portal = runCatching { client.fetchPortalStatus() }.getOrDefault(PortalAccountStatus(supported = false))
-            val usage = runCatching { client.fetchUsageBars() }.getOrDefault(BillingUsageModel())
-            val billing = runCatching { client.fetchBillingState() }.getOrNull()
-            val subscription = runCatching { client.fetchSubscriptionState() }.getOrNull()
-            val freeTier = runCatching { client.fetchFreeTierStatus() }.getOrNull()
+            var firstError: BillingEnvelopeError? = null
+
+            fun recordError(err: Throwable) {
+                if (err is CancellationException) throw err
+                if (err is ApiException && err.httpCode == 401) {
+                    onUnauthorized(uiAuth)
+                }
+                if (firstError == null) {
+                    firstError = err.asBillingError()
+                }
+            }
+
+            val portal =
+                try {
+                    client.fetchPortalStatus()
+                } catch (err: ApiException) {
+                    if (err.httpCode == 404) {
+                        PortalAccountStatus(supported = false)
+                    } else {
+                        recordError(err)
+                        PortalAccountStatus(supported = false)
+                    }
+                } catch (err: Exception) {
+                    recordError(err)
+                    PortalAccountStatus(supported = false)
+                }
+            val usage =
+                try {
+                    client.fetchUsageBars()
+                } catch (err: ApiException) {
+                    if (err.httpCode != 404) recordError(err)
+                    BillingUsageModel()
+                } catch (err: Exception) {
+                    recordError(err)
+                    BillingUsageModel()
+                }
+            val billing =
+                try {
+                    client.fetchBillingState()
+                } catch (err: ApiException) {
+                    if (err.httpCode != 404) recordError(err)
+                    null
+                } catch (err: Exception) {
+                    recordError(err)
+                    null
+                }
+            val subscription =
+                try {
+                    client.fetchSubscriptionState()
+                } catch (err: ApiException) {
+                    if (err.httpCode != 404) recordError(err)
+                    null
+                } catch (err: Exception) {
+                    recordError(err)
+                    null
+                }
+            val freeTier =
+                try {
+                    client.fetchFreeTierStatus()
+                } catch (err: ApiException) {
+                    if (err.httpCode != 404) recordError(err)
+                    null
+                } catch (err: Exception) {
+                    recordError(err)
+                    null
+                }
+            val providerQuotas = collectProviderQuotas()
+            val effectiveError = firstError ?: billing?.error ?: subscription?.error ?: freeTier?.error
             uiState =
                 uiState.copy(
                     overview =
@@ -2196,12 +2386,22 @@ private fun ParityAccountPlanRoute(
                             freeTier = freeTier,
                             hostedCloudMachineCount = wave2.cloudSnapshot.machines.size,
                             hostedCloudRunningCount = wave2.cloudSnapshot.machines.count { it.status.equals("running", ignoreCase = true) },
+                            providerQuotas = providerQuotas,
                             isSelfHostedServer = api.phone == null,
                         ),
                     loading = false,
+                    initialized = true,
+                    lastError = effectiveError,
                 )
         }.onFailure { err ->
-            uiState = uiState.copy(loading = false, notice = err.message)
+            if (err is CancellationException) throw err
+            uiState =
+                uiState.copy(
+                    loading = false,
+                    initialized = true,
+                    lastError = err.asBillingError(),
+                    notice = err.message,
+                )
         }
     }
     LaunchedEffect(client) { refreshOverview() }
@@ -2414,14 +2614,31 @@ private fun ParityGatewayConnectionsRoute(
 
                 override suspend fun startOAuth(connectionId: String) = runCatching { client.startOAuth(connectionId) }
 
-                override suspend fun revokeOAuth(connectionId: String) = runCatching { client.revokeOAuth(connectionId) }
+                @Suppress("unused")
+                suspend fun completeOAuthCallback(
+                    connectionId: String,
+                    redirectUrl: String,
+                ): Result<GatewayOAuthState> =
+                    runCatching { client.completeOAuth(connectionId, redirectUrl) }.also {
+                        if (it.isSuccess) loadAll()
+                    }
+
+                override suspend fun revokeOAuth(connectionId: String) =
+                    runCatching { client.revokeOAuth(connectionId) }.also {
+                        if (it.isSuccess) loadAll()
+                    }
 
                 override suspend fun saveSshConfig(
                     connectionId: String,
                     config: GatewaySshConfig,
-                ) = runCatching { client.saveSshConfig(connectionId, config) }
+                ) = runCatching { client.saveSshConfig(connectionId, config) }.also {
+                    if (it.isSuccess) loadAll()
+                }
 
-                override suspend fun deleteSshConfig(connectionId: String) = runCatching { client.deleteSshConfig(connectionId) }
+                override suspend fun deleteSshConfig(connectionId: String) =
+                    runCatching { client.deleteSshConfig(connectionId) }.also {
+                        if (it.isSuccess) loadAll()
+                    }
 
                 override suspend fun refreshCloud(force: Boolean): Result<Unit> =
                     runCatching {
@@ -2433,12 +2650,60 @@ private fun ParityGatewayConnectionsRoute(
                 override suspend fun wakeCloudAgent(
                     agentId: String,
                     accountId: String?,
-                ) = runCatching { wave2.cloudDiscovery.startCloudAgent(agentId, accountId) }
+                ): Result<CloudAgentActionResult> {
+                    uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
+                    return try {
+                        runCatching { wave2.cloudDiscovery.startCloudAgent(agentId, accountId) }.also {
+                            loadAll()
+                        }
+                    } finally {
+                        uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds - agentId)
+                    }
+                }
 
                 override suspend fun connectCloudAgent(
                     agentId: String,
                     accountId: String?,
-                ) = runCatching { wave2.cloudDiscovery.connectCloudAgent(agentId, accountId) }
+                ): Result<CloudAgentConnectResult> {
+                    uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds + agentId)
+                    return try {
+                        runCatching { wave2.cloudDiscovery.connectCloudAgent(agentId, accountId) }
+                            .onSuccess { connected ->
+                                val rawUrl = connected.dashboardUrl?.trim().orEmpty()
+                                val validServer =
+                                    if (connected.ok && rawUrl.isNotEmpty()) {
+                                        (parseDashboardServer(rawUrl) as? DashboardServerInput.Valid)?.server
+                                    } else {
+                                        null
+                                    }
+                                if (validServer != null) {
+                                    val dashboard = DashboardSessions.get(context)
+                                    if (validServer.origin == api.origin) {
+                                        uiState = uiState.copy(notice = "当前已连接到该云端实例")
+                                    } else {
+                                        if (validServer !in dashboard.servers) {
+                                            dashboard.addServer(validServer)
+                                        }
+                                        val switchError = dashboard.switchTo(validServer)
+                                        when {
+                                            switchError == null -> {
+                                                uiState = uiState.copy(notice = "已切换到云端实例")
+                                                onBack()
+                                            }
+                                            "请先登录" in switchError || "登录已失效" in switchError -> {
+                                                uiState = uiState.copy(notice = "已添加云端实例，请完成登录")
+                                                onSwitchServer()
+                                            }
+                                            else -> uiState = uiState.copy(error = switchError)
+                                        }
+                                    }
+                                }
+                                loadAll()
+                            }
+                    } finally {
+                        uiState = uiState.copy(busyAgentIds = uiState.busyAgentIds - agentId)
+                    }
+                }
             }
         }
     GatewayConnectionScreen(
@@ -3334,7 +3599,7 @@ private fun ParityVaultAndConfigRoute(
             }.getOrNull()
         }
     if (client == null) {
-        ParityOriginNoticeScreen("密钥库、环境变量与配置", onBack)
+        ParityOriginNoticeScreen("高级环境配置", onBack)
         return
     }
     var uiState by remember(client, initialTab) {
@@ -3371,57 +3636,74 @@ private fun ParityVaultAndConfigRoute(
             }
         }
     }
+
+    fun runVaultMutation(
+        successNotice: String? = null,
+        block: suspend () -> Unit,
+    ) {
+        scope.launch {
+            uiState = uiState.copy(saving = true, error = null)
+            runCatching { block() }
+                .onSuccess {
+                    uiState = uiState.copy(saving = false, notice = successNotice)
+                    refresh()
+                }.onFailure { err ->
+                    uiState = uiState.copy(saving = false, error = err.message ?: "操作失败")
+                }
+        }
+    }
     LaunchedEffect(client) { refresh() }
     VaultAndConfigScreen(
         state = uiState,
         onSelectTab = { uiState = uiState.copy(activeTab = it) },
         onRefresh = ::refresh,
-        onUnlockVault = { pass -> scope.launch { runCatching { client.unlockVault(pass) }.onSuccess { refresh() } } },
-        onLockVault = { scope.launch { runCatching { client.lockVault() }.onSuccess { refresh() } } },
-        onSelectVaultSource = { src -> scope.launch { runCatching { client.setVaultSource(src) }.onSuccess { refresh() } } },
-        onAddVaultEntry = { input -> scope.launch { runCatching { client.addVaultEntry(input) }.onSuccess { refresh() } } },
-        onUpdateVaultEntry = { input -> scope.launch { runCatching { client.updateVaultEntry(input) }.onSuccess { refresh() } } },
-        onRemoveVaultEntry = { id -> scope.launch { runCatching { client.removeVaultEntry(id) }.onSuccess { refresh() } } },
+        onUnlockVault = { pass -> runVaultMutation { client.unlockVault(pass) } },
+        onLockVault = { runVaultMutation { client.lockVault() } },
+        onSelectVaultSource = { src -> runVaultMutation { client.setVaultSource(src) } },
+        onAddVaultEntry = { input -> runVaultMutation { client.addVaultEntry(input) } },
+        onUpdateVaultEntry = { input -> runVaultMutation { client.updateVaultEntry(input) } },
+        onRemoveVaultEntry = { id -> runVaultMutation { client.removeVaultEntry(id) } },
         onRevealEnvVarConfirmed = { key ->
             scope.launch {
-                runCatching { client.revealEnvVar(key, confirmedByUser = true) }.onSuccess { revealed ->
-                    uiState = uiState.copy(revealedEnvValues = uiState.revealedEnvValues + (key to revealed.value))
-                }
+                uiState = uiState.copy(saving = true, error = null)
+                runCatching { client.revealEnvVar(key, confirmedByUser = true) }
+                    .onSuccess { revealed ->
+                        uiState =
+                            uiState.copy(
+                                saving = false,
+                                revealedEnvValues = uiState.revealedEnvValues + (key to revealed.value),
+                            )
+                    }.onFailure { err ->
+                        uiState = uiState.copy(saving = false, error = err.message ?: "操作失败")
+                    }
             }
         },
         onHideEnvVar = { key -> uiState = uiState.copy(revealedEnvValues = uiState.revealedEnvValues - key) },
-        onSaveEnvVar = { key, value -> scope.launch { runCatching { client.setEnvVar(key, value) }.onSuccess { refresh() } } },
-        onDeleteEnvVar = { key -> scope.launch { runCatching { client.deleteEnvVar(key) }.onSuccess { refresh() } } },
+        onSaveEnvVar = { key, value -> runVaultMutation { client.setEnvVar(key, value) } },
+        onDeleteEnvVar = { key -> runVaultMutation { client.deleteEnvVar(key) } },
         onSaveRawYaml = { yaml, hash ->
-            scope.launch {
-                uiState = uiState.copy(saving = true)
-                runCatching { client.saveRawYamlConfig(yaml, hash) }
-                    .onSuccess {
-                        uiState = uiState.copy(saving = false, notice = "YAML 配置已保存")
-                        refresh()
-                    }.onFailure { err -> uiState = uiState.copy(saving = false, error = err.message) }
-            }
+            runVaultMutation(successNotice = "YAML 配置已保存") { client.saveRawYamlConfig(yaml, hash) }
         },
         onInspectCheckpointDiff = { cid ->
             scope.launch {
-                runCatching { client.diffRollbackCheckpoint(cid) }.onSuccess { diff ->
-                    uiState = uiState.copy(activeDiff = diff)
-                }
+                uiState = uiState.copy(saving = true, error = null)
+                runCatching { client.diffRollbackCheckpoint(cid) }
+                    .onSuccess { diff ->
+                        uiState = uiState.copy(saving = false, activeDiff = diff)
+                    }.onFailure { err ->
+                        uiState = uiState.copy(saving = false, error = err.message ?: "操作失败")
+                    }
             }
         },
         onCloseCheckpointDiff = { uiState = uiState.copy(activeDiff = null) },
         onRestoreCheckpointConfirmed = { cid ->
-            scope.launch {
-                runCatching { client.restoreRollbackCheckpoint(checkpointId = cid, confirmedByUser = true) }.onSuccess { refresh() }
-            }
+            runVaultMutation { client.restoreRollbackCheckpoint(checkpointId = cid, confirmedByUser = true) }
         },
-        onPruneCheckpoints = { keep -> scope.launch { runCatching { client.pruneOpsCheckpoints(keep) }.onSuccess { refresh() } } },
-        onToggleWebhooksGlobal = { enabled -> scope.launch { runCatching { client.setWebhooksEnabled(enabled) }.onSuccess { refresh() } } },
-        onUpsertWebhookRoute = { route -> scope.launch { runCatching { client.upsertWebhookRoute(route) }.onSuccess { refresh() } } },
-        onToggleWebhookRoute = { name, enabled ->
-            scope.launch { runCatching { client.setWebhookRouteEnabled(name, enabled) }.onSuccess { refresh() } }
-        },
-        onDeleteWebhookRoute = { name -> scope.launch { runCatching { client.deleteWebhookRoute(name) }.onSuccess { refresh() } } },
+        onPruneCheckpoints = { keep -> runVaultMutation { client.pruneOpsCheckpoints(keep) } },
+        onToggleWebhooksGlobal = { enabled -> runVaultMutation { client.setWebhooksEnabled(enabled) } },
+        onUpsertWebhookRoute = { route -> runVaultMutation { client.upsertWebhookRoute(route) } },
+        onToggleWebhookRoute = { name, enabled -> runVaultMutation { client.setWebhookRouteEnabled(name, enabled) } },
+        onDeleteWebhookRoute = { name -> runVaultMutation { client.deleteWebhookRoute(name) } },
         onBack = onBack,
     )
 }
@@ -3534,8 +3816,14 @@ private fun ParityMobileGrantsRoute(
                 MobileSharingPanel(profile = activeProfile)
             }
         } else {
+            InlinePhoneControlSwitchRow(
+                profile = activeProfile,
+                profileLabel = activeProfileLabel,
+                store = mobileGrantStore,
+                coordinator = mobileCoordinator,
+            )
             SettingsNoticeCard(
-                text = "当前 Bot（$activeProfileLabel）尚未完成手机配对。点击下方按钮完成本机配对后，即可在此管理日历、提醒、通讯录、健康、定位与后台自主授权策略。",
+                text = "当前 Bot（$activeProfileLabel）尚未完成手机配对。完成本机配对后，还可管理日历、提醒、通讯录、健康、定位等自主授权策略。",
                 tone = HermesBadgeTone.Warning,
             )
             HermesButton(

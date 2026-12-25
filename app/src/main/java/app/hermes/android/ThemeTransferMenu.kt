@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -138,9 +139,12 @@ internal fun ThemeImportDialog(
     var busy by remember(candidate) { mutableStateOf(false) }
     var selectedIndex by remember(candidate) { mutableIntStateOf(0) }
     val previewSpec = candidate.previewConfig(current, selectedIndex)
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("导入主题包") },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("导入主题包", style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (candidate.packs.size > 1) {
@@ -191,32 +195,45 @@ internal fun ThemeImportDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = {
-                if (busy) return@TextButton
-                val chosen = candidate.withSelectedFirst(selectedIndex)
-                busy = true
-                scope.launch {
-                    try {
-                        if (chosen.snapshot == current) {
-                            chosen.pending?.let { withContext(Dispatchers.IO) { context.wallpaperImages().save(it) } }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HermesButton(
+                    text = "取消",
+                    style = HermesButtonStyle.Tonal,
+                    enabled = !busy,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = if (busy) "正在保存" else "应用",
+                    enabled = !busy,
+                    onClick = {
+                        if (busy) return@HermesButton
+                        val chosen = candidate.withSelectedFirst(selectedIndex)
+                        busy = true
+                        scope.launch {
+                            try {
+                                if (chosen.snapshot == current) {
+                                    chosen.pending?.let { withContext(Dispatchers.IO) { context.wallpaperImages().save(it) } }
+                                }
+                                if (chosen.snapshot != current) {
+                                    onNotice("当前外观已变化，请重新导入")
+                                } else if (!applyLatest(chosen)) {
+                                    onNotice("未能保存主题，已保留当前外观")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                onNotice("未能保存壁纸，已保留当前外观")
+                            } finally {
+                                busy = false
+                                onDismiss()
+                            }
                         }
-                        if (chosen.snapshot != current) {
-                            onNotice("当前外观已变化，请重新导入")
-                        } else if (!applyLatest(chosen)) {
-                            onNotice("未能保存主题，已保留当前外观")
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        onNotice("未能保存壁纸，已保留当前外观")
-                    } finally {
-                        busy = false
-                        onDismiss()
-                    }
-                }
-            }) { Text(if (busy) "正在保存" else "应用") }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -364,10 +381,30 @@ internal fun ThemeTransferMenu(
     }
     if (askExport) {
         var include by remember(active) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { askExport = false },
-            title = { Text("导出主题包") },
-            text = {
+        SettingsConfirmDialog(
+            title = "导出主题包",
+            confirmLabel = "导出",
+            onConfirm = {
+                askExport = false
+                exporting = ThemeExport(active, include)
+                val saveLauncher = save
+                if (saveLauncher == null) {
+                    exporting = null
+                    val message = "无法选择保存位置"
+                    feedbackLatest?.invoke(message) ?: run { notice = message }
+                } else {
+                    safeLaunchActivityContract(
+                        onLaunch = { saveLauncher.launch("Hermes-theme.zip") },
+                        onUnavailable = {
+                            exporting = null
+                            val message = "无法选择保存位置"
+                            feedbackLatest?.invoke(message) ?: run { notice = message }
+                        },
+                    )
+                }
+            },
+            onDismiss = { askExport = false },
+            body = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(active.summary())
                     Text(active.readingSummary())
@@ -381,28 +418,6 @@ internal fun ThemeTransferMenu(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    askExport = false
-                    exporting = ThemeExport(active, include)
-                    val saveLauncher = save
-                    if (saveLauncher == null) {
-                        exporting = null
-                        val message = "无法选择保存位置"
-                        feedbackLatest?.invoke(message) ?: run { notice = message }
-                    } else {
-                        safeLaunchActivityContract(
-                            onLaunch = { saveLauncher.launch("Hermes-theme.zip") },
-                            onUnavailable = {
-                                exporting = null
-                                val message = "无法选择保存位置"
-                                feedbackLatest?.invoke(message) ?: run { notice = message }
-                            },
-                        )
-                    }
-                }) { Text("导出") }
-            },
-            dismissButton = { TextButton(onClick = { askExport = false }) { Text("取消") } },
         )
     }
     if (onApply != null || onApplyImport != null) {
@@ -423,10 +438,13 @@ internal fun ThemeTransferMenu(
     }
 
     if (notice.isNotBlank()) {
+        val scheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { notice = "" },
-            text = { Text(notice) },
-            confirmButton = { TextButton(onClick = { notice = "" }) { Text("知道了") } },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            text = { Text(notice, color = scheme.onSurface) },
+            confirmButton = { HermesButton("知道了", onClick = { notice = "" }) },
         )
     }
 }

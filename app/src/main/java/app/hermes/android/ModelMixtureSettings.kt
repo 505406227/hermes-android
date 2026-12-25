@@ -164,7 +164,7 @@ private fun AdvancedModelWorkspace.editPreset(
                 ModelToggle("参与协作", item.enabled, editing) {
                     refs = refs.replacingModelAt(index, item.copy(enabled = it))
                 }
-                ModelSlotEditor(item, editing) { refs = refs.replacingModelAt(index, it) }
+                ModelSlotEditor(item, modelCatalog, editing) { refs = refs.replacingModelAt(index, it) }
                 if (refs.size > 1) {
                     TextButton({ refs = refs.filterIndexed { i, _ -> i != index } }, enabled = editing) {
                         Text("移除参考模型 ${index + 1}")
@@ -173,7 +173,7 @@ private fun AdvancedModelWorkspace.editPreset(
             }
             TextButton({ refs = refs + MoaModelSlotConfig("", "") }, enabled = editing) { Text("添加参考模型") }
             SettingsSectionHeader("汇总模型")
-            ModelSlotEditor(aggregator, editing) { aggregator = it }
+            ModelSlotEditor(aggregator, modelCatalog, editing) { aggregator = it }
             TextButton({ advanced = !advanced }) { Text(if (advanced) "收起调用选项" else "调用选项") }
 
             fun validNumber(text: String) = text.isBlank() || text.toDoubleOrNull()?.isFinite() == true
@@ -255,10 +255,20 @@ private fun AdvancedModelWorkspace.editPreset(
 @Composable
 private fun ModelSlotEditor(
     slot: MoaModelSlotConfig,
+    catalog: ModelCatalogSnapshot?,
     enabled: Boolean,
     change: (MoaModelSlotConfig) -> Unit,
 ) {
     var showEffort by remember(slot.provider, slot.model) { mutableStateOf(false) }
+    SubModelCatalogPickerButton(
+        catalog = catalog,
+        provider = slot.provider,
+        model = slot.model,
+        enabled = enabled,
+        onSelect = { chosenProvider, chosenModel ->
+            change(slot.copy(provider = chosenProvider, model = chosenModel))
+        },
+    )
     ModelSettingField("服务商 ID", slot.provider, enabled) { change(slot.copy(provider = it)) }
     ModelSettingField("模型 ID", slot.model, enabled) { change(slot.copy(model = it)) }
     TextButton({ showEffort = !showEffort }) {

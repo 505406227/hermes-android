@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import app.hermes.android.designsystem.HermesShimmerList
 
 private fun modelFileSize(size: Long): String = if (size > 0) formatLocalModelBytes(size) else "大小未知"
 
@@ -300,7 +301,7 @@ internal fun HostModelRepository(host: ModelHost) {
         }
         if (host.searching) TextButton(host::cancelSearch) { Text("停止查询") }
     }
-    if (host.searching) SettingsProgress()
+    if (host.searching) HermesShimmerList(count = 3, lines = 2)
     host.searchProblem?.let { ModelFeedback(it, true) }
     if (!known) return
     val chosen = host.hits.singleOrNull { it.repo == current }
@@ -403,7 +404,7 @@ internal fun HostTransfers(host: ModelHost) {
         TextButton(host::refresh, enabled = host.idle && !host.disconnected) { Text("读取下载任务") }
         return
     }
-    if (host.searching) SettingsProgress()
+    if (host.searching) HermesShimmerList(count = 3, lines = 2)
     host.searchProblem?.let { ModelFeedback(it, true) }
     if (host.staleJobs) ModelFeedback("任务状态可能已变化。请刷新下载任务。", true)
     if (jobs.isEmpty()) ModelSettingNote("没有近期任务。安装和下载进度会显示在这里。")
@@ -483,7 +484,11 @@ private fun TransferProgress(job: LocalModelJob) {
     Text(listOf(label, phase).filter(String::isNotBlank).joinToString(" · "))
     if (job.detail.isNotBlank()) ModelSettingNote(job.detail)
     job.percent?.coerceIn(0, 100)?.let { pct ->
-        LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(
+            progress = { pct / 100f },
+            modifier = Modifier.fillMaxWidth(),
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        )
         Text("$pct%")
     }
     val metrics =

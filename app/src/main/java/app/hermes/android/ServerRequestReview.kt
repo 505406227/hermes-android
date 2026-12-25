@@ -29,6 +29,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -408,8 +409,16 @@ internal fun ServerRequestCodePreview(
                     Modifier
                         .fillMaxWidth()
                         .clip(shape)
-                        .background(colors.surfaceContainerLowest, shape)
-                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), shape)
+                        .background(
+                            if (colors.surface.luminance() <
+                                0.5f
+                            ) {
+                                colors.surfaceContainerHigh
+                            } else {
+                                colors.surfaceContainerLowest
+                            },
+                            shape,
+                        ).border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), shape)
                         .padding(10.dp),
             ) {
                 Text(
@@ -479,8 +488,16 @@ internal fun ServerRequestScopeList(
                     Modifier
                         .fillMaxWidth()
                         .clip(boxShape)
-                        .background(colors.surfaceContainerLowest, boxShape)
-                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), boxShape)
+                        .background(
+                            if (colors.surface.luminance() <
+                                0.5f
+                            ) {
+                                colors.surfaceContainerHigh
+                            } else {
+                                colors.surfaceContainerLowest
+                            },
+                            boxShape,
+                        ).border(1.dp, colors.outlineVariant.copy(alpha = 0.55f), boxShape)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

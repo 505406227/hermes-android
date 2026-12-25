@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +22,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -45,7 +49,9 @@ internal class AdvancedModelWorkspace(
     val preferences: ModelPreferencesStore,
     val profile: String?,
     private val scope: CoroutineScope,
+    initialCatalog: ModelCatalogSnapshot? = null,
 ) {
+    var modelCatalog by mutableStateOf(initialCatalog)
     var remembered by mutableStateOf(emptyList<ModelRememberedPrefs>())
     var info by mutableStateOf<ModelInfoSnapshot?>(null)
     var suggestion by mutableStateOf<RecommendedDefaultModel?>(null)
@@ -272,12 +278,15 @@ internal fun ModelAdvancedSettingsScreen(
     profile: String? = null,
     onBack: () -> Unit,
     initialTab: ModelAdvancedTab = ModelAdvancedTab.PREFERENCES,
+    modelCatalog: ModelCatalogSnapshot? = null,
 ) {
+    SelfAppControlGuard.ProtectScreen()
     val page = modelPageGate(client.access, "模型与路由", onBack) ?: return
     key(client, preferencesStore, profile) {
         val scope = rememberCoroutineScope()
         var active by rememberSaveable(profile, initialTab) { mutableStateOf(initialTab) }
-        val state = remember { AdvancedModelWorkspace(client, preferencesStore, profile, scope) }
+        val state = remember { AdvancedModelWorkspace(client, preferencesStore, profile, scope, modelCatalog) }
+        LaunchedEffect(modelCatalog) { state.modelCatalog = modelCatalog }
         val scroll = rememberScrollState()
         LaunchedEffect(active) { state.load(active) }
         val reload = { state.load(active) }
@@ -311,7 +320,19 @@ internal fun ModelAdvancedSettingsScreen(
                 }
             }
             ModelAccessNotice(client.access, page)
-            if (state.loading || state.writing) SettingsProgress()
+            val missingTabData =
+                when (active) {
+                    ModelAdvancedTab.PREFERENCES -> false
+                    ModelAdvancedTab.FALLBACK -> state.fallback == null
+                    ModelAdvancedTab.AUXILIARY -> state.auxiliary == null
+                    ModelAdvancedTab.DELEGATION -> state.routing == null
+                    ModelAdvancedTab.MOA -> state.moa == null
+                }
+            if (state.loading && missingTabData) {
+                HermesShimmerList(count = 3, lines = 2)
+            } else if (state.loading || state.writing) {
+                HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
+            }
             state.issue?.let {
                 ModelFeedback(it, true)
                 if (state.needsReview) {
@@ -334,6 +355,42 @@ internal fun ModelAdvancedSettingsScreen(
 }
 
 @Composable
+internal fun SubModelCatalogPickerButton(
+    catalog: ModelCatalogSnapshot?,
+    provider: String,
+    model: String,
+    enabled: Boolean,
+    label: String = "从模型目录选择",
+    onSelect: (providerSlug: String, model: String) -> Unit,
+) {
+    val hasModels = remember(catalog) { catalog?.providers?.any { it.models.isNotEmpty() } == true }
+    if (!hasModels || catalog == null) return
+    var pickerOpen by remember { mutableStateOf(false) }
+    HermesButton(
+        text = label,
+        onClick = { pickerOpen = true },
+        style = HermesButtonStyle.Tonal,
+        enabled = enabled,
+        leadingIcon = AppIconName.Search,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (pickerOpen) {
+        ModelCatalogPickerSheet(
+            title = "选择模型",
+            catalog = catalog,
+            selectedProvider = provider,
+            selectedModel = model,
+            onSelect = { chosenProvider, chosenModel ->
+                onSelect(chosenProvider, chosenModel)
+                pickerOpen = false
+            },
+            onSwitchToManual = { pickerOpen = false },
+            onDismiss = { pickerOpen = false },
+        )
+    }
+}
+
+@Composable
 internal fun ModelSettingNote(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
@@ -350,7 +407,7 @@ internal fun ModelSettingActions(
 ) {
     val page = modelPageState(state.client.access)
     if (!local) ModelAccessNotice(state.client.access, page)
-    if (state.writing) SettingsProgress()
+    if (state.writing) HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(6.dp))
     state.issue?.let { ModelFeedback(it, true) }
     if (state.needsReview && !canRecheck) ModelSettingNote("请关闭编辑器，刷新后核对。")
     ModelActions {
@@ -438,7 +495,7 @@ private fun ModelDefaults(
                 Text("实例未返回完整的主模型信息。")
             } else {
                 Text("${info.provider} / ${info.model}", style = MaterialTheme.typography.titleMedium)
-                if (info.effectiveContextLength > 0) Text("上下文上限 ${info.effectiveContextLength} 个词元")
+                if (info.effectiveContextLength > 0) Text("上下文上限 ${info.effectiveContextLength} Token")
                 val extras =
                     buildList {
                         if (info.capabilities.supportsTools == true) add("工具")

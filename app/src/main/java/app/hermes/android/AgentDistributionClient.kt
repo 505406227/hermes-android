@@ -123,8 +123,8 @@ private val versionOpRegex = Regex("""^\s*(>=|<=|==|!=|>|<)\s*(.+?)\s*$""")
 internal enum class AgentExportFormat(
     val label: String,
 ) {
-    PROFILE_ARCHIVE_TAR_GZ("官方 Profile 归档 (.tar.gz)"),
-    DISTRIBUTION_YAML_BUNDLE("可分享分发包 (distribution.yaml)"),
+    PROFILE_ARCHIVE_TAR_GZ("Profile 归档"),
+    DISTRIBUTION_YAML_BUNDLE("可分享分发包"),
 }
 
 @Immutable

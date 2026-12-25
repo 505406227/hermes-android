@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -50,8 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesBannerAction
+import app.hermes.android.designsystem.HermesEmptyState
+import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerKpiGrid
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import java.util.Locale
 import kotlin.math.max
@@ -103,6 +110,42 @@ internal fun formatUsdCost(costUsd: Double): String {
 }
 
 internal const val ANALYTICS_UNAVAILABLE_LABEL = "暂无"
+
+private val AUX_TASK_LABELS: Map<String, String> =
+    BUILTIN_AUXILIARY_SLOTS.associate { it.key.lowercase() to it.title.substringBefore(" (") } +
+        mapOf(
+            "title_gen" to "会话标题生成",
+            "web_extract" to "网页正文提取",
+            "session_search" to "历史会话检索",
+            "flush_memories" to "记忆写入整理",
+            "memory" to "记忆整理",
+            "skills_hub" to "技能市场辅助",
+            "browser_vision" to "浏览器视觉理解",
+            "summary" to "内容摘要",
+            "summarization" to "内容摘要",
+            "subagent" to "子任务执行",
+            "cron" to "定时任务",
+            "chat" to "主对话",
+            "main" to "主对话",
+            "background" to "后台任务",
+        )
+
+internal fun localizeAnalyticsProvider(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "未知提供商"
+    ProviderCatalog.byId(trimmed)?.let { return it.displayName }
+    return when (trimmed.lowercase()) {
+        "local" -> "本地模型"
+        "unknown" -> "未知提供商"
+        else -> trimmed
+    }
+}
+
+internal fun localizeAuxTask(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "未知任务"
+    return AUX_TASK_LABELS[trimmed.lowercase()] ?: trimmed
+}
 
 internal fun formatNullableTokens(tokens: Long?): String =
     if (tokens == null || tokens < 0L) ANALYTICS_UNAVAILABLE_LABEL else formatCompactTokens(tokens)
@@ -258,6 +301,7 @@ internal fun AnalyticsScreen(
     agentBreakdown: List<AgentUsageBreakdown> = emptyList(),
     statusBarConfig: ChatStatusBarConfig = ChatStatusBarConfig(),
     onUpdateStatusBarConfig: ((ChatStatusBarConfig) -> Unit)? = null,
+    enhancedLoading: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     BackHandler(enabled = !isSplitPane, onBack = onBack)
@@ -307,18 +351,75 @@ internal fun AnalyticsScreen(
         val content = Modifier.weight(1f).fillMaxWidth()
         periods.SaveableStateProvider(snapshot.periodDays) {
             RefreshableContent(snapshot.loading, onRefresh, content) {
-                val empty = if (snapshot.confirmed) !snapshot.hasUsage() else snapshot.error != null
-                if (empty) {
+                val showColdShimmer = !snapshot.confirmed && snapshot.loading && snapshot.error == null
+                val showEmptyOrError =
+                    if (snapshot.confirmed) {
+                        !snapshot.hasUsage()
+                    } else {
+                        snapshot.error != null || !snapshot.loading
+                    }
+                if (showColdShimmer) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item(key = "kpi_shimmer") {
+                            HermesShimmerKpiGrid(rows = 4, columns = 2)
+                        }
+                        item(key = "chart_shimmer") {
+                            AnalyticsDailyBarChartSkeleton()
+                        }
+                        item(key = "list_shimmer") {
+                            HermesShimmerList(count = 2, lines = 2)
+                        }
+                        if (onUpdateStatusBarConfig != null) {
+                            item(key = "status_bar_customizer") {
+                                ChatStatusBarMetricsCard(
+                                    config = statusBarConfig,
+                                    liveMetrics = liveMetrics ?: SessionLiveMetrics(),
+                                    onUpdate = onUpdateStatusBarConfig,
+                                )
+                            }
+                        }
+                        item(key = "bottom_spacer") {
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                } else if (showEmptyOrError) {
                     Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     ) {
                         if (snapshot.confirmed) {
-                            HermesEmptyStateArt(size = 128.dp)
-                            Text("这段时间还没有用量记录", color = scheme.onSurfaceVariant)
+                            HermesEmptyState(
+                                icon = HermesIcon.Chart,
+                                title = "这段时间还没有用量记录",
+                                description = "开始对话后，这里会自动汇总 Token、费用和模型分布。",
+                                primaryAction =
+                                    HermesBannerAction(
+                                        label = "刷新",
+                                        icon = HermesIcon.Refresh,
+                                        onClick = onRefresh,
+                                    ),
+                            )
                         } else {
-                            Text("暂时无法查看统计", color = scheme.onSurfaceVariant)
+                            val errorDesc =
+                                snapshot.error
+                                    ?.takeIf { it.isNotBlank() && it != "暂时无法查看统计" }
+                                    ?: "请检查网络连接或稍后重试。"
+                            HermesEmptyState(
+                                icon = HermesIcon.Chart,
+                                title = "暂时无法查看统计",
+                                description = errorDesc,
+                                primaryAction =
+                                    HermesBannerAction(
+                                        label = "重试",
+                                        icon = HermesIcon.Refresh,
+                                        onClick = onRefresh,
+                                    ),
+                            )
                         }
                         if (onUpdateStatusBarConfig != null) {
                             Spacer(Modifier.height(8.dp))
@@ -330,12 +431,13 @@ internal fun AnalyticsScreen(
                         }
                     }
                 } else {
+                    val waitEnhanced = enhanced == null && enhancedLoading
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // 2x2 KPI cards (all tabular numerals)
+                        // 2x4 KPI cards (all tabular numerals; inline matte shimmer while enhanced metrics load)
                         item(key = "kpi") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
@@ -345,20 +447,20 @@ internal fun AnalyticsScreen(
                                     AnalyticsKpiCard(
                                         label = "总 Token",
                                         value =
-                                            when {
-                                                !snapshot.confirmed -> "—"
-                                                enhanced != null -> formatNullableTokens(enhanced.totalTokens)
-                                                else -> formatCompactTokens(snapshot.totalTokens)
+                                            if (enhanced != null) {
+                                                formatNullableTokens(enhanced.totalTokens)
+                                            } else {
+                                                formatCompactTokens(snapshot.totalTokens)
                                             },
                                         modifier = Modifier.weight(1f),
                                     )
                                     AnalyticsKpiCard(
                                         label = "估算费用",
                                         value =
-                                            when {
-                                                !snapshot.confirmed -> "—"
-                                                enhanced != null -> formatNullableUsdCost(enhanced.estimatedCostUsd)
-                                                else -> formatUsdCost(snapshot.totalCostUsd)
+                                            if (enhanced != null) {
+                                                formatNullableUsdCost(enhanced.estimatedCostUsd)
+                                            } else {
+                                                formatUsdCost(snapshot.totalCostUsd)
                                             },
                                         modifier = Modifier.weight(1f),
                                     )
@@ -369,22 +471,14 @@ internal fun AnalyticsScreen(
                                 ) {
                                     AnalyticsKpiCard(
                                         label = "实际结算费用",
-                                        value =
-                                            if (snapshot.confirmed) {
-                                                formatNullableUsdCost(enhanced?.actualCostUsd)
-                                            } else {
-                                                "—"
-                                            },
+                                        value = formatNullableUsdCost(enhanced?.actualCostUsd),
+                                        loading = waitEnhanced,
                                         modifier = Modifier.weight(1f),
                                     )
                                     AnalyticsKpiCard(
                                         label = "缓存命中率",
-                                        value =
-                                            if (snapshot.confirmed) {
-                                                formatNullableRatePercent(enhanced?.cacheHitRate)
-                                            } else {
-                                                "—"
-                                            },
+                                        value = formatNullableRatePercent(enhanced?.cacheHitRate),
+                                        loading = waitEnhanced,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -395,9 +489,7 @@ internal fun AnalyticsScreen(
                                     AnalyticsKpiCard(
                                         label = "输入 / 输出 Token",
                                         value =
-                                            if (!snapshot.confirmed) {
-                                                "—"
-                                            } else if (enhanced != null &&
+                                            if (enhanced != null &&
                                                 (enhanced.inputTokens != null || enhanced.outputTokens != null)
                                             ) {
                                                 "${formatNullableTokens(
@@ -406,16 +498,13 @@ internal fun AnalyticsScreen(
                                             } else {
                                                 ANALYTICS_UNAVAILABLE_LABEL
                                             },
+                                        loading = waitEnhanced,
                                         modifier = Modifier.weight(1f),
                                     )
                                     AnalyticsKpiCard(
                                         label = "推理 Token",
-                                        value =
-                                            if (snapshot.confirmed) {
-                                                formatNullableTokens(enhanced?.reasoningTokens)
-                                            } else {
-                                                "—"
-                                            },
+                                        value = formatNullableTokens(enhanced?.reasoningTokens),
+                                        loading = waitEnhanced,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -426,9 +515,7 @@ internal fun AnalyticsScreen(
                                     AnalyticsKpiCard(
                                         label = "会话数",
                                         value =
-                                            if (!snapshot.confirmed) {
-                                                "—"
-                                            } else if (enhanced != null) {
+                                            if (enhanced != null) {
                                                 enhanced.totalSessions?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL
                                             } else {
                                                 snapshot.totalSessions.coerceAtLeast(0).toString()
@@ -438,9 +525,7 @@ internal fun AnalyticsScreen(
                                     AnalyticsKpiCard(
                                         label = "模型调用",
                                         value =
-                                            if (!snapshot.confirmed) {
-                                                "—"
-                                            } else if (enhanced != null) {
+                                            if (enhanced != null) {
                                                 enhanced.totalApiCalls?.toString() ?: ANALYTICS_UNAVAILABLE_LABEL
                                             } else {
                                                 totalApiCalls.toString()
@@ -458,22 +543,12 @@ internal fun AnalyticsScreen(
                                     ) {
                                         AnalyticsKpiCard(
                                             label = "平均生成速度",
-                                            value =
-                                                if (snapshot.confirmed) {
-                                                    formatNullableSpeed(liveMetrics?.tokensPerSecond ?: enhanced?.avgTokensPerSecond)
-                                                } else {
-                                                    "—"
-                                                },
+                                            value = formatNullableSpeed(liveMetrics?.tokensPerSecond ?: enhanced?.avgTokensPerSecond),
                                             modifier = Modifier.weight(1f),
                                         )
                                         AnalyticsKpiCard(
                                             label = "实时上下文占用",
-                                            value =
-                                                if (snapshot.confirmed) {
-                                                    formatNullableRatePercent(liveMetrics?.contextOccupancyFraction)
-                                                } else {
-                                                    "—"
-                                                },
+                                            value = formatNullableRatePercent(liveMetrics?.contextOccupancyFraction),
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -563,6 +638,7 @@ private fun AnalyticsKpiCard(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
+    loading: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(16.dp)
@@ -580,14 +656,65 @@ private fun AnalyticsKpiCard(
             fontSize = 11.sp,
             maxLines = 1,
         )
-        Text(
-            text = value,
-            color = scheme.onSurface,
-            style = MaterialTheme.typography.titleLarge.tabular(),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (loading) {
+            HermesShimmerBox(
+                modifier = Modifier.fillMaxWidth(0.58f).height(24.dp),
+                shape = RoundedCornerShape(8.dp),
+            )
+        } else {
+            Text(
+                text = value,
+                color = scheme.onSurface,
+                style = MaterialTheme.typography.titleLarge.tabular(),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsDailyBarChartSkeleton() {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(16.dp)
+    val barHeights = listOf(0.32f, 0.56f, 0.44f, 0.78f, 0.62f, 0.88f, 0.52f)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(scheme.surfaceContainerLow, shape)
+                .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.24f).height(14.dp), shape = RoundedCornerShape(6.dp))
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.42f).height(11.dp), shape = RoundedCornerShape(6.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(148.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            barHeights.forEach { frac ->
+                HermesShimmerBox(
+                    modifier = Modifier.weight(1f).height((136f * frac).dp),
+                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 2.dp, bottomEnd = 2.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.16f).height(10.dp), shape = RoundedCornerShape(4.dp))
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.16f).height(10.dp), shape = RoundedCornerShape(4.dp))
+        }
     }
 }
 
@@ -847,7 +974,7 @@ private fun AnalyticsModelsCard(rows: List<ModelUsageShareRow>) {
                 ) {
                     val subtitle =
                         buildString {
-                            if (m.provider.isNotBlank()) append(m.provider).append(" · ")
+                            if (m.provider.isNotBlank()) append(localizeAnalyticsProvider(m.provider)).append(" · ")
                             append(formatCompactTokens(row.totalTokens))
                             if (m.cacheReadTokens > 0L) {
                                 append(" · 缓存 ")
@@ -968,12 +1095,25 @@ private fun AnalyticsProvidersCard(providers: List<ProviderUsageBreakdown>) {
                     null
                 }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(p.provider, color = scheme.onSurface, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = localizeAnalyticsProvider(p.provider),
+                        color = scheme.onSurface,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     Text(
                         text = "${formatNullableTokens(total)} · 缓存 ${formatNullableRatePercent(p.cacheHitRate)}",
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall.tabular(),
+                        maxLines = 1,
                     )
                 }
                 Text(
@@ -1056,14 +1196,26 @@ private fun AnalyticsAuxTasksCard(tasks: List<AuxTaskUsageBreakdown>) {
     ) {
         Text("辅助任务消耗", color = scheme.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
         tasks.forEach { t ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(t.task, color = scheme.onSurface, fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = localizeAuxTask(t.task),
+                    color = scheme.onSurface,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 Text(
                     text = "入 ${formatNullableTokens(
                         t.inputTokens,
                     )} / 出 ${formatNullableTokens(t.outputTokens)} · ${formatNullableUsdCost(t.estimatedCostUsd)}",
                     color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall.tabular(),
+                    maxLines = 1,
                 )
             }
         }
@@ -1146,10 +1298,11 @@ internal fun ChatStatusBarMetricsCard(
         }
 
         // Metric order + visibility controls
+        val switchColors = hermesSwitchColors(LocalPalette.current)
         config.items.forEachIndexed { idx, entry ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1157,24 +1310,38 @@ internal fun ChatStatusBarMetricsCard(
                     color = scheme.onSurface,
                     fontSize = 12.5.sp,
                     modifier = Modifier.weight(1f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                HermesButton(
-                    text = "上移",
-                    style = HermesButtonStyle.Text,
+                IconButton(
                     enabled = idx > 0,
                     onClick = { onUpdate(config.moveUp(entry.metric)) },
-                )
-                HermesButton(
-                    text = "下移",
-                    style = HermesButtonStyle.Text,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    AppIcon(
+                        name = AppIconName.ChevronDown,
+                        size = 18.dp,
+                        tint = if (idx > 0) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.38f),
+                        modifier = Modifier.rotate(180f),
+                        contentDescription = "上移 ${entry.metric.label}",
+                    )
+                }
+                IconButton(
                     enabled = idx < config.items.lastIndex,
                     onClick = { onUpdate(config.moveDown(entry.metric)) },
-                )
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    AppIcon(
+                        name = AppIconName.ChevronDown,
+                        size = 18.dp,
+                        tint = if (idx < config.items.lastIndex) scheme.onSurfaceVariant else scheme.onSurfaceVariant.copy(alpha = 0.38f),
+                        contentDescription = "下移 ${entry.metric.label}",
+                    )
+                }
                 Switch(
                     checked = entry.visible,
                     onCheckedChange = { onUpdate(config.toggleVisibility(entry.metric)) },
+                    colors = switchColors,
                 )
             }
         }
