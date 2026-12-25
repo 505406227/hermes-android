@@ -267,16 +267,29 @@ class PhoneAutonomyGrantTest {
         }
         assertFalse(SelfAppControlGuard.isProtected)
 
-        // 3. System Settings & Launcher are allowed when allowSystemUi == true.
-        val settingsAccess =
+        // 3. System Settings & System UI are ALWAYS hard-blocked even when allowSystemUi == true!
+        for (blockedOsPkg in listOf("android", "com.android.settings", "com.android.systemui", "com.android.vpndialogs")) {
+            val osAccess =
+                evaluateScreenPackageAccess(
+                    pkg = blockedOsPkg,
+                    grant = guide,
+                    selfPackage = selfPkg,
+                    systemUiPackages = systemUiPkgs,
+                )
+            assertFalse("Expected $blockedOsPkg read blocked", osAccess.canRead)
+            assertFalse("Expected $blockedOsPkg control blocked", osAccess.canControl)
+            assertEquals("hard_security_package", osAccess.blockedReason)
+        }
+        // Ordinary home launcher stays allowed when allowSystemUi == true.
+        val launcherAccess =
             evaluateScreenPackageAccess(
-                pkg = "com.android.settings",
+                pkg = "com.google.android.apps.nexuslauncher",
                 grant = guide,
                 selfPackage = selfPkg,
                 systemUiPackages = systemUiPkgs,
             )
-        assertTrue(settingsAccess.canRead)
-        assertTrue(settingsAccess.canControl)
+        assertTrue(launcherAccess.canRead)
+        assertTrue(launcherAccess.canControl)
 
         // 4. Hard-security packages are ALWAYS blocked even with readAll + controlAll + allowSelfApp + allowSystemUi!
         for (hardPkg in phoneAssistHardSecurityPackages()) {
@@ -399,6 +412,19 @@ class PhoneAutonomyGrantTest {
         assertTrue(selfDecision.canRead)
         assertFalse(selfDecision.canControl)
 
+        // Launcher respects read-only allowSystemUi=true / allowSystemUiControl=false.
+        val launcherDecision =
+            evaluateScreenPackageAccess(
+                pkg = "com.google.android.apps.nexuslauncher",
+                grant = readOnlySelfAndSystem,
+                selfPackage = selfPkg,
+                systemUiPackages = systemUiPkgs,
+                selfAppProtectedScreenActive = false,
+            )
+        assertTrue(launcherDecision.canRead)
+        assertFalse(launcherDecision.canControl)
+
+        // Android Settings is always hard-blocked for both read and control.
         val sysDecision =
             evaluateScreenPackageAccess(
                 pkg = "com.android.settings",
@@ -407,8 +433,9 @@ class PhoneAutonomyGrantTest {
                 systemUiPackages = systemUiPkgs,
                 selfAppProtectedScreenActive = false,
             )
-        assertTrue(sysDecision.canRead)
+        assertFalse(sysDecision.canRead)
         assertFalse(sysDecision.canControl)
+        assertEquals("hard_security_package", sysDecision.blockedReason)
     }
 
     @Test

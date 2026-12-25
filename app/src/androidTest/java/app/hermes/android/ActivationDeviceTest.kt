@@ -128,16 +128,9 @@ class ActivationDeviceTest {
             address.performImeAction()
             ui.runOnIdle { assertTrue(requests.isEmpty() && saves.isEmpty()) }
         }
-        ui.onNodeWithText("确认使用私有网络 HTTP 并保存", substring = true).performScrollTo().performClick()
-        submit.assertIsNotEnabled()
-        address.performScrollTo().performImeAction()
-        ui.runOnIdle {
-            assertEquals(listOf("http://192.168.1.12/"), saves)
-            assertTrue(requests.isEmpty())
-        }
         ui.onNodeWithText("改用 HTTPS").performScrollTo().performClick()
         submit.assertIsEnabled()
-        ui.runOnIdle { assertTrue(requests.isEmpty()) }
+        ui.runOnIdle { assertTrue(requests.isEmpty() && saves.isEmpty()) }
         address.performScrollTo().performImeAction()
         ui.onNodeWithText("修改地址").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { assertEquals(listOf("https://192.168.1.12/"), requests) }
@@ -211,7 +204,7 @@ class ActivationDeviceTest {
         }
         ui.onNodeWithTag("server-new-address").performTextReplacement("https://one.invalid")
         ui.runOnIdle { assertTrue(saved.isEmpty()) }
-        ui.onNodeWithText("仅保存地址").performScrollTo().performClick()
+        ui.onNodeWithText("仅保存地址").performClick()
         ui.runOnIdle {
             assertEquals(listOf("https://one.invalid/"), saved)
             assertTrue(dismissed)
@@ -235,11 +228,10 @@ class ActivationDeviceTest {
         }
         ui.onNodeWithTag("server-new-address").performTextReplacement("http://192.168.1.12")
         ui.onNodeWithText("仅保存地址").assertIsNotEnabled()
-        ui.onNodeWithText("确认使用私有网络 HTTP", substring = true).performScrollTo().performClick()
-        ui.runOnIdle { assertTrue(saved.isEmpty()) }
         ui.onNodeWithText("登录并使用").assertIsNotEnabled()
-        ui.onNodeWithText("仅保存地址").performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(listOf("http://192.168.1.12/"), saved) }
+        ui.onNodeWithText("改用 HTTPS").performScrollTo().performClick()
+        ui.onNodeWithText("仅保存地址").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf("https://192.168.1.12/"), saved) }
     }
 
     @Test

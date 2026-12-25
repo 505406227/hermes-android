@@ -71,6 +71,21 @@ class ParityWiringTest {
         assertTrue(filterParityRouteCatalog("rtl").any { it.route == ParityRoute.LanguageSettings })
         assertTrue(filterParityRouteCatalog("git", ParityRouteGroup.DEVELOPER_TOOLS).any { it.route == ParityRoute.GitReview })
         assertTrue(filterParityRouteCatalog("git", ParityRouteGroup.ACCOUNT_AND_CONNECTION).isEmpty())
+        assertTrue(filterParityRouteCatalog("密钥").any { it.route == ParityRoute.Providers })
+        assertTrue(filterParityRouteCatalog("账单").any { it.route == ParityRoute.Analytics })
+        assertTrue(filterParityRouteCatalog("忘记").any { it.route == ParityRoute.MemoryEditor })
+        assertTrue(filterParityRouteCatalog("黑夜").any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterParityRouteCatalog("调大字").any { it.route == ParityRoute.ThemeGallery })
+        assertTrue(filterLocalSettingsEntries("没声音").any { it.localPage == "voice" })
+        assertTrue(filterLocalSettingsEntries("文件夹").any { it.localPage == "assist" })
+        assertEquals("高级环境配置", ParityRoute.VaultAndConfig().placement().title)
+        assertFalse(
+            ParityRoute
+                .VaultAndConfig()
+                .placement()
+                .title
+                .contains("密钥"),
+        )
     }
 
     @Test

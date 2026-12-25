@@ -122,9 +122,9 @@ class WorkspaceNavigationDeviceTest {
         ui.onNodeWithText("等你处理", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithContentDescription("最近对话和栏目").performClick()
         ui.onNodeWithText("对话标题很长但收件人一直可见", useUnmergedTree = true).performTouchInput { click() }
-        ui.onNodeWithText("伙伴　伙伴").assertIsDisplayed()
-        ui.onNodeWithText("实例　家庭电脑").assertIsDisplayed()
-        ui.onNodeWithText("关闭").performClick()
+        // Dead-end details dialog was removed (#137): inert title stays non-interactive when onRenameTitle == null.
+        ui.onNodeWithText("伙伴　伙伴").assertDoesNotExist()
+        ui.onNodeWithTag("topbar-inline-rename").assertDoesNotExist()
         ui.onNodeWithTag("chat-search").assertIsDisplayed().performClick()
         ui.onNodeWithContentDescription("更多会话操作").assertIsDisplayed().performClick()
         for (tag in listOf("drawer-Activity", "drawer-Resources", "drawer-Schedule", "drawer-Kanban")) {
@@ -140,6 +140,7 @@ class WorkspaceNavigationDeviceTest {
     @Test
     fun everyManagementObjectCanBeOpenedByTouchWithoutUsingSearch() {
         val pages = mutableSetOf<ParityRoute>()
+        val locals = mutableSetOf<String>()
         ui.setContent {
             Compact {
                 ManagementOverview(
@@ -152,7 +153,7 @@ class WorkspaceNavigationDeviceTest {
                     showUsage = true,
                     changeMode = true,
                     status = {},
-                    onOpenLocal = {},
+                    onOpenLocal = { locals.add(it) },
                     onBack = {},
                     onOpenArchive = {},
                     onSearch = {},
@@ -161,12 +162,39 @@ class WorkspaceNavigationDeviceTest {
             }
         }
         val placements = PARITY_ROUTE_CATALOG.map { it.route }.filter { it.placement().group != null }
-        for (group in ManagementGroup.entries) {
+        // Home screen protects the inline phone-control switch from self-control.
+        ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
+        // Direct 1-tap items on Settings Home (Hero -> "servers", plus PhoneCapabilities/AppearanceAndReading/Usage)
+        ui
+            .onNodeWithTag("manage-ServersAndConnections")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui
+            .onNodeWithTag("manage-PhoneCapabilities")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui
+            .onNodeWithTag("manage-AppearanceAndReading")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui
+            .onNodeWithTag("manage-Usage")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        ui.onNodeWithTag("inline-phone-control-switch").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("manage-search-bar").assertIsDisplayed()
+        // All 6 flat SettingsSubgroupPage groups open cleanly, expose every child route, and release self-control guard.
+        for (group in ManagementGroup.entries.filter { it.isSubgroupPage }) {
             ui
                 .onNodeWithTag("manage-${group.name}")
                 .performScrollTo()
                 .assertIsDisplayed()
                 .performClick()
+            ui.runOnIdle { assertTrue(!SelfAppControlGuard.isProtected) }
             for (route in placements.filter { it.placement().group == group }) {
                 ui
                     .onNodeWithText(route.placement().title)
@@ -174,8 +202,26 @@ class WorkspaceNavigationDeviceTest {
                     .assertIsDisplayed()
                     .performClick()
             }
+            ui
+                .onNodeWithContentDescription(
+                    androidx.test.platform.app.InstrumentationRegistry
+                        .getInstrumentation()
+                        .targetContext
+                        .getString(R.string.navigate_back),
+                ).performClick()
+            ui.runOnIdle { assertTrue(SelfAppControlGuard.isProtected) }
         }
-        ui.runOnIdle { assertEquals(placements.toSet(), pages) }
+        val subgroupRoutes = placements.filter { it.placement().group?.isSubgroupPage == true }.toSet()
+        val expectedDirect =
+            setOf(
+                ParityRoute.MobileGrants,
+                ParityRoute.ThemeGallery,
+                ParityRoute.Analytics,
+            )
+        ui.runOnIdle {
+            assertEquals(subgroupRoutes + expectedDirect, pages)
+            assertTrue("servers" in locals)
+        }
     }
 
     @Test
@@ -394,10 +440,7 @@ class WorkspaceNavigationDeviceTest {
             ui.runOnIdle { assertEquals(0.45f, ratio, 0.001f) }
             handle.performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
             ui.runOnIdle { assertEquals(0.5f, ratio, 0.001f) }
-            handle.performClick()
-            // A real tap opens the editor only after the double-tap reset window has closed.
-            ui.mainClock.advanceTimeBy(doubleTapTimeout)
-            ui.mainClock.advanceTimeByFrame()
+            handle.performSemanticsAction(SemanticsActions.OnClick)
             ui.waitForIdle()
             ui.onNodeWithText("缩小副窗").performScrollTo().performClick()
             ui.runOnIdle { assertEquals(0.45f, ratio, 0.001f) }

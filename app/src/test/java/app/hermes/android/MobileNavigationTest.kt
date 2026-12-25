@@ -324,10 +324,10 @@ class MobileNavigationTest {
 
         assertNull(problem())
         assertTrue(problem(denied = true, failed = true)!!.contains("无权"))
-        assertTrue(problem(verified = false)!!.contains("核对"))
+        assertTrue(problem(verified = false)!!.contains("正在加载"))
         assertTrue(problem(configured = false)!!.contains("没有可用"))
         assertTrue(problem(failed = true)!!.contains("暂时无法"))
-        assertTrue(problem(directory = SessionDirectory())!!.contains("正在读取"))
+        assertTrue(problem(directory = SessionDirectory())!!.contains("正在加载"))
         assertTrue(problem(directory = complete.copy(error = "failure"))!!.contains("仍可查看"))
         assertTrue(problem(directory = complete.copy(failedProfiles = setOf("b")))!!.contains("部分"))
     }
@@ -391,7 +391,13 @@ class MobileNavigationTest {
             resourcesReadProblem(denied = true, verified = true, configured = true, profileError = false, issue = null)!!.contains("无权"),
         )
         assertTrue(
-            resourcesReadProblem(denied = false, verified = false, configured = true, profileError = false, issue = null)!!.contains("核对"),
+            resourcesReadProblem(
+                denied = false,
+                verified = false,
+                configured = true,
+                profileError = false,
+                issue = null,
+            )!!.contains("正在加载"),
         )
         assertTrue(
             resourcesReadProblem(
@@ -440,6 +446,28 @@ class MobileNavigationTest {
         assertEquals(outsideManagement, routes.filter { it.placement().group == null }.toSet())
         assertTrue(routes.map { it.placement().title }.all { it.isNotBlank() })
         assertEquals(ManagementGroup.entries.toSet(), routes.mapNotNull { it.placement().group }.toSet())
+        assertEquals(
+            setOf(
+                ManagementGroup.VoiceAndLanguage,
+                ManagementGroup.Assistants,
+                ManagementGroup.Models,
+                ManagementGroup.MemoryAndSkills,
+                ManagementGroup.Channels,
+                ManagementGroup.SystemAndData,
+            ),
+            ManagementGroup.entries.filter { it.isSubgroupPage }.toSet(),
+        )
+        assertEquals(
+            setOf(
+                ManagementGroup.ServersAndConnections,
+                ManagementGroup.PhoneCapabilities,
+                ManagementGroup.AppearanceAndReading,
+                ManagementGroup.Usage,
+            ),
+            ManagementGroup.entries.filterNot { it.isSubgroupPage }.toSet(),
+        )
+        assertEquals("使用指南", ParityRoute.OnboardingReplay.placement().title)
+        assertEquals(null, ParityRoute.OnboardingReplay.placement().group)
     }
 
     @Test

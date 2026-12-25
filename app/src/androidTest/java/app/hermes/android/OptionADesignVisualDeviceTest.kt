@@ -374,7 +374,7 @@ class OptionADesignVisualDeviceTest {
             }
         }
         ui.waitForIdle()
-        ui.onNodeWithTag("chat-swipe-surface").performTouchInput { swipeLeft() }
+        ui.onNodeWithTag("chat-swipe-surface").performTouchInput { swipeLeft(startX = width * 0.85f) }
         ui.waitForIdle()
         ui.onNodeWithTag("chat-side-panel").assertIsDisplayed()
         ui.onNodeWithText("当前会话").assertIsDisplayed()
@@ -439,12 +439,7 @@ class OptionADesignVisualDeviceTest {
         ui.waitForIdle()
         ui.onNodeWithText("允许一次").assertIsDisplayed()
         ui.onNodeWithText("拒绝").assertIsDisplayed()
-        val isEn =
-            InstrumentationRegistry
-                .getInstrumentation()
-                .targetContext.resources.configuration.locales[0]
-                .language == "en"
-        ui.onNodeWithText(if (isEn) "This phone" else "这台手机").assertIsDisplayed()
+        ui.onNodeWithText("这台手机").assertIsDisplayed()
         saveShot("05_approval_dock_light")
     }
 

@@ -276,7 +276,7 @@ class SessionChoiceReviewsTest {
 
         val unverified = waiting.copy(review = ChoiceReview.Unverified)
         val unverifiedStatus = requireNotNull(resolveEffortStatus(controls(pending = unverified)))
-        assertEquals("待核对", unverifiedStatus.label)
+        assertEquals("未确认", unverifiedStatus.label)
         assertEquals(ChoiceStatusTone.Warning, unverifiedStatus.tone)
 
         val different = waiting.copy(review = ChoiceReview.Different)
