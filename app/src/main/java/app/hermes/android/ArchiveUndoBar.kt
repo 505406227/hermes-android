@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -40,6 +42,7 @@ internal fun BoxScope.ArchiveUndoBar(
     session: SessionState,
     visible: Boolean,
     list: Boolean,
+    botLabels: Map<String, String> = emptyMap(),
 ) {
     if (history.items.isEmpty()) return
     val invalid = history.items.filterNot(actions::retained)
@@ -126,19 +129,32 @@ internal fun BoxScope.ArchiveUndoBar(
     if (expanded) {
         AlertDialog(
             onDismissRequest = { expanded = false },
-            title = { Text("最近整理") },
+            containerColor = colors.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    "最近整理",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+            },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     for (change in notices) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(change.summary, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                change.target.profile,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
+                        val botLabel = botLabels[change.target.profile]?.takeIf(String::isNotBlank)
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(change.summary, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                            if (botLabel != null) {
+                                Text(
+                                    botLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
                             change.failure?.let { Text(it, color = colors.error) }
                             val restriction =
                                 if (change.serverApplied) {
@@ -148,27 +164,37 @@ internal fun BoxScope.ArchiveUndoBar(
                                         change.row,
                                     )
                                 }
-                            if (restriction !=
-                                null
-                            ) {
+                            if (restriction != null) {
                                 Text(
                                     restriction.reason,
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
                                 )
                             }
-                            Row {
-                                TextButton(enabled = restriction == null, onClick = {
-                                    actions.review(change)
-                                }) {
-                                    Text(if (change.undo) "撤销归档" else "重试")
-                                }
-                                TextButton(onClick = { history.remove(change) }) { Text("关闭提示") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HermesButton(
+                                    text = if (change.undo) "撤销归档" else "重试",
+                                    enabled = restriction == null,
+                                    style = HermesButtonStyle.Tonal,
+                                    onClick = { actions.review(change) },
+                                )
+                                HermesButton(
+                                    text = "关闭提示",
+                                    style = HermesButtonStyle.Text,
+                                    onClick = { history.remove(change) },
+                                )
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { expanded = false }) { Text("完成") } },
+            confirmButton = {
+                HermesButton(
+                    text = "完成",
+                    onClick = { expanded = false },
+                    style = HermesButtonStyle.Primary,
+                )
+            },
         )
     }
 }

@@ -56,6 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesBannerAction
+import app.hermes.android.designsystem.HermesEmptyState
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesWallpaperArea
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesSessionRowSwipe
@@ -118,8 +122,8 @@ internal fun MessageList(
     active: Boolean = true,
     underNavigation: Boolean = false,
     swiped: ConversationSwipes = remember { ConversationSwipes() },
+    onRetry: (() -> Unit)? = null,
 ) {
-    val colors = MaterialTheme.colorScheme
     swiped.HandleBack(active)
     ConversationListEntry(state, active, rows.any { it.activeTurn }, rows.firstOrNull()?.key)
     LaunchedEffect(rows.map { it.key }) {
@@ -141,17 +145,38 @@ internal fun MessageList(
         }.collect { visible(it) }
     }
     if (rows.isEmpty()) {
-        LazyColumn(
-            Modifier.fillMaxSize().testTag("messages-list"),
-            state = state,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            item {
-                if (emptyText == null) {
-                    ResponseWaitingDots(LocalPalette.current, "读取会话")
-                } else {
-                    Text(emptyText, Modifier.padding(28.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+        if (emptyText == null) {
+            LazyColumn(
+                Modifier.fillMaxSize().testTag("messages-list"),
+                state = state,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                item(key = "messages-loading") {
+                    HermesShimmerList(count = 5, lines = 2, showLeadingCircle = true)
+                }
+            }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize().testTag("messages-list"),
+                state = state,
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                item(key = "messages-empty") {
+                    HermesEmptyState(
+                        icon = if (onRetry != null) HermesIcon.Info else HermesIcon.Comment,
+                        title = emptyText,
+                        description = "",
+                        primaryAction =
+                            onRetry?.let {
+                                HermesBannerAction(
+                                    label = "重试",
+                                    icon = HermesIcon.Refresh,
+                                    onClick = it,
+                                )
+                            },
+                    )
                 }
             }
         }
@@ -557,8 +582,10 @@ private fun MessageLine(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (showProfile) {
+                        val profileLabel =
+                            row.profile?.let { profiles.summaries[it]?.label?.takeIf(String::isNotBlank) ?: it }.orEmpty()
                         Text(
-                            row.profile.orEmpty(),
+                            profileLabel,
                             modifier = Modifier.widthIn(max = 92.dp),
                             style = type.bodySmall,
                             color = colors.primary,

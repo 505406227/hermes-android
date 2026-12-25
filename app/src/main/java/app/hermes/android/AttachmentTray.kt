@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -218,74 +219,108 @@ private fun DraftDocumentPreview(
     }
     val preview = contents
 
+    val scheme = MaterialTheme.colorScheme
+
     fun valid() = intake.dropOwner(session) != null && target.current(session) && file in session.draftAttachments
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(if (file.isClipboardText) "粘贴的长文" else "预览文件") },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        title = {
+            Text(
+                if (file.isClipboardText) "粘贴的长文" else "预览文件",
+                style = MaterialTheme.typography.titleMedium,
+                color = scheme.onSurface,
+            )
+        },
         text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    Text(session.draftAttachments.selectionLabel(file), style = MaterialTheme.typography.bodyMedium)
-                    Text(SmartPastePolicy.formatByteSize(file.size), style = MaterialTheme.typography.labelMedium.tabular())
+                    Text(
+                        session.draftAttachments.selectionLabel(file),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        SmartPastePolicy.formatByteSize(file.size),
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
                 if (file.isClipboardText) {
                     if (preview != null) {
                         if (preview.excerpt != preview.body) {
                             item {
-                                TextButton(onClick = { expanded = !expanded }) {
-                                    Text(if (expanded) "收起" else "查看全文")
-                                }
+                                HermesButton(
+                                    text = if (expanded) "收起" else "查看全文",
+                                    style = HermesButtonStyle.Text,
+                                    onClick = { expanded = !expanded },
+                                )
                             }
                         }
                         if (expanded) {
-                            items(preview.pages) { block -> Text(block) }
+                            items(preview.pages) { block -> Text(block, color = scheme.onSurface) }
                         } else {
-                            item { Text(preview.excerpt) }
+                            item { Text(preview.excerpt, color = scheme.onSurface) }
                         }
                     } else if (issue == null) {
-                        item { Text("正在读取长文…") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HermesShimmerBox(Modifier.fillMaxWidth(0.92f).height(14.dp), RoundedCornerShape(6.dp))
+                                HermesShimmerBox(Modifier.fillMaxWidth(0.76f).height(14.dp), RoundedCornerShape(6.dp))
+                                HermesShimmerBox(Modifier.fillMaxWidth(0.58f).height(14.dp), RoundedCornerShape(6.dp))
+                            }
+                        }
                     }
                 } else {
-                    item { Text("所选应用可以读取这份文件。") }
+                    item { Text("所选应用可以读取这份文件。", color = scheme.onSurfaceVariant) }
                 }
                 issue?.let { message -> item { SettingsNoticeCard(text = message, tone = HermesBadgeTone.Danger) } }
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = if (file.isClipboardText) preview != null else file.size > 0L,
-                onClick = {
-                    when {
-                        !valid() -> issue = "草稿已变化。请重新打开文件。"
-                        preview != null -> {
-                            if (target.expand(file, preview.body)) {
-                                dismiss()
-                            } else {
-                                issue = "转换失败。请检查草稿和本机存储。"
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HermesButton(
+                    text = "关闭",
+                    style = HermesButtonStyle.Tonal,
+                    onClick = dismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                HermesButton(
+                    text = if (file.isClipboardText) "展开为正文" else "用其他应用打开",
+                    style = HermesButtonStyle.Primary,
+                    enabled = if (file.isClipboardText) preview != null else file.size > 0L,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        when {
+                            !valid() -> issue = "草稿已变化。请重新打开文件。"
+                            preview != null -> {
+                                if (target.expand(file, preview.body)) {
+                                    dismiss()
+                                } else {
+                                    issue = "转换失败。请检查草稿和本机存储。"
+                                }
+                            }
+                            !file.isClipboardText -> {
+                                try {
+                                    val view =
+                                        Intent(Intent.ACTION_VIEW)
+                                            .setDataAndType(intake.store.previewUri(file), file.mime)
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    context.startActivity(Intent.createChooser(view, "选择查看应用"))
+                                    dismiss()
+                                } catch (_: IllegalArgumentException) {
+                                    issue = "文件不可用。请重新选择。"
+                                } catch (_: ActivityNotFoundException) {
+                                    issue = "没有可打开此文件的应用。"
+                                } catch (_: SecurityException) {
+                                    issue = "无法授权查看。请重新选择文件。"
+                                }
                             }
                         }
-                        !file.isClipboardText -> {
-                            try {
-                                val view =
-                                    Intent(Intent.ACTION_VIEW)
-                                        .setDataAndType(intake.store.previewUri(file), file.mime)
-                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                context.startActivity(Intent.createChooser(view, "选择查看应用"))
-                                dismiss()
-                            } catch (_: IllegalArgumentException) {
-                                issue = "文件不可用。请重新选择。"
-                            } catch (_: ActivityNotFoundException) {
-                                issue = "没有可打开此文件的应用。"
-                            } catch (_: SecurityException) {
-                                issue = "无法授权查看。请重新选择文件。"
-                            }
-                        }
-                    }
-                },
-            ) {
-                Text(if (file.isClipboardText) "展开为正文" else "用其他应用打开")
+                    },
+                )
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("关闭") } },
     )
 }

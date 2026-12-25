@@ -54,19 +54,22 @@ internal fun ManagedSaveCard(
                     Text(file.title, style = MaterialTheme.typography.titleMedium)
                 }
             }
+            val botLabel = rememberBotDisplayLabel(file.profile)
             Text(
-                "${file.profile} · ${deliverySubtitle(reference.media, reference.size)}",
+                "$botLabel · ${deliverySubtitle(reference.media, reference.size)}",
                 style = MaterialTheme.typography.bodyMedium,
             )
             val message =
                 when {
                     edited -> "已在手机上编辑"
-                    !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话核对文件。"
-                    client == null -> "无法核对来源，请回到原会话检查连接。"
-                    reference.media -> "可直接保存原图。服务端上限为 25 MiB。"
-                    else -> "保存原件需另留 32 MiB 空间。请保持此页打开。"
+                    !reference.canStage -> "文件大小无法在手机上安全暂存，请在原会话查看文件。"
+                    client == null -> "无法确认来源，请回到原会话检查连接。"
+                    reference.media -> "服务端上限 25 MiB"
+                    else -> null
                 }
-            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (message != null) {
+                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (!edited && reference.canStage && client != null) {
                 ManagedSaveActions(record, actions, owner, allowed, file.title, reference.mime) { cache, permitted ->
                     client.prepareManagedSave(record, cache, permitted)
@@ -123,7 +126,7 @@ internal fun ManagedSaveActions(
     fun save(downloads: Boolean) {
         if (!allowed() || job != null) return
         saved = null
-        status = "正在核对来源…"
+        status = "正在读取来源…"
         target(name, mime, downloads) { original, permitted ->
             val managed = prepare(context.cacheDir, permitted)
             var previous = -1L
@@ -145,23 +148,25 @@ internal fun ManagedSaveActions(
         }
     }
     status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    if (job != null || !status.isNullOrBlank()) {
+        Text(
+            "保存时需另留 32 MiB 空间并保持此页打开；另存中断可能留下不完整文件。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     if (job != null) {
         TextButton(onClick = { job?.cancel() }) { Text("取消保存") }
         return
     }
     saved?.let { delivery -> OpenSavedDelivery(delivery) { status = it } }
-    Text(
-        "下载完成后才会显示文件。另存中断可能留下不完整文件。",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
     HermesButton(
         text = if (report == null) "保存到下载" else "保存 ${report.label} 到下载",
         style = HermesButtonStyle.Primary,
         leadingIcon = AppIconName.Download,
         onClick = { save(true) },
     )
-    TextButton(onClick = { save(false) }) { Text(if (report == null) "分块另存" else "另存 ${report.label} 到其他位置") }
+    TextButton(onClick = { save(false) }) { Text(if (report == null) "另存到其他位置" else "另存 ${report.label} 到其他位置") }
 }
 
 @Composable

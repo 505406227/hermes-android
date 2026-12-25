@@ -12,10 +12,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -207,20 +205,18 @@ internal fun InlineRewriteComposer(
         }
     }
     if (confirming) {
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            shape = MaterialTheme.shapes.extraLarge,
-            containerColor = scheme.surfaceContainerHigh,
-            title = { Text("回退并重新发送？") },
-            text = {
-                val detail = if (draft.laterTurns == 0) "本轮" else "本轮和后续 ${draft.laterTurns} 轮"
-                Text(
-                    "将从服务器移除${detail}的消息，再发送修改后的内容。已执行的工具操作不会撤销。" +
-                        if (draft.hasFiles) "无法带回原附件时不会回退。" else "",
-                )
-            },
-            confirmButton = { TextButton(enabled = valid && text.isNotBlank(), onClick = ::send) { Text("回退并发送") } },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("继续编辑") } },
+        val detail = if (draft.laterTurns == 0) "本轮" else "本轮和后续 ${draft.laterTurns} 轮"
+        HermesConfirmDialog(
+            title = "回退并重新发送？",
+            impact =
+                "将从服务器移除${detail}的消息，再发送修改后的内容。已执行的工具操作不会撤销。" +
+                    if (draft.hasFiles) "无法带回原附件时不会回退。" else "",
+            confirmLabel = "回退并发送",
+            cancelLabel = "继续编辑",
+            destructive = true,
+            confirmEnabled = valid && text.isNotBlank(),
+            onConfirm = ::send,
+            onDismiss = { confirming = false },
         )
     }
 }

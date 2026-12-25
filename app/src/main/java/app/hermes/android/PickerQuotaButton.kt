@@ -2,15 +2,17 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,8 +21,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -133,11 +138,33 @@ internal fun PickerQuotaButton(
             )
         }
         if (explain) {
+            val scheme = MaterialTheme.colorScheme
             AlertDialog(
                 onDismissRequest = { explain = false },
-                title = { Text("订阅额度") },
-                text = { Text(issue ?: "当前连接不支持查询额度") },
-                confirmButton = { TextButton(onClick = { explain = false }) { Text("关闭") } },
+                containerColor = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = {
+                    Text(
+                        text = "订阅额度",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                },
+                text = {
+                    Text(
+                        text = issue ?: "当前连接不支持查询额度",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    HermesButton(
+                        text = "关闭",
+                        onClick = { explain = false },
+                        style = HermesButtonStyle.Tonal,
+                    )
+                },
             )
         }
         return
@@ -172,26 +199,70 @@ internal fun PickerQuotaButton(
             delay((next - now).coerceAtLeast(1))
         }
     }
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = { shown = false },
-        title = { Text("供应商订阅额度") },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                text = "供应商订阅额度",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+            )
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("按供应商和账号分别展示。会话上下文用量请看用量菜单。", style = MaterialTheme.typography.bodySmall)
-                rows.forEach { (name, quota) ->
-                    HorizontalDivider()
-                    Text(name, style = MaterialTheme.typography.titleMedium)
+                rows.forEachIndexed { index, (name, quota) ->
+                    if (index > 0) {
+                        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+                    }
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
                     when {
-                        quota != null -> quota.describe(now).forEach { Text(it) }
-                        detail == null -> Text("正在读取…")
-                        else -> Text(detail?.issue ?: "暂时无法读取订阅额度")
+                        quota != null ->
+                            quota.describe(now).forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                        detail == null ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                HermesShimmerBox(
+                                    modifier = Modifier.fillMaxWidth(0.76f).height(12.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                HermesShimmerBox(
+                                    modifier = Modifier.fillMaxWidth(0.52f).height(12.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                            }
+                        else ->
+                            Text(
+                                text = detail?.issue ?: "暂时无法读取订阅额度",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { shown = false }) { Text("返回选择模型") } },
+        confirmButton = {
+            HermesButton(
+                text = "返回选择模型",
+                onClick = { shown = false },
+                style = HermesButtonStyle.Tonal,
+            )
+        },
     )
 }

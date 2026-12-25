@@ -1,10 +1,7 @@
 package app.hermes.android
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.graphics.Bitmap
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,12 +15,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -35,7 +39,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesShimmerCard
 import app.hermes.android.designsystem.hermesChevron
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.delay
@@ -52,6 +56,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 internal fun ScheduledTask.toAdvancedOptions(): CronAdvancedOptionsInput {
     val normalizedDeliver = normalizeCronDeliverSelection(deliver)
@@ -84,7 +89,7 @@ private fun <T : Any> rememberEditorValue(
         remember(slot, *keys, calculation = initial)
     }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ScheduledTaskEditor(
     original: ScheduledTask?,
@@ -290,6 +295,21 @@ internal fun ScheduledTaskEditor(
         mutableStateOf(if (restored != null) restored.wrapResponse != null else extDefaults.wrapResponseTouched)
     }
     var advancedOpen by rememberSaveable(originalId) { mutableStateOf(false) }
+    var developerOpen by rememberSaveable(originalId) {
+        mutableStateOf(
+            extDefaults.script.isNotBlank() ||
+                extDefaults.noAgent ||
+                extDefaults.monitorScript.isNotBlank() ||
+                extDefaults.monitorUrl.isNotBlank() ||
+                extDefaults.enabledToolsetsCsv.isNotBlank() ||
+                extDefaults.workdir.isNotBlank() ||
+                extDefaults.baseUrl.isNotBlank() ||
+                extDefaults.attachToSession.isNotBlank() ||
+                extDefaults.wrapResponseTouched,
+        )
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
     var showTimezoneSheet by remember { mutableStateOf(false) }
     var showDeliverySheet by remember(selectedTargetBot, executionBot) { mutableStateOf(false) }
     var showModelSheet by remember(selectedTargetBot, executionBot) { mutableStateOf(false) }
@@ -426,16 +446,8 @@ internal fun ScheduledTaskEditor(
             delay(60_000L - now.toEpochMilli() % 60_000L)
         }
     }
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    val isDark = LocalHermesAppearance.current.themeMode.resolveDark(isSystemInDarkTheme())
-    val theme =
-        if (isDark) {
-            android.R.style.Theme_Material_Dialog_Alert
-        } else {
-            android.R.style.Theme_Material_Light_Dialog_Alert
-        }
 
     Column(
         Modifier
@@ -448,7 +460,7 @@ internal fun ScheduledTaskEditor(
             val requested = blueprints.exactBlueprint(requestedBlueprint)
             when {
                 onRefreshBlueprints == null -> SettingsNoticeCard("请连接原 Bot 后再查看任务模板。")
-                !blueprintLoaded -> SettingsNoticeCard("正在查找模板「$requestedBlueprint」…")
+                !blueprintLoaded -> HermesShimmerCard(lines = 2)
                 requested == null -> {
                     SettingsNoticeCard("无法确认模板「$requestedBlueprint」。请检查名称和连接后重试。")
                     TextButton(onClick = onRefreshBlueprints) { Text("刷新模板") }
@@ -518,9 +530,15 @@ internal fun ScheduledTaskEditor(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val owner = selectedTargetBot ?: original?.profile ?: executionBot
+                val ownerLabel =
+                    targetBotOptions
+                        .firstOrNull { it.first == owner }
+                        ?.second
+                        ?.takeIf(String::isNotBlank)
+                        ?: if (owner.equals("default", ignoreCase = true)) "默认助手" else owner
                 BotAvatar(botKey = owner, bitmap = avatars[owner], size = 24.dp)
                 Text(
-                    text = executionBot,
+                    text = ownerLabel,
                     color = scheme.onSurface,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -647,20 +665,7 @@ internal fun ScheduledTaskEditor(
                 when (kind) {
                     CronScheduleKind.ONCE -> {
                         OutlinedButton(
-                            onClick = {
-                                DatePickerDialog(
-                                    context,
-                                    theme,
-                                    { _, y, m, d ->
-                                        dateText = LocalDate.of(y, m + 1, d).toString()
-                                        scheduleVisualEdited = true
-                                        error = ""
-                                    },
-                                    parsedDate.year,
-                                    parsedDate.monthValue - 1,
-                                    parsedDate.dayOfMonth,
-                                ).show()
-                            },
+                            onClick = { showDatePicker = true },
                             enabled = effectiveEditable,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) { Text("日期  $dateText", style = typography.labelLarge.tabular()) }
@@ -708,31 +713,19 @@ internal fun ScheduledTaskEditor(
                 }
                 if (kind != CronScheduleKind.INTERVAL) {
                     OutlinedButton(
-                        onClick = {
-                            TimePickerDialog(
-                                context,
-                                theme,
-                                { _, h, m ->
-                                    timeText = LocalTime.of(h, m).toString()
-                                    scheduleVisualEdited = true
-                                    error = ""
-                                },
-                                parsedTime.hour,
-                                parsedTime.minute,
-                                true,
-                            ).show()
-                        },
+                        onClick = { showTimePicker = true },
                         enabled = effectiveEditable,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("时间  $timeText", style = typography.labelLarge.tabular()) }
                 }
                 val next = nextCronRunAt(currentScheduleInput, effectiveZone, now, parsedDate)
                 if (next != null) {
-                    val timestamp = taskTimestamp(next.toString(), deviceZone)
+                    val differsFromDevice = effectiveZone != deviceZone
+                    val timestamp = taskTimestamp(next.toString(), deviceZone, includeOffset = differsFromDevice)
                     val preview =
                         when {
-                            effectiveZone != deviceZone && kind != CronScheduleKind.INTERVAL -> {
-                                val runAt = taskTimestamp(next.toString(), effectiveZone)
+                            differsFromDevice && kind != CronScheduleKind.INTERVAL -> {
+                                val runAt = taskTimestamp(next.toString(), effectiveZone, includeOffset = true)
                                 "任务 ${effectiveZone.id}  $runAt\n手机 ${deviceZone.id}  $timestamp"
                             }
                             kind == CronScheduleKind.ONCE -> "下次执行  $timestamp"
@@ -975,22 +968,19 @@ internal fun ScheduledTaskEditor(
                         }
                     }
 
-                    // Extended v1.0.8 parity controls: failure deliver, skills, context, script/monitor.
-                    // Note: upstream Hermes v1.0.8 PUT /api/cron/jobs/{id} rejects `jitter_seconds` (400);
-                    // show it honestly as read-only and never emit it from the mobile editor.
+                    // Common advanced options: failure delivery, skills, context sources.
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val jitterNotice =
-                            original?.jitterSeconds?.let { currentJitter ->
-                                "错峰抖动（jitter_seconds）：当前为 $currentJitter 秒。当前 Hermes Dashboard 接口暂不支持修改此字段，保存其他改动时将保持原值不变。"
-                            } ?: "错峰抖动（jitter_seconds）：当前 Hermes Dashboard 接口暂不支持通过手机设置此字段，如需配置请使用服务端 CLI。"
-                        Text(
-                            text = jitterNotice,
-                            color = scheme.onSurfaceVariant,
-                            style = typography.bodySmall,
-                        )
+                        original?.jitterSeconds?.let { currentJitter ->
+                            Text(
+                                text = "错峰抖动：当前为 $currentJitter 秒（暂不支持通过手机修改，保存其他改动时将保持原值）",
+                                color = scheme.onSurfaceVariant,
+                                style = typography.bodySmall,
+                            )
+                        }
+                        Text("常用高级", fontSize = 12.sp, color = scheme.onSurfaceVariant)
                         OutlinedTextField(
                             value = failureDeliverText,
                             onValueChange = {
@@ -1000,7 +990,7 @@ internal fun ScheduledTaskEditor(
                             enabled = effectiveEditable,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                            label = { Text("失败时投递目标（failure_deliver）") },
+                            label = { Text("失败时投递目标") },
                             placeholder = { Text("如 local、push、telegram:123") },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -1013,7 +1003,8 @@ internal fun ScheduledTaskEditor(
                             },
                             enabled = effectiveEditable,
                             singleLine = true,
-                            label = { Text("绑定技能（skills，逗号分隔）") },
+                            label = { Text("绑定技能") },
+                            placeholder = { Text("多个技能用逗号分隔") },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
                         )
@@ -1025,115 +1016,169 @@ internal fun ScheduledTaskEditor(
                             },
                             enabled = effectiveEditable,
                             singleLine = true,
-                            label = { Text("上下文来源（context_from，逗号分隔）") },
+                            label = { Text("上下文来源") },
+                            placeholder = { Text("多个来源用逗号分隔") },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
                         )
-                        OutlinedTextField(
-                            value = scriptText,
-                            onValueChange = {
-                                scriptText = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            minLines = 2,
-                            maxLines = 6,
-                            label = { Text("前置/执行脚本（script）") },
-                            textStyle = HermesCodeTextStyle,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        ProfileSettingSwitch(
-                            title = "纯脚本模式（no_agent）",
-                            supporting = "直接运行脚本，不调用模型 Agent",
-                            checked = noAgent,
-                            enabled = effectiveEditable,
-                            onCheckedChange = { noAgent = it },
-                        )
-                        OutlinedTextField(
-                            value = monitorScript,
-                            onValueChange = {
-                                monitorScript = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("监控脚本（monitor_script）") },
-                            textStyle = HermesCodeTextStyle,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        OutlinedTextField(
-                            value = monitorUrl,
-                            onValueChange = {
-                                monitorUrl = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("监控 URL（monitor_url）") },
-                            placeholder = { Text("https://example.com/health") },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        OutlinedTextField(
-                            value = enabledToolsetsCsv,
-                            onValueChange = {
-                                enabledToolsetsCsv = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("启用工具集（enabled_toolsets，逗号分隔）") },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        OutlinedTextField(
-                            value = workdirText,
-                            onValueChange = {
-                                workdirText = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("工作目录（workdir）") },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        OutlinedTextField(
-                            value = baseUrlText,
-                            onValueChange = {
-                                baseUrlText = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("模型自定义地址（base_url）") },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        OutlinedTextField(
-                            value = attachToSessionText,
-                            onValueChange = {
-                                attachToSessionText = it
-                                error = ""
-                            },
-                            enabled = effectiveEditable,
-                            singleLine = true,
-                            label = { Text("附加到会话（attach_to_session）") },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        ProfileSettingSwitch(
-                            title = "包裹回复头部与页脚（wrap_response）",
-                            supporting = "覆盖默认 cron.wrap_response 配置",
-                            checked = wrapResponse,
-                            enabled = effectiveEditable,
-                            onCheckedChange = {
-                                wrapResponse = it
-                                wrapResponseTouched = true
-                            },
-                        )
+                    }
+
+                    // Collapsible script & developer options (all parity fields preserved).
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .hermesSegmentedCard(index = 0, count = 1, containerColor = scheme.surfaceContainer),
+                    ) {
+                        val developerSummary =
+                            buildList {
+                                if (noAgent) add("纯脚本模式")
+                                if (scriptText.isNotBlank()) add("已设脚本")
+                                if (monitorScript.isNotBlank() || monitorUrl.isNotBlank()) add("已设监控")
+                                if (enabledToolsetsCsv.isNotBlank()) add("指定工具集")
+                                if (workdirText.isNotBlank()) add("指定目录")
+                                if (baseUrlText.isNotBlank()) add("自定义地址")
+                                if (attachToSessionText.isNotBlank()) add("已关联会话")
+                                if (wrapResponseTouched) add(if (wrapResponse) "包裹回复" else "不包裹回复")
+                            }.joinToString(" · ")
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clickable(role = Role.Button) { developerOpen = !developerOpen }
+                                    .semantics { stateDescription = if (developerOpen) "已展开" else "已收起" }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("脚本与开发者选项", color = scheme.onSurface, style = typography.titleSmall)
+                                if (!developerOpen && developerSummary.isNotBlank()) {
+                                    Text(developerSummary, color = scheme.onSurfaceVariant, style = typography.bodySmall)
+                                }
+                            }
+                            AppIcon(
+                                name = AppIconName.ChevronRight,
+                                size = 18.dp,
+                                tint = scheme.onSurfaceVariant,
+                                contentDescription = if (developerOpen) "收起脚本与开发者选项" else "展开脚本与开发者选项",
+                                modifier = Modifier.hermesChevron(open = developerOpen),
+                            )
+                        }
+                        if (developerOpen) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = scriptText,
+                                    onValueChange = {
+                                        scriptText = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    label = { Text("前置/执行脚本") },
+                                    textStyle = HermesCodeTextStyle,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                ProfileSettingSwitch(
+                                    title = "纯脚本模式",
+                                    supporting = "直接运行脚本，不调用模型 Agent",
+                                    checked = noAgent,
+                                    enabled = effectiveEditable,
+                                    onCheckedChange = { noAgent = it },
+                                )
+                                OutlinedTextField(
+                                    value = monitorScript,
+                                    onValueChange = {
+                                        monitorScript = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    singleLine = true,
+                                    label = { Text("监控脚本") },
+                                    textStyle = HermesCodeTextStyle,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                OutlinedTextField(
+                                    value = monitorUrl,
+                                    onValueChange = {
+                                        monitorUrl = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    singleLine = true,
+                                    label = { Text("监控地址") },
+                                    placeholder = { Text("https://example.com/health") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                OutlinedTextField(
+                                    value = enabledToolsetsCsv,
+                                    onValueChange = {
+                                        enabledToolsetsCsv = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    singleLine = true,
+                                    label = { Text("启用工具集") },
+                                    placeholder = { Text("多个工具集用逗号分隔") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                OutlinedTextField(
+                                    value = workdirText,
+                                    onValueChange = {
+                                        workdirText = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    singleLine = true,
+                                    label = { Text("工作目录") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                OutlinedTextField(
+                                    value = baseUrlText,
+                                    onValueChange = {
+                                        baseUrlText = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    singleLine = true,
+                                    label = { Text("模型自定义地址") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                OutlinedTextField(
+                                    value = attachToSessionText,
+                                    onValueChange = {
+                                        attachToSessionText = it
+                                        error = ""
+                                    },
+                                    enabled = effectiveEditable,
+                                    singleLine = true,
+                                    label = { Text("附加到会话") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                )
+                                ProfileSettingSwitch(
+                                    title = "包裹回复头部与页脚",
+                                    supporting = "覆盖服务端默认回复包裹设置",
+                                    checked = wrapResponse,
+                                    enabled = effectiveEditable,
+                                    onCheckedChange = {
+                                        wrapResponse = it
+                                        wrapResponseTouched = true
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1155,9 +1200,9 @@ internal fun ScheduledTaskEditor(
             SettingsNoticeCard(
                 text =
                     if (pausedInstall != null) {
-                        "“先保存，暂不执行”暂不支持思考等级、失败投递、监控脚本/URL 或关联会话；请清空这些高级字段或保存后再编辑补充。"
+                        "「先保存，暂不执行」暂不支持思考等级、失败投递、监控或关联会话；清空这些选项或保存后再补充。"
                     } else {
-                        "思考等级、失败投递、监控与关联会话会在创建后追加保存；若追加保存失败，计划已在服务端启用，请进入详情补充而勿重复创建。"
+                        "部分高级选项会在创建后追加保存；若追加失败请进入详情补充，勿重复创建。"
                     },
                 tone = if (pausedInstall != null) HermesBadgeTone.Warning else HermesBadgeTone.Secondary,
             )
@@ -1283,6 +1328,105 @@ internal fun ScheduledTaskEditor(
         )
     }
 
+    if (showDatePicker) {
+        val datePickerState =
+            rememberDatePickerState(
+                initialSelectedDateMillis =
+                    parsedDate
+                        .atStartOfDay(ZoneOffset.UTC)
+                        .toInstant()
+                        .toEpochMilli(),
+            )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            shape = RoundedCornerShape(28.dp),
+            colors = DatePickerDefaults.colors(containerColor = scheme.surfaceContainerHigh),
+            dismissButton = {
+                TextButton(
+                    onClick = { showDatePicker = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("取消") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            dateText =
+                                Instant
+                                    .ofEpochMilli(millis)
+                                    .atZone(ZoneOffset.UTC)
+                                    .toLocalDate()
+                                    .toString()
+                            scheduleVisualEdited = true
+                            error = ""
+                        }
+                        showDatePicker = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("确定") }
+            },
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(containerColor = scheme.surfaceContainerHigh),
+            )
+        }
+    }
+
+    if (showTimePicker) {
+        val timePickerState =
+            rememberTimePickerState(
+                initialHour = parsedTime.hour,
+                initialMinute = parsedTime.minute,
+                is24Hour = true,
+            )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    text = "选择时间",
+                    style = typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TimePicker(state = timePickerState)
+                }
+            },
+            confirmButton = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HermesButton(
+                        text = "取消",
+                        onClick = { showTimePicker = false },
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HermesButton(
+                        text = "确定",
+                        onClick = {
+                            timeText = LocalTime.of(timePickerState.hour, timePickerState.minute).toString()
+                            scheduleVisualEdited = true
+                            error = ""
+                            showTimePicker = false
+                        },
+                        style = HermesButtonStyle.Primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            },
+        )
+    }
+
     if (showTimezoneSheet) {
         CronTimezonePickerSheet(
             selectedTimezone = selectedTimezone,
@@ -1325,58 +1469,19 @@ internal fun ScheduledTaskEditor(
 
     if (showBlueprintSheet) {
         if (blueprints.isNotEmpty() && onInstantiateBlueprint != null) {
-            AlertDialog(
-                onDismissRequest = { showBlueprintSheet = false },
-                containerColor = scheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(28.dp),
-                title = { Text("选用蓝图模板", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Column(
-                        modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        blueprints.forEach { bp ->
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .hermesSegmentedCard(index = 0, count = 1)
-                                        .clickable {
-                                            showBlueprintSheet = false
-                                            if (bp.fields.isNotEmpty() || bp.prefill == null) {
-                                                pendingInstantiateBlueprint = bp
-                                            } else if (shouldConfirmBlueprintOverwrite(name, prompt)) {
-                                                pendingBlueprint = bp.prefill
-                                            } else {
-                                                applyBlueprint(bp.prefill)
-                                            }
-                                        }.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(bp.title, fontWeight = FontWeight.Medium, color = scheme.onSurface)
-                                if (bp.description.isNotBlank()) {
-                                    Text(bp.description, fontSize = 12.sp, color = scheme.onSurfaceVariant)
-                                }
-                                val subtitle =
-                                    listOfNotNull(
-                                        bp.scheduleHuman.ifBlank { bp.schedule }.takeIf(String::isNotBlank),
-                                        bp.plugin?.let { "插件：$it" },
-                                        if (bp.fields.isNotEmpty()) "${bp.fields.size} 个参数" else null,
-                                    ).joinToString(" · ")
-                                if (subtitle.isNotBlank()) {
-                                    Text(subtitle, fontSize = 11.sp, color = scheme.primary)
-                                }
-                            }
-                        }
+            CronFullBlueprintPickerSheet(
+                blueprints = blueprints,
+                onSelect = { bp ->
+                    showBlueprintSheet = false
+                    if (bp.fields.isNotEmpty() || bp.prefill == null) {
+                        pendingInstantiateBlueprint = bp
+                    } else if (shouldConfirmBlueprintOverwrite(name, prompt)) {
+                        pendingBlueprint = bp.prefill
+                    } else {
+                        applyBlueprint(bp.prefill)
                     }
                 },
-                confirmButton = {
-                    HermesButton(
-                        text = "关闭",
-                        onClick = { showBlueprintSheet = false },
-                        style = HermesButtonStyle.Tonal,
-                    )
-                },
+                onDismiss = { showBlueprintSheet = false },
             )
         } else {
             CronBlueprintPickerSheet(
@@ -1403,25 +1508,39 @@ internal fun ScheduledTaskEditor(
                 }
             }
         var slotError by remember(bp.key) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { pendingInstantiateBlueprint = null },
-            containerColor = scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text(bp.title, style = typography.titleMedium) },
-            text = {
+        HermesConfirmDialog(
+            title = bp.title,
+            confirmLabel = "创建并启用",
+            cancelLabel = "取消",
+            confirmEnabled = enabled && editable,
+            onDismiss = { pendingInstantiateBlueprint = null },
+            onConfirm = {
+                if (pendingInstantiateBlueprint !== bp || blueprints.exactBlueprint(bp.key) != bp) {
+                    slotError = "模板已变化。请取消后重新选择。"
+                } else {
+                    val validationError = validateBlueprintInstantiateValues(bp, slotValues)
+                    if (validationError != null) {
+                        slotError = validationError
+                    } else {
+                        val values = bp.fields.associate { field -> field.name to slotValues[field.name].orEmpty().trim() }
+                        pendingInstantiateBlueprint = null
+                        onInstantiateBlueprint?.invoke(bp.key, values)
+                    }
+                }
+            },
+            body = {
                 Column(
                     modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("执行 Bot · $executionBot")
-                    Text(listOf(bp.key, bp.source, bp.plugin.orEmpty()).filter(String::isNotBlank).joinToString(" · "))
                     bp.scheduleHuman
                         .ifBlank { bp.schedule }
                         .takeIf(String::isNotBlank)
                         ?.let { Text(it) }
                     if (bp.description.isNotBlank()) Text(bp.description, color = scheme.onSurfaceVariant)
                     Text(
-                        "将在「$executionBot」直接创建并启用该模板计划（服务端模板接口不支持先保存为暂停）。",
+                        "将在「$executionBot」直接创建并启用该模板计划。",
                         color = scheme.onSurfaceVariant,
                         style = typography.bodySmall,
                     )
@@ -1474,70 +1593,20 @@ internal fun ScheduledTaskEditor(
                     }
                 }
             },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    onClick = { pendingInstantiateBlueprint = null },
-                    style = HermesButtonStyle.Tonal,
-                    maxLines = 3,
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "创建并启用",
-                    enabled = enabled && editable,
-                    maxLines = 3,
-                    onClick = {
-                        if (pendingInstantiateBlueprint !== bp || blueprints.exactBlueprint(bp.key) != bp) {
-                            slotError = "模板已变化。请取消后重新选择。"
-                            return@HermesButton
-                        }
-                        val validationError = validateBlueprintInstantiateValues(bp, slotValues)
-                        if (validationError != null) {
-                            slotError = validationError
-                            return@HermesButton
-                        }
-                        val values = bp.fields.associate { field -> field.name to slotValues[field.name].orEmpty().trim() }
-                        pendingInstantiateBlueprint = null
-                        onInstantiateBlueprint?.invoke(bp.key, values)
-                    },
-                    style = HermesButtonStyle.Primary,
-                )
-            },
         )
     }
 
     pendingBlueprint?.let { blueprint ->
-        AlertDialog(
-            onDismissRequest = { pendingBlueprint = null },
-            containerColor = scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("覆盖当前已填内容？", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "使用模板「${blueprint.title.ifBlank { blueprint.name }}」将替换当前已填写的任务名称、任务内容与执行计划。",
-                    color = scheme.onSurfaceVariant,
-                )
+        HermesConfirmDialog(
+            title = "覆盖当前已填内容？",
+            confirmLabel = "确认覆盖",
+            cancelLabel = "保留草稿",
+            impact = "使用模板「${blueprint.title.ifBlank { blueprint.name }}」将替换当前已填写的任务名称、任务内容与执行计划。",
+            onConfirm = {
+                applyBlueprint(blueprint)
+                pendingBlueprint = null
             },
-            dismissButton = {
-                HermesButton(
-                    text = "保留草稿",
-                    onClick = { pendingBlueprint = null },
-                    style = HermesButtonStyle.Tonal,
-                    maxLines = 3,
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "确认覆盖",
-                    onClick = {
-                        applyBlueprint(blueprint)
-                        pendingBlueprint = null
-                    },
-                    style = HermesButtonStyle.Primary,
-                    maxLines = 3,
-                )
-            },
+            onDismiss = { pendingBlueprint = null },
         )
     }
 }

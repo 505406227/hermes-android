@@ -1,5 +1,6 @@
 package app.hermes.android
 
+import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -166,7 +168,7 @@ internal fun OfficeFileRow(
         ) { message ->
             if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
-    val label = file.origin?.let { "${file.name} · ${it.profile}" } ?: file.name
+    val label = file.origin?.let { "${file.name} · ${rememberBotDisplayLabel(it.profile)}" } ?: file.name
     DocumentCard(label, "office-file") {
         save(file.name, file.format.mime) {
             check(allowed()) { "文件来源已不可访问" }
@@ -293,6 +295,7 @@ internal fun GeneratedFileCard(
         LaunchedEffect(choice) { open = null }
         return
     }
+    val uriHandler = LocalUriHandler.current
     key(choice) {
         LibraryArtifactPreviewSheet(
             p = LocalPalette.current,
@@ -306,9 +309,27 @@ internal fun GeneratedFileCard(
                     actions.jump(it)
                 }
             },
-            onOpenExternalUrl = {},
+            onOpenExternalUrl = { url ->
+                if (allowed() && choice.authorized()) {
+                    try {
+                        uriHandler.openUri(url)
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                    } catch (_: IllegalArgumentException) {
+                        Toast.makeText(context, "链接无效", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
             network = libraryNetwork(actions),
-            onRemove = {},
+            onRemove = { target ->
+                val grant = actions.capture(target.profile, target.sessionId)
+                if (allowed() && choice.authorized() && grant != null && grant() && actions.dismiss(target)) {
+                    open = null
+                    Toast.makeText(context, "已移除。原消息仍在。", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, FILE_SOURCE_CHANGED, Toast.LENGTH_SHORT).show()
+                }
+            },
             closeForDraft = { open = null },
             onDismiss = { open = null },
         )

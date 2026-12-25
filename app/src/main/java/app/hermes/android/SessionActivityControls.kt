@@ -1,7 +1,8 @@
+@file:Suppress("ktlint:standard:filename")
+
 package app.hermes.android
 
 import android.content.SharedPreferences
-import androidx.compose.runtime.Composable
 
 /** Bind decisions to the account, permission epochs and exact canonical session displayed when opened. */
 internal class SessionActionOwner(
@@ -130,22 +131,3 @@ internal class SessionActionOwner(
         return if (submitted) "提交结果未知，请先刷新核对，不会自动重试" else "暂时无法读取，请检查连接后刷新"
     }
 }
-
-/**
- * Queue and goal controls moved to the inline composer strip above the input box.
- * Kept as a no-op compatibility stub until callers remove the slot.
- */
-@Suppress("UNUSED_PARAMETER")
-@Composable
-internal fun SessionActivityControls(
-    controller: SprintWorkspaceController,
-    session: SessionState,
-    profile: String,
-    auth: Int,
-    prefs: SharedPreferences,
-    onUnauthorized: (Int) -> Unit,
-    features: HermesFeatures,
-    onOpenQueue: () -> Unit,
-    onGoalStarted: () -> Unit,
-    current: () -> Boolean,
-) = Unit

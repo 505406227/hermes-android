@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.designsystem.HermesDesign
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -639,7 +641,7 @@ internal fun EarlierMessageSearchPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "只读取你选中的单条会话更早一页，本机搜索词不会发送给服务器，不会改动草稿或阅读位置。",
+                    "仅检索所选会话更早内容，不改动草稿或阅读位置。",
                     style = typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -664,7 +666,7 @@ internal fun EarlierMessageSearchPanel(
                 }
                 when (val phase = ui.phase) {
                     is EarlierSearchPhase.Loading -> {
-                        ResponseWaitingDots(LocalPalette.current, "正在读取更早一页")
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth().height(36.dp))
                         TextButton(
                             onClick = controller::cancelActive,
                             modifier = Modifier.heightIn(min = 48.dp),

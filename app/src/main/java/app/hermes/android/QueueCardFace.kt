@@ -29,7 +29,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -192,8 +192,8 @@ internal fun QueueCardFace(
                             ?.name
                             .orEmpty()
                     }
-                entry.uncertain && entry.draftOnly -> "追问待核对 · ${entry.text}"
-                entry.uncertain -> "插话待核对 · ${entry.text}"
+                entry.uncertain && entry.draftOnly -> "追问未确认 · ${entry.text}"
+                entry.uncertain -> "插话未确认 · ${entry.text}"
                 entry.draftOnly -> "独立草稿 · ${entry.text.ifBlank {
                     entry.attachments
                         .firstOrNull()
@@ -268,7 +268,7 @@ internal fun QueueCardFace(
         }
         if (entry.references != null) {
             HermesTonalBadge(
-                text = if (entry.references.valid) "引用 ${entry.references.items.size}" else "引用待核实",
+                text = if (entry.references.valid) "引用 ${entry.references.items.size}" else "引用未确认",
                 modifier = Modifier.padding(end = 6.dp),
                 tone = if (entry.references.valid) HermesBadgeTone.Neutral else HermesBadgeTone.Warning,
             )
@@ -320,10 +320,36 @@ internal fun QueueCardDetail(
 ) {
     val scheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
+    val stackVertically = LocalDensity.current.fontScale >= 1.5f
     var editing by remember(entry.id) { mutableStateOf(false) }
     var draft by remember(entry.id) { mutableStateOf(entry.text) }
+    val primaryLabel =
+        when {
+            entry.draftOnly && !entry.uncertain -> "放回输入框"
+            entry.uncertain && entry.draftOnly -> "保留原稿"
+            entry.uncertain -> "留在待发列表"
+            editing -> "保存"
+            else -> "编辑"
+        }
+    val primaryEnabled =
+        (entry.draftOnly && !entry.uncertain) || !editing || draft.isNotBlank() || entry.attachments.isNotEmpty()
+    val onPrimary: () -> Unit = {
+        if (entry.draftOnly && !entry.uncertain) {
+            onReturnDraft(entry.id)
+            close()
+        } else if (entry.uncertain) {
+            onReviewed(entry.id)
+            close()
+        } else if (editing) {
+            onEdit(entry.id, draft)
+            close()
+        } else {
+            editing = true
+        }
+    }
     AlertDialog(
         modifier = Modifier.testTag("queue-detail"),
+        shape = RoundedCornerShape(28.dp),
         containerColor = scheme.surfaceContainerHigh,
         title = {
             val title =
@@ -333,45 +359,54 @@ internal fun QueueCardDetail(
                     entry.draftOnly -> "独立草稿"
                     else -> "队列消息 $number"
                 }
-            Text(title, style = typography.titleMediumEmphasized.tabular())
+            Text(title, style = typography.titleMediumEmphasized.tabular(), color = scheme.onSurface)
         },
         onDismissRequest = close,
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (entry.uncertain) {
-                    Text("未收到回执，请先核对原会话。再次发送可能让同一操作执行两次。", color = scheme.error)
-                    TextButton(onClick = {
-                        onRemove(entry.id)
-                        close()
-                    }) { Text("已送达，移除本机待发副本") }
+                    Text("未收到回执，请先查看原会话。再次发送可能让同一操作执行两次。", color = scheme.error, style = typography.bodySmall)
+                    HermesButton(
+                        text = "已送达，移除本机副本",
+                        style = HermesButtonStyle.Tonal,
+                        destructive = true,
+                        onClick = {
+                            onRemove(entry.id)
+                            close()
+                        },
+                        maxLines = Int.MAX_VALUE,
+                    )
                 }
                 if (entry.draftOnly && !entry.uncertain) {
-                    Text("这份草稿尚未发送。请先处理当前输入，再放回空输入框核对。")
-                    entry.firstTurn?.let { Text("新会话将恢复首轮选择 · ${it.model}") }
+                    Text("这份草稿尚未发送。请先处理当前输入，再放回空输入框。", style = typography.bodySmall, color = scheme.onSurfaceVariant)
+                    entry.firstTurn?.let { Text("新会话将恢复首轮选择 · ${it.model}", style = typography.bodySmall) }
                 }
                 if (editing) {
                     OutlinedTextField(
                         draft,
                         onValueChange = { draft = it },
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("queue-edit"),
                         minLines = 2,
                         maxLines = 8,
                     )
                 } else if (entry.text.isNotBlank()) {
-                    Text(entry.text, style = typography.bodyMedium)
+                    Text(entry.text, style = typography.bodyMedium, color = scheme.onSurface)
                 }
-                entry.reply?.let { Text("原文 · ${it.excerpt}", style = typography.bodySmall) }
+                entry.reply?.let { Text("原文 · ${it.excerpt}", style = typography.bodySmall, color = scheme.onSurfaceVariant) }
                 entry.references?.let { refs ->
                     if (refs.valid) {
-                        refs.items.forEach { Text("引用 · ${it.title}", style = MaterialTheme.typography.bodySmall) }
+                        refs.items.forEach { Text("引用 · ${it.title}", style = typography.bodySmall, color = scheme.onSurfaceVariant) }
                     } else {
-                        Text("引用已损坏，请拖回输入框处理")
+                        Text("引用已损坏，请拖回输入框处理", style = typography.bodySmall, color = scheme.error)
                     }
                 }
                 entry.attachments.forEach { attachment ->
                     Text(
                         attachment.name,
-                        Modifier.padding(top = 6.dp),
                         color = scheme.onSurfaceVariant,
                         style = typography.bodyMedium,
                     )
@@ -379,43 +414,70 @@ internal fun QueueCardDetail(
             }
         },
         confirmButton = {
-            if (entry.draftOnly && !entry.uncertain) {
-                TextButton(onClick = {
-                    onReturnDraft(entry.id)
-                    close()
-                }) { Text("放回输入框") }
-            } else {
-                TextButton(enabled = !editing || draft.isNotBlank() || entry.attachments.isNotEmpty(), onClick = {
-                    if (entry.uncertain) {
-                        onReviewed(entry.id)
-                        close()
-                    } else if (editing) {
-                        onEdit(entry.id, draft)
-                        close()
-                    } else {
-                        editing = true
+            if (stackVertically) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HermesButton(
+                        text = primaryLabel,
+                        style = HermesButtonStyle.Primary,
+                        enabled = primaryEnabled,
+                        onClick = onPrimary,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
+                    )
+                    if (!editing && !entry.uncertain) {
+                        HermesButton(
+                            text = "移除",
+                            style = HermesButtonStyle.Danger,
+                            onClick = {
+                                onRemove(entry.id)
+                                close()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = Int.MAX_VALUE,
+                            centerWrappedLabel = true,
+                        )
                     }
-                }) {
-                    Text(
-                        when {
-                            entry.uncertain && entry.draftOnly -> "已确认未送达，保留原稿"
-                            entry.uncertain -> "已确认未送达，留在待发列表"
-                            editing -> "保存"
-                            else -> "编辑"
-                        },
+                    HermesButton(
+                        text = if (editing) "取消" else "关闭",
+                        style = HermesButtonStyle.Tonal,
+                        onClick = close,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = Int.MAX_VALUE,
+                        centerWrappedLabel = true,
                     )
                 }
-            }
-        },
-        dismissButton = {
-            Row {
-                if (!editing && !entry.uncertain) {
-                    TextButton(onClick = {
-                        onRemove(entry.id)
-                        close()
-                    }) { Text("移除") }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!editing && !entry.uncertain) {
+                        HermesButton(
+                            text = "移除",
+                            style = HermesButtonStyle.Danger,
+                            onClick = {
+                                onRemove(entry.id)
+                                close()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        HermesButton(
+                            text = if (editing) "取消" else "关闭",
+                            style = HermesButtonStyle.Tonal,
+                            onClick = close,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    HermesButton(
+                        text = primaryLabel,
+                        style = HermesButtonStyle.Primary,
+                        enabled = primaryEnabled,
+                        onClick = onPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                TextButton(onClick = close) { Text(if (editing) "取消" else "关闭") }
             }
         },
     )

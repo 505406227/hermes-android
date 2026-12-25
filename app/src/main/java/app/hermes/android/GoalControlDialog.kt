@@ -498,7 +498,7 @@ private fun GoalReadout(view: SessionGoalSnapshot) {
             }
             view.loop?.let {
                 HorizontalDivider()
-                Text("循环 · $it")
+                Text("循环 · ${localizedLoopStatus(it)}")
             }
             view.heartbeat?.let {
                 HorizontalDivider()

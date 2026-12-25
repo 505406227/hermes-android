@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import java.util.Locale
@@ -69,7 +70,18 @@ internal fun ContextBreakdown(
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Text("上下文 · Token", style = type.labelMedium, color = colors.onSurfaceVariant)
-        Text("$used / $capacity", style = type.titleMedium.tabular(), fontWeight = FontWeight.Bold, color = colors.onSurface)
+        if (!summary.usageKnown) {
+            HermesShimmerBox(
+                modifier = Modifier.fillMaxWidth(0.55f).height(20.dp),
+                shape = RoundedCornerShape(6.dp),
+            )
+            HermesShimmerBox(
+                modifier = Modifier.fillMaxWidth().height(5.dp),
+                shape = CircleShape,
+            )
+        } else {
+            Text("$used / $capacity", style = type.titleMedium.tabular(), fontWeight = FontWeight.Bold, color = colors.onSurface)
+        }
         val categories = summary.categories
         if (categories.count { it.tokens > 0 } > 1) {
             val layout = computeContextBarLayout(summary)

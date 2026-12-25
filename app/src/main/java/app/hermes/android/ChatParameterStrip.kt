@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -111,22 +110,18 @@ internal fun SessionModelConfirmation(
 ) {
     val scheme = MaterialTheme.colorScheme
     val safeSummary = sanitizeModelConfirmationSummaryForDisplay(pendingConfirmation.summary)
-    AlertDialog(
-        onDismissRequest = {
+    HermesConfirmDialog(
+        title = "确认切换模型",
+        confirmLabel = if (state.applying) "切换中" else "确认切换",
+        cancelLabel = "取消",
+        confirmEnabled = !state.applying,
+        onConfirm = { onConfirmModelSwitch(pendingConfirmation) },
+        onDismiss = {
             if (!state.applying) {
                 onDismissConfirmation()
             }
         },
-        shape = MaterialTheme.shapes.extraLarge,
-        containerColor = scheme.surfaceContainerHigh,
-        title = {
-            Text(
-                text = "确认切换模型",
-                style = MaterialTheme.typography.titleMedium,
-                color = scheme.onSurface,
-            )
-        },
-        text = {
+        body = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "${pendingConfirmation.targetProvider} / ${pendingConfirmation.targetModel}",
@@ -145,31 +140,6 @@ internal fun SessionModelConfirmation(
                         )
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HermesButton(
-                    text = "取消",
-                    style = HermesButtonStyle.Tonal,
-                    enabled = !state.applying,
-                    onClick = {
-                        onDismissConfirmation()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                HermesButton(
-                    text = if (state.applying) "切换中" else "确认切换",
-                    style = HermesButtonStyle.Primary,
-                    enabled = !state.applying,
-                    onClick = {
-                        onConfirmModelSwitch(pendingConfirmation)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
             }
         },
     )
@@ -288,10 +258,11 @@ internal fun PendingRewindRecoveryBanner(
     draftReturnedToComposer: Boolean = false,
 ) {
     val spec = pendingRewindBannerSpec(recovery, hasBringBackDraftOnly = onBringBackDraftOnly != null)
+    val needsExplicitChoice = !recovery.rewoundConfirmed || recovery.attachmentIds.isNotEmpty() || recovery.reply != null
     val headline =
         when {
-            draftReturnedToComposer -> "修改未发出，已放回输入框"
-            recovery.canCheckProgressOnly -> "修改结果待核对"
+            draftReturnedToComposer && !needsExplicitChoice -> "修改未发出，已放回输入框"
+            recovery.canCheckProgressOnly -> "修改结果未确认"
             else -> "修改未发出"
         }
     val primaryLabel: String?
@@ -299,23 +270,23 @@ internal fun PendingRewindRecoveryBanner(
     val secondaryLabel: String?
     val secondaryClick: (() -> Unit)?
     when {
-        draftReturnedToComposer -> {
-            primaryLabel = if (recovery.canCheckProgressOnly && onCheckProgress != null) "核对结果" else null
-            primaryClick = if (recovery.canCheckProgressOnly) onCheckProgress else null
-            secondaryLabel = null
-            secondaryClick = null
-        }
         recovery.canCheckProgressOnly -> {
             primaryLabel = if (onCheckProgress != null) spec.primaryLabel else null
             primaryClick = onCheckProgress
             secondaryLabel = spec.secondaryBringBackLabel?.takeIf { onBringBackDraftOnly != null }
             secondaryClick = onBringBackDraftOnly
         }
-        else -> {
-            primaryLabel = if (onBringBackDraftOnly != null) "放回输入框" else spec.primaryLabel
-            primaryClick = onBringBackDraftOnly ?: onRestoreDraft
+        draftReturnedToComposer && !needsExplicitChoice -> {
+            primaryLabel = null
+            primaryClick = null
             secondaryLabel = null
             secondaryClick = null
+        }
+        else -> {
+            primaryLabel = "继续重发"
+            primaryClick = onRestoreDraft
+            secondaryLabel = if (onBringBackDraftOnly != null) "放回输入框" else null
+            secondaryClick = onBringBackDraftOnly
         }
     }
 

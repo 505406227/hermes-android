@@ -3,6 +3,7 @@ package app.hermes.android
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,12 +17,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,8 +35,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.hermes.android.designsystem.HermesEmptyStateArt
+import app.hermes.android.designsystem.HermesBannerAction
+import app.hermes.android.designsystem.HermesEmptyState
+import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
+import app.hermes.android.designsystem.HermesShimmerPill
+import app.hermes.android.designsystem.HermesStateBanner
+import app.hermes.android.designsystem.HermesStateTone
 
 /**
  * Cross-server, cross-agent, cross-session Command Center & Unified Inbox screen (Section J).
@@ -63,6 +69,9 @@ internal fun CommandCenterScreen(
     var selectedServerId by rememberSaveable { mutableStateOf(initialServerId.orEmpty()) }
     var selectedProfile by rememberSaveable { mutableStateOf(initialProfile.orEmpty()) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filtersExpanded by rememberSaveable {
+        mutableStateOf(!initialServerId.isNullOrBlank() || !initialProfile.isNullOrBlank())
+    }
     var pendingStop by remember { mutableStateOf<CommandCenterItem?>(null) }
 
     val activeFilter = CommandCenterFilter.entries.firstOrNull { it.name == filterName } ?: CommandCenterFilter.ALL
@@ -93,17 +102,19 @@ internal fun CommandCenterScreen(
         HermesPageTopBar(
             title = title,
             onBack = onBack,
-            action = {
-                if (onRefresh != null) {
-                    HermesIconButton(AppIconName.Refresh, "刷新指挥中心", onClick = onRefresh)
-                }
-            },
         )
         if (receipt != null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(receipt, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                if (onUndo != null) HermesButton("撤销", onUndo, style = HermesButtonStyle.Text)
-            }
+            HermesStateBanner(
+                title = receipt,
+                tone = HermesStateTone.Neutral,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                actions =
+                    if (onUndo != null) {
+                        listOf(HermesBannerAction(label = "撤销", emphasized = true, onClick = onUndo))
+                    } else {
+                        emptyList()
+                    },
+            )
         }
         RefreshableContent(
             refreshing = refreshing,
@@ -116,7 +127,10 @@ internal fun CommandCenterScreen(
             ) {
                 item(key = "summary-strip") {
                     Spacer(Modifier.height(4.dp))
-                    CommandCenterSummaryHeader(counts = snapshot.counts)
+                    CommandCenterSummaryHeader(
+                        counts = snapshot.counts,
+                        loading = refreshing && snapshot.items.isEmpty(),
+                    )
                 }
 
                 if (snapshot.errorsByServer.isNotEmpty()) {
@@ -131,13 +145,16 @@ internal fun CommandCenterScreen(
                 }
 
                 item(key = "search-and-filters") {
+                    val activeFacetCount =
+                        listOf(
+                            selectedServerId.isNotBlank() && snapshot.servers.size > 1,
+                            selectedProfile.isNotBlank() && snapshot.agents.size > 1,
+                        ).count { it }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            label = { Text("搜索任务、Agent、服务器或错误") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                        CatalogSearchBar(
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            placeholder = "搜索任务、Agent、服务器或错误",
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -160,51 +177,63 @@ internal fun CommandCenterScreen(
                                     onClick = { filterName = filter.name },
                                 )
                             }
+                            HermesFilterChip(
+                                label =
+                                    if (activeFacetCount > 0) {
+                                        "${activeGroupBy.label} · 筛选 $activeFacetCount"
+                                    } else {
+                                        activeGroupBy.label
+                                    },
+                                selected = filtersExpanded || activeFacetCount > 0,
+                                onClick = { filtersExpanded = !filtersExpanded },
+                            )
                         }
-                        if (snapshot.servers.size > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                HermesFilterChip(
-                                    label = "全部服务器",
-                                    selected = selectedServerId.isBlank(),
-                                    onClick = { selectedServerId = "" },
-                                )
-                                snapshot.servers.forEach { (sid, label) ->
+                        if (filtersExpanded) {
+                            if (snapshot.servers.size > 1) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     HermesFilterChip(
-                                        label = label,
-                                        selected = selectedServerId == sid,
-                                        onClick = { selectedServerId = if (selectedServerId == sid) "" else sid },
+                                        label = "全部服务器",
+                                        selected = selectedServerId.isBlank(),
+                                        onClick = { selectedServerId = "" },
                                     )
+                                    snapshot.servers.forEach { (sid, label) ->
+                                        HermesFilterChip(
+                                            label = label,
+                                            selected = selectedServerId == sid,
+                                            onClick = { selectedServerId = if (selectedServerId == sid) "" else sid },
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        if (snapshot.agents.size > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                HermesFilterChip(
-                                    label = "全部 Agent",
-                                    selected = selectedProfile.isBlank(),
-                                    onClick = { selectedProfile = "" },
-                                )
-                                snapshot.agents.forEach { (pid, label) ->
+                            if (snapshot.agents.size > 1) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     HermesFilterChip(
-                                        label = label,
-                                        selected = selectedProfile == pid,
-                                        onClick = { selectedProfile = if (selectedProfile == pid) "" else pid },
+                                        label = "全部 Agent",
+                                        selected = selectedProfile.isBlank(),
+                                        onClick = { selectedProfile = "" },
                                     )
+                                    snapshot.agents.forEach { (pid, label) ->
+                                        HermesFilterChip(
+                                            label = label,
+                                            selected = selectedProfile == pid,
+                                            onClick = { selectedProfile = if (selectedProfile == pid) "" else pid },
+                                        )
+                                    }
                                 }
                             }
+                            HermesSegmentedControl(
+                                options = CommandCenterGroupBy.entries.map { it.label },
+                                selectedIndex = CommandCenterGroupBy.entries.indexOf(activeGroupBy),
+                                onSelect = { idx -> groupByName = CommandCenterGroupBy.entries[idx].name },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                        HermesSegmentedControl(
-                            options = CommandCenterGroupBy.entries.map { it.label },
-                            selectedIndex = CommandCenterGroupBy.entries.indexOf(activeGroupBy),
-                            onSelect = { idx -> groupByName = CommandCenterGroupBy.entries[idx].name },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 }
 
@@ -212,18 +241,12 @@ internal fun CommandCenterScreen(
                     item(key = "empty") {
                         when {
                             refreshing ->
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    SettingsProgress()
-                                    Text(
-                                        text = "正在读取任务…",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                HermesShimmerList(
+                                    count = 4,
+                                    lines = 3,
+                                    showLeadingCircle = true,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
                             snapshot.errorsByServer.isNotEmpty() ->
                                 SettingsNoticeCard(
                                     text = "部分任务未能加载。请检查连接后刷新。",
@@ -231,28 +254,27 @@ internal fun CommandCenterScreen(
                                     tone = HermesBadgeTone.Danger,
                                 )
                             else ->
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    HermesEmptyStateArt(size = 96.dp)
-                                    Text(
-                                        text =
-                                            if (searchQuery.isNotBlank()) {
-                                                "没有匹配的任务记录"
-                                            } else {
-                                                "当前筛选下暂无「${activeFilter.label}」项目"
-                                            },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                HermesEmptyState(
+                                    icon = HermesIcon.Inbox,
+                                    title =
+                                        when {
+                                            searchQuery.isNotBlank() -> "没有匹配的任务记录"
+                                            activeFilter == CommandCenterFilter.ALL -> "暂无任务动态"
+                                            else -> "当前筛选下暂无「${activeFilter.label}」项目"
+                                        },
+                                    description =
+                                        if (searchQuery.isNotBlank()) {
+                                            "试试清空搜索词或切换其他分类"
+                                        } else {
+                                            "下拉刷新可检查最新任务动态"
+                                        },
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                )
                         }
                     }
                 } else {
                     grouped.forEach { (sectionTitle, sectionItems) ->
-                        item(key = "header-" + sectionItems.first().id) {
+                        item(key = "header-$activeGroupBy-$sectionTitle") {
                             SettingsSectionHeader("$sectionTitle · ${sectionItems.size}")
                         }
                         items(sectionItems, key = { it.id }) { item ->
@@ -283,26 +305,27 @@ internal fun CommandCenterScreen(
     }
 
     pendingStop?.takeIf { target -> snapshot.items.any { it.id == target.id && it.source == target.source && it.canStop } }?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingStop = null },
-            title = { Text("停止这项任务？") },
-            text = { Text("${target.source.breadcrumb}\n${target.title}") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingStop = null
-                        onAction(CommandCenterAction.StopTask(target))
-                    },
-                ) { Text("确认停止") }
+        HermesConfirmDialog(
+            title = "停止这项任务？",
+            confirmLabel = "确认停止",
+            cancelLabel = "取消",
+            impact = "${target.source.breadcrumb}\n${target.title}",
+            destructive = true,
+            onConfirm = {
+                pendingStop = null
+                onAction(CommandCenterAction.StopTask(target))
             },
-            dismissButton = { TextButton(onClick = { pendingStop = null }) { Text("取消") } },
+            onDismiss = { pendingStop = null },
         )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CommandCenterSummaryHeader(counts: CommandCenterCounts) {
+private fun CommandCenterSummaryHeader(
+    counts: CommandCenterCounts,
+    loading: Boolean = false,
+) {
     FlowRow(
         modifier =
             Modifier
@@ -313,6 +336,12 @@ private fun CommandCenterSummaryHeader(counts: CommandCenterCounts) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (loading) {
+            HermesShimmerPill(width = 76.dp, height = 24.dp)
+            HermesShimmerPill(width = 76.dp, height = 24.dp)
+            HermesShimmerPill(width = 68.dp, height = 24.dp)
+            return@FlowRow
+        }
         HermesTonalBadge(
             text = "运行中 ${counts.totalActive}",
             tone = if (counts.totalActive > 0) HermesBadgeTone.Primary else HermesBadgeTone.Neutral,
@@ -400,6 +429,7 @@ private fun CommandCenterItemCard(
         item.progressFraction?.let { progress ->
             LinearProgressIndicator(
                 progress = { progress },
+                trackColor = scheme.surfaceContainerHighest,
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
             )
         }
@@ -432,58 +462,94 @@ private fun CommandCenterItemCard(
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (item.canApproveOrRespond && !item.expired) {
-                HermesButton(
-                    text = if (item.category == CommandCenterCategory.APPROVAL) "去审批" else "去回答",
-                    style = HermesButtonStyle.Primary,
-                    onClick = { onAction(CommandCenterAction.ApproveOrRespond(item)) },
-                )
+        val actions =
+            buildList {
+                if (item.canApproveOrRespond && !item.expired) {
+                    add(
+                        Triple(
+                            if (item.category == CommandCenterCategory.APPROVAL) "去审批" else "去回答",
+                            HermesButtonStyle.Primary,
+                            CommandCenterAction.ApproveOrRespond(item),
+                        ),
+                    )
+                }
+                if (item.canJumpToSource) {
+                    add(
+                        Triple(
+                            if (item.source.owner?.peerRevision != null) "查看原站" else "查看详情",
+                            HermesButtonStyle.Tonal,
+                            CommandCenterAction.JumpToSource(item),
+                        ),
+                    )
+                }
+                if (item.canContinue) {
+                    add(Triple("进入对话", HermesButtonStyle.Tonal, CommandCenterAction.ContinueTask(item)))
+                }
+                if (item.canModify) {
+                    add(Triple("在对话中处理", HermesButtonStyle.Text, CommandCenterAction.ModifyTask(item)))
+                }
+                if (item.canOpenArtifacts) {
+                    add(Triple("成果", HermesButtonStyle.Text, CommandCenterAction.OpenArtifacts(item)))
+                }
+                if (item.canMarkRead) {
+                    add(
+                        Triple(
+                            if (item.unread) "标为已读" else "标为未读",
+                            HermesButtonStyle.Text,
+                            CommandCenterAction.MarkRead(item, item.unread),
+                        ),
+                    )
+                }
+                if (item.canStop) {
+                    add(Triple("停止", HermesButtonStyle.Danger, CommandCenterAction.StopTask(item)))
+                }
             }
-            if (item.canJumpToSource) {
-                HermesButton(
-                    text = if (item.source.owner?.peerRevision != null) "查看原站" else "查看详情",
-                    style = HermesButtonStyle.Tonal,
-                    onClick = { onAction(CommandCenterAction.JumpToSource(item)) },
-                )
-            }
-            if (item.canContinue) {
-                HermesButton(
-                    text = "进入对话",
-                    style = HermesButtonStyle.Text,
-                    onClick = { onAction(CommandCenterAction.ContinueTask(item)) },
-                )
-            }
-            if (item.canModify) {
-                HermesButton(
-                    text = "在对话中处理",
-                    style = HermesButtonStyle.Text,
-                    onClick = { onAction(CommandCenterAction.ModifyTask(item)) },
-                )
-            }
-            if (item.canOpenArtifacts) {
-                HermesButton(
-                    text = "成果",
-                    style = HermesButtonStyle.Text,
-                    onClick = { onAction(CommandCenterAction.OpenArtifacts(item)) },
-                )
-            }
-            if (item.canMarkRead) {
-                HermesButton(
-                    text = if (item.unread) "标为已读" else "标为未读",
-                    style = HermesButtonStyle.Text,
-                    onClick = { onAction(CommandCenterAction.MarkRead(item, item.unread)) },
-                )
-            }
-            if (item.canStop) {
-                HermesButton(
-                    text = "停止",
-                    style = HermesButtonStyle.Danger,
-                    onClick = { onAction(CommandCenterAction.StopTask(item)) },
-                )
+        val inlineLimit = if (actions.size <= 3) actions.size else 2
+        val inlineActions = actions.take(inlineLimit)
+        val overflowActions = actions.drop(inlineLimit)
+        var moreExpanded by remember(item.id) { mutableStateOf(false) }
+        if (actions.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                inlineActions.forEach { (label, style, action) ->
+                    HermesButton(
+                        text = label,
+                        style = style,
+                        onClick = { onAction(action) },
+                    )
+                }
+                if (overflowActions.isNotEmpty()) {
+                    Box {
+                        HermesButton(
+                            text = "更多",
+                            style = HermesButtonStyle.Text,
+                            onClick = { moreExpanded = true },
+                        )
+                        DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                            overflowActions.forEach { (label, style, action) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            color =
+                                                if (style == HermesButtonStyle.Danger) {
+                                                    scheme.error
+                                                } else {
+                                                    scheme.onSurface
+                                                },
+                                        )
+                                    },
+                                    onClick = {
+                                        moreExpanded = false
+                                        onAction(action)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

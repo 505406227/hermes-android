@@ -54,6 +54,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -446,7 +447,7 @@ internal fun WorkspaceActionTriggerBar(
                 if (!compact) {
                     Text(
                         text = summary,
-                        color = ensureMinimumContrast(colors.onSurfaceVariant, colors.surfaceContainerLow),
+                        color = ensureMinimumContrast(colors.onSurfaceVariant, colors.surfaceContainerHigh),
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -472,7 +473,7 @@ internal fun WorkspaceActionTriggerBar(
                 icon = HermesIcon.ChevronDown,
                 contentDescription = null,
                 size = 16.dp,
-                tint = ensureMinimumContrast(colors.primary, colors.surfaceContainerLow),
+                tint = ensureMinimumContrast(colors.primary, colors.surfaceContainerHigh),
                 modifier = Modifier.hermesChevron(open = open, closedDegrees = 180f, openDegrees = 0f),
             )
         }
@@ -649,7 +650,7 @@ internal fun WorkspaceActionColumn(
         modifier
             .width(columnWidth)
             .fillMaxHeight()
-            .background(colors.surfaceContainerLowest)
+            .background(if (colors.surface.luminance() < 0.5f) colors.surface else colors.surfaceContainerLowest)
             .then(if (inlineHeader) Modifier.statusBarsPadding() else Modifier)
             .semantics { paneTitle = panelTitle }
             .focusGroup(),

@@ -41,11 +41,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -759,7 +759,7 @@ private fun SplitDividerHandle(
                 .testTag("split-divider")
                 .background(scheme.surface)
                 .pointerInput(horizontal, direction) {
-                    detectTapGestures(onTap = { editing = true }, onDoubleTap = { reset() })
+                    detectTapGestures(onDoubleTap = { reset() })
                 }.pointerInput(horizontal, direction, totalAxisDp, tier, minimumWidth) {
                     var position = currentRatio
                     detectDragGestures(onDragStart = { position = currentRatio }) { event, drag ->
@@ -789,7 +789,7 @@ private fun SplitDividerHandle(
                     resize(ratio + splitResizeDelta(delta, horizontal, direction) * SPLIT_RATIO_STEP)
                 }.focusable()
                 .semantics {
-                    contentDescription = "分屏分隔线，轻点调整，双击恢复默认比例"
+                    contentDescription = "分屏分隔线，拖动调整，双击恢复默认比例"
                     stateDescription = value
                     progressBarRangeInfo = ProgressBarRangeInfo(ratio, bounds)
                     if (adjustable) setProgress { resize(it) }
@@ -852,29 +852,52 @@ private fun SplitDividerHandle(
     if (editing) {
         AlertDialog(
             onDismissRequest = { editing = false },
-            title = { Text("调整分屏比例") },
+            containerColor = scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text(
+                    "调整分屏比例",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = scheme.onSurface,
+                )
+            },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(value)
-                    if (!adjustable) Text("窗口较窄，两个区域保持等宽。")
-                    TextButton(
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(value, color = scheme.onSurface)
+                    if (!adjustable) {
+                        Text("窗口较窄，两个区域保持等宽。", color = scheme.onSurfaceVariant)
+                    }
+                    HermesButton(
+                        text = "放大副窗",
                         onClick = { resize(ratio + SPLIT_RATIO_STEP) },
                         enabled = ratio < bounds.endInclusive,
+                        style = HermesButtonStyle.Tonal,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("放大副窗") }
-                    TextButton(
+                    )
+                    HermesButton(
+                        text = "缩小副窗",
                         onClick = { resize(ratio - SPLIT_RATIO_STEP) },
                         enabled = ratio > bounds.start,
+                        style = HermesButtonStyle.Tonal,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("缩小副窗") }
-                    TextButton(
+                    )
+                    HermesButton(
+                        text = "恢复默认比例",
                         onClick = { reset() },
+                        style = HermesButtonStyle.Text,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("恢复默认比例") }
+                    )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { editing = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("完成") }
+                HermesButton(
+                    text = "完成",
+                    onClick = { editing = false },
+                    style = HermesButtonStyle.Primary,
+                )
             },
         )
     }

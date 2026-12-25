@@ -1,10 +1,13 @@
 package app.hermes.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesDesign
+import app.hermes.android.designsystem.HermesShimmerList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 
@@ -420,7 +424,7 @@ private fun SidebarSearchRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SidebarSearchResults(
     palette: Palette,
@@ -603,6 +607,8 @@ internal fun SidebarSearchResults(
             else -> SidebarSearchMode.CloudFullText
         }
     val list = rememberLazyListState()
+    var revealedRowKey by remember(query) { mutableStateOf<String?>(null) }
+    BackHandler(enabled = revealedRowKey != null) { revealedRowKey = null }
     LaunchedEffect(query) { list.requestScrollToItem(0) }
     LazyColumn(
         modifier.padding(horizontal = 14.dp).testTag("sidebar-search-results"),
@@ -615,29 +621,67 @@ internal fun SidebarSearchResults(
         if (serverReady) {
             item(key = "search:range") {
                 Text(
-                    "实例搜索范围 · $range · $channels，含已归档",
+                    "搜索范围 · $range · $channels",
                     style = typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
             }
         } else if (queryAllowed) {
             item(key = "search:local-only") {
-                Text("当前仅搜索本机记录", style = typography.bodySmall, color = scheme.onSurfaceVariant)
+                Text("仅搜索本机记录", style = typography.bodySmall, color = scheme.onSurfaceVariant)
             }
         }
-        if (mode == SidebarSearchMode.LocalResults) {
-            item(key = "search:server") {
-                TextButton(onClick = { remoteRetryTick++ }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("在当前实例中搜索")
+        if (mode == SidebarSearchMode.LocalResults || (onSearchEarlier != null && earlierMessageSearch == null && query.isNotBlank())) {
+            item(key = "search:actions") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                ) {
+                    if (mode == SidebarSearchMode.LocalResults) {
+                        HermesButton(
+                            text = "在当前实例中搜索",
+                            style = HermesButtonStyle.Tonal,
+                            onClick = { remoteRetryTick++ },
+                        )
+                    }
+                    if (earlierMessageSearch == null && onSearchEarlier != null && query.isNotBlank()) {
+                        HermesButton(
+                            text = "查找更早消息",
+                            style = HermesButtonStyle.Text,
+                            onClick = { onSearchEarlier(query) },
+                        )
+                    }
                 }
             }
-        } else if (mode == SidebarSearchMode.CloudSearching) {
-            item(key = "search:loading") { ResponseWaitingDots(LocalPalette.current, "搜索会话") }
+        }
+        if (mode == SidebarSearchMode.CloudSearching) {
+            item(key = "search:loading") {
+                HermesShimmerList(
+                    count = 3,
+                    lines = 2,
+                    showLeadingCircle = true,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
         } else if (mode == SidebarSearchMode.LocalErrorFallback) {
             item(key = "search:retry") {
-                Text("部分记录未能读取。", style = typography.bodySmall, color = scheme.onSurfaceVariant)
-                TextButton(onClick = { remoteRetryTick++ }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("重新搜索当前实例", style = typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                ) {
+                    Text(
+                        "部分记录未能读取。",
+                        style = typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    HermesButton(
+                        text = "重新搜索",
+                        style = HermesButtonStyle.Tonal,
+                        onClick = { remoteRetryTick++ },
+                    )
                 }
             }
         }
@@ -650,15 +694,6 @@ internal fun SidebarSearchResults(
                     selectedBotProfile = selectedBotProfile,
                     includeExternalChannels = includeExternalChannels,
                 )
-            }
-        } else if (onSearchEarlier != null && query.isNotBlank()) {
-            item(key = "search:earlier") {
-                TextButton(
-                    onClick = { onSearchEarlier(query) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("查找更早消息")
-                }
             }
         }
 
@@ -682,6 +717,14 @@ internal fun SidebarSearchResults(
                 showInlineBotBadge = showInlineBotBadge,
                 botLabels = botLabels,
                 showArchivedTag = row.archived,
+                revealed = revealedRowKey == row.item.key,
+                onRevealChanged = { open ->
+                    if (open) {
+                        revealedRowKey = row.item.key
+                    } else if (revealedRowKey == row.item.key) {
+                        revealedRowKey = null
+                    }
+                },
             )
         }
 

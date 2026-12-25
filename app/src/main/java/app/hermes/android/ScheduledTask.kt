@@ -257,7 +257,12 @@ internal data class ScheduledTask(
             val notepad =
                 when (val rawPad = json.opt("notepad")) {
                     is String -> rawPad.trim().ifEmpty { null }
-                    is JSONObject -> rawPad.text("content").ifBlank { rawPad.text("text") }.trim().ifEmpty { null }
+                    is JSONObject ->
+                        rawPad
+                            .text("content")
+                            .ifBlank { rawPad.text("text") }
+                            .trim()
+                            .ifEmpty { null }
                     else -> null
                 }
             return ScheduledTask(
@@ -314,9 +319,11 @@ internal fun taskInstant(value: String): Instant? = runCatching { OffsetDateTime
 internal fun taskTimestamp(
     value: String,
     zone: ZoneId = ZoneId.systemDefault(),
+    includeOffset: Boolean = true,
 ): String =
     taskInstant(value)?.let { instant ->
-        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm XXX").withZone(zone).format(instant)
+        val pattern = if (includeOffset) "yyyy-MM-dd HH:mm XXX" else "yyyy-MM-dd HH:mm"
+        DateTimeFormatter.ofPattern(pattern).withZone(zone).format(instant)
     } ?: value
 
 internal fun taskResultStatus(raw: String): String =

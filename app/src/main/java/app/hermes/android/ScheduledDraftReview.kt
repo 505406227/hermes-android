@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -23,7 +25,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.LocalHermesSemanticColors
 
 private enum class ReviewChoice { Keep, Delete }
 
@@ -76,7 +81,10 @@ internal fun ScheduledDraftReview(
             lookup = PausedDraftLookup.Unknown
         }
     }
+    val scheme = MaterialTheme.colorScheme
+    val semantic = LocalHermesSemanticColors.current
     val found = (lookup as? PausedDraftLookup.Matched)?.task
+    val isChecking = paused && canReview && !denied && client != null && lookup == null && !slot.followUpFailed && !slot.partialSave
     val status =
         when {
             !canReview || denied -> "请先确认执行 Bot 的访问权限，原记录已保留"
@@ -88,7 +96,14 @@ internal fun ScheduledDraftReview(
             lookup == PausedDraftLookup.TargetChanged -> "目标服务器或 Bot 已变化，请返回原服务核对"
             lookup == PausedDraftLookup.Changed -> "原任务已变化，无法确认仍为暂停"
             lookup == PausedDraftLookup.Unknown -> "未能核实原计划，请先核对，避免重复创建"
-            else -> "正在核对暂停任务…"
+            else -> "正在确认暂停任务状态…"
+        }
+    val statusColor =
+        when {
+            isChecking -> scheme.onSurfaceVariant
+            found != null -> scheme.primary
+            slot.followUpFailed -> semantic.warning
+            else -> scheme.error
         }
     Column(
         modifier =
@@ -101,14 +116,12 @@ internal fun ScheduledDraftReview(
     ) {
         Text(
             status,
-            color =
-                if (found == null) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
+            color = statusColor,
             style = MaterialTheme.typography.bodyMedium,
         )
+        if (isChecking) {
+            HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.55f).height(12.dp))
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -122,95 +135,160 @@ internal fun ScheduledDraftReview(
     }
     if (reviewing && canReview && !denied) {
         val decision = choice
-        AlertDialog(
-            title = { Text(status) },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text("执行 Bot · ${form.target}")
-                    slot.installation?.let { Text("目标安装尾号 · ${it.takeLast(6)}") }
-                    Text(if (paused) "请求保存为暂停" else "请求创建并启用")
-                    Text(form.whenAndWhere())
-                    Text("发送到 · ${request?.deliver?.takeUnless(::isLocalCronDeliver) ?: "仅保存到服务器"}")
-                    Text("模型 · ${listOfNotNull(request?.provider, request?.model).joinToString(" / ").ifBlank { "跟随默认" }}")
-                    if (form.kind != CronScheduleKind.ONCE) Text("执行次数 · ${request?.repeat?.toString() ?: "不限"}")
-                    request?.grace?.let { Text("错过时补跑 · $it 分钟") }
-                    if (form.noAgent) Text("模式 · 纯脚本模式")
-                    form.script?.takeIf(String::isNotBlank)?.let { Text("脚本 · $it") }
-                    if (paused) Text("草稿编号 · $draftId")
-                    val job = found?.id ?: slot.savedId
-                    job?.let { Text("任务编号 · $it") }
-                    if (slot.followUpFailed) {
-                        Text(
-                            "基础计划已在服务端生效，仅高级选项追加保存失败。请打开原任务补充编辑，勿重复创建。",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+        val job = found?.id ?: slot.savedId
+        var showTechnicalDetails by remember(slot) { mutableStateOf(false) }
+        val hasTechnicalDetails = slot.installation != null || paused || job != null
+        val detailsBody: @Composable () -> Unit = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("执行 Bot · ${form.target}")
+                Text(if (paused) "请求保存为暂停" else "请求创建并启用")
+                Text(form.whenAndWhere())
+                Text("发送到 · ${request?.deliver?.takeUnless(::isLocalCronDeliver) ?: "仅保存到服务器"}")
+                Text("模型 · ${listOfNotNull(request?.provider, request?.model).joinToString(" / ").ifBlank { "跟随默认" }}")
+                if (form.kind != CronScheduleKind.ONCE) Text("执行次数 · ${request?.repeat?.toString() ?: "不限"}")
+                request?.grace?.let { Text("错过时补跑 · $it 分钟") }
+                if (form.noAgent) Text("模式 · 纯脚本模式")
+                form.script?.takeIf(String::isNotBlank)?.let { Text("脚本 · $it") }
+                if (slot.followUpFailed) {
                     Text(
-                        request?.name ?: form.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 8.dp),
+                        "基础计划已在服务端生效，仅高级选项追加保存失败。请打开原任务补充编辑，勿重复创建。",
+                        color = scheme.error,
+                        style = MaterialTheme.typography.bodySmall,
                     )
-                    if (form.prompt.isNotBlank()) {
-                        SelectionContainer { Text(form.prompt, modifier = Modifier.padding(top = 4.dp)) }
+                }
+                if (hasTechnicalDetails) {
+                    TextButton(
+                        onClick = { showTechnicalDetails = !showTechnicalDetails },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(if (showTechnicalDetails) "收起技术详情" else "技术详情") }
+                    if (showTechnicalDetails) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            slot.installation?.let {
+                                Text(
+                                    text = "安装标识 · ${it.takeLast(6)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
+                            if (paused) {
+                                Text("草稿编号 · $draftId", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            }
+                            job?.let {
+                                Text("任务编号 · $it", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            }
+                        }
                     }
-                    when (decision) {
-                        null -> {
+                }
+                Text(
+                    request?.name ?: form.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                if (form.prompt.isNotBlank()) {
+                    SelectionContainer { Text(form.prompt, modifier = Modifier.padding(top = 2.dp)) }
+                }
+                when (decision) {
+                    null -> {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
                             if (job != null && client != null && (found != null || slot.partialSave)) {
-                                TextButton(
+                                HermesButton(
+                                    text = "查看任务",
                                     onClick = {
                                         reviewing = false
                                         onOpen(job)
                                     },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("查看任务") }
+                                    style = HermesButtonStyle.Primary,
+                                    maxLines = 2,
+                                )
                             }
                             if (paused && client != null) {
-                                TextButton(
+                                HermesButton(
+                                    text = "重新核对原任务",
                                     onClick = { retry++ },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("重新核对原任务") }
+                                    style = HermesButtonStyle.Tonal,
+                                    maxLines = 2,
+                                )
                             }
-                            TextButton(
+                            HermesButton(
+                                text = "核对后保留为草稿",
                                 onClick = { choice = ReviewChoice.Keep },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("核对后保留为草稿") }
-                            TextButton(
+                                style = HermesButtonStyle.Tonal,
+                                maxLines = 2,
+                            )
+                            HermesButton(
+                                text = "清除本机记录",
                                 onClick = { choice = ReviewChoice.Delete },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("清除本机记录") }
+                                style = HermesButtonStyle.Danger,
+                                maxLines = 2,
+                            )
                         }
-                        ReviewChoice.Keep -> Text("请先核对任务列表。保留草稿会结束本次核对，无需重新填写。再次提交将新建一份计划。")
-                        ReviewChoice.Delete -> Text("确认只清除这份本机记录和草稿？服务端任务不会改变。")
                     }
+                    ReviewChoice.Keep ->
+                        Text(
+                            "请先核对任务列表。保留草稿会结束本次核对，无需重新填写。再次提交将新建一份计划。",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    ReviewChoice.Delete ->
+                        Text(
+                            "确认只清除这份本机记录和草稿？服务端任务不会改变。",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                 }
-            },
-            onDismissRequest = {
-                reviewing = false
-                choice = null
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { if (decision == null) reviewing = false else choice = null },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("返回") }
-            },
-            confirmButton = {
-                if (decision != null) {
-                    TextButton(
+            }
+        }
+        if (decision != null) {
+            HermesConfirmDialog(
+                title = status,
+                confirmLabel = if (decision == ReviewChoice.Keep) "已核对，保留草稿" else "确认清除本机记录",
+                cancelLabel = "返回",
+                destructive = decision == ReviewChoice.Delete,
+                onConfirm = {
+                    reviewing = false
+                    choice = null
+                    onFinish(decision == ReviewChoice.Keep)
+                },
+                onDismiss = { choice = null },
+                body = detailsBody,
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = {
+                    reviewing = false
+                    choice = null
+                },
+                containerColor = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                },
+                text = detailsBody,
+                confirmButton = {
+                    HermesButton(
+                        text = "返回",
                         onClick = {
                             reviewing = false
                             choice = null
-                            onFinish(decision == ReviewChoice.Keep)
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (decision == ReviewChoice.Keep) "已核对，保留草稿" else "确认清除本机记录") }
-                }
-            },
-        )
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -264,71 +342,116 @@ internal fun ScheduledBlueprintReview(
         }
     }
     if (reviewing && canReview) {
-        AlertDialog(
-            onDismissRequest = {
-                reviewing = false
-                confirmClear = false
-            },
-            title = { Text(status) },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text("执行 Bot · $ownerLabel（${submission.profile}）")
-                    Text("模板 · ${submission.blueprintTitle}（${submission.blueprintKey}）")
-                    if (submission.valuesSummary.isNotBlank()) {
-                        Text("参数 · ${submission.valuesSummary}")
+        val scheme = MaterialTheme.colorScheme
+        var showTechnicalDetails by remember(submission.id) { mutableStateOf(false) }
+        val ownerDisplay = if (ownerLabel == submission.profile) ownerLabel else "$ownerLabel（${submission.profile}）"
+        val blueprintBody: @Composable () -> Unit = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("执行 Bot · $ownerDisplay")
+                Text("模板 · ${submission.blueprintTitle}")
+                if (submission.valuesSummary.isNotBlank()) {
+                    Text("参数 · ${submission.valuesSummary}")
+                }
+                TextButton(
+                    onClick = { showTechnicalDetails = !showTechnicalDetails },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(if (showTechnicalDetails) "收起技术详情" else "技术详情") }
+                if (showTechnicalDetails) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "模板标识 · ${submission.blueprintKey}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        submission.savedId?.let {
+                            Text("任务编号 · $it", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        }
                     }
-                    submission.savedId?.let { Text("任务编号 · $it") }
-                    Text(
-                        if (confirmClear) {
-                            "确认只清除这份本机核对记录？服务端已创建的计划不会被删除或修改。"
-                        } else {
-                            "本机已阻止重复提交同一模板，且不会自动重发。请先刷新核对任务列表。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!confirmClear) {
-                        val savedId = submission.savedId
+                }
+                Text(
+                    if (confirmClear) {
+                        "确认只清除这份本机核对记录？服务端已创建的计划不会被删除或修改。"
+                    } else {
+                        "本机已阻止重复提交同一模板，且不会自动重发。请先刷新核对任务列表。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                if (!confirmClear) {
+                    val savedId = submission.savedId
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
                         if (savedId != null && onOpen != null) {
-                            TextButton(
+                            HermesButton(
+                                text = "查看任务",
                                 onClick = {
                                     reviewing = false
                                     onOpen(savedId)
                                 },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("查看任务") }
+                                style = HermesButtonStyle.Primary,
+                                maxLines = 2,
+                            )
                         }
-                        TextButton(
+                        HermesButton(
+                            text = "已核对，清除本机记录",
                             onClick = { confirmClear = true },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("已核对，清除本机记录") }
+                            style = HermesButtonStyle.Danger,
+                            maxLines = 2,
+                        )
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        if (confirmClear) confirmClear = false else reviewing = false
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("返回") }
-            },
-            confirmButton = {
-                if (confirmClear) {
-                    TextButton(
+            }
+        }
+        if (confirmClear) {
+            HermesConfirmDialog(
+                title = status,
+                confirmLabel = "确认清除本机记录",
+                cancelLabel = "返回",
+                destructive = true,
+                onConfirm = {
+                    reviewing = false
+                    confirmClear = false
+                    onDismissRecord()
+                },
+                onDismiss = { confirmClear = false },
+                body = blueprintBody,
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = {
+                    reviewing = false
+                    confirmClear = false
+                },
+                containerColor = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                },
+                text = blueprintBody,
+                confirmButton = {
+                    HermesButton(
+                        text = "返回",
                         onClick = {
                             reviewing = false
                             confirmClear = false
-                            onDismissRecord()
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("确认清除本机记录") }
-                }
-            },
-        )
+                        style = HermesButtonStyle.Tonal,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -396,29 +519,16 @@ internal fun PendingActionReconciliationCard(
         }
     }
     if (confirmUnlock) {
-        AlertDialog(
-            onDismissRequest = { confirmUnlock = false },
-            title = { Text("确认已核对服务端状态？") },
-            text = {
-                Text(
-                    "解除本机锁定不会修改服务端任务，也不会自动重发上次「${action.operation.action}」。确认后才可再次操作此计划。",
-                )
+        HermesConfirmDialog(
+            title = "确认已核对服务端状态？",
+            confirmLabel = "确认解除",
+            cancelLabel = "继续锁定",
+            impact = "解除本机锁定不会修改服务端任务，也不会自动重发上次「${action.operation.action}」。确认后才可再次操作此计划。",
+            onConfirm = {
+                confirmUnlock = false
+                onAcknowledge()
             },
-            dismissButton = {
-                TextButton(
-                    onClick = { confirmUnlock = false },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("继续锁定") }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmUnlock = false
-                        onAcknowledge()
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("确认解除") }
-            },
+            onDismiss = { confirmUnlock = false },
         )
     }
 }
@@ -435,20 +545,17 @@ internal fun DiscardScheduledDraft(
         modifier = Modifier.heightIn(min = 48.dp),
     ) { Text("放弃草稿") }
     if (confirm && enabled) {
-        AlertDialog(
-            title = { Text("放弃这份计划草稿？") },
-            text = { Text("只清除本机草稿，已创建的计划不变。") },
-            onDismissRequest = { confirm = false },
-            dismissButton = { TextButton(onClick = { confirm = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirm = false
-                        onDiscard()
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("确认放弃") }
+        HermesConfirmDialog(
+            title = "放弃这份计划草稿？",
+            confirmLabel = "确认放弃",
+            cancelLabel = "取消",
+            impact = "只清除本机草稿，已创建的计划不变。",
+            destructive = true,
+            onConfirm = {
+                confirm = false
+                onDiscard()
             },
+            onDismiss = { confirm = false },
         )
     }
 }

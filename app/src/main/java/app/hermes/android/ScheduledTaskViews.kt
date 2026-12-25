@@ -34,8 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -43,8 +42,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 
 internal val ScheduledTask.scheduleEnabled: Boolean get() = enabled && !paused && !terminal
 
@@ -192,6 +193,15 @@ internal fun ScheduledTaskList(
                 }
             }
         }
+        if (visibleRows.isEmpty() && !loaded) {
+            item(key = "shimmer") {
+                HermesShimmerList(
+                    count = 4,
+                    lines = 2,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
         if (visibleRows.isEmpty() && loaded) {
             item(key = "empty") {
                 WorkbenchEmpty(
@@ -302,7 +312,6 @@ internal fun ScheduledTaskDetail(
     onInquireRun: ((ScheduledRun) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var confirmRun by remember(job.id) { mutableStateOf(false) }
     var confirmResume by remember(job, ownerBotProfile, enabled, allowItemWrites) { mutableStateOf(false) }
@@ -375,8 +384,14 @@ internal fun ScheduledTaskDetail(
                 style = MaterialTheme.typography.bodyMedium,
             )
             if (job.scheduleEnabled && job.next.isNotBlank()) {
+                val jobZone =
+                    job.timezone
+                        ?.trim()
+                        ?.takeIf(::isValidIanaTimezone)
+                        ?.let(ZoneId::of)
+                val showTz = jobZone != null && jobZone != ZoneId.systemDefault()
                 Text(
-                    text = "下次执行  ${taskTimestamp(job.next)}",
+                    text = "下次执行  ${taskTimestamp(job.next, includeOffset = showTz)}",
                     color = scheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium.tabular(),
                 )
@@ -578,25 +593,12 @@ internal fun ScheduledTaskDetail(
         if (history != null || historyLoading || historyError.isNotBlank()) {
             val displayRuns = remember(history, ownerBotProfile) { history?.displayRuns(ownerBotProfile).orEmpty() }
             val withheld = history?.withheld == true || history?.rows?.any { it.profile != ownerBotProfile } == true
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                SettingsSectionHeader(if (displayRuns.isNotEmpty()) "运行历史（${displayRuns.size}）" else "运行历史")
-                if (onRefreshHistory != null) {
-                    TextButton(
-                        onClick = onRefreshHistory,
-                        enabled = !historyLoading,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (historyLoading) "读取中…" else "刷新记录") }
-                }
-            }
+            SettingsSectionHeader(if (displayRuns.isNotEmpty()) "运行历史（${displayRuns.size}）" else "运行历史")
             when {
                 historyError.isNotBlank() ->
                     SettingsNoticeCard(text = historyError, tone = HermesBadgeTone.Danger)
                 historyLoading && displayRuns.isEmpty() ->
-                    SettingsNoticeCard(text = "正在读取运行历史…", tone = HermesBadgeTone.Neutral)
+                    HermesShimmerList(count = 3, lines = 2)
                 displayRuns.isEmpty() && withheld ->
                     SettingsNoticeCard(text = "无法核实记录所属的 Bot，已隐藏。", tone = HermesBadgeTone.Neutral)
                 displayRuns.isEmpty() && history?.rows == null ->
@@ -731,7 +733,7 @@ internal fun ScheduledTaskDetail(
 
         val notepadText = job.notepad?.trim().orEmpty()
         if (notepadText.isNotEmpty()) {
-            SettingsSectionHeader("任务便笺（Notepad）")
+            SettingsSectionHeader("任务便笺")
             SelectionContainer {
                 Text(
                     text = notepadText,
@@ -803,6 +805,9 @@ internal fun ScheduledTaskDetail(
 
     if (confirmRun && allowItemWrites && !job.terminal && !writeLockedByPending) {
         val isRecurring = job.schedule.kind != "once"
+        val stackVertically = LocalDensity.current.fontScale >= 1.5f
+        val ownerDisplay =
+            if (resolvedOwnerLabel == ownerBotProfile) resolvedOwnerLabel else "$resolvedOwnerLabel（$ownerBotProfile）"
         AlertDialog(
             onDismissRequest = { confirmRun = false },
             containerColor = scheme.surfaceContainerHigh,
@@ -810,8 +815,9 @@ internal fun ScheduledTaskDetail(
             title = {
                 Text(
                     if (isRecurring) "永久启用并立即执行？" else "启用并立即执行？",
-                    fontSize = 15.sp,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
                 )
             },
             text = {
@@ -825,9 +831,10 @@ internal fun ScheduledTaskDetail(
                         } else {
                             "确认后将启用「${job.name}」并立即执行一次。"
                         },
+                        color = scheme.onSurfaceVariant,
                     )
                     Text(
-                        "执行 Bot：$resolvedOwnerLabel（$ownerBotProfile）",
+                        "执行 Bot：$ownerDisplay",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -843,34 +850,70 @@ internal fun ScheduledTaskDetail(
                     }
                 }
             },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    onClick = { confirmRun = false },
-                    style = HermesButtonStyle.Tonal,
-                    maxLines = 3,
-                )
-            },
             confirmButton = {
-                HermesButton(
-                    text = "启用并立即执行",
-                    onClick = {
-                        confirmRun = false
-                        onAction(TaskAction.TRIGGER)
-                    },
-                    style = HermesButtonStyle.Primary,
-                    maxLines = 3,
-                    modifier = Modifier.testTag("scheduled-confirm-run-button"),
-                )
+                if (stackVertically) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HermesButton(
+                            text = "启用并立即执行",
+                            onClick = {
+                                confirmRun = false
+                                onAction(TaskAction.TRIGGER)
+                            },
+                            style = HermesButtonStyle.Primary,
+                            maxLines = Int.MAX_VALUE,
+                            centerWrappedLabel = true,
+                            modifier = Modifier.fillMaxWidth().testTag("scheduled-confirm-run-button"),
+                        )
+                        HermesButton(
+                            text = "取消",
+                            onClick = { confirmRun = false },
+                            style = HermesButtonStyle.Tonal,
+                            maxLines = Int.MAX_VALUE,
+                            centerWrappedLabel = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HermesButton(
+                            text = "取消",
+                            onClick = { confirmRun = false },
+                            style = HermesButtonStyle.Tonal,
+                            modifier = Modifier.weight(1f),
+                        )
+                        HermesButton(
+                            text = "启用并立即执行",
+                            onClick = {
+                                confirmRun = false
+                                onAction(TaskAction.TRIGGER)
+                            },
+                            style = HermesButtonStyle.Primary,
+                            maxLines = 2,
+                            centerWrappedLabel = true,
+                            modifier = Modifier.weight(1f).testTag("scheduled-confirm-run-button"),
+                        )
+                    }
+                }
             },
         )
     }
 
     if (confirmResume && allowItemWrites && effectiveWriteEnabled && !job.scheduleEnabled) {
-        AlertDialog(
-            onDismissRequest = { confirmResume = false },
-            title = { Text("启用定时任务？") },
-            text = {
+        HermesConfirmDialog(
+            title = "启用定时任务？",
+            confirmLabel = "确认启用",
+            onConfirm = {
+                confirmResume = false
+                onAction(TaskAction.RESUME)
+            },
+            onDismiss = { confirmResume = false },
+            body = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -888,89 +931,35 @@ internal fun ScheduledTaskDetail(
                     }
                 }
             },
-            dismissButton = {
-                HermesButton(text = "取消", style = HermesButtonStyle.Tonal, maxLines = 3, onClick = { confirmResume = false })
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "确认启用",
-                    maxLines = 3,
-                    onClick = {
-                        confirmResume = false
-                        onAction(TaskAction.RESUME)
-                    },
-                )
-            },
         )
     }
 
     if (confirmDelete && allowItemWrites && onDelete != null && !writeLockedByPending) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            containerColor = scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("删除定时任务", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "删除「${job.name}」后不能恢复。已经开始的任务可能继续运行。",
-                    color = scheme.onSurfaceVariant,
-                )
+        HermesConfirmDialog(
+            title = "删除定时任务",
+            confirmLabel = "确认删除",
+            impact = "删除「${job.name}」后不能恢复。已经开始的任务可能继续运行。",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = false
+                onDelete(job)
             },
-            dismissButton = {
-                HermesButton(
-                    text = "取消",
-                    onClick = { confirmDelete = false },
-                    style = HermesButtonStyle.Tonal,
-                    maxLines = 3,
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "确认删除",
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        confirmDelete = false
-                        onDelete(job)
-                    },
-                    style = HermesButtonStyle.Danger,
-                    maxLines = 3,
-                )
-            },
+            onDismiss = { confirmDelete = false },
         )
     }
 
     if (confirmCancel && canCancelRun && onCancelRun != null && !writeLockedByPending) {
-        AlertDialog(
-            onDismissRequest = { confirmCancel = false },
-            containerColor = scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("取消本次运行？", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "之后仍会按计划执行。",
-                    color = scheme.onSurfaceVariant,
-                )
+        HermesConfirmDialog(
+            title = "取消本次运行？",
+            confirmLabel = "确认取消",
+            cancelLabel = "继续运行",
+            impact = "之后仍会按计划执行。",
+            destructive = true,
+            onConfirm = {
+                confirmCancel = false
+                onCancelRun(job)
             },
-            dismissButton = {
-                HermesButton(
-                    text = "继续运行",
-                    onClick = { confirmCancel = false },
-                    style = HermesButtonStyle.Tonal,
-                    maxLines = 3,
-                )
-            },
-            confirmButton = {
-                HermesButton(
-                    text = "确认取消",
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        confirmCancel = false
-                        onCancelRun(job)
-                    },
-                    style = HermesButtonStyle.Danger,
-                    maxLines = 3,
-                )
-            },
+            onDismiss = { confirmCancel = false },
         )
     }
 }

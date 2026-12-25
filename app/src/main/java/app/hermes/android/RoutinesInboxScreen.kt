@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -34,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -74,6 +74,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import app.hermes.android.designsystem.HermesEmptyState
+import app.hermes.android.designsystem.HermesIcon
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -568,27 +572,20 @@ internal fun RoutinesInboxScreen(
             HermesPageTopBar(
                 title = "定时收件箱",
                 onBack = onBack,
-            ) {
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !snapshot.loading,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = "刷新收件箱",
-                        modifier = Modifier.size(22.dp),
-                        tint = scheme.onSurface,
-                    )
-                }
-            }
+            )
         }
         Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
             if (snapshot.loading && visibleItems.isNotEmpty() && !userRefreshing) {
                 if (reducedMotion) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        Modifier.fillMaxWidth(),
+                        trackColor = scheme.surfaceContainerHighest,
+                    )
                 } else {
-                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                    LinearWavyProgressIndicator(
+                        Modifier.fillMaxWidth(),
+                        trackColor = scheme.surfaceContainerHighest,
+                    )
                 }
             }
         }
@@ -597,22 +594,15 @@ internal fun RoutinesInboxScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(
+            HermesFilterChip(
+                label = RoutinesInboxFilter.ALL.label,
                 selected = filter == RoutinesInboxFilter.ALL,
                 onClick = { filterName = RoutinesInboxFilter.ALL.name },
-                label = { Text(RoutinesInboxFilter.ALL.label) },
-                modifier = Modifier.heightIn(min = 48.dp),
             )
-            FilterChip(
+            HermesFilterChip(
+                label = if (unreadBadgeCount > 0) "未读 ($unreadBadgeCount)" else "未读",
                 selected = filter == RoutinesInboxFilter.UNREAD,
                 onClick = { filterName = RoutinesInboxFilter.UNREAD.name },
-                label = {
-                    Text(
-                        text = if (unreadBadgeCount > 0) "未读 ($unreadBadgeCount)" else "未读",
-                        style = typography.labelLarge.tabular(),
-                    )
-                },
-                modifier = Modifier.heightIn(min = 48.dp),
             )
         }
 
@@ -659,64 +649,24 @@ internal fun RoutinesInboxScreen(
                 }
                 if (snapshot.loading && visibleItems.isEmpty()) {
                     item(key = "loading-card") {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index = 0, count = 1)
-                                    .padding(horizontal = 16.dp, vertical = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (reducedMotion) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_inbox),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = scheme.primary,
-                                )
-                            } else {
-                                LoadingIndicator(modifier = Modifier.size(20.dp))
-                            }
-                            Text(
-                                text = "正在读取定时收件箱…",
-                                color = scheme.onSurfaceVariant,
-                                style = typography.bodyMedium,
-                            )
-                        }
+                        HermesShimmerList(
+                            count = 4,
+                            lines = 2,
+                            showLeadingCircle = showProfileBadge,
+                        )
                     }
                 } else if (visibleItems.isEmpty()) {
                     item(key = "empty-card") {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .hermesSegmentedCard(index = 0, count = 1)
-                                    .padding(horizontal = 20.dp, vertical = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(scheme.secondaryContainer),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_inbox),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = scheme.onSecondaryContainer,
-                                )
-                            }
-                            Text(
-                                text = routinesInboxEmptyMessage(filter),
-                                color = scheme.onSurface,
-                                style = typography.titleMediumEmphasized,
-                            )
-                        }
+                        HermesEmptyState(
+                            icon = HermesIcon.Inbox,
+                            title = routinesInboxEmptyMessage(filter),
+                            description =
+                                if (filter == RoutinesInboxFilter.ALL) {
+                                    "定时任务运行完成后，结果会投递到这里"
+                                } else {
+                                    "可以切回「全部」查看历史投递"
+                                },
+                        )
                     }
                 } else {
                     itemsIndexed(
@@ -1091,6 +1041,13 @@ internal fun RoutinesInboxDetailScreen(
                         enabled = shareableBody != null,
                         onClick = { shareableBody?.let { copyInboxText(context, it) } },
                     )
+                    HermesIconButton(
+                        icon = AppIconName.Share,
+                        contentDescription = "分享正文",
+                        compact = true,
+                        enabled = shareableBody != null,
+                        onClick = { shareableBody?.let { shareInboxText(context, item.jobName, it) } },
+                    )
                 }
             }
         }
@@ -1160,26 +1117,6 @@ internal fun RoutinesInboxDetailScreen(
                 }
             }
 
-            if (bodyState.loading) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (reducedMotion) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_info),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = scheme.primary,
-                        )
-                    } else {
-                        LoadingIndicator(modifier = Modifier.size(18.dp))
-                    }
-                    Text("正在读取完整结果…", color = scheme.onSurfaceVariant, style = typography.bodySmall)
-                }
-            }
-
             if (!bodyState.error.isNullOrBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SettingsNoticeCard(text = bodyState.error.orEmpty(), tone = HermesBadgeTone.Warning)
@@ -1206,11 +1143,43 @@ internal fun RoutinesInboxDetailScreen(
                             }
                         },
             ) {
-                SelectionContainer {
-                    DeliveryDocumentHost(item.profile, item.sessionId, allowed = {
-                        !bodyState.denied && !bodyState.loading && bodyState.error.isNullOrBlank()
-                    }) {
-                        AssistantMessageBody(p = p, source = effectiveBody)
+                val showInlineShimmer =
+                    bodyState.loading &&
+                        bodyState.loadedBody.isNullOrBlank() &&
+                        !bodyState.denied &&
+                        bodyState.error.isNullOrBlank()
+                if (showInlineShimmer) {
+                    val previewText = item.preview.trim()
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (previewText.isNotEmpty()) {
+                            SelectionContainer {
+                                AssistantMessageBody(p = p, source = previewText)
+                            }
+                            listOf(0.86f, 0.64f).forEach { fraction ->
+                                HermesShimmerBox(
+                                    modifier = Modifier.fillMaxWidth(fraction).height(12.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                            }
+                        } else {
+                            listOf(0.52f, 0.90f, 0.78f, 0.62f).forEach { fraction ->
+                                HermesShimmerBox(
+                                    modifier = Modifier.fillMaxWidth(fraction).height(12.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    SelectionContainer {
+                        DeliveryDocumentHost(item.profile, item.sessionId, allowed = {
+                            !bodyState.denied && !bodyState.loading && bodyState.error.isNullOrBlank()
+                        }) {
+                            AssistantMessageBody(p = p, source = effectiveBody)
+                        }
                     }
                 }
             }
@@ -1357,7 +1326,12 @@ private fun copyInboxText(
     context: Context,
     text: String,
 ) {
-    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("定时任务结果", text))
+    runCatching {
+        val manager = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+        manager.setPrimaryClip(ClipData.newPlainText("定时任务结果", text))
+    }.onFailure {
+        Toast.makeText(context, "复制失败", Toast.LENGTH_SHORT).show()
+    }
 }
 
 private fun shareInboxText(

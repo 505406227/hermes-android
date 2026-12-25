@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,9 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
-internal fun ProjectRecord.sharingSummary(visible: Set<String>): String {
+internal fun ProjectRecord.sharingSummary(
+    visible: Set<String>,
+    botLabels: Map<String, String> = emptyMap(),
+): String {
     val names = agents ?: return "未提供完整成员名单"
-    val known = names.filter { it in visible }
+    val known = names.filter { it in visible }.map { botLabels[it]?.takeIf(String::isNotBlank) ?: it }
     return buildList {
         addAll(known)
         if (known.size != names.size) add("另有 ${names.size - known.size} 个不可见 Bot")
@@ -37,6 +38,7 @@ internal fun ProjectSharingSection(
     record: ProjectRecord,
     access: ProjectSessionAccess,
     enabled: Boolean,
+    botLabels: Map<String, String> = emptyMap(),
     onReview: (ProjectChange) -> Unit,
 ) {
     val grants = access.sharingGrants()
@@ -50,7 +52,7 @@ internal fun ProjectSharingSection(
             else -> null
         }
     SettingsSectionHeader("共享给 Bot")
-    Text(record.sharingSummary(grants.keys))
+    Text(record.sharingSummary(grants.keys, botLabels))
     if (blocked != null || original == null) {
         ProfileSettingsRow("调整共享成员", enabled = false, showChevron = false)
         Text("只读 · ${blocked ?: "未能核对完整成员名单"}", style = MaterialTheme.typography.bodySmall)
@@ -63,10 +65,19 @@ internal fun ProjectSharingSection(
     if (!enabled) Text("请先完成当前操作", style = MaterialTheme.typography.bodySmall)
     if (!opened) return
     val proposal = ProjectSharing.review(record, selected, grants)
-    AlertDialog(
-        onDismissRequest = { opened = false },
-        title = { Text("选择共享成员") },
-        text = {
+    HermesConfirmDialog(
+        title = "选择共享成员",
+        confirmLabel = "核对变更",
+        cancelLabel = "返回",
+        confirmEnabled = proposal != null && enabled,
+        onDismiss = { opened = false },
+        onConfirm = {
+            if (proposal != null) {
+                opened = false
+                onReview(ProjectChange.share(record, proposal))
+            }
+        },
+        body = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -80,6 +91,7 @@ internal fun ProjectSharingSection(
                         }.thenBy { it },
                     ).forEach { name ->
                         val checked = name in selected
+                        val display = botLabels[name]?.takeIf(String::isNotBlank) ?: name
                         Row(
                             modifier =
                                 Modifier
@@ -94,21 +106,12 @@ internal fun ProjectSharingSection(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Checkbox(checked, onCheckedChange = null)
-                            Text(if (name == record.profile) "$name · 当前 Bot" else name)
+                            Text(if (name == record.profile) "$display · 当前 Bot" else display)
                         }
                     }
                 if (selected.isEmpty()) Text("请选择至少一个成员", color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = {
-            TextButton(enabled = proposal != null && enabled, onClick = {
-                if (proposal != null) {
-                    opened = false
-                    onReview(ProjectChange.share(record, proposal))
-                }
-            }) { Text("核对变更") }
-        },
-        dismissButton = { TextButton(onClick = { opened = false }) { Text("返回") } },
     )
 }
 

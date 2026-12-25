@@ -2,9 +2,11 @@ package app.hermes.android
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -43,10 +46,12 @@ internal fun PausedCronSwitch(
     }
     var revision by remember(client, job) { mutableIntStateOf(0) }
     var review by remember(client, job, revision) { mutableStateOf<CronActivationReview?>(null) }
-    var status by remember(client, job, revision) { mutableStateOf("正在核对原计划、服务器和执行 Bot…") }
+    var status by remember(client, job, revision) { mutableStateOf("正在读取原计划状态…") }
+    var checking by remember(client, job, revision) { mutableStateOf(true) }
     var retry by remember(client, job, revision) { mutableStateOf(false) }
     var confirm by remember(review, enabled) { mutableStateOf(false) }
     LaunchedEffect(client, job, revision) {
+        checking = true
         try {
             val checked = client.reviewPausedTask(job)
             currentCoroutineContext().ensureActive()
@@ -66,17 +71,26 @@ internal fun PausedCronSwitch(
                     is CronActivationProblem -> error.retryCheck
                     else -> error.httpCode !in setOf(401, 403, 404, 405) && !error.maybeAccepted
                 }
+        } finally {
+            checking = false
         }
     }
     val checked = review
     val allowed = checked != null && enabled && checked.forDisplay(client, job)
-    ProfileSettingSwitch(
-        title = "启用定时任务",
-        supporting = status,
-        checked = false,
-        enabled = allowed,
-        onCheckedChange = { if (it && allowed) confirm = true },
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ProfileSettingSwitch(
+            title = "启用定时任务",
+            supporting = if (checking) "" else status,
+            checked = false,
+            enabled = allowed,
+            onCheckedChange = { if (it && allowed) confirm = true },
+        )
+        if (checking) {
+            HermesShimmerBox(
+                modifier = Modifier.fillMaxWidth(0.62f).height(12.dp).padding(horizontal = 16.dp),
+            )
+        }
+    }
     if (retry) TextButton(onClick = { revision++ }, enabled = enabled) { Text("重新核对") }
     if (confirm && allowed) {
         PausedCronConfirmation(
@@ -108,11 +122,14 @@ internal fun PausedCronConfirmation(
     val owner = if (label == task.profile) label else "$label（${task.profile}）"
     val delivery = task.deliver?.takeUnless(::isLocalCronDeliver) ?: "仅保存到服务器"
     val repeat = task.repeat?.let { "共 $it 次" } ?: "持续执行"
-    AlertDialog(
-        onDismissRequest = dismiss,
+    HermesConfirmDialog(
+        title = "启用定时任务？",
+        confirmLabel = "确认启用",
+        cancelLabel = "取消",
+        onConfirm = proceed,
+        onDismiss = dismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("启用定时任务？") },
-        text = {
+        body = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("$owner · ${task.name}")
                 if (schedulerRunning == false) Text("服务器调度未运行，启用后仍需在服务器启动调度。")
@@ -126,7 +143,5 @@ internal fun PausedCronConfirmation(
                 Text(task.prompt, style = MaterialTheme.typography.bodyMedium)
             }
         },
-        dismissButton = { HermesButton(text = "取消", style = HermesButtonStyle.Tonal, onClick = dismiss) },
-        confirmButton = { HermesButton(text = "确认启用", onClick = proceed) },
     )
 }

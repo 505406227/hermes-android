@@ -42,6 +42,7 @@ import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesIconTouchButton
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 
 @Composable
 internal fun MessageIdentity(
@@ -173,7 +174,12 @@ internal fun MessagesHeader(
                             }
                         }
                     } else if (verifying && !canCreateBot) {
-                        Box(Modifier.padding(16.dp)) { ResponseWaitingDots(LocalPalette.current, "读取 Bot 列表") }
+                        HermesShimmerList(
+                            count = 2,
+                            lines = 1,
+                            showLeadingCircle = true,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
                     } else if (!canCreateBot) {
                         Text(
                             "暂无可用的 Bot",

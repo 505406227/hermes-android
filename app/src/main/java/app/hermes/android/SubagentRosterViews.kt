@@ -17,13 +17,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -44,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.hermesChevron
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -230,6 +229,7 @@ internal fun TeammateDeliveryWaitCard(
     waits: List<TeammateDeliveryWait>,
     onOpenTarget: ((TeammateDeliveryWait) -> Unit)? = null,
     nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+    botLabels: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     if (waits.isEmpty()) return
@@ -252,11 +252,14 @@ internal fun TeammateDeliveryWaitCard(
                         append(formatElapsedDurationMs(elapsed * 1000L))
                     }
                 }
+            val displayName = botLabels[item.targetProfile]?.takeIf(String::isNotBlank) ?: item.targetProfile
             val title =
-                if (item.targetHandle.isNotBlank() && item.targetHandle != item.targetProfile) {
-                    "${item.targetProfile} (@${item.targetHandle.removePrefix("@")})"
-                } else {
-                    item.targetProfile.ifBlank { item.targetHandle.ifBlank { "队友 Bot" } }
+                when {
+                    displayName.isNotBlank() && item.targetHandle.isNotBlank() && item.targetHandle != displayName ->
+                        "$displayName (@${item.targetHandle.removePrefix("@")})"
+                    displayName.isNotBlank() -> displayName
+                    item.targetHandle.isNotBlank() -> item.targetHandle
+                    else -> "队友 Bot"
                 }
             HermesListRow(
                 title = title,
@@ -760,9 +763,6 @@ internal fun SubagentThreadReader(
                     Text(status.label + count, style = typography.labelSmall, color = scheme.onSurfaceVariant)
                 }
             }
-            if (onRefresh != null && displayState.showMessages) {
-                HermesIconButton(AppIconName.Refresh, "刷新子任务记录", enabled = !loading, onClick = onRefresh)
-            }
         }
         // Keep the choices outside the scroller. Opening details never changes message indexes
         // and the list state remains attached to this child when switching back to the transcript.
@@ -814,7 +814,13 @@ internal fun SubagentThreadReader(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (loading) ResponseWaitingDots(p, description = "读取任务")
+                    if (loading) {
+                        HermesShimmerList(
+                            count = 3,
+                            lines = 2,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                     if (!loading && summary.isBlank()) Text("暂无记录", style = typography.bodyMedium)
                     if (summary.isNotBlank()) {
                         androidx.compose.foundation.text.selection.SelectionContainer {
@@ -949,7 +955,7 @@ internal data class BackgroundProcessEntry(
                 isExited -> "已结束" + exitCode?.let { " (exit $it)" }.orEmpty()
                 canStop -> "运行中"
                 isRunning -> "运行中。缺少进程信息，只能查看。"
-                else -> "状态待核对。刷新后再试。"
+                else -> "状态未确认，刷新后再试。"
             }
 }
 
@@ -1349,22 +1355,17 @@ internal fun SubagentInterventionBar(
         )
     }
     if (confirm === target && !busy) {
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text("中断此子代理？") },
-            text = {
-                Text("${target.row.goal.ifBlank { target.row.subagentId }}\n\n只请求中断这项任务。已执行的操作不会撤销。")
+        HermesConfirmDialog(
+            title = "中断此子代理？",
+            impact = "${target.row.goal.ifBlank { target.row.subagentId }}\n\n只请求中断这项任务。已执行的操作不会撤销。",
+            confirmLabel = "确认中断",
+            destructive = true,
+            onConfirm = {
+                val original = confirm
+                confirm = null
+                if (original === target) scope.launch { controller.interrupt(target) }
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val original = confirm
-                        confirm = null
-                        if (original === target) scope.launch { controller.interrupt(target) }
-                    },
-                ) { Text("确认中断") }
-            },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
+            onDismiss = { confirm = null },
         )
     }
 }
@@ -1437,41 +1438,32 @@ internal fun BackgroundProcessControlList(
         }
     }
     confirmKill?.let { target ->
-        AlertDialog(
-            onDismissRequest = { confirmKill = null },
-            title = { Text("终止后台进程？") },
-            text = { Text(target.command.ifBlank { target.processId }) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmKill = null
-                        onKillProcess?.invoke(target)
-                    },
-                ) { Text("确认终止") }
+        HermesConfirmDialog(
+            title = "终止后台进程？",
+            impact = target.command.ifBlank { target.processId },
+            confirmLabel = "确认终止",
+            destructive = true,
+            onConfirm = {
+                confirmKill = null
+                onKillProcess?.invoke(target)
             },
-            dismissButton = { TextButton(onClick = { confirmKill = null }) { Text("取消") } },
+            onDismiss = { confirmKill = null },
         )
     }
     val reviewed = confirmStopAll
     if (!reviewed.isNullOrEmpty() && onStopAllProcesses != null) {
-        AlertDialog(
-            onDismissRequest = { confirmStopAll = null },
-            title = { Text("停止列出的后台进程？") },
-            text = {
-                Text(
-                    "仅结束本次选中的 " + reviewed.size + " 个进程。不会停止子代理或其他会话。\n" +
-                        reviewed.joinToString("\n") { it.command.ifBlank { it.processId } },
-                )
+        HermesConfirmDialog(
+            title = "停止列出的后台进程？",
+            impact =
+                "仅结束本次选中的 " + reviewed.size + " 个进程。不会停止子代理或其他会话。\n" +
+                    reviewed.joinToString("\n") { it.command.ifBlank { it.processId } },
+            confirmLabel = "确认停止",
+            destructive = true,
+            onConfirm = {
+                confirmStopAll = null
+                onStopAllProcesses(reviewed)
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmStopAll = null
-                        onStopAllProcesses(reviewed)
-                    },
-                ) { Text("确认停止") }
-            },
-            dismissButton = { TextButton(onClick = { confirmStopAll = null }) { Text("取消") } },
+            onDismiss = { confirmStopAll = null },
         )
     }
 }

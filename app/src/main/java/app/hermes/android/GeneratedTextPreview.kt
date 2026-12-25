@@ -3,7 +3,9 @@ package app.hermes.android
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -16,7 +18,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -133,7 +138,7 @@ internal fun GeneratedTextPreview(
         } catch (stop: CancellationException) {
             throw stop
         } catch (error: ApiException) {
-            problem = error.message ?: "未能核对原件。请重试。"
+            problem = error.message ?: "暂时无法读取原件，请重试。"
         } catch (_: Exception) {
             problem = "无法读取正文。请保存原件后查看。"
         }
@@ -146,7 +151,22 @@ internal fun GeneratedTextPreview(
                 Text(problem.orEmpty(), color = MaterialTheme.colorScheme.error)
                 WorkspaceFileButton("重新读取", icon = AppIconName.Refresh) { retry++ }
             }
-            current == null -> FileHint("正在核对原件")
+            current == null ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .hermesTonalSurface(HermesSurfaceLevel.Low, MaterialTheme.shapes.large)
+                        .padding(12.dp)
+                        .semantics { contentDescription = "正在读取原件" },
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(0.56f, 0.92f, 0.84f, 0.68f).forEach { fraction ->
+                        HermesShimmerBox(
+                            modifier = Modifier.fillMaxWidth(fraction).height(12.dp),
+                            shape = RoundedCornerShape(6.dp),
+                        )
+                    }
+                }
             current.table != null ->
                 AssistantTableView(
                     LocalPalette.current,

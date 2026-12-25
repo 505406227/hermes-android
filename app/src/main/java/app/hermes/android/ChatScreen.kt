@@ -21,13 +21,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesShimmerChatBubbles
 import app.hermes.android.designsystem.HermesWallpaperArea
 import app.hermes.android.designsystem.hermesEnter
 import app.hermes.android.designsystem.rememberHermesSwitchFade
@@ -1151,6 +1156,7 @@ internal fun ChatScreen(
         val timelineJump = onTimelineJumpToNode
         val showTimelineRail =
             !minimal &&
+                editing == null &&
                 locationSharingRoom == null &&
                 allowHistory &&
                 timelineNodes.size >= 2 &&
@@ -1235,15 +1241,21 @@ internal fun ChatScreen(
         } else if (timeline.isEmpty() && editing != null) {
             Box(messageArea)
         } else if (timeline.isEmpty() && live == null) {
+            val openingHistory =
+                allowHistory &&
+                    session.sessionId != null &&
+                    (session.directoryOpening || session.historyRetrying || waitingForSubagentHistory)
             Column(
                 messageArea.verticalScroll(rememberScrollState()).padding(horizontal = sidePad, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = if (openingHistory) Arrangement.Top else Arrangement.Center,
             ) {
                 when {
                     !allowHistory -> Text(REVOKED_BOT_HISTORY_ERROR, color = scheme.onSurfaceVariant)
-                    session.sessionId != null && (session.directoryOpening || session.historyRetrying || waitingForSubagentHistory) ->
-                        ResponseWaitingDots(p, description = "读取消息")
+                    openingHistory ->
+                        HermesShimmerChatBubbles(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        )
                     historyError != null ->
                         if (recoveryActions != null) {
                             recoveryActions { focusAfterQuote++ }
@@ -1837,34 +1849,16 @@ internal fun ChatScreen(
                         session.dismissQueueNotice(pendingNotice)
                     }
                 }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(scheme.surfaceContainerHigh)
-                        .then(
-                            if (choice != null && choice.notice == null && choice.pending != null) {
-                                Modifier.clickable {
-                                    val pending = choice.pending
-                                    if (pending.review == ChoiceReview.Unverified ||
-                                        pending.review == ChoiceReview.Waiting &&
-                                        !session.running ||
-                                        pending.menu == SessionMenu.Reasoning &&
-                                        choice.state.supportedReasoningEfforts.isEmpty()
-                                    ) {
-                                        choice.checkChoice?.invoke()
-                                    } else {
-                                        choice.open(pending.menu)
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            },
-                        ).padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    if (pendingNotice?.issue != null) {
-                        val stopReview = if (pendingNotice.issue == SessionIssue.Stop && live != null) session.stopAction(live) else null
+                if (pendingNotice?.issue != null) {
+                    val stopReview = if (pendingNotice.issue == SessionIssue.Stop && live != null) session.stopAction(live) else null
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(scheme.surfaceContainerHigh)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
                         SessionIssueRow(session.feedback, pendingNotice, stopReview) {
                             if (live != null &&
                                 session.live === live &&
@@ -1875,40 +1869,53 @@ internal fun ChatScreen(
                                 onStop(live)
                             }
                         }
-                    } else {
-                        Text(visibleHint, color = scheme.primary, style = typography.labelMedium)
                     }
+                } else {
+                    val pendingChoice = choice?.takeIf { it.notice == null && it.pending != null }?.pending
+                    val triggerPendingChoice: (() -> Unit)? =
+                        pendingChoice?.let { pending ->
+                            {
+                                if (pending.review == ChoiceReview.Unverified ||
+                                    pending.review == ChoiceReview.Waiting &&
+                                    !session.running ||
+                                    pending.menu == SessionMenu.Reasoning &&
+                                    choice.state.supportedReasoningEfforts.isEmpty()
+                                ) {
+                                    choice.checkChoice?.invoke()
+                                } else {
+                                    choice.open(pending.menu)
+                                }
+                            }
+                        }
+                    ChatErrorToastPill(
+                        text = visibleHint,
+                        tone =
+                            if (pendingChoice?.review == ChoiceReview.Unverified) {
+                                HermesBadgeTone.Warning
+                            } else {
+                                HermesBadgeTone.Primary
+                            },
+                        actionLabel =
+                            when {
+                                pendingChoice == null -> null
+                                pendingChoice.review == ChoiceReview.Unverified -> "刷新"
+                                else -> "查看"
+                            },
+                        onAction = triggerPendingChoice,
+                    )
                 }
             }
             if (savedRewrite != null && allowChat && !session.directoryViewOnly) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(scheme.surfaceContainerLow)
-                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "未提交的修改 · $savedRewrite",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    androidx.compose.material3.TextButton(
-                        modifier = Modifier.heightIn(min = HandTarget),
-                        onClick = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
-                    ) { Text(if (session.rewriteReply == null) "取回文字" else "取回草稿") }
-                    androidx.compose.material3.TextButton(
-                        modifier = Modifier.heightIn(min = HandTarget),
-                        onClick = {
-                            if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
-                        },
-                    ) { Text("丢弃") }
-                }
+                ChatErrorToastPill(
+                    text = "未提交的修改 · $savedRewrite",
+                    tone = HermesBadgeTone.Warning,
+                    actionLabel = if (session.rewriteReply == null) "取回文字" else "取回草稿",
+                    onAction = { requestReplacement(DraftReplacement(session, savedRewrite, fromEditor = true)) },
+                    secondaryActionLabel = "丢弃",
+                    onSecondaryAction = {
+                        if (session.rewriteText == savedRewrite) session.finishRewrite(null, handedOff = true)
+                    },
+                )
             }
         }
 
@@ -2049,6 +2056,17 @@ internal fun ChatScreen(
                     }
                 }
             }
+        }
+
+        if (!minimal && allowHistory && (btwExchanges.isNotEmpty() || backgroundTasks.isNotEmpty())) {
+            InlineBtwAndBackgroundSection(
+                p = p,
+                btwExchanges = btwExchanges,
+                onDismissBtw = onDismissBtw,
+                backgroundTasks = backgroundTasks,
+                onDismissBackgroundTask = onDismissBackgroundTask,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
+            )
         }
 
         if (editing == null) {
@@ -2900,19 +2918,17 @@ private fun LiveItem(
                             var confirm by remember(live, native, native.admissionId) { mutableStateOf(false) }
                             ErrorRetryRow(p, notice, { confirm = true }, actionLabel = "核对后重试")
                             if (confirm) {
-                                androidx.compose.material3.AlertDialog(
-                                    onDismissRequest = { confirm = false },
-                                    title = { Text("再次提交原消息？") },
-                                    text = { Text("Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。") },
-                                    confirmButton = {
-                                        androidx.compose.material3.TextButton(onClick = {
-                                            confirm = false
-                                            onRetry()
-                                        }) { Text("重试原消息") }
+                                HermesConfirmDialog(
+                                    title = "再次提交原消息？",
+                                    impact = "Hermes 可能已经收到消息。请先检查原记录和工具结果，避免重复执行或扣费。",
+                                    confirmLabel = "重试原消息",
+                                    cancelLabel = "返回查看",
+                                    destructive = true,
+                                    onConfirm = {
+                                        confirm = false
+                                        onRetry()
                                     },
-                                    dismissButton = {
-                                        androidx.compose.material3.TextButton(onClick = { confirm = false }) { Text("返回核对") }
-                                    },
+                                    onDismiss = { confirm = false },
                                 )
                             }
                         }
@@ -2937,7 +2953,93 @@ private fun LiveItem(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InlineBtwAndBackgroundSection(
+    p: Palette,
+    btwExchanges: List<BtwExchange>,
+    onDismissBtw: ((String) -> Unit)?,
+    backgroundTasks: List<BackgroundTaskItem>,
+    onDismissBackgroundTask: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var bgExpanded by remember(backgroundTasks.size) { mutableStateOf(false) }
+    val runningCount = remember(backgroundTasks) { backgroundTasks.count { it.pending } }
+    val failedCount = remember(backgroundTasks) { backgroundTasks.count { !it.pending && !it.error.isNullOrBlank() } }
+    Column(
+        modifier = modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (backgroundTasks.isNotEmpty()) {
+            val chipShape = RoundedCornerShape(14.dp)
+            val statusLabel =
+                when {
+                    runningCount > 0 -> "后台任务执行中 · $runningCount"
+                    failedCount > 0 -> "后台任务异常 · $failedCount"
+                    else -> "后台任务已完成 · ${backgroundTasks.size}"
+                }
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 38.dp)
+                        .clip(chipShape)
+                        .background(scheme.surfaceContainerLow, chipShape)
+                        .clickable(role = Role.Button, onClickLabel = if (bgExpanded) "收起后台任务" else "展开后台任务") {
+                            bgExpanded = !bgExpanded
+                        }.padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("inline-bg-status-chip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                failedCount > 0 -> scheme.error
+                                runningCount > 0 -> scheme.primary
+                                else -> scheme.tertiary
+                            },
+                            CircleShape,
+                        ),
+                )
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelMedium.tabular(),
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                AppIcon(
+                    name = if (bgExpanded) AppIconName.ChevronDown else AppIconName.ChevronRight,
+                    size = 14.dp,
+                    tint = scheme.onSurfaceVariant,
+                )
+            }
+            if (bgExpanded) {
+                backgroundTasks.forEach { task ->
+                    BackgroundTaskResultCard(
+                        p = p,
+                        item = task,
+                        onDismiss = { onDismissBackgroundTask?.invoke(task.taskId) },
+                    )
+                }
+            }
+        }
+        btwExchanges.forEach { exchange ->
+            BtwExchangeCard(
+                p = p,
+                exchange = exchange,
+                onDismiss = { onDismissBtw?.invoke(exchange.taskId) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun WaitingForTask(
     live: LiveTurn,
@@ -2948,33 +3050,71 @@ internal fun WaitingForTask(
 ) {
     val stream = live.native ?: return
     val accepted = stream.admissionId.isNotBlank()
-    val engine = if (onDeviceEngine) "本机 Hermes" else "远程 Hermes"
-    Column(Modifier.fillMaxWidth().testTag("task.wait")) {
-        Text(
-            when {
-                pendingStop != null -> pendingStop
-                stream.stopping -> "正在核对停止结果…"
-                stream.inputQueued -> "$engine 已接收。正在排队。"
-                !accepted && stream.confirmedInputRow == null -> "等待${engine}确认收件。请勿重复发送。"
-                else -> "$engine 已接收。尚未收到模型回复。"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        stream.receiptHint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (accepted && onReviewRunning != null) {
-                androidx.compose.material3.TextButton(
-                    onClick = { onReviewRunning(live) },
-                    modifier = Modifier.testTag("task.wait.review"),
-                    enabled = !stream.stopping,
-                ) { Text("核对记录") }
+    val scheme = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
+    val cardShape = RoundedCornerShape(16.dp)
+    val headline =
+        when {
+            pendingStop != null -> pendingStop
+            stream.stopping -> "正在停止…"
+            stream.inputQueued -> "排队处理中…"
+            !accepted && stream.confirmedInputRow == null -> "正在等待回复…"
+            else -> "正在等待回复…"
+        }
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(scheme.surfaceContainerLow, cardShape)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .testTag("task.wait"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!reducedMotion && !stream.stopping) {
+                LoadingIndicator(modifier = Modifier.size(16.dp), color = scheme.primary)
+            } else {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(scheme.primary, CircleShape))
             }
-            if (onStop != null) {
-                androidx.compose.material3.TextButton(
-                    onClick = { onStop(live) },
-                    modifier = Modifier.testTag("task.wait.stop"),
-                    enabled = !stream.stopping,
-                ) { Text("停止当前轮") }
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        stream.receiptHint?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        if ((accepted && onReviewRunning != null) || onStop != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (accepted && onReviewRunning != null) {
+                    HermesButton(
+                        text = "查看状态",
+                        style = HermesButtonStyle.Tonal,
+                        enabled = !stream.stopping,
+                        onClick = { onReviewRunning(live) },
+                        modifier = Modifier.testTag("task.wait.review"),
+                    )
+                }
+                if (onStop != null) {
+                    HermesButton(
+                        text = "停止",
+                        style = HermesButtonStyle.Tonal,
+                        destructive = true,
+                        enabled = !stream.stopping,
+                        onClick = { onStop(live) },
+                        modifier = Modifier.testTag("task.wait.stop"),
+                    )
+                }
             }
         }
     }

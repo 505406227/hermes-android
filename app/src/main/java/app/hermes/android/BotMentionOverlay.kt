@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -180,7 +179,7 @@ internal fun BotMentionOverlay(
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
-                            }.height(34.dp)
+                            }.heightIn(min = 34.dp)
                             .clip(pillShape)
                             .background(containerColor, pillShape)
                             .border(
@@ -193,7 +192,7 @@ internal fun BotMentionOverlay(
                                     },
                                 shape = pillShape,
                             ).indication(interactionSource, LocalIndication.current)
-                            .padding(start = 6.dp, end = 12.dp),
+                            .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

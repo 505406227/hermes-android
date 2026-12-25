@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.HermesShimmerBox
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.tabular
 import kotlinx.coroutines.Dispatchers
@@ -87,7 +89,17 @@ internal fun AttachmentPanel(
             },
             empty = {
                 if (allowed && images == null) {
-                    ResponseWaitingDots(p, description = "读取照片")
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        repeat(4) {
+                            HermesShimmerBox(
+                                modifier = Modifier.weight(1f).aspectRatio(1f),
+                                shape = RoundedCornerShape(13.dp),
+                            )
+                        }
+                    }
                 } else if (allowed) {
                     Text(
                         "暂无最近照片",
@@ -110,7 +122,7 @@ internal fun AttachmentPanel(
                             text = "允许访问可快捷选取最近照片，也可直接使用系统相册。",
                             color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Row(

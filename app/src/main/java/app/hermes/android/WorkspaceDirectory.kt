@@ -71,6 +71,7 @@ import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
 import app.hermes.android.designsystem.HermesIconTouchButton
 import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.HermesStateTone
 import app.hermes.android.designsystem.HermesTopBar
 import app.hermes.android.designsystem.HermesWallpaperArea
@@ -225,11 +226,11 @@ internal fun activityReadProblem(
     when {
         denied -> "当前账号无权查看伙伴。"
         profileError || !verified && issue != null -> guidanceReadProblem(issue) ?: "暂时无法读取伙伴列表。"
-        !verified -> "正在核对可用的伙伴…"
+        !verified -> "正在加载伙伴…"
         !configured -> "当前实例还没有可用的伙伴。"
         directory.error != null -> if (directory.hasResult) "刷新失败。仍可查看上次载入的动态。" else "暂时无法读取动态。"
         directory.failedProfiles.isNotEmpty() -> "部分伙伴的动态未更新。"
-        !directory.hasResult -> "正在读取动态…"
+        !directory.hasResult -> "正在加载动态…"
         else -> null
     }
 
@@ -243,10 +244,33 @@ internal fun resourcesReadProblem(
     when {
         denied -> "当前账号无权查看伙伴。"
         profileError || !verified && issue != null -> guidanceReadProblem(issue) ?: "暂时无法读取伙伴列表。"
-        !verified -> "正在核对可查看的成果…"
+        !verified -> "正在加载成果…"
         !configured -> "当前实例还没有可用的伙伴。"
         else -> null
     }
+
+private fun isActivityLoading(
+    denied: Boolean,
+    verified: Boolean,
+    configured: Boolean,
+    profileError: Boolean,
+    directory: SessionDirectory,
+    issue: ServiceIssue?,
+): Boolean =
+    !denied &&
+        !profileError &&
+        issue == null &&
+        (
+            !verified ||
+                (configured && directory.error == null && directory.failedProfiles.isEmpty() && !directory.hasResult)
+        )
+
+private fun isResourcesLoading(
+    denied: Boolean,
+    verified: Boolean,
+    profileError: Boolean,
+    issue: ServiceIssue?,
+): Boolean = !denied && !profileError && issue == null && !verified
 
 internal data class ActivityFeedSections(
     val actionNeeded: List<InboxItem>,
@@ -619,6 +643,22 @@ internal fun WorkspaceDirectory(
             profiles.directoryError.isNotBlank(),
             issue,
         )
+    val activityLoading =
+        isActivityLoading(
+            profiles.directoryDenied,
+            profiles.directoryVerified,
+            bots.isNotEmpty(),
+            profiles.directoryError.isNotBlank(),
+            directory,
+            issue,
+        )
+    val resourcesLoading =
+        isResourcesLoading(
+            profiles.directoryDenied,
+            profiles.directoryVerified,
+            profiles.directoryError.isNotBlank(),
+            issue,
+        )
     val retry =
         !checkingProfiles &&
             !profiles.directoryDenied &&
@@ -667,7 +707,7 @@ internal fun WorkspaceDirectory(
 
     val primaryFeed: LazyListScope.() -> Unit = {
         if (activity) {
-            if (activityUnavailable != null) {
+            if (activityUnavailable != null && !activityLoading) {
                 item(key = "activity-notice") {
                     DirectoryNotice(
                         text = activityUnavailable,
@@ -874,9 +914,14 @@ internal fun WorkspaceDirectory(
                         modifier = Modifier.padding(top = 12.dp).testTag("activity-idle"),
                     )
                 }
-            } else if (activityUnavailable == null && activityFeed.isEmpty && checkingProfiles) {
-                item(key = "activity-checking") {
-                    DirectoryNotice("正在核对可用的伙伴…")
+            } else if (activityFeed.isEmpty && (activityLoading || (activityUnavailable == null && checkingProfiles))) {
+                item(key = "activity-loading") {
+                    HermesShimmerList(
+                        count = 5,
+                        lines = 2,
+                        showLeadingCircle = true,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
             }
         } else {
@@ -887,21 +932,34 @@ internal fun WorkspaceDirectory(
                 )
             }
             if (resourcesFeed.isEmpty) {
-                if (resourcesUnavailable != null || checkingProfiles) {
-                    item(key = "resources-notice") {
-                        DirectoryNotice(
-                            text = resourcesUnavailable ?: "正在核对可查看的成果…",
-                            retry = onRetryDirectory.takeIf { retry },
-                        )
+                when {
+                    resourcesLoading || (resourcesUnavailable == null && checkingProfiles) -> {
+                        item(key = "resources-loading") {
+                            HermesShimmerList(
+                                count = 5,
+                                lines = 2,
+                                showLeadingCircle = true,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
                     }
-                } else {
-                    item(key = "resources-empty") {
-                        HermesEmptyState(
-                            icon = HermesIcon.Folder,
-                            title = "这台手机还没有保存对话成果",
-                            description = "长按对话里的消息或导出文件后，会按收藏与最近整理在这里",
-                            modifier = Modifier.padding(top = 12.dp).testTag("resources-empty"),
-                        )
+                    resourcesUnavailable != null -> {
+                        item(key = "resources-notice") {
+                            DirectoryNotice(
+                                text = resourcesUnavailable,
+                                retry = onRetryDirectory.takeIf { retry },
+                            )
+                        }
+                    }
+                    else -> {
+                        item(key = "resources-empty") {
+                            HermesEmptyState(
+                                icon = HermesIcon.Folder,
+                                title = "这台手机还没有保存对话成果",
+                                description = "长按对话里的消息或导出文件后，会按收藏与最近整理在这里",
+                                modifier = Modifier.padding(top = 12.dp).testTag("resources-empty"),
+                            )
+                        }
                     }
                 }
             } else {
@@ -985,29 +1043,35 @@ internal fun WorkspaceDirectory(
         Column(backgroundModifier) {
             if (!policy.inlineHeader) header()
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().focusGroup(),
-                    contentAlignment = Alignment.TopCenter,
+                RefreshableContent(
+                    refreshing = checkingProfiles || directory.manualRefreshing || directory.loading,
+                    onRefresh = if (!profiles.directoryDenied) onRetryDirectory else null,
+                    modifier = Modifier.weight(1f).fillMaxHeight().focusGroup(),
                 ) {
-                    LazyColumn(
-                        state = index,
-                        modifier =
-                            Modifier
-                                .widthIn(max = if (policy.splitColumns) 720.dp else Dp.Unspecified)
-                                .fillMaxSize()
-                                .testTag("directory-${tab.name}"),
-                        contentPadding =
-                            PaddingValues(
-                                start = horizontalPadding,
-                                end = horizontalPadding,
-                                top = if (policy.inlineHeader) 0.dp else 6.dp,
-                                bottom = if (policy.splitColumns) 28.dp else 18.dp,
-                            ),
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        if (policy.inlineHeader) {
-                            item(key = "inline-header") { header() }
+                        LazyColumn(
+                            state = index,
+                            modifier =
+                                Modifier
+                                    .widthIn(max = if (policy.splitColumns) 720.dp else Dp.Unspecified)
+                                    .fillMaxSize()
+                                    .testTag("directory-${tab.name}"),
+                            contentPadding =
+                                PaddingValues(
+                                    start = horizontalPadding,
+                                    end = horizontalPadding,
+                                    top = if (policy.inlineHeader) 0.dp else 6.dp,
+                                    bottom = if (policy.splitColumns) 28.dp else 18.dp,
+                                ),
+                        ) {
+                            if (policy.inlineHeader) {
+                                item(key = "inline-header") { header() }
+                            }
+                            primaryFeed()
                         }
-                        primaryFeed()
                     }
                 }
                 if (policy.splitColumns) {

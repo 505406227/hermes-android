@@ -1298,9 +1298,15 @@ internal fun ScheduledTasksScreen(
             Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.Center) {
                 if ((reading && !loaded && active == null) || !canLeave()) {
                     if (reducedMotion) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
                     } else {
-                        LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                        LinearWavyProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
                     }
                 }
             }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,7 +45,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +75,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesEmptyStateArt
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerList
 import app.hermes.android.designsystem.LocalHermesSemanticColors
 import app.hermes.android.designsystem.hermesChevron
 import app.hermes.android.designsystem.tabular
@@ -370,22 +372,12 @@ internal fun KanbanBoardScreen(
                     }
                 },
             ) {
-                if (activeTaskId == null) {
-                    if (onCreateTask != null) {
-                        HermesIconButton(
-                            icon = AppIconName.Add,
-                            contentDescription = "新建任务",
-                            onClick = { showCreateSheet = true },
-                        )
-                    }
-                    if (onRefresh != null) {
-                        HermesIconButton(
-                            icon = AppIconName.Refresh,
-                            contentDescription = "刷新看板",
-                            enabled = !snapshot.loading,
-                            onClick = onRefresh,
-                        )
-                    }
+                if (activeTaskId == null && onCreateTask != null) {
+                    HermesIconButton(
+                        icon = AppIconName.Add,
+                        contentDescription = "新建任务",
+                        onClick = { showCreateSheet = true },
+                    )
                 }
             }
         }
@@ -538,123 +530,157 @@ internal fun KanbanBoardScreen(
                 }
             }
 
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val useMultiColumnBoard = !isSplitSecondary && maxWidth >= 600.dp && columns.size >= 2
-                if (useMultiColumnBoard) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(columns, key = { it }) { col ->
-                            val colTasks = snapshot.tasksByColumn[col].orEmpty()
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .width(292.dp)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(scheme.surfaceContainer, RoundedCornerShape(16.dp))
-                                        .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = kanbanColumnDisplayLabel(col),
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.onSurface,
-                                    )
-                                    HermesTonalBadge(text = colTasks.size.toString(), tone = HermesBadgeTone.Neutral, tabular = true)
-                                }
-                                LazyColumn(
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+            RefreshableContent(
+                refreshing = snapshot.loading,
+                onRefresh = onRefresh,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val useMultiColumnBoard = !isSplitSecondary && maxWidth >= 600.dp && columns.size >= 2
+                    if (useMultiColumnBoard) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(columns, key = { it }) { col ->
+                                val colTasks = snapshot.tasksByColumn[col].orEmpty()
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .width(292.dp)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(scheme.surfaceContainer, RoundedCornerShape(16.dp))
+                                            .padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (colTasks.isEmpty()) {
-                                        item(key = "empty-$col") {
-                                            Text(
-                                                text = "暂无任务",
-                                                fontSize = 12.sp,
-                                                color = scheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(12.dp),
-                                            )
-                                        }
-                                    } else {
-                                        items(colTasks, key = { it.id }) { card ->
-                                            val nextCol = nextKanbanColumn(columns, card.status)
-                                            KanbanTaskCardItem(
-                                                card = card,
-                                                botLabels = botLabels,
-                                                moving = card.id in movingTaskIds,
-                                                canAdvance = nextCol != null && onMoveTask != null,
-                                                onOpen = { openTask(card) },
-                                                onAdvance = { if (nextCol != null) moveCardTo(card, nextCol) },
-                                            )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = kanbanColumnDisplayLabel(col),
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = scheme.onSurface,
+                                        )
+                                        HermesTonalBadge(text = colTasks.size.toString(), tone = HermesBadgeTone.Neutral, tabular = true)
+                                    }
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (colTasks.isEmpty() && snapshot.loading) {
+                                            item(key = "shimmer-$col") {
+                                                HermesShimmerList(count = 3, lines = 2)
+                                            }
+                                        } else if (colTasks.isEmpty()) {
+                                            item(key = "empty-$col") {
+                                                Text(
+                                                    text = "暂无任务",
+                                                    fontSize = 12.sp,
+                                                    color = scheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(12.dp),
+                                                )
+                                            }
+                                        } else {
+                                            items(colTasks, key = { it.id }) { card ->
+                                                val nextCol = nextKanbanColumn(columns, card.status)
+                                                KanbanTaskCardItem(
+                                                    card = card,
+                                                    botLabels = botLabels,
+                                                    moving = card.id in movingTaskIds,
+                                                    canAdvance = nextCol != null && onMoveTask != null,
+                                                    nextColumnLabel = nextCol?.let(::kanbanColumnDisplayLabel),
+                                                    onOpen = { openTask(card) },
+                                                    onAdvance = { if (nextCol != null) moveCardTo(card, nextCol) },
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // Column filter HermesFilterChip strip (primary quick-switch path in both compact & split secondary!)
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(columns, key = { it }) { col ->
-                                val count = snapshot.tasksByColumn[col]?.size ?: 0
-                                HermesFilterChip(
-                                    label = kanbanColumnDisplayLabel(col),
-                                    selected = col == selectedColumn,
-                                    count = count,
-                                    onClick = { selectedColumn = col },
-                                )
-                            }
-                        }
-
-                        val visibleTasks = snapshot.tasksByColumn[selectedColumn].orEmpty()
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (visibleTasks.isEmpty() && !snapshot.loading) {
-                                item(key = "empty-col") {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        HermesEmptyStateArt(size = if (isSplitSecondary) 96.dp else 132.dp)
-                                        Text(
-                                            text = "「${kanbanColumnDisplayLabel(selectedColumn)}」还没有任务",
-                                            fontSize = 12.sp,
-                                            color = scheme.onSurfaceVariant,
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Column filter HermesFilterChip strip (+ split-pane "新建" entry so create stays reachable).
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LazyRow(
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding =
+                                        PaddingValues(
+                                            start = 16.dp,
+                                            end = if (isSplitSecondary && onCreateTask != null) 8.dp else 16.dp,
+                                        ),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(columns, key = { it }) { col ->
+                                        val count = snapshot.tasksByColumn[col]?.size ?: 0
+                                        HermesFilterChip(
+                                            label = kanbanColumnDisplayLabel(col),
+                                            selected = col == selectedColumn,
+                                            count = count,
+                                            onClick = { selectedColumn = col },
                                         )
                                     }
                                 }
-                            } else {
-                                items(visibleTasks, key = { it.id }) { card ->
-                                    val nextCol = nextKanbanColumn(columns, card.status)
-                                    KanbanTaskCardItem(
-                                        card = card,
-                                        botLabels = botLabels,
-                                        moving = card.id in movingTaskIds,
-                                        canAdvance = nextCol != null && onMoveTask != null,
-                                        onOpen = { openTask(card) },
-                                        onAdvance = { if (nextCol != null) moveCardTo(card, nextCol) },
+                                if (isSplitSecondary && onCreateTask != null) {
+                                    HermesButton(
+                                        text = "新建",
+                                        onClick = { showCreateSheet = true },
+                                        style = HermesButtonStyle.Tonal,
+                                        leadingIcon = AppIconName.Add,
+                                        modifier = Modifier.padding(end = 16.dp),
                                     )
                                 }
                             }
-                            item(key = "bottom-spacer") { Spacer(Modifier.height(16.dp)) }
+
+                            val visibleTasks = snapshot.tasksByColumn[selectedColumn].orEmpty()
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (visibleTasks.isEmpty() && snapshot.loading) {
+                                    item(key = "shimmer-col") {
+                                        HermesShimmerList(count = 4, lines = 2)
+                                    }
+                                } else if (visibleTasks.isEmpty()) {
+                                    item(key = "empty-col") {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            HermesEmptyStateArt(size = if (isSplitSecondary) 96.dp else 132.dp)
+                                            Text(
+                                                text = "「${kanbanColumnDisplayLabel(selectedColumn)}」还没有任务",
+                                                fontSize = 12.sp,
+                                                color = scheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(visibleTasks, key = { it.id }) { card ->
+                                        val nextCol = nextKanbanColumn(columns, card.status)
+                                        KanbanTaskCardItem(
+                                            card = card,
+                                            botLabels = botLabels,
+                                            moving = card.id in movingTaskIds,
+                                            canAdvance = nextCol != null && onMoveTask != null,
+                                            nextColumnLabel = nextCol?.let(::kanbanColumnDisplayLabel),
+                                            onOpen = { openTask(card) },
+                                            onAdvance = { if (nextCol != null) moveCardTo(card, nextCol) },
+                                        )
+                                    }
+                                }
+                                item(key = "bottom-spacer") { Spacer(Modifier.height(16.dp)) }
+                            }
                         }
                     }
                 }
@@ -709,6 +735,7 @@ private fun KanbanTaskCardItem(
     canAdvance: Boolean,
     onOpen: () -> Unit,
     onAdvance: () -> Unit,
+    nextColumnLabel: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
@@ -845,10 +872,11 @@ private fun KanbanTaskCardItem(
             Spacer(Modifier.weight(1f))
             if (canAdvance) {
                 HermesButton(
-                    text = if (moving) "移动中" else "下一列",
+                    text = if (moving) "移动中" else nextColumnLabel?.let { "移至$it" } ?: "下一列",
                     onClick = onAdvance,
                     style = HermesButtonStyle.Tonal,
                     enabled = !moving,
+                    maxLines = 2,
                 )
             }
         }
@@ -877,7 +905,6 @@ private fun KanbanTaskDetailView(
 ) {
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
     val card = detail.card
     val safeTitle = remember(card.title) { sanitizeKanbanText(card.title) }
     val safeBody = remember(detail.body) { sanitizeKanbanText(detail.body) }
@@ -892,184 +919,42 @@ private fun KanbanTaskDetailView(
     var terminating by remember(card.id) { mutableStateOf(false) }
     var terminateError by remember(card.id) { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier =
-            modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    RefreshableContent(
+        refreshing = loading,
+        onRefresh = onRefreshDetail,
+        modifier = modifier,
     ) {
-        if (isSplitSecondary) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                HermesButton(
-                    text = "返回列表",
-                    onClick = onBackToList,
-                    style = HermesButtonStyle.Text,
-                    leadingIcon = AppIconName.Back,
-                )
-                if (onRefreshDetail != null) {
-                    HermesIconButton(
-                        icon = AppIconName.Refresh,
-                        contentDescription = "刷新任务详情",
-                        compact = true,
-                        enabled = !loading,
-                        onClick = onRefreshDetail,
-                    )
-                }
-            }
-        }
-
-        if (!error.isNullOrBlank()) {
-            SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
-        }
-        if (safeBlock != null) {
-            SettingsNoticeCard(text = "阻塞原因：$safeBlock", tone = HermesBadgeTone.Warning)
-        }
-
-        // Main card: title, priority, status segmented switch
         Column(
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = safeTitle.ifBlank { "未命名任务" },
-                    modifier = Modifier.weight(1f),
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.onSurface,
-                )
-                HermesTonalBadge(
-                    text = kanbanPriorityLabel(card.priority),
-                    tone = kanbanPriorityTone(card.priority),
-                    tabular = false,
-                )
-            }
-
-            if (columns.size in 2..4) {
-                val activeIndex = columns.indexOfFirst { it.equals(card.status, ignoreCase = true) }.coerceAtLeast(0)
-                HermesSegmentedControl(
-                    options = columns.map(::kanbanColumnDisplayLabel),
-                    selectedIndex = activeIndex,
-                    enabled = !moving,
-                    onSelect = { idx ->
-                        val nextCol = columns.getOrNull(idx) ?: return@HermesSegmentedControl
-                        if (!nextCol.equals(card.status, ignoreCase = true)) {
-                            onMoveStatus(nextCol)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else if (columns.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    columns.forEach { col ->
-                        HermesFilterChip(
-                            label = kanbanColumnDisplayLabel(col),
-                            selected = col.equals(card.status, ignoreCase = true),
-                            enabled = !moving,
-                            onClick = { if (!col.equals(card.status, ignoreCase = true)) onMoveStatus(col) },
-                        )
-                    }
-                }
-            }
-
-            // Bot assignment row
-            if (authorizedBots.isNotEmpty() && onReassign != null) {
-                Text(
-                    text = "指派 Bot",
-                    fontSize = 11.sp,
-                    color = scheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    authorizedBots.forEach { (profile, label) ->
-                        HermesFilterChip(
-                            label = label.ifBlank { profile },
-                            selected = card.assignee == profile,
-                            leadingContent = { SmallAvatar(botKey = profile, size = 16.dp) },
-                            onClick = { if (card.assignee != profile) onReassign(profile) },
-                        )
-                    }
-                }
-            } else if (!card.assignee.isNullOrBlank()) {
+            if (isSplitSecondary) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.Start,
                 ) {
-                    SmallAvatar(botKey = card.assignee, size = 20.dp)
-                    Text(
-                        text = card.assignee,
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            if (safeBody.isNotBlank()) {
-                Text(
-                    text = safeBody,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    color = scheme.onSurface,
-                )
-            }
-            if (safeSummary.isNotBlank() && safeSummary != safeBody) {
-                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                Text(
-                    text = safeSummary,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-
-            // Action buttons row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (onQuoteToChat != null) {
                     HermesButton(
-                        text = "引用提问",
-                        onClick = onQuoteToChat,
-                        style = HermesButtonStyle.Tonal,
-                        leadingIcon = AppIconName.NewChat,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (onEditTask != null) {
-                    HermesButton(
-                        text = "编辑任务",
-                        onClick = onEditTask,
-                        style = HermesButtonStyle.Tonal,
-                        leadingIcon = AppIconName.Edit,
-                        modifier = Modifier.weight(1f),
+                        text = "返回列表",
+                        onClick = onBackToList,
+                        style = HermesButtonStyle.Text,
+                        leadingIcon = AppIconName.Back,
                     )
                 }
             }
-        }
 
-        // Desensitized worker run log tail & terminate action
-        if (!card.activeRunId.isNullOrBlank() || safeLog.isNotBlank()) {
+            if (!error.isNullOrBlank()) {
+                SettingsNoticeCard(text = error, tone = HermesBadgeTone.Danger)
+            }
+            if (safeBlock != null) {
+                SettingsNoticeCard(text = "阻塞原因：$safeBlock", tone = HermesBadgeTone.Warning)
+            }
+
+            // Main card: title, priority, status segmented switch
             Column(
                 modifier =
                     Modifier
@@ -1077,221 +962,337 @@ private fun KanbanTaskDetailView(
                         .clip(RoundedCornerShape(16.dp))
                         .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
                         .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = if (!card.activeRunId.isNullOrBlank()) "运行日志（进行中）" else "最近运行日志尾段",
-                        fontSize = 13.sp,
+                        text = safeTitle.ifBlank { "未命名任务" },
+                        modifier = Modifier.weight(1f),
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
                     )
-                    if (detail.runLogTruncated) {
-                        HermesTonalBadge(text = "已截断", tone = HermesBadgeTone.Neutral, tabular = false)
+                    HermesTonalBadge(
+                        text = kanbanPriorityLabel(card.priority),
+                        tone = kanbanPriorityTone(card.priority),
+                        tabular = false,
+                    )
+                }
+
+                if (columns.size in 2..4) {
+                    val activeIndex = columns.indexOfFirst { it.equals(card.status, ignoreCase = true) }.coerceAtLeast(0)
+                    HermesSegmentedControl(
+                        options = columns.map(::kanbanColumnDisplayLabel),
+                        selectedIndex = activeIndex,
+                        enabled = !moving,
+                        onSelect = { idx ->
+                            val nextCol = columns.getOrNull(idx) ?: return@HermesSegmentedControl
+                            if (!nextCol.equals(card.status, ignoreCase = true)) {
+                                onMoveStatus(nextCol)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (columns.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        columns.forEach { col ->
+                            HermesFilterChip(
+                                label = kanbanColumnDisplayLabel(col),
+                                selected = col.equals(card.status, ignoreCase = true),
+                                enabled = !moving,
+                                onClick = { if (!col.equals(card.status, ignoreCase = true)) onMoveStatus(col) },
+                            )
+                        }
                     }
                 }
-                if (safeLog.isNotBlank()) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(scheme.surfaceContainer, RoundedCornerShape(12.dp))
-                                .padding(10.dp),
+
+                // Bot assignment row
+                if (authorizedBots.isNotEmpty() && onReassign != null) {
+                    Text(
+                        text = "指派 Bot",
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        authorizedBots.forEach { (profile, label) ->
+                            HermesFilterChip(
+                                label = label.ifBlank { profile },
+                                selected = card.assignee == profile,
+                                leadingContent = { SmallAvatar(botKey = profile, size = 16.dp) },
+                                onClick = { if (card.assignee != profile) onReassign(profile) },
+                            )
+                        }
+                    }
+                } else if (!card.assignee.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SmallAvatar(botKey = card.assignee, size = 20.dp)
                         Text(
-                            text = safeLog,
-                            style = HermesCodeTextStyle,
-                            color = scheme.onSurface,
+                            text = card.assignee,
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
                         )
                     }
-                } else {
+                }
+
+                if (safeBody.isNotBlank()) {
                     Text(
-                        text = "暂无运行日志输出",
+                        text = safeBody,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        color = scheme.onSurface,
+                    )
+                } else if (loading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.92f).height(13.dp))
+                        HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.68f).height(13.dp))
+                    }
+                }
+                if (safeSummary.isNotBlank() && safeSummary != safeBody) {
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+                    Text(
+                        text = safeSummary,
                         fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                if (!terminateError.isNullOrBlank()) {
-                    SettingsNoticeCard(text = terminateError.orEmpty(), tone = HermesBadgeTone.Danger)
-                }
-                if (!card.activeRunId.isNullOrBlank() && onTerminateRun != null) {
-                    HermesButton(
-                        text = if (terminating) "终止中…" else "终止运行",
-                        onClick = { confirmTerminate = true },
-                        style = HermesButtonStyle.Danger,
-                        enabled = !terminating,
-                        leadingIcon = AppIconName.Stop,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
 
-        // Comments section
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "评论（${detail.comments.size}）",
-                style = MaterialTheme.typography.titleSmall.tabular(),
-                fontWeight = FontWeight.SemiBold,
-                color = scheme.onSurface,
-            )
-            if (detail.comments.isEmpty()) {
-                Text(
-                    text = "还没有评论",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceVariant,
-                )
-            } else {
-                detail.comments.forEach { comment ->
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(scheme.surfaceContainer, RoundedCornerShape(12.dp))
-                                .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = sanitizeKanbanText(comment.author).ifBlank { "成员" },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.primary,
-                            )
-                            if (comment.createdAt > 0L) {
-                                Text(
-                                    text = formatKanbanTimestamp(comment.createdAt),
-                                    style = MaterialTheme.typography.labelSmall.tabular(),
-                                    color = scheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Text(
-                            text = sanitizeKanbanText(comment.body),
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
-                            color = scheme.onSurface,
+                // Action buttons row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (onQuoteToChat != null) {
+                        HermesButton(
+                            text = "引用提问",
+                            onClick = onQuoteToChat,
+                            style = HermesButtonStyle.Tonal,
+                            leadingIcon = AppIconName.NewChat,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (onEditTask != null) {
+                        HermesButton(
+                            text = "编辑任务",
+                            onClick = onEditTask,
+                            style = HermesButtonStyle.Tonal,
+                            leadingIcon = AppIconName.Edit,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
-            if (!commentError.isNullOrBlank()) {
-                SettingsNoticeCard(text = commentError.orEmpty(), tone = HermesBadgeTone.Danger)
-            }
-            if (onAddComment != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+
+            // Desensitized worker run log tail & terminate action
+            if (!card.activeRunId.isNullOrBlank() || safeLog.isNotBlank()) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(
-                        value = commentDraft,
-                        onValueChange = {
-                            commentDraft = it
-                            commentError = null
-                        },
-                        enabled = !postingComment,
-                        placeholder = { Text("写一条评论…", fontSize = 13.sp) },
-                        maxLines = 4,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(20.dp),
-                    )
-                    HermesSendFab(
-                        enabled = !postingComment && commentDraft.isNotBlank(),
-                        contentDescription = "发表评论",
-                        onClick = {
-                            val trimmed = commentDraft.trim()
-                            if (trimmed.isEmpty()) return@HermesSendFab
-                            postingComment = true
-                            commentError = null
-                            scope.launch {
-                                val res = onAddComment(trimmed)
-                                postingComment = false
-                                res
-                                    .onSuccess { commentDraft = "" }
-                                    .onFailure { err ->
-                                        commentError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "发表评论失败" }
-                                    }
-                            }
-                        },
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (!card.activeRunId.isNullOrBlank()) "运行日志（进行中）" else "最近运行日志尾段",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                        )
+                        if (detail.runLogTruncated) {
+                            HermesTonalBadge(text = "已截断", tone = HermesBadgeTone.Neutral, tabular = false)
+                        }
+                    }
+                    if (safeLog.isNotBlank()) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(scheme.surfaceContainer, RoundedCornerShape(12.dp))
+                                    .padding(10.dp),
+                        ) {
+                            Text(
+                                text = safeLog,
+                                style = HermesCodeTextStyle,
+                                color = scheme.onSurface,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "暂无运行日志输出",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!terminateError.isNullOrBlank()) {
+                        SettingsNoticeCard(text = terminateError.orEmpty(), tone = HermesBadgeTone.Danger)
+                    }
+                    if (!card.activeRunId.isNullOrBlank() && onTerminateRun != null) {
+                        HermesButton(
+                            text = if (terminating) "终止中…" else "终止运行",
+                            onClick = { confirmTerminate = true },
+                            style = HermesButtonStyle.Danger,
+                            enabled = !terminating,
+                            leadingIcon = AppIconName.Stop,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
+
+            // Comments section
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(scheme.surfaceContainerLow, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "评论（${detail.comments.size}）",
+                    style = MaterialTheme.typography.titleSmall.tabular(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                )
+                if (detail.comments.isEmpty() && loading) {
+                    HermesShimmerList(count = 2, lines = 2)
+                } else if (detail.comments.isEmpty()) {
+                    Text(
+                        text = "还没有评论",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                    )
+                } else {
+                    detail.comments.forEach { comment ->
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(scheme.surfaceContainer, RoundedCornerShape(12.dp))
+                                    .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = sanitizeKanbanText(comment.author).ifBlank { "成员" },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary,
+                                )
+                                if (comment.createdAt > 0L) {
+                                    Text(
+                                        text = formatKanbanTimestamp(comment.createdAt),
+                                        style = MaterialTheme.typography.labelSmall.tabular(),
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = sanitizeKanbanText(comment.body),
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = scheme.onSurface,
+                            )
+                        }
+                    }
+                }
+                if (!commentError.isNullOrBlank()) {
+                    SettingsNoticeCard(text = commentError.orEmpty(), tone = HermesBadgeTone.Danger)
+                }
+                if (onAddComment != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = commentDraft,
+                            onValueChange = {
+                                commentDraft = it
+                                commentError = null
+                            },
+                            enabled = !postingComment,
+                            placeholder = { Text("写一条评论…", fontSize = 13.sp) },
+                            maxLines = 4,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(20.dp),
+                        )
+                        HermesSendFab(
+                            enabled = !postingComment && commentDraft.isNotBlank(),
+                            contentDescription = "发表评论",
+                            onClick = {
+                                val trimmed = commentDraft.trim()
+                                if (trimmed.isEmpty()) return@HermesSendFab
+                                postingComment = true
+                                commentError = null
+                                scope.launch {
+                                    val res = onAddComment(trimmed)
+                                    postingComment = false
+                                    res
+                                        .onSuccess { commentDraft = "" }
+                                        .onFailure { err ->
+                                            commentError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "发表评论失败" }
+                                        }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
-        Spacer(Modifier.height(16.dp))
     }
 
     if (confirmTerminate && !card.activeRunId.isNullOrBlank() && onTerminateRun != null) {
-        AlertDialog(
-            onDismissRequest = { if (!terminating) confirmTerminate = false },
-            containerColor = scheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = {
-                Text(
-                    text = "终止当前 Worker 运行？",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Text(
-                    text = "将立即请求停止「$safeTitle」正在进行的执行，未完成的步骤不会自动恢复。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HermesButton(
-                        text = "取消",
-                        onClick = { confirmTerminate = false },
-                        style = HermesButtonStyle.Tonal,
-                        enabled = !terminating,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HermesButton(
-                        text = if (terminating) "终止中…" else "确认终止",
-                        onClick = {
-                            val runId = card.activeRunId
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            terminating = true
-                            terminateError = null
-                            scope.launch {
-                                val res = onTerminateRun(runId)
-                                terminating = false
-                                res
-                                    .onSuccess { confirmTerminate = false }
-                                    .onFailure { err ->
-                                        confirmTerminate = false
-                                        terminateError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "终止失败" }
-                                    }
-                            }
-                        },
-                        style = HermesButtonStyle.Danger,
-                        enabled = !terminating,
-                        modifier = Modifier.weight(1f),
-                    )
+        HermesConfirmDialog(
+            title = "终止当前任务运行？",
+            confirmLabel = if (terminating) "终止中…" else "确认终止",
+            cancelLabel = "取消",
+            impact = "将立即请求停止「$safeTitle」正在进行的执行，未完成的步骤不会自动恢复。",
+            destructive = true,
+            confirmEnabled = !terminating,
+            onDismiss = { if (!terminating) confirmTerminate = false },
+            onConfirm = {
+                val runId = card.activeRunId
+                terminating = true
+                terminateError = null
+                scope.launch {
+                    val res = onTerminateRun(runId)
+                    terminating = false
+                    res
+                        .onSuccess { confirmTerminate = false }
+                        .onFailure { err ->
+                            confirmTerminate = false
+                            terminateError = sanitizeKanbanText(err.message.orEmpty()).ifBlank { "终止失败" }
+                        }
                 }
             },
         )
@@ -1333,6 +1334,8 @@ private fun KanbanTaskEditorSheet(
             modifier =
                 Modifier
                     .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp),
@@ -1399,7 +1402,7 @@ private fun KanbanTaskEditorSheet(
 
             HermesListRow(
                 title = "模型与推理覆盖（可选）",
-                subtitle = "仅封闭白名单字段，不涉及工作区路径或技能配置",
+                subtitle = "按需指定模型或推理强度",
                 trailingContent = {
                     AppIcon(
                         name = AppIconName.ChevronDown,
@@ -1446,7 +1449,7 @@ private fun KanbanTaskEditorSheet(
                         )
                         listOf("low", "medium", "high", "xhigh").forEach { effort ->
                             HermesFilterChip(
-                                label = effort,
+                                label = reasoningEffortLabel(effort),
                                 selected = reasoningEffort == effort,
                                 enabled = !saving,
                                 onClick = { reasoningEffort = effort },

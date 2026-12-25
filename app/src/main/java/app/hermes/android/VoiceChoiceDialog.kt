@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,9 +73,12 @@ internal fun <T> VoiceChoiceDialog(
             val needle = query.trim()
             entries.filter { it.title.contains(needle, true) || it.note?.contains(needle, true) == true }
         }
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        containerColor = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(title, style = MaterialTheme.typography.titleMedium, color = scheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (entries.size > 10) {
@@ -113,7 +116,7 @@ internal fun <T> VoiceChoiceDialog(
             }
         },
         dismissButton = extra,
-        confirmButton = { TextButton(onClick = close) { Text("取消") } },
+        confirmButton = { HermesButton("取消", onClick = close, style = HermesButtonStyle.Tonal) },
     )
 }
 
@@ -198,7 +201,8 @@ private fun systemVoices(): SystemVoices? {
                 try {
                     val system = client.defaultEngine ?: return@withContext null
                     val preferred = context.readingLocale().speechLanguage()
-                    AndroidVoiceClient(client).choices()
+                    AndroidVoiceClient(client)
+                        .choices()
                         .asSequence()
                         .filter { it.installed && !it.isNetworkRequired }
                         .sortedWith(
@@ -254,7 +258,7 @@ internal fun LocalVoiceDialog(
         entries,
         current,
         close,
-        extra = { TextButton(onClick = { openSystemTtsSettings(context) }) { Text("系统语音设置") } },
+        extra = { HermesButton("系统语音设置", onClick = { openSystemTtsSettings(context) }, style = HermesButtonStyle.Text) },
         choose = choose,
     )
 }

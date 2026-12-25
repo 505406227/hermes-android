@@ -4,17 +4,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,7 +84,7 @@ internal fun rememberInboxItems(
     return items
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun PendingGroupBanner(
     groups: List<InboxTarget.Group>,
@@ -103,19 +105,26 @@ internal fun PendingGroupBanner(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AppIcon(AppIconName.Inbox, size = 18.dp, tint = scheme.onSecondaryContainer)
-        Text(
-            text = "群聊待处理 · ${groups.size}",
-            color = scheme.onSecondaryContainer,
-            style = MaterialTheme.typography.labelLargeEmphasized.tabular(),
-        )
-        Text(
-            text = first.room.name,
+        FlowRow(
             modifier = Modifier.weight(1f),
-            color = scheme.onSecondaryContainer.copy(alpha = 0.85f),
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "群聊待处理 · ${groups.size}",
+                color = scheme.onSecondaryContainer,
+                style = MaterialTheme.typography.labelLargeEmphasized.tabular(),
+                maxLines = 1,
+            )
+            Text(
+                text = first.room.name,
+                color = scheme.onSecondaryContainer.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         AppIcon(AppIconName.ChevronRight, size = 16.dp, tint = scheme.onSecondaryContainer.copy(alpha = 0.75f))
     }
 }
@@ -126,14 +135,13 @@ internal fun StandardModeRequest(
     onCancel: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text("在标准模式中查看") },
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = onContinue) { Text("切回标准并继续") }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
+    HermesConfirmDialog(
+        title = "在标准模式中查看",
+        impact = message,
+        confirmLabel = "切回标准并继续",
+        cancelLabel = "取消",
+        onConfirm = onContinue,
+        onDismiss = onCancel,
     )
 }
 
@@ -147,6 +155,7 @@ internal fun ResultHistoryDialog(
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
         title = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -199,7 +208,16 @@ internal fun ResultHistoryDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = {
+            HermesButton(
+                text = "关闭",
+                onClick = onDismiss,
+                style = HermesButtonStyle.Tonal,
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = Int.MAX_VALUE,
+                centerWrappedLabel = true,
+            )
+        },
         containerColor = scheme.surfaceContainerHigh,
     )
 }

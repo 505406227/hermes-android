@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -21,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +37,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
 
+private val projectHexColorPattern = Regex("^#[0-9a-fA-F]{6}$")
+
 @Composable
 internal fun ProjectFieldsForm(
     fields: ProjectFields,
@@ -45,64 +46,90 @@ internal fun ProjectFieldsForm(
     onChange: (ProjectFields) -> Unit,
 ) {
     val full = Modifier.fillMaxWidth()
-    OutlinedTextField(
-        value = fields.name,
-        onValueChange = { onChange(fields.copy(name = it)) },
-        label = { Text("项目名称") },
-        singleLine = true,
-        modifier = full.testTag("project-name"),
-        enabled = enabled,
-    )
-    OutlinedTextField(
-        value = fields.description,
-        onValueChange = { onChange(fields.copy(description = it)) },
-        label = { Text("简介") },
-        maxLines = 4,
-        modifier = full.testTag("project-description"),
-        enabled = enabled,
-    )
-    Row(full, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    val inputShape = RoundedCornerShape(16.dp)
+    val invalidColor = fields.color.trim().isNotEmpty() && !projectHexColorPattern.matches(fields.color.trim())
+    Column(
+        modifier =
+            full
+                .hermesSegmentedCard(index = 0, count = 1)
+                .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         OutlinedTextField(
-            value = fields.icon,
-            onValueChange = { if (it.length <= maxOf(fields.icon.length, 24)) onChange(fields.copy(icon = it)) },
-            label = { Text("图标") },
+            value = fields.name,
+            onValueChange = { onChange(fields.copy(name = it)) },
+            label = { Text("项目名称") },
             singleLine = true,
-            modifier = Modifier.weight(.32f),
+            shape = inputShape,
+            modifier = full.testTag("project-name"),
             enabled = enabled,
         )
         OutlinedTextField(
-            value = fields.color,
-            onValueChange = { onChange(fields.copy(color = it)) },
-            label = { Text("颜色") },
-            singleLine = true,
-            modifier = Modifier.weight(.68f),
+            value = fields.description,
+            onValueChange = { onChange(fields.copy(description = it)) },
+            label = { Text("简介") },
+            maxLines = 4,
+            shape = inputShape,
+            modifier = full.testTag("project-description"),
             enabled = enabled,
         )
-    }
-    val accents = listOf("默认" to "", "靛蓝" to "#4E60B5", "松绿" to "#32836C", "琥珀" to "#B8752B", "珊瑚" to "#C75655", "紫藤" to "#8458AC")
-    Row(full, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        for ((name, hex) in accents) {
-            val active = hex.equals(fields.color, true)
-            val ink = if (hex.isEmpty()) MaterialTheme.colorScheme.outline else Color(hex.toColorInt())
-            Box(
-                Modifier
-                    .weight(1f)
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .selectable(active, enabled, Role.RadioButton) { onChange(fields.copy(color = hex)) }
-                    .semantics { contentDescription = "$name 项目色" },
-                contentAlignment = Alignment.Center,
-            ) {
-                val border = if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
+        Row(full, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+            OutlinedTextField(
+                value = fields.icon,
+                onValueChange = { if (it.length <= maxOf(fields.icon.length, 24)) onChange(fields.copy(icon = it)) },
+                label = { Text("图标") },
+                singleLine = true,
+                shape = inputShape,
+                modifier = Modifier.weight(.32f),
+                enabled = enabled,
+            )
+            OutlinedTextField(
+                value = fields.color,
+                onValueChange = { onChange(fields.copy(color = it)) },
+                label = { Text("颜色") },
+                placeholder = { Text("#RRGGBB") },
+                isError = invalidColor,
+                supportingText =
+                    if (invalidColor) {
+                        { Text("请输入 #RRGGBB 六位色值") }
+                    } else {
+                        null
+                    },
+                singleLine = true,
+                shape = inputShape,
+                modifier = Modifier.weight(.68f),
+                enabled = enabled,
+            )
+        }
+        val accents = listOf("默认" to "", "靛蓝" to "#4E60B5", "松绿" to "#32836C", "琥珀" to "#B8752B", "珊瑚" to "#C75655", "紫藤" to "#8458AC")
+        Row(full, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            for ((name, hex) in accents) {
+                val active = hex.equals(fields.color, true)
+                val ink = if (hex.isEmpty()) MaterialTheme.colorScheme.outline else Color(hex.toColorInt())
                 Box(
-                    Modifier
-                        .size(34.dp)
-                        .then(border)
-                        .padding(5.dp)
-                        .background(ink, CircleShape),
+                    modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (hex.isEmpty()) AppIcon(AppIconName.Close, size = 16.dp, tint = MaterialTheme.colorScheme.surface)
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .selectable(active, enabled, Role.RadioButton) { onChange(fields.copy(color = hex)) }
+                            .semantics { contentDescription = "$name 项目色" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val border = if (active) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .then(border)
+                                .padding(5.dp)
+                                .background(ink, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (hex.isEmpty()) AppIcon(AppIconName.Close, size = 16.dp, tint = MaterialTheme.colorScheme.surface)
+                        }
+                    }
                 }
             }
         }
@@ -146,11 +173,13 @@ internal fun ProjectPathInput(
         singleLine = true,
         isError = invalid,
         label = { Text(if (optional) "主目录（可选）" else "目录路径") },
-        supportingText = if (invalid) {
-            { Text("请填写已有目录的完整路径，去掉末尾分隔符") }
-        } else {
-            null
-        },
+        supportingText =
+            if (invalid) {
+                { Text("请填写已有目录的完整路径，去掉末尾分隔符") }
+            } else {
+                null
+            },
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().testTag("project-path"),
     )
 }
@@ -197,17 +226,23 @@ internal fun ProjectFolderRow(
 internal fun AddProjectDirectory(
     record: ProjectRecord,
     onDismiss: () -> Unit,
+    ownerLabel: String? = null,
     onChange: (ProjectChange) -> Unit,
 ) {
     var path by remember { mutableStateOf("") }
     var label by remember { mutableStateOf("") }
     val duplicate = record.folders.any { it.path == path }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("关联服务器目录") },
-        text = {
+    val botDisplay = ownerLabel?.takeIf(String::isNotBlank) ?: record.profile
+    HermesConfirmDialog(
+        title = "关联服务器目录",
+        confirmLabel = "确认关联",
+        cancelLabel = "取消",
+        confirmEnabled = !duplicate && projectDirectoryPath(path) && label.none(Char::isISOControl),
+        onDismiss = onDismiss,
+        onConfirm = { onChange(ProjectChange.add(record, path, label)) },
+        body = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${record.profile} · ${record.fields.name}")
+                Text("$botDisplay · ${record.fields.name}")
                 ProjectPathInput(path, enabled = true, optional = false) { path = it }
                 if (duplicate) Text("这个目录已经关联", color = MaterialTheme.colorScheme.error)
                 OutlinedTextField(
@@ -215,18 +250,12 @@ internal fun AddProjectDirectory(
                     onValueChange = { label = it },
                     label = { Text("目录别名（可选）") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth().testTag("project-folder-label"),
                 )
                 if (record.folders.isEmpty()) Text("首个目录将作为主目录。")
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = !duplicate && projectDirectoryPath(path) && label.none(Char::isISOControl),
-                onClick = { onChange(ProjectChange.add(record, path, label)) },
-            ) { Text("确认关联") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -234,9 +263,11 @@ internal fun AddProjectDirectory(
 internal fun ConfirmProjectChange(
     change: ProjectChange,
     onDismiss: () -> Unit,
+    ownerLabel: String? = null,
     onConfirm: () -> Unit,
 ) {
     val project = requireNotNull(change.before)
+    val botDisplay = ownerLabel?.takeIf(String::isNotBlank) ?: project.profile
     val (verb, effect) =
         when (change.method) {
             "projects.set_agents" -> "共享变更" to requireNotNull(change.sharing).effect(project.profile)
@@ -253,17 +284,20 @@ internal fun ConfirmProjectChange(
                 }
             else -> return
         }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(project.fields.name) },
-        text = {
+    val destructive = change.method == "projects.remove_folder" || (change.method == "projects.archive" && !project.archived)
+    HermesConfirmDialog(
+        title = project.fields.name,
+        confirmLabel = "确认$verb",
+        cancelLabel = "取消",
+        destructive = destructive,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+        body = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Bot · ${project.profile}")
+                Text("Bot · $botDisplay")
                 Text(effect)
                 if (change.path.isNotEmpty()) Text(change.path, color = MaterialTheme.colorScheme.primary)
             }
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("确认$verb") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

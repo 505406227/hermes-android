@@ -1,8 +1,5 @@
 package app.hermes.android
 
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -171,13 +168,17 @@ internal fun ParityCommandCenterRoute(
                 )
             snapshot.items.singleOrNull { it.id == previous.id && it.source == revised && it.unread != read && it.canMarkRead }
         }
+    val ownerLabel =
+        onlyOwner?.let { owner ->
+            authorizedBots.firstOrNull { it.first == owner.profile }?.second?.takeIf(String::isNotBlank) ?: owner.profile
+        }
     CommandCenterScreen(
         snapshot = snapshot,
-        title = onlyOwner?.let { "@${it.profile} 的任务" } ?: "指挥中心",
+        title = ownerLabel?.let { "$it 的任务" } ?: "指挥中心",
         refreshing = refreshing,
         onRefresh = ::refresh,
         onBack = onBack,
-        receipt = if (activeWrite != null) "正在核对原任务…" else receipt?.message,
+        receipt = if (activeWrite != null) "正在处理操作…" else receipt?.message,
         onUndo =
             undo?.let {
                 {
@@ -226,21 +227,18 @@ internal fun ParityCommandCenterRoute(
     )
     switching?.let { item ->
         val source = item.source
-        AlertDialog(
-            onDismissRequest = { switching = null },
-            title = { Text("切换到原服务器？") },
-            text = { Text("${source.breadcrumb}\n${item.title}\n切换后可在原对话中核对和处理。") },
-            dismissButton = { TextButton(onClick = { switching = null }) { Text("留在这里") } },
-            confirmButton = {
-                TextButton(
-                    enabled = current(item) && activeWrite == null,
-                    onClick = {
-                        switching = null
-                        write(item) {
-                            board.enterPeer(source) { current(item) }?.let { receipt = TaskReceipt.Refused(it) }
-                        }
-                    },
-                ) { Text("切换并进入对话") }
+        HermesConfirmDialog(
+            title = "切换到原服务器？",
+            confirmLabel = "切换并进入对话",
+            cancelLabel = "留在这里",
+            impact = "${source.breadcrumb}\n${item.title}\n切换后可在原对话中核对和处理。",
+            confirmEnabled = current(item) && activeWrite == null,
+            onDismiss = { switching = null },
+            onConfirm = {
+                switching = null
+                write(item) {
+                    board.enterPeer(source) { current(item) }?.let { receipt = TaskReceipt.Refused(it) }
+                }
             },
         )
     }

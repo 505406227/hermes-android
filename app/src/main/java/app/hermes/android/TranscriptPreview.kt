@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,8 +24,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hermes.android.designsystem.HermesSegmentedControl
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -84,11 +85,15 @@ private fun PictureChoice(
     var draft by remember { mutableStateOf(checked) }
     val ready = draft.all { slot -> options.singleOrNull { it.slot == slot }?.source?.available() == true }
     val groupFiles = options.count { it.source.fromGroup && it.slot in draft }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("选择图片") },
-        text = {
-            LazyColumn {
+    HermesConfirmDialog(
+        title = "选择图片",
+        confirmLabel = if (groupFiles > 0) "读取 $groupFiles 张群图片" else "确定",
+        cancelLabel = "取消",
+        confirmEnabled = ready,
+        onConfirm = { onPick(draft) },
+        onDismiss = close,
+        body = {
+            LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                 itemsIndexed(options) { index, option ->
                     val selected = option.slot in draft
                     val available = option.source.available()
@@ -140,12 +145,6 @@ private fun PictureChoice(
                 }
             }
         },
-        confirmButton = {
-            TextButton(enabled = ready, onClick = { onPick(draft) }) {
-                Text(if (groupFiles > 0) "读取 $groupFiles 张群图片" else "确定")
-            }
-        },
-        dismissButton = { TextButton(onClick = close) { Text("取消") } },
     )
 }
 
@@ -270,7 +269,7 @@ private fun ColumnScope.PreparePreview(
             awaitCancellation()
         } catch (cancelled: CancellationException) {
             currentCoroutineContext().ensureActive()
-            issue = "读取中断。请核对所选图片后重试。"
+            issue = "读取中断，请检查所选图片后重试。"
         } catch (failure: Exception) {
             issue =
                 when {
@@ -284,8 +283,11 @@ private fun ColumnScope.PreparePreview(
     }
     val result = ready
     if (result == null) {
-        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-            val message = issue
+        val message = issue
+        Box(
+            Modifier.fillMaxWidth().weight(1f),
+            contentAlignment = if (message != null) Alignment.Center else Alignment.TopCenter,
+        ) {
             if (message != null) {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -303,8 +305,28 @@ private fun ColumnScope.PreparePreview(
                         ) { Text("只保留文件名") }
                     }
                 }
+            } else if (format == TranscriptFormat.Picture) {
+                HermesShimmerBox(
+                    modifier = Modifier.fillMaxSize().padding(vertical = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                )
             } else {
-                CircularProgressIndicator()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    listOf(0.46f, 0.92f, 0.86f, 0.90f, 0.72f, 0.58f).forEach { fraction ->
+                        HermesShimmerBox(
+                            modifier = Modifier.fillMaxWidth(fraction).height(13.dp),
+                            shape = RoundedCornerShape(6.dp),
+                        )
+                    }
+                }
             }
         }
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { controls() }
@@ -362,8 +384,12 @@ private fun SheetPreview(
             .aspectRatio((page.width.toFloat() / page.height.coerceAtLeast(1)).coerceIn(0.25f, 4f))
             .clip(RoundedCornerShape(12.dp))
     if (image == null) {
-        Box(area.background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-            if (failed) Text("预览图片已失效") else CircularProgressIndicator()
+        if (failed) {
+            Box(area.background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
+                Text("预览图片已失效")
+            }
+        } else {
+            HermesShimmerBox(modifier = area, shape = RoundedCornerShape(12.dp))
         }
     } else {
         Image(image, "第 ${index + 1} 张，共 $total 张长图", area.testTag("excerpt-page-${index + 1}"))

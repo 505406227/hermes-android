@@ -1,5 +1,7 @@
 package app.hermes.android
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +73,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import app.hermes.android.designsystem.HermesMotionTokens
+import app.hermes.android.designsystem.HermesShimmerBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -433,11 +437,17 @@ private fun DocumentCard(
     val window = LocalWindowInfo.current.containerSize
     val widthDp = width / density.density
     val screenHeight = window.height / density.density
+    val reducedMotion = rememberReducedMotion()
     val layout =
         when {
             format == WebFormat.HTML -> {
-                val height = measured?.inlineHeight(widthDp, screenHeight) ?: (screenHeight * .55f).coerceIn(188f, 480f)
-                Modifier.height(height.dp)
+                val targetHeight = (measured?.inlineHeight(widthDp, screenHeight) ?: (screenHeight * .55f).coerceIn(188f, 480f)).dp
+                val animatedHeight by animateDpAsState(
+                    targetValue = targetHeight,
+                    animationSpec = if (reducedMotion) snap() else HermesMotionTokens.spatialDefaultSpec(),
+                    label = "documentCardHeight",
+                )
+                Modifier.height(animatedHeight)
             }
             format == WebFormat.SVG -> Modifier.heightIn(min = 124.dp, max = (screenHeight * 1.2f).dp).aspectRatio(svgAspect(code))
             else -> Modifier.heightIn(min = 124.dp, max = 540.dp).aspectRatio(1.2f)
@@ -621,10 +631,13 @@ private fun DocumentCard(
                     contentScale = ContentScale.FillWidth,
                     alignment = Alignment.TopCenter,
                 )
+            } else if (shown) {
+                HermesShimmerBox(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(0.dp),
+                )
             } else {
-                Box(Modifier.fillMaxSize().background(p.surface), contentAlignment = Alignment.Center) {
-                    if (shown) ResponseWaitingDots(p, "正在打开预览")
-                }
+                Box(Modifier.fillMaxSize().background(p.surface))
             }
         }
         if (expanded && format == WebFormat.HTML && tab != null && !tab.failed) {
@@ -1091,6 +1104,12 @@ private fun BoxScope.BrowserBodyContent(
     onHandoff: () -> Unit,
 ) {
     BrowserSurface(tab, Modifier.fillMaxSize())
+    if (tab.hasContent && !tab.painted && !tab.failed) {
+        HermesShimmerBox(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(0.dp),
+        )
+    }
     if (tab.progress in 1..99) {
         LinearProgressIndicator(
             progress = { tab.progress / 100f },

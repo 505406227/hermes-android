@@ -21,7 +21,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +38,7 @@ import app.hermes.android.designsystem.hermesChevron
 import app.hermes.android.designsystem.hermesEnter
 import app.hermes.android.designsystem.rememberHermesMotionArmed
 import app.hermes.android.designsystem.tabular
+import kotlinx.coroutines.delay
 
 private val technicalPreview =
     Regex(
@@ -100,9 +103,23 @@ fun ReasoningBlock(
             currentProgress.value?.invoke(last.text.length, last.text.length)
         }
     }
+    val nowMs by produceState(
+        initialValue = System.currentTimeMillis(),
+        live,
+        last.segmentId,
+        last.done,
+        last.startedAtMs,
+    ) {
+        value = System.currentTimeMillis()
+        if (!live || last.done) return@produceState
+        while (true) {
+            delay(1_000L)
+            value = System.currentTimeMillis()
+        }
+    }
     val elapsed =
         segments.sumOf { if (it.done) it.durationMs else 0L } +
-            if (live && !last.done) (System.currentTimeMillis() - last.startedAtMs).coerceAtLeast(0L) else 0L
+            if (live && !last.done) (nowMs - last.startedAtMs).coerceAtLeast(0L) else 0L
     val label =
         buildString {
             append(if (live) "思考中" else "思考")
