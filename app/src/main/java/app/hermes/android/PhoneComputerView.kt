@@ -5,17 +5,17 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
-import java.io.ByteArrayOutputStream
-import java.util.Base64
-import java.util.UUID
-import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import java.util.UUID
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal fun PhoneElement.box(): GuideVisualBox? {
     val values = bounds.split(' ').map { it.toIntOrNull() ?: return null }
@@ -30,18 +30,66 @@ internal class PhonePixels(
     val height: Int,
     val digest: String,
     val lines: List<GuideVisualHit>,
+    val tileDigests: List<String> = emptyList(),
+    val tileCols: Int = VISUAL_TILE_COLS,
+    val tileRows: Int = VISUAL_TILE_ROWS,
 ) {
-    fun fromImage(x: Int, y: Int): Pair<Int, Int>? {
+    fun fromImage(
+        x: Int,
+        y: Int,
+    ): Pair<Int, Int>? {
         if (x !in 0 until width || y !in 0 until height) return null
         return (area.left + (x + 0.5).times(area.width).div(width).toInt()) to
             (area.top + (y + 0.5).times(area.height).div(height).toInt())
     }
+
     fun inImage(box: GuideVisualBox): GuideVisualBox? = project(box, area, width, height)
+
+    /**
+     * Compares only the tile digests overlapping [localBox] (in [area]-relative pixel coordinates)
+     * so streaming updates elsewhere on screen do not reject an unchanged tap target.
+     */
+    fun regionMatches(
+        other: PhonePixels,
+        localBox: GuideVisualBox,
+    ): Boolean {
+        if (area != other.area || !localBox.valid) return false
+        val expectedTiles = tileCols * tileRows
+        val hasTiles =
+            tileCols > 0 &&
+                tileRows > 0 &&
+                tileDigests.size == expectedTiles &&
+                other.tileCols == tileCols &&
+                other.tileRows == tileRows &&
+                other.tileDigests.size == expectedTiles
+        if (!hasTiles) return digest == other.digest
+        val clipped = localBox.intersection(GuideVisualBox(0, 0, area.width, area.height))
+        if (!clipped.valid) return false
+        val colBounds = tileBounds(area.width, tileCols)
+        val rowBounds = tileBounds(area.height, tileRows)
+        for (r in 0 until tileRows) {
+            if (rowBounds[r + 1] <= clipped.top || rowBounds[r] >= clipped.bottom) continue
+            val rowOffset = r * tileCols
+            for (c in 0 until tileCols) {
+                if (colBounds[c + 1] <= clipped.left || colBounds[c] >= clipped.right) continue
+                val idx = rowOffset + c
+                if (tileDigests[idx] != other.tileDigests[idx]) return false
+            }
+        }
+        return true
+    }
 }
 
-private fun project(box: GuideVisualBox, area: GuideVisualBox, width: Int, height: Int): GuideVisualBox? {
+private fun project(
+    box: GuideVisualBox,
+    area: GuideVisualBox,
+    width: Int,
+    height: Int,
+): GuideVisualBox? {
     val local = box.intersection(area).takeIf { it.valid }?.relativeTo(area) ?: return null
+
     fun x(value: Int) = (value * width.toDouble() / area.width).roundToInt()
+
     fun y(value: Int) = (value * height.toDouble() / area.height).roundToInt()
     return GuideVisualBox(x(local.left), y(local.top), x(local.right), y(local.bottom)).takeIf { it.valid }
 }
@@ -55,41 +103,78 @@ internal class PhoneComputerView(
     val count: Int = frame.elements.size,
 ) {
     val window get() = frame.window.toLong() + 1L
+
     fun elementToken(index: Int) = "$token.$index"
 
-    fun locate(index: Long?, proof: String?): PhoneElement? {
+    fun locate(
+        index: Long?,
+        proof: String?,
+    ): PhoneElement? {
         if (index == null || index !in 1L..count.toLong() || proof != elementToken(index.toInt())) return null
         return frame.elements.getOrNull(index.toInt() - 1)
     }
 
-    fun encode(title: String, png: String?, mode: String): JSONObject {
+    fun encode(
+        title: String,
+        png: String?,
+        mode: String,
+    ): JSONObject {
         val elements = JSONArray()
-        if (mode != "vision") frame.elements.take(count).forEachIndexed { i, element ->
-            val role = when (element.role) {
-                PhoneRole.Button -> "AXButton"
-                PhoneRole.Scroll -> "AXScrollArea"
-                PhoneRole.Editor -> "AXTextField"
-                PhoneRole.Text -> "AXStaticText"
+        if (mode != "vision") {
+            frame.elements.take(count).forEachIndexed { i, element ->
+                val role =
+                    when {
+                        element.checkable -> "AXCheckBox"
+                        element.role == PhoneRole.Button -> "AXButton"
+                        element.role == PhoneRole.Scroll -> "AXScrollArea"
+                        element.role == PhoneRole.Editor -> "AXTextField"
+                        else -> "AXStaticText"
+                    }
+                val box = element.box()?.let { if (pixels != null) pixels.inImage(it) else it }
+                val item =
+                    JSONObject()
+                        .put("element_index", i + 1)
+                        .put("element_token", elementToken(i + 1))
+                        .put("role", role)
+                        .put("label", element.label.take(160))
+                if (element.checkable) item.put("checked", element.checked)
+                if (box != null) {
+                    item.put(
+                        "frame",
+                        JSONObject()
+                            .put("x", box.left)
+                            .put("y", box.top)
+                            .put("w", box.width)
+                            .put("h", box.height),
+                    )
+                }
+                elements.put(item)
             }
-            val box = element.box()?.let { if (pixels != null) pixels.inImage(it) else it }
-            val item = JSONObject().put("element_index", i + 1).put("element_token", elementToken(i + 1))
-                .put("role", role).put("label", element.label.take(160))
-            if (box != null) item.put("frame", JSONObject().put("x", box.left).put("y", box.top)
-                .put("w", box.width).put("h", box.height))
-            elements.put(item)
         }
-        return JSONObject().put("window_title", title).put("pid", pid).put("window_id", window)
-            .put("element_count", elements.length()).put("elements", elements)
-            .also { if (png != null && mode != "ax") it.put("screenshot_png_b64", png) }
+        return JSONObject()
+            .put("window_title", title)
+            .put("pid", pid)
+            .put("window_id", window)
+            .put("element_count", elements.length())
+            .put("elements", elements)
+            .also {
+                if (frame.truncated) it.put("truncated", true)
+                if (png != null && mode != "ax") it.put("screenshot_png_b64", png)
+            }
     }
 }
 
-private fun Canvas.labelControls(frame: PhoneFrame, area: GuideVisualBox, count: Int) {
-    val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = (width / 41f).coerceIn(14f, 26f)
-        textAlign = Paint.Align.CENTER
-        isFakeBoldText = true
-    }
+private fun Canvas.labelControls(
+    frame: PhoneFrame,
+    area: GuideVisualBox,
+    count: Int,
+) {
+    val pen =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = (width / 41f).coerceIn(14f, 26f)
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
     val used = ArrayList<RectF>()
     val h = pen.textSize * 1.42f
     frame.elements.take(count).forEachIndexed { i, item ->
@@ -99,10 +184,16 @@ private fun Canvas.labelControls(frame: PhoneFrame, area: GuideVisualBox, count:
         val w = maxOf(h, pen.measureText(number) + 9f)
         val x = box.left.toFloat()
         val y = box.top.toFloat()
-        val spot = listOf(x - w - 2 to y, x to y - h, x to y, (box.right - w) to y)
-            .map { (a, b) -> RectF(a, b, a + w, b + h) }
-            .firstOrNull { r -> r.left >= 0 && r.top >= 0 && r.right <= width && r.bottom <= height &&
-                used.none { RectF.intersects(it, r) } } ?: return@forEachIndexed
+        val spot =
+            listOf(x - w - 2 to y, x to y - h, x to y, (box.right - w) to y)
+                .map { (a, b) -> RectF(a, b, a + w, b + h) }
+                .firstOrNull { r ->
+                    r.left >= 0 &&
+                        r.top >= 0 &&
+                        r.right <= width &&
+                        r.bottom <= height &&
+                        used.none { RectF.intersects(it, r) }
+                } ?: return@forEachIndexed
         used.add(spot)
         pen.color = Color.rgb(29, 68, 161)
         drawRoundRect(spot, h / 3, h / 3, pen)
@@ -116,12 +207,16 @@ private fun Canvas.labelControls(frame: PhoneFrame, area: GuideVisualBox, count:
 }
 
 internal suspend fun Bitmap.encodePhoneView(
-    frame: PhoneFrame, area: GuideVisualBox, count: Int, mark: Boolean,
+    frame: PhoneFrame,
+    area: GuideVisualBox,
+    count: Int,
+    mark: Boolean,
+    hasVisibleEditable: Boolean = frame.hasVisibleEditable,
 ): Pair<PhonePixels, String>? {
-    val digest = visualDigest() ?: return null
-    // A custom canvas has no labels in the tree. Its local OCR is never a separate network turn.
-    val lines = if (frame.elements.none { it.role != PhoneRole.Scroll }) readVisualLines() ?: return null else emptyList()
-    if (unsafeVisualText(lines.map { it.label })) return null
+    val fingerprint = visualFingerprint() ?: return null
+    // Always run local OCR safety checks so hybrid AX + Canvas/WebView views never skip scanning.
+    val lines = readVisualLines(hasVisibleEditable) ?: return null
+    if (unsafeVisualText(lines.map { it.label }, hasVisibleEditable)) return null
     return withContext(Dispatchers.Default) {
         var scale = min(1f, 1456f / maxOf(width, height))
         repeat(5) {
@@ -131,13 +226,27 @@ internal suspend fun Bitmap.encodePhoneView(
             val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(output)
-                canvas.drawBitmap(this@encodePhoneView, null, RectF(0f, 0f, w.toFloat(), h.toFloat()),
-                    Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(
+                    this@encodePhoneView,
+                    null,
+                    RectF(0f, 0f, w.toFloat(), h.toFloat()),
+                    Paint(Paint.FILTER_BITMAP_FLAG),
+                )
                 if (mark) canvas.labelControls(frame, area, count)
                 val bytes = ByteArrayOutputStream()
                 if (!output.compress(Bitmap.CompressFormat.PNG, 100, bytes)) return@withContext null
-                if (bytes.size() <= 610_000) return@withContext PhonePixels(area, w, h, digest, lines) to
-                    Base64.getEncoder().encodeToString(bytes.toByteArray())
+                if (bytes.size() <= 610_000) {
+                    return@withContext PhonePixels(
+                        area,
+                        w,
+                        h,
+                        fingerprint.digest,
+                        lines,
+                        fingerprint.tileDigests,
+                        fingerprint.cols,
+                        fingerprint.rows,
+                    ) to Base64.getEncoder().encodeToString(bytes.toByteArray())
+                }
             } finally {
                 output.recycle()
             }

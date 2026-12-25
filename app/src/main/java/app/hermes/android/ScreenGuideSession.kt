@@ -1,6 +1,7 @@
 package app.hermes.android
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.graphics.Rect
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
@@ -10,10 +11,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import kotlin.coroutines.resume
 
 /** One explicit grant. A tool call borrows the foreground window; idle time never reads the screen. */
 internal class ScreenGuideSession(
@@ -29,6 +33,7 @@ internal class ScreenGuideSession(
     private val views = LinkedHashMap<PhoneCallScope, PhoneComputerView>()
     private val appIds = mutableMapOf<String, Int>()
     private var apps: List<PhoneAssistTarget>? = null
+    private var homePackages: Set<String> = emptySet()
     private var access: PhoneComputerAccess? = null
     private var lease: (() -> Boolean)? = null
     private var closed = false
@@ -113,25 +118,29 @@ internal class ScreenGuideSession(
 
     private fun title(pkg: String): String =
         apps?.firstOrNull { it.pkg == pkg }?.label?.take(96)
-            ?: when (pkg) {
-                service.packageName -> "Hermes"
-                "com.android.systemui" -> "系统界面"
-                "com.android.settings" -> "系统设置"
+            ?: when {
+                pkg == service.packageName -> "Hermes"
+                pkg == "com.android.systemui" -> "系统界面"
+                pkg == "com.android.settings" -> "系统设置"
+                pkg in homePackages -> "主屏幕 (Desktop)"
                 else -> "Android"
             }
 
     private suspend fun allowedApps(): List<PhoneAssistTarget> {
         apps?.let { return it }
-        val result =
+        val (result, homes) =
             withContext(Dispatchers.IO) {
-                phoneAssistTargets(
-                    service,
-                    allowSelfApp = grant.allowSelfApp,
-                    allowSystemUi = grant.allowSystemUi,
-                ).filter { grant.canRead(it.pkg) }
+                val targets =
+                    phoneAssistTargets(
+                        service,
+                        allowSelfApp = grant.allowSelfApp,
+                        allowSystemUi = grant.allowSystemUi,
+                    ).filter { grant.canRead(it.pkg) }
+                targets to phoneAssistHomePackages(service)
             }
         if (!live()) return emptyList()
         apps = result
+        homePackages = homes
         return result
     }
 
@@ -146,7 +155,13 @@ internal class ScreenGuideSession(
             if (!live()) return restricted()
             val params = call.args
             acting = call.name !in setOf("list_windows", "list_apps", "get_window_state", "get_desktop_state")
-            imaging = call.mode != "ax" && (call.name.startsWith("get_") || call.name == "click" && params.has("x"))
+            imaging =
+                call.mode != "ax" &&
+                (
+                    call.name.startsWith("get_") ||
+                        ((call.name == "click" || call.name == "right_click" || call.name == "double_click") && params.has("x")) ||
+                        (call.name == "drag" && params.has("from_x"))
+                )
             notice.update(paused = false, watching = true, active = acting)
             if (call.name == "list_apps") {
                 val list = JSONArray()
@@ -166,9 +181,9 @@ internal class ScreenGuideSession(
                 return capture(owner, call, frame)
             }
             val seen = views.remove(owner) ?: return stale()
-            if (seen.frame != frame || !matches(params, frame)) return stale()
+            if (!seen.frame.sameWindow(frame) || !matches(params, frame)) return stale()
             if (!grant.canControl(page.pkg)) return restricted()
-            return apply(call, seen)
+            return apply(call, seen, frame)
         } finally {
             lease = null
             acting = false
@@ -269,11 +284,12 @@ internal class ScreenGuideSession(
             } else {
                 minOf(
                     frame.elements.size,
-                    (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 100).toInt(),
+                    (call.args.nativeInteger("max_elements") ?: 100L).coerceIn(1, 250).toInt(),
                 )
             }
         val image = if (canCapture) picture(frame, count, call.mode == "som") else null
-        if (!live() || reader.read() != frame) return stale()
+        val latest = reader.read()
+        if (!live() || latest == null || !latest.sameWindow(frame)) return stale()
         if (image == null && count == 0) return restricted()
         val view = PhoneComputerView(frame, pid(frame.packageName), pixels = image?.first, count = count)
         views.keys.removeAll { it.session == owner.session }
@@ -289,14 +305,17 @@ internal class ScreenGuideSession(
     ): Pair<PhonePixels, String>? {
         val wait = nextCapture - SystemClock.uptimeMillis()
         if (wait > 0L) delay(wait)
-        if (!canCapture || reader.read() != frame) return null
+        val before = reader.read()
+        if (!canCapture || before == null || !before.sameWindow(frame)) return null
         val proof = service.visualEvidence(this, null, viewport = true) ?: return null
         val area = proof.geometry.visible
         nextCapture = SystemClock.uptimeMillis() + 360L
         val image = service.selectedImage(proof, area) ?: return null
         return try {
-            image.encodePhoneView(frame, area, count, mark)?.takeIf {
-                canCapture && service.visualEvidence(this, null, viewport = true) == proof
+            val hasVisibleEditable = before.hasVisibleEditable || proof.hasVisibleEditable || frame.hasVisibleEditable
+            image.encodePhoneView(frame, area, count, mark, hasVisibleEditable)?.takeIf {
+                val after = service.visualEvidence(this, null, viewport = true)
+                canCapture && after != null && after.sameWindowAndSecurity(proof)
             }
         } finally {
             image.recycle()
@@ -306,9 +325,10 @@ internal class ScreenGuideSession(
     private suspend fun apply(
         call: PhoneComputerCall,
         seen: PhoneComputerView,
+        liveFrame: PhoneFrame,
     ): JSONObject {
-        val frame = seen.frame
         val args = call.args
+        if (call.name == "drag") return drag(seen, args, liveFrame)
         val index = args.nativeInteger("element_index")
         val item = if (index != null) seen.locate(index, args.opt("element_token") as? String) ?: return stale() else null
         val step: PhoneStep
@@ -316,21 +336,57 @@ internal class ScreenGuideSession(
         var text: String? = null
         when (call.name) {
             "click" -> {
-                if (item == null) return clickAt(seen, args)
-                target = item
+                if (args.optString("button", "left") == "right") return longClick(seen, item, args, liveFrame)
+                if (item == null) return clickAt(seen, args, liveFrame)
+                val liveIdx = locateTargetElementIndex(item, liveFrame.elements) ?: return stale()
+                target = liveFrame.elements[liveIdx]
                 step = if (target.role == PhoneRole.Editor) PhoneStep.Focus else PhoneStep.Open
+                if (target.role != item.role || step !in target.steps) return stale()
+                if (step == PhoneStep.Open) {
+                    val box = target.box() ?: return stale()
+                    val px = box.left + box.width / 2
+                    val py = box.top + box.height / 2
+                    if (hasForbiddenVisualOverlap(liveFrame, seen.pixels, px, py, box, target.checkable) ||
+                        !verifyElementGesturePixels(
+                            liveFrame,
+                            seen.pixels,
+                            listOf(GestureTarget(px, py, box, target.label, target.checkable)),
+                        )
+                    ) {
+                        return restricted()
+                    }
+                }
             }
-            "scroll" -> {
-                step = if (args.opt("direction") == "up") PhoneStep.Backward else PhoneStep.Forward
-                target = item ?: frame.elements.singleOrNull { step in it.steps } ?: return restricted()
-            }
+            "right_click" -> return longClick(seen, item, args, liveFrame)
+            "double_click" -> return doubleClick(seen, item, args, liveFrame)
+            "scroll" -> return scroll(liveFrame, item, args)
             "press_key" -> {
-                if (!service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) || !live()) return restricted()
-                return if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) accepted() else unknown()
+                val key = args.optString("key").lowercase()
+                if (!service.permitsControl(this, PhoneStep.Open, liveFrame.packageName, liveFrame.window) || !live()) {
+                    return restricted()
+                }
+                return when (key) {
+                    "back", "escape", "esc" ->
+                        if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) accepted() else unknown()
+                    "home" ->
+                        if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) accepted() else unknown()
+                    "recents", "overview" ->
+                        if (service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) accepted() else unknown()
+                    "enter", "return" -> {
+                        if (!grant.fill) return restricted()
+                        if (!verifyDestructiveSafe(liveFrame, seen.pixels, targetLabel = null)) return restricted()
+                        when (reader.imeEnter(liveFrame)) {
+                            PhoneSubmission.Accepted -> accepted()
+                            PhoneSubmission.Stale -> stale()
+                            PhoneSubmission.Unconfirmed -> unknown()
+                        }
+                    }
+                    else -> restricted()
+                }
             }
             "type_text", "set_value" -> {
                 step = PhoneStep.Insert
-                target = item ?: frame.elements.singleOrNull { it.focused && step in it.steps } ?: return restricted()
+                target = item ?: liveFrame.elements.singleOrNull { it.focused && step in it.steps } ?: return restricted()
                 text = args.getString(if (call.name == "set_value") "value" else "text")
                 if (!grant.fill || text.isBlank() || text.length > 4096 || privateGuideLabel(text)) return restricted()
                 // This editor port inserts at a proven cursor. Never append when a replace was requested.
@@ -338,7 +394,669 @@ internal class ScreenGuideSession(
             }
             else -> return restricted()
         }
-        return submit(frame, target, step, text)
+        return submit(liveFrame, target, step, text)
+    }
+
+    private suspend fun scroll(
+        frame: PhoneFrame,
+        item: PhoneElement?,
+        args: JSONObject,
+    ): JSONObject {
+        val direction = args.optString("direction", "down").lowercase()
+        val amount = (args.nativeInteger("amount") ?: 1L).coerceIn(1L, 10L).toInt()
+        val step =
+            when (direction) {
+                "up" -> PhoneStep.Backward
+                "down" -> PhoneStep.Forward
+                "left" -> PhoneStep.ScrollLeft
+                "right" -> PhoneStep.ScrollRight
+                else -> return restricted()
+            }
+        val axTarget = item?.takeIf { step in it.steps } ?: frame.elements.firstOrNull { step in it.steps }
+        if (axTarget != null) {
+            var executed = 0
+            repeat(amount) { i ->
+                if (i > 0) delay(160L)
+                val res = submit(frame, axTarget, step, null)
+                if (res.optBoolean("isError", false)) {
+                    return if (executed > 0) res.put("steps_executed", executed) else res
+                }
+                executed++
+            }
+            return accepted().put("steps_executed", executed)
+        }
+        // Fallback to a safe-area swipe gesture when no AX scrollable node exposes this direction.
+        // Uses viewportSafety() so scrolling works even in ax-only mode (canCapture == false).
+        val safety = service.viewportSafety(this) ?: return restricted()
+        val box = safety.visible
+        if (!box.valid || box.width < 120 || box.height < 120) return restricted()
+        val cx = box.left + box.width / 2
+        val cy = box.top + box.height / 2
+        val padY = (box.height * 0.22).toInt().coerceAtLeast(24)
+        val padX = (box.width * 0.16).toInt().coerceAtLeast(24)
+        var (fx, fy, tx, ty) =
+            when (direction) {
+                "down" -> intArrayOf(cx, box.bottom - padY, cx, box.top + padY)
+                "up" -> intArrayOf(cx, box.top + padY, cx, box.bottom - padY)
+                "right" -> intArrayOf(box.right - padX, cy, box.left + padX, cy)
+                "left" -> intArrayOf(box.left + padX, cy, box.right - padX, cy)
+                else -> return restricted()
+            }
+        var swipeBox = sweepBox(fx, fy, tx, ty, pad = 8)
+        if ((direction == "left" || direction == "right") &&
+            safety.exemptSystemEdgeBoxes.any { it.intersects(swipeBox) || it.contains(fx, fy) || it.contains(tx, ty) }
+        ) {
+            var leftBound = minOf(fx, tx)
+            var rightBound = maxOf(fx, tx)
+            val midX = box.left + box.width / 2
+            for (exempt in safety.exemptSystemEdgeBoxes) {
+                if (!exempt.intersects(swipeBox) && !exempt.contains(fx, fy) && !exempt.contains(tx, ty)) continue
+                if (exempt.left + exempt.width / 2 < midX) {
+                    leftBound = maxOf(leftBound, exempt.right + 8)
+                } else {
+                    rightBound = minOf(rightBound, exempt.left - 8)
+                }
+            }
+            if (rightBound - leftBound < 80) return restricted()
+            if (direction == "right") {
+                fx = rightBound
+                tx = leftBound
+            } else {
+                fx = leftBound
+                tx = rightBound
+            }
+            swipeBox = sweepBox(fx, fy, tx, ty, pad = 8)
+        }
+        if (!swipeBox.valid ||
+            covered(swipeBox.rect()) ||
+            safety.redactedBoxes.any { it.intersects(swipeBox) } ||
+            safety.exemptSystemEdgeBoxes.any { it.intersects(swipeBox) }
+        ) {
+            return restricted()
+        }
+        val repetitions = amount.coerceAtMost(5)
+        var executed = 0
+
+        fun failWithProgress(res: JSONObject): JSONObject = if (executed > 0) res.put("steps_executed", executed) else res
+
+        repeat(repetitions) { i ->
+            if (i > 0) delay(120L)
+            val liveSafety = service.viewportSafety(this) ?: return failWithProgress(restricted())
+            if (!liveSafety.visible.contains(fx, fy) ||
+                !liveSafety.visible.contains(tx, ty) ||
+                covered(swipeBox.rect()) ||
+                liveSafety.redactedBoxes.any { it.intersects(swipeBox) } ||
+                liveSafety.exemptSystemEdgeBoxes.any { it.intersects(swipeBox) }
+            ) {
+                return failWithProgress(restricted())
+            }
+            if (!service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) || !live()) {
+                return failWithProgress(restricted())
+            }
+            currentCoroutineContext().ensureActive()
+            if (!dispatchAndAwait(guideSwipeGesture(fx, fy, tx, ty))) return failWithProgress(unknown())
+            executed++
+        }
+        return accepted().put("steps_executed", executed).also {
+            if (amount > repetitions) it.put("clamped_from", amount)
+        }
+    }
+
+    private fun sweepBox(
+        fx: Int,
+        fy: Int,
+        tx: Int,
+        ty: Int,
+        pad: Int = 8,
+    ): GuideVisualBox =
+        GuideVisualBox(
+            (minOf(fx, tx) - pad).coerceAtLeast(0),
+            (minOf(fy, ty) - pad).coerceAtLeast(0),
+            maxOf(fx, tx) + pad,
+            maxOf(fy, ty) + pad,
+        )
+
+    private suspend fun dispatchAndAwait(
+        gesture: GestureDescription,
+        timeoutMs: Long = 1800L,
+    ): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val ok =
+                    service.dispatchGesture(
+                        gesture,
+                        object : AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(true)
+                            }
+
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        null,
+                    )
+                if (!ok && cont.isActive) cont.resume(false)
+            }
+        } ?: false
+
+    private fun isSafeGestureElement(element: PhoneElement): Boolean =
+        element.role != PhoneRole.Editor &&
+            (PhoneStep.Open in element.steps || PhoneStep.LongClick in element.steps) &&
+            mayClickGuideLabel(element.label) &&
+            (!element.checkable || !isSensitiveToggleLabel(element.label))
+
+    private fun smallestInteractiveAt(
+        elements: List<PhoneElement>,
+        px: Int,
+        py: Int,
+    ): PhoneElement? =
+        elements
+            .mapNotNull { el ->
+                if (el.role != PhoneRole.Button && el.role != PhoneRole.Editor) return@mapNotNull null
+                val box = el.box() ?: return@mapNotNull null
+                if (box.contains(px, py)) el to box else null
+            }.minByOrNull { (_, box) -> box.width.toLong() * box.height.toLong() }
+            ?.first
+
+    private fun isDestructiveScreen(
+        frame: PhoneFrame,
+        pixels: PhonePixels?,
+    ): Boolean =
+        frame.destructiveDialog ||
+            (pixels != null && isDestructiveConfirmationDialog(pixels.lines.asSequence().map { it.label }))
+
+    private suspend fun verifyDestructiveSafe(
+        frame: PhoneFrame,
+        seenPixels: PhonePixels?,
+        targetLabel: String?,
+    ): Boolean {
+        val sensitiveTarget = targetLabel == null || isGenericAffirmativeButton(targetLabel)
+        if (!sensitiveTarget) return true
+        if (isDestructiveScreen(frame, seenPixels)) return false
+        if (seenPixels == null) return true
+        val prevImaging = imaging
+        imaging = true
+        return try {
+            val fresh = picture(frame, 0, false)?.first ?: return false
+            val latest = reader.read() ?: return false
+            latest.sameWindow(frame) && !isDestructiveScreen(latest, fresh)
+        } finally {
+            imaging = prevImaging
+        }
+    }
+
+    private class GestureTarget(
+        val px: Int,
+        val py: Int,
+        val area: GuideVisualBox,
+        val label: String,
+        val checkable: Boolean,
+    )
+
+    private fun hasForbiddenVisualOverlap(
+        frame: PhoneFrame,
+        pixels: PhonePixels?,
+        px: Int,
+        py: Int,
+        area: GuideVisualBox,
+        checkable: Boolean,
+    ): Boolean {
+        if (frame.elements.any {
+                it.role == PhoneRole.Text &&
+                    (it.box()?.intersects(area) == true || it.box()?.contains(px, py) == true) &&
+                    (containsForbiddenGuideAction(it.label) || (checkable && isSensitiveToggleLabel(it.label)))
+            }
+        ) {
+            return true
+        }
+        if (pixels != null) {
+            val localX = px - pixels.area.left
+            val localY = py - pixels.area.top
+            val localArea = area.intersection(pixels.area).takeIf { it.valid }?.relativeTo(pixels.area)
+            if (pixels.lines.any {
+                    (it.bounds.contains(localX, localY) || (localArea != null && it.bounds.intersects(localArea))) &&
+                        (containsForbiddenGuideAction(it.label) || (checkable && isSensitiveToggleLabel(it.label)))
+                }
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private suspend fun verifyElementGesturePixels(
+        frame: PhoneFrame,
+        seenPixels: PhonePixels?,
+        targets: List<GestureTarget>,
+    ): Boolean {
+        if (seenPixels == null) {
+            return targets.all { target ->
+                frame.redactedBoxes.none { it.intersects(target.area) || it.contains(target.px, target.py) } &&
+                    !hasForbiddenVisualOverlap(frame, null, target.px, target.py, target.area, target.checkable) &&
+                    !isBlockedAffirmativePoint(frame, null, target.px, target.py, target.area, target.label)
+            }
+        }
+        val prevImaging = imaging
+        imaging = true
+        return try {
+            val fresh = picture(frame, 0, false)?.first ?: return false
+            if (fresh.area != seenPixels.area) return false
+            val latest = reader.read() ?: return false
+            if (!latest.sameWindow(frame)) return false
+            targets.all { target ->
+                val localArea =
+                    visibleLocalTargetBox(seenPixels.area, target.area, target.px, target.py)
+                        ?: return@all false
+                seenPixels.regionMatches(fresh, localArea) &&
+                    latest.redactedBoxes.none { it.intersects(target.area) || it.contains(target.px, target.py) } &&
+                    !hasForbiddenVisualOverlap(latest, fresh, target.px, target.py, target.area, target.checkable) &&
+                    !isBlockedAffirmativePoint(latest, fresh, target.px, target.py, target.area, target.label)
+            }
+        } finally {
+            imaging = prevImaging
+        }
+    }
+
+    private fun isBlockedAffirmativePoint(
+        frame: PhoneFrame,
+        pixels: PhonePixels?,
+        px: Int,
+        py: Int,
+        area: GuideVisualBox,
+        hitLabel: String? = null,
+    ): Boolean {
+        if (!isDestructiveScreen(frame, pixels)) return false
+        if (hitLabel != null && isGenericAffirmativeButton(hitLabel)) return true
+        if (smallestInteractiveAt(frame.elements, px, py)?.let { isGenericAffirmativeButton(it.label) } == true) return true
+        if (frame.elements.any {
+                it.role == PhoneRole.Text &&
+                    (it.box()?.intersects(area) == true || it.box()?.contains(px, py) == true) &&
+                    isGenericAffirmativeButton(it.label)
+            }
+        ) {
+            return true
+        }
+        if (pixels != null) {
+            val localX = px - pixels.area.left
+            val localY = py - pixels.area.top
+            val localArea = area.intersection(pixels.area).takeIf { it.valid }?.relativeTo(pixels.area)
+            if (pixels.lines.any {
+                    (it.bounds.contains(localX, localY) || (localArea != null && it.bounds.intersects(localArea))) &&
+                        isGenericAffirmativeButton(it.label)
+                }
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private class ResolvedPoint(
+        val box: GuideVisualBox,
+        val label: String?,
+        val checkable: Boolean,
+    )
+
+    private fun resolvePointInView(
+        view: PhoneComputerView,
+        px: Int,
+        py: Int,
+    ): ResolvedPoint? {
+        val frame = view.frame
+        val pixels = view.pixels ?: return null
+        val localX = px - pixels.area.left
+        val localY = py - pixels.area.top
+        if (pixels.lines.any { it.bounds.contains(localX, localY) && containsForbiddenGuideAction(it.label) }) {
+            return null
+        }
+        val interactiveHit = smallestInteractiveAt(frame.elements, px, py)
+        if (interactiveHit != null) {
+            if (!isSafeGestureElement(interactiveHit)) return null
+            val box = interactiveHit.box() ?: return null
+            if (interactiveHit.checkable &&
+                pixels.lines.any { it.bounds.contains(localX, localY) && isSensitiveToggleLabel(it.label) }
+            ) {
+                return null
+            }
+            if (frame.elements.any {
+                    it.role == PhoneRole.Text &&
+                        it.box()?.intersects(box) == true &&
+                        (
+                            containsForbiddenGuideAction(it.label) ||
+                                (interactiveHit.checkable && isSensitiveToggleLabel(it.label))
+                        )
+                }
+            ) {
+                return null
+            }
+            val localHitBox = box.intersection(pixels.area).takeIf { it.valid }?.relativeTo(pixels.area)
+            if (localHitBox != null &&
+                pixels.lines.any {
+                    it.bounds.intersects(localHitBox) &&
+                        (
+                            containsForbiddenGuideAction(it.label) ||
+                                (interactiveHit.checkable && isSensitiveToggleLabel(it.label))
+                        )
+                }
+            ) {
+                return null
+            }
+            if (isBlockedAffirmativePoint(frame, pixels, px, py, box, interactiveHit.label)) return null
+            return ResolvedPoint(box, interactiveHit.label, interactiveHit.checkable)
+        }
+        if (pixels.lines.any { it.bounds.contains(localX, localY) && isSensitiveToggleLabel(it.label) }) {
+            return null
+        }
+        if (frame.elements.any {
+                it.role == PhoneRole.Text &&
+                    it.box()?.contains(px, py) == true &&
+                    (containsForbiddenGuideAction(it.label) || isSensitiveToggleLabel(it.label))
+            }
+        ) {
+            return null
+        }
+        val hit = visualTapTarget(pixels.area, localX, localY, pixels.lines) ?: return null
+        val b = hit.bounds
+        val hitScreenBox =
+            GuideVisualBox(
+                b.left + pixels.area.left,
+                b.top + pixels.area.top,
+                b.right + pixels.area.left,
+                b.bottom + pixels.area.top,
+            )
+        if (isBlockedAffirmativePoint(frame, pixels, px, py, hitScreenBox, hit.label)) return null
+        if (frame.elements.any {
+                it.role == PhoneRole.Text &&
+                    it.box()?.intersects(hitScreenBox) == true &&
+                    (containsForbiddenGuideAction(it.label) || isSensitiveToggleLabel(it.label))
+            }
+        ) {
+            return null
+        }
+        if (pixels.lines.any {
+                it !== hit &&
+                    it.bounds.intersects(b) &&
+                    (containsForbiddenGuideAction(it.label) || isSensitiveToggleLabel(it.label))
+            }
+        ) {
+            return null
+        }
+        return ResolvedPoint(hitScreenBox, hit.label, checkable = true)
+    }
+
+    private fun isPointAllowedInView(
+        view: PhoneComputerView,
+        px: Int,
+        py: Int,
+    ): GuideVisualBox? = resolvePointInView(view, px, py)?.box
+
+    private class ResolvedGesture(
+        val point: Pair<Int, Int>,
+        val area: GuideVisualBox,
+        val redacted: List<GuideVisualBox>,
+        val hitLabel: String?,
+        val checkable: Boolean,
+        val latest: PhoneFrame,
+    )
+
+    private suspend fun resolveGesturePoint(
+        view: PhoneComputerView,
+        item: PhoneElement?,
+        args: JSONObject,
+    ): ResolvedGesture? {
+        val frame = view.frame
+        if (item != null) {
+            if (!isSafeGestureElement(item)) return null
+            val latest = reader.read() ?: return null
+            if (!latest.sameWindow(frame)) return null
+            val idx = locateTargetElementIndex(item, latest.elements) ?: return null
+            val matched = latest.elements[idx]
+            if (!isSafeGestureElement(matched)) return null
+            val box = matched.box() ?: return null
+            val px = box.left + box.width / 2
+            val py = box.top + box.height / 2
+            return ResolvedGesture(px to py, box, latest.redactedBoxes, matched.label, matched.checkable, latest)
+        }
+        val pixels = view.pixels ?: return null
+        val x = args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt() ?: return null
+        val y = args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt() ?: return null
+        val (px, py) = pixels.fromImage(x, y) ?: return null
+        val resolved = resolvePointInView(view, px, py) ?: return null
+        return ResolvedGesture(px to py, resolved.box, frame.redactedBoxes, resolved.label, resolved.checkable, frame)
+    }
+
+    private suspend fun longClick(
+        view: PhoneComputerView,
+        item: PhoneElement?,
+        args: JSONObject,
+        liveFrame: PhoneFrame,
+    ): JSONObject {
+        val frame = view.frame
+        if (item != null && PhoneStep.LongClick in item.steps) {
+            val liveIdx = locateTargetElementIndex(item, liveFrame.elements) ?: return stale()
+            val liveMatched = liveFrame.elements[liveIdx]
+            if (liveMatched.role != item.role || PhoneStep.LongClick !in liveMatched.steps) return stale()
+            val box = liveMatched.box() ?: return stale()
+            val px = box.left + box.width / 2
+            val py = box.top + box.height / 2
+            if (hasForbiddenVisualOverlap(liveFrame, view.pixels, px, py, box, liveMatched.checkable) ||
+                !verifyElementGesturePixels(
+                    liveFrame,
+                    view.pixels,
+                    listOf(GestureTarget(px, py, box, liveMatched.label, liveMatched.checkable)),
+                )
+            ) {
+                return restricted()
+            }
+            return submit(liveFrame, liveMatched, PhoneStep.LongClick, null)
+        }
+        if (item != null && !isSafeGestureElement(item)) return restricted()
+        val resolved = resolveGesturePoint(view, item, args) ?: return stale()
+        val (px, py) = resolved.point
+        val area = resolved.area
+        val areaRect = area.rect()
+        if (covered(areaRect) || resolved.redacted.any { it.intersects(area) || it.contains(px, py) }) {
+            return restricted()
+        }
+        if (item == null) {
+            val pixels = view.pixels ?: return stale()
+            if (!canCapture) return restricted()
+            val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
+            val fresh = picture(liveFrame, 0, false)?.first ?: return stale()
+            if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
+            val latest = reader.read() ?: return stale()
+            if (!latest.sameWindow(liveFrame) ||
+                latest.redactedBoxes.any { it.intersects(area) || it.contains(px, py) } ||
+                hasForbiddenVisualOverlap(latest, fresh, px, py, area, resolved.checkable) ||
+                isBlockedAffirmativePoint(latest, fresh, px, py, area, resolved.hitLabel)
+            ) {
+                return restricted()
+            }
+        } else if (!verifyElementGesturePixels(
+                resolved.latest,
+                view.pixels,
+                listOf(GestureTarget(px, py, area, resolved.hitLabel.orEmpty(), resolved.checkable)),
+            )
+        ) {
+            return restricted()
+        }
+        if (service.visualEvidence(this, area, px to py) == null ||
+            !service.permitsControl(this, PhoneStep.Open, liveFrame.packageName, liveFrame.window) ||
+            !live() ||
+            covered(areaRect)
+        ) {
+            return stale()
+        }
+        currentCoroutineContext().ensureActive()
+        return if (dispatchAndAwait(guideLongPressGesture(px, py, 650L), timeoutMs = 1500L)) accepted() else unknown()
+    }
+
+    private suspend fun doubleClick(
+        view: PhoneComputerView,
+        item: PhoneElement?,
+        args: JSONObject,
+        liveFrame: PhoneFrame,
+    ): JSONObject {
+        val frame = view.frame
+        if (item != null && !isSafeGestureElement(item)) return restricted()
+        val resolved = resolveGesturePoint(view, item, args) ?: return stale()
+        val (px, py) = resolved.point
+        val area = resolved.area
+        val areaRect = area.rect()
+        if (covered(areaRect) || resolved.redacted.any { it.intersects(area) || it.contains(px, py) }) {
+            return restricted()
+        }
+        if (item == null) {
+            val pixels = view.pixels ?: return stale()
+            if (!canCapture) return restricted()
+            val localArea = visibleLocalTargetBox(pixels.area, area, px, py) ?: return stale()
+            val fresh = picture(liveFrame, 0, false)?.first ?: return stale()
+            if (fresh.area != pixels.area || !pixels.regionMatches(fresh, localArea)) return stale()
+            val latest = reader.read() ?: return stale()
+            if (!latest.sameWindow(liveFrame) ||
+                latest.redactedBoxes.any { it.intersects(area) || it.contains(px, py) } ||
+                hasForbiddenVisualOverlap(latest, fresh, px, py, area, resolved.checkable) ||
+                isBlockedAffirmativePoint(latest, fresh, px, py, area, resolved.hitLabel)
+            ) {
+                return restricted()
+            }
+        } else if (!verifyElementGesturePixels(
+                resolved.latest,
+                view.pixels,
+                listOf(GestureTarget(px, py, area, resolved.hitLabel.orEmpty(), resolved.checkable)),
+            )
+        ) {
+            return restricted()
+        }
+        if (service.visualEvidence(this, area, px to py) == null ||
+            !service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) ||
+            !live() ||
+            covered(areaRect)
+        ) {
+            return stale()
+        }
+        currentCoroutineContext().ensureActive()
+        return if (dispatchAndAwait(guideDoubleTapGesture(px, py), timeoutMs = 1200L)) accepted() else unknown()
+    }
+
+    private suspend fun drag(
+        view: PhoneComputerView,
+        args: JSONObject,
+        liveFrame: PhoneFrame,
+    ): JSONObject {
+        val frame = liveFrame
+        val fromIdx = args.nativeInteger("from_element")
+        val toIdx = args.nativeInteger("to_element")
+        val fromPoint: Pair<Int, Int>
+        val toPoint: Pair<Int, Int>
+        val fromArea: GuideVisualBox
+        val toArea: GuideVisualBox
+        val latestRedacted: List<GuideVisualBox>
+        val usedCoords: Boolean
+        if (fromIdx != null && toIdx != null) {
+            val fromItem = view.locate(fromIdx, args.opt("from_token") as? String) ?: return stale()
+            val toItem = view.locate(toIdx, args.opt("to_token") as? String) ?: return stale()
+            if (!isSafeGestureElement(fromItem) || !isSafeGestureElement(toItem)) return restricted()
+            val latest = reader.read() ?: return stale()
+            if (!latest.sameWindow(frame)) return stale()
+            val freshFromIdx = locateTargetElementIndex(fromItem, latest.elements) ?: return stale()
+            val freshToIdx = locateTargetElementIndex(toItem, latest.elements) ?: return stale()
+            val freshFrom = latest.elements[freshFromIdx]
+            val freshTo = latest.elements[freshToIdx]
+            if (!isSafeGestureElement(freshFrom) || !isSafeGestureElement(freshTo)) return restricted()
+            fromArea = freshFrom.box() ?: return stale()
+            toArea = freshTo.box() ?: return stale()
+            fromPoint = (fromArea.left + fromArea.width / 2) to (fromArea.top + fromArea.height / 2)
+            toPoint = (toArea.left + toArea.width / 2) to (toArea.top + toArea.height / 2)
+            val dragTargets =
+                listOf(
+                    GestureTarget(fromPoint.first, fromPoint.second, fromArea, freshFrom.label, freshFrom.checkable),
+                    GestureTarget(toPoint.first, toPoint.second, toArea, freshTo.label, freshTo.checkable),
+                )
+            if (!verifyElementGesturePixels(latest, view.pixels, dragTargets)) {
+                return restricted()
+            }
+            latestRedacted = latest.redactedBoxes
+            usedCoords = false
+        } else {
+            val pixels = view.pixels ?: return stale()
+            if (!canCapture) return restricted()
+            val fx = args.nativeInteger("from_x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt() ?: return stale()
+            val fy = args.nativeInteger("from_y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt() ?: return stale()
+            val tx = args.nativeInteger("to_x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt() ?: return stale()
+            val ty = args.nativeInteger("to_y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt() ?: return stale()
+            fromPoint = pixels.fromImage(fx, fy) ?: return stale()
+            toPoint = pixels.fromImage(tx, ty) ?: return stale()
+            val resolvedFrom = resolvePointInView(view, fromPoint.first, fromPoint.second) ?: return restricted()
+            val resolvedTo = resolvePointInView(view, toPoint.first, toPoint.second) ?: return restricted()
+            val fromLocal =
+                visibleLocalTargetBox(pixels.area, resolvedFrom.box, fromPoint.first, fromPoint.second)
+                    ?: return stale()
+            val toLocal =
+                visibleLocalTargetBox(pixels.area, resolvedTo.box, toPoint.first, toPoint.second)
+                    ?: return stale()
+            val fresh = picture(frame, 0, false)?.first ?: return stale()
+            if (fresh.area != pixels.area ||
+                !pixels.regionMatches(fresh, fromLocal) ||
+                !pixels.regionMatches(fresh, toLocal)
+            ) {
+                return stale()
+            }
+            val latest = reader.read() ?: return stale()
+            if (!latest.sameWindow(frame)) return stale()
+            if (hasForbiddenVisualOverlap(
+                    latest,
+                    fresh,
+                    fromPoint.first,
+                    fromPoint.second,
+                    resolvedFrom.box,
+                    resolvedFrom.checkable,
+                ) ||
+                hasForbiddenVisualOverlap(
+                    latest,
+                    fresh,
+                    toPoint.first,
+                    toPoint.second,
+                    resolvedTo.box,
+                    resolvedTo.checkable,
+                ) ||
+                isBlockedAffirmativePoint(latest, fresh, fromPoint.first, fromPoint.second, resolvedFrom.box, resolvedFrom.label) ||
+                isBlockedAffirmativePoint(latest, fresh, toPoint.first, toPoint.second, resolvedTo.box, resolvedTo.label)
+            ) {
+                return restricted()
+            }
+            fromArea = resolvedFrom.box
+            toArea = resolvedTo.box
+            latestRedacted = latest.redactedBoxes
+            usedCoords = true
+        }
+        val (fx, fy) = fromPoint
+        val (tx, ty) = toPoint
+        val dragSweep = sweepBox(fx, fy, tx, ty, pad = 8)
+        if (covered(fromArea.rect()) || covered(toArea.rect()) || covered(dragSweep.rect())) return restricted()
+        if (latestRedacted.any { it.intersects(fromArea) || it.intersects(toArea) || it.intersects(dragSweep) }) {
+            return restricted()
+        }
+        val fromEv = service.visualEvidence(this, fromArea, fx to fy)
+        val toEv = service.visualEvidence(this, toArea, tx to ty)
+        if (fromEv == null ||
+            toEv == null ||
+            !fromEv.sameWindowAndSecurity(toEv) ||
+            toEv.redactedBoxes.any { it.intersects(dragSweep) }
+        ) {
+            return if (usedCoords) stale() else restricted()
+        }
+        if (!service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) ||
+            !live() ||
+            covered(fromArea.rect()) ||
+            covered(toArea.rect()) ||
+            covered(dragSweep.rect())
+        ) {
+            return stale()
+        }
+        currentCoroutineContext().ensureActive()
+        return if (dispatchAndAwait(guideDragGesture(fx, fy, tx, ty), timeoutMs = 2000L)) accepted() else unknown()
     }
 
     private fun submit(
@@ -358,22 +1076,86 @@ internal class ScreenGuideSession(
     private suspend fun clickAt(
         view: PhoneComputerView,
         args: JSONObject,
+        liveFrame: PhoneFrame,
     ): JSONObject {
         val pixels = view.pixels ?: return stale()
         val x = args.nativeInteger("x")?.takeIf { it in 0L until pixels.width.toLong() }?.toInt() ?: return stale()
         val y = args.nativeInteger("y")?.takeIf { it in 0L until pixels.height.toLong() }?.toInt() ?: return stale()
         val (px, py) = pixels.fromImage(x, y) ?: return stale()
-        val frame = view.frame
-        val matches = frame.elements.filter { PhoneStep.Open in it.steps && it.box()?.contains(px, py) == true }
-        if (matches.size == 1) return submit(frame, matches.single(), PhoneStep.Open, null)
-        if (!canCapture || matches.isNotEmpty()) return restricted()
-        val hit = visualTapTarget(pixels.area, px - pixels.area.left, py - pixels.area.top, pixels.lines) ?: return restricted()
-        val area = hit.bounds.rect().apply { offset(pixels.area.left, pixels.area.top) }
+        val localX = px - pixels.area.left
+        val localY = py - pixels.area.top
+        if (pixels.lines.any { it.bounds.contains(localX, localY) && containsForbiddenGuideAction(it.label) }) {
+            return restricted()
+        }
+        val frame = liveFrame
+        // Prefer the smallest visible interactive hit (including forbidden children/editors) so we
+        // never fall through to an outer clickable wrapper.
+        val interactiveHit = smallestInteractiveAt(frame.elements, px, py)
+        if (interactiveHit != null) {
+            if (!isSafeGestureElement(interactiveHit) || PhoneStep.Open !in interactiveHit.steps) {
+                return restricted()
+            }
+            val box = interactiveHit.box() ?: return restricted()
+            if (hasForbiddenVisualOverlap(frame, pixels, px, py, box, interactiveHit.checkable) ||
+                isBlockedAffirmativePoint(frame, pixels, px, py, box, interactiveHit.label) ||
+                !verifyElementGesturePixels(
+                    frame,
+                    pixels,
+                    listOf(GestureTarget(px, py, box, interactiveHit.label, interactiveHit.checkable)),
+                )
+            ) {
+                return restricted()
+            }
+            return submit(frame, interactiveHit, PhoneStep.Open, null)
+        }
+        if (pixels.lines.any { it.bounds.contains(localX, localY) && isSensitiveToggleLabel(it.label) }) {
+            return restricted()
+        }
+        if (frame.elements.any {
+                it.role == PhoneRole.Text &&
+                    it.box()?.contains(px, py) == true &&
+                    (containsForbiddenGuideAction(it.label) || isSensitiveToggleLabel(it.label))
+            }
+        ) {
+            return restricted()
+        }
+        if (!canCapture) return restricted()
+        val hit = visualTapTarget(pixels.area, localX, localY, pixels.lines) ?: return restricted()
+        val localArea = hit.bounds
+        val area = localArea.rect().apply { offset(pixels.area.left, pixels.area.top) }
+        val areaBox = area.visualBox()
+        if (isBlockedAffirmativePoint(frame, pixels, px, py, areaBox, hit.label)) return restricted()
+        if (frame.elements.any {
+                it.role == PhoneRole.Text &&
+                    it.box()?.intersects(areaBox) == true &&
+                    (containsForbiddenGuideAction(it.label) || isSensitiveToggleLabel(it.label))
+            }
+        ) {
+            return restricted()
+        }
+        if (pixels.lines.any {
+                it !== hit &&
+                    it.bounds.intersects(localArea) &&
+                    (containsForbiddenGuideAction(it.label) || isSensitiveToggleLabel(it.label))
+            }
+        ) {
+            return restricted()
+        }
         if (covered(area)) return restricted()
         val fresh = picture(frame, 0, false)?.first ?: return stale()
-        if (fresh.area != pixels.area ||
-            fresh.digest != pixels.digest ||
-            service.visualEvidence(this, area.visualBox(), px to py) == null ||
+        val latest = reader.read() ?: return stale()
+        if (!latest.sameWindow(frame) ||
+            fresh.area != pixels.area ||
+            !pixels.regionMatches(fresh, localArea)
+        ) {
+            return stale()
+        }
+        if (hasForbiddenVisualOverlap(latest, fresh, px, py, areaBox, checkable = true) ||
+            isBlockedAffirmativePoint(latest, fresh, px, py, areaBox, hit.label)
+        ) {
+            return restricted()
+        }
+        if (service.visualEvidence(this, areaBox, px to py) == null ||
             !service.permitsControl(this, PhoneStep.Open, frame.packageName, frame.window) ||
             !live() ||
             covered(area)
@@ -381,6 +1163,6 @@ internal class ScreenGuideSession(
             return stale()
         }
         currentCoroutineContext().ensureActive()
-        return if (service.dispatchGesture(guideTapGesture(px, py), null, null)) accepted() else unknown()
+        return if (dispatchAndAwait(guideTapGesture(px, py), timeoutMs = 1200L)) accepted() else unknown()
     }
 }

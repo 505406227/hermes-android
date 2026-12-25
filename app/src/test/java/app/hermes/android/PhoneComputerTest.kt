@@ -2,87 +2,111 @@ package app.hermes.android
 
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneComputerTest {
     private val socket = "/tmp/hcua-0123456789.sock"
-    private fun script(name: String, payload: String): String {
+
+    private fun script(
+        name: String,
+        payload: String,
+    ): String {
         val quote = "'\\''"
         val inner = "touch $socket.alive; cua-driver call $name '" + payload.replace("'", "'\"'\"'") + "' --socket $socket"
         return "source snapshot\neval '" + inner.replace("'", quote) + "\n\n__hermes_rc=0'\nexit 0"
     }
+
     private val get = script("get_window_state", """{"session":"hermes-0123456789ab","window_id":2,"pid":3}""")
     private val click = script("click", """{"session":"hermes-0123456789ab","window_id":2,"pid":3,"element_index":1,"button":"left"}""")
+
     private suspend fun PhoneExecution.run(command: String) = execute(command, null, null, 20)
 
-    @Test fun acceptsUpstreamTransportButOnlyTheGrantedActionOnce() = runBlocking {
-        val seen = mutableListOf<String>()
-        val call = requireNotNull(phoneComputerExecution("""{"action":"click","element":1,"capture_after":true}""", { true }) {
-            seen += it.name
-            JSONObject().put("ok", true)
-        })
-        assertFalse(call.run(click).getString("output").contains("isError"))
-        call.run(click)
-        call.run(get)
-        call.run(get)
-        assertEquals(listOf("click", "get_window_state"), seen)
-    }
-
-    @Test fun quotedChineseInputNeverReachesAShellOrChangesTheRequest() = runBlocking {
-        val text = "It’s John's 茶"
-        val detail = JSONObject().put("action", "set_value").put("element", 1).put("value", text)
-        var value: String? = null
-        val call = requireNotNull(phoneComputerExecution(detail.toString(), { true }) {
-            value = it.args.getString("value")
-            JSONObject()
-        })
-        val payload = JSONObject().put("session", "hermes-0123456789ab").put("element_index", 1)
-        call.run(script("set_value", payload.put("value", "other").toString()))
-        assertNull(value)
-        call.run(script("set_value", payload.put("value", text).toString()))
-        assertEquals(text, value)
-    }
-
-    @Test fun captureOnlyNeverActsAndRevokingStopsFurtherReads() = runBlocking {
-        var active = true
-        val modes = mutableListOf<String>()
-        val call = requireNotNull(phoneComputerExecution("""{"action":"capture","mode":"ax"}""", { active }) {
-            modes += it.mode
-            JSONObject()
-        })
-        call.run(click)
-        call.run("other")
-        call.run(get)
-        active = false
-        assertTrue(runCatching { call.run(get) }.isFailure)
-        assertEquals(listOf("ax"), modes)
-        assertNull(phoneComputerExecution("""{"action":"terminal"}""", { true }) { JSONObject() })
-        assertNull(phoneComputerExecution("""{"action":"capture","mode":"who"}""", { true }) { JSONObject() })
-    }
-
-    @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() = runBlocking {
-        fun access() =
-            PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, _ -> error("stale call reached the screen") }
-        val issuer = access()
-        val replacement = access()
-        val scope = PhoneCallScope("session", "epoch", NativeAdmission("run", 1))
-        val detail = """{"action":"capture"}"""
-        try {
-            issuer.register()
-            assertSame(issuer, PhoneComputerAccess.lookup("account", "iris"))
-            assertNull(PhoneComputerAccess.lookup("account", "other"))
-            assertNull(PhoneComputerAccess.lookup("other", "iris"))
-            val request = requireNotNull(issuer.execution(scope, detail) { true })
-            issuer.close()
-            replacement.register()
-            assertNull(issuer.execution(scope, detail) { true })
-            assertTrue(runCatching { request.run(get) }.exceptionOrNull() is SecurityException)
-        } finally {
-            issuer.close()
-            replacement.close()
+    @Test fun acceptsUpstreamTransportButOnlyTheGrantedActionOnce() =
+        runBlocking {
+            val seen = mutableListOf<String>()
+            val call =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"click","element":1,"capture_after":true}""", { true }) {
+                        seen += it.name
+                        JSONObject().put("ok", true)
+                    },
+                )
+            assertFalse(call.run(click).getString("output").contains("isError"))
+            call.run(click)
+            call.run(get)
+            call.run(get)
+            assertEquals(listOf("click", "get_window_state"), seen)
         }
-    }
+
+    @Test fun quotedChineseInputNeverReachesAShellOrChangesTheRequest() =
+        runBlocking {
+            val text = "It’s John's 茶"
+            val detail = JSONObject().put("action", "set_value").put("element", 1).put("value", text)
+            var value: String? = null
+            val call =
+                requireNotNull(
+                    phoneComputerExecution(detail.toString(), { true }) {
+                        value = it.args.getString("value")
+                        JSONObject()
+                    },
+                )
+            val payload = JSONObject().put("session", "hermes-0123456789ab").put("element_index", 1)
+            call.run(script("set_value", payload.put("value", "other").toString()))
+            assertNull(value)
+            call.run(script("set_value", payload.put("value", text).toString()))
+            assertEquals(text, value)
+        }
+
+    @Test fun captureOnlyNeverActsAndRevokingStopsFurtherReads() =
+        runBlocking {
+            var active = true
+            val modes = mutableListOf<String>()
+            val call =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"capture","mode":"ax"}""", { active }) {
+                        modes += it.mode
+                        JSONObject()
+                    },
+                )
+            call.run(click)
+            call.run("other")
+            call.run(get)
+            active = false
+            assertTrue(runCatching { call.run(get) }.isFailure)
+            assertEquals(listOf("ax"), modes)
+            assertNull(phoneComputerExecution("""{"action":"terminal"}""", { true }) { JSONObject() })
+            assertNull(phoneComputerExecution("""{"action":"capture","mode":"who"}""", { true }) { JSONObject() })
+        }
+
+    @Test fun openingAnotherGrantDoesNotReviveAnEarlierRequest() =
+        runBlocking {
+            fun access() =
+                PhoneComputerAccess("account", "iris", "phone", PhoneProfileAccess()) { _, _, _ -> error("stale call reached the screen") }
+            val issuer = access()
+            val replacement = access()
+            val scope = PhoneCallScope("session", "epoch", NativeAdmission("run", 1))
+            val detail = """{"action":"capture"}"""
+            try {
+                issuer.register()
+                assertSame(issuer, PhoneComputerAccess.lookup("account", "iris"))
+                assertNull(PhoneComputerAccess.lookup("account", "other"))
+                assertNull(PhoneComputerAccess.lookup("other", "iris"))
+                val request = requireNotNull(issuer.execution(scope, detail) { true })
+                issuer.close()
+                replacement.register()
+                assertNull(issuer.execution(scope, detail) { true })
+                assertTrue(runCatching { request.run(get) }.exceptionOrNull() is SecurityException)
+            } finally {
+                issuer.close()
+                replacement.close()
+            }
+        }
 
     @Test fun removalAndImmediateReturnCannotReannounceOrExecuteTheOldGrant() =
         runBlocking {
@@ -115,7 +139,8 @@ class PhoneComputerTest {
 
     @Test fun numbersBelongToTheExactScreenAndCoordinatesUseTheSentImage() {
         val button = PhoneElement("0.1", PhoneRole.Button, "规格", "20 140 180 240")
-        val frame = PhoneFrame(17, 0, 0, listOf(button), packageName = "shop")
+        val checkBox = PhoneElement("0.2", PhoneRole.Button, "开启声音", "20 260 180 340", checkable = true, checked = true)
+        val frame = PhoneFrame(17, 0, 0, listOf(button, checkBox), packageName = "shop")
         val pixels = PhonePixels(GuideVisualBox(20, 40, 420, 840), 200, 400, "hash", emptyList())
         val first = PhoneComputerView(frame, 2, pixels = pixels)
         val next = PhoneComputerView(frame, 2)
@@ -128,18 +153,223 @@ class PhoneComputerTest {
         assertEquals(101 to 191, pixels.fromImage(40, 75))
         assertNull(pixels.fromImage(200, 75))
         assertNull(pixels.fromImage(40, -1))
+        val encodedJson = first.encode("shop", null, "ax")
+        assertFalse(encodedJson.optBoolean("truncated", false))
+        val encoded = encodedJson.getJSONArray("elements")
+        assertEquals("AXButton", encoded.getJSONObject(0).getString("role"))
+        assertEquals("AXCheckBox", encoded.getJSONObject(1).getString("role"))
+        assertTrue(encoded.getJSONObject(1).getBoolean("checked"))
+        val truncatedView = PhoneComputerView(frame.copy(truncated = true), 2, pixels = pixels)
+        assertTrue(truncatedView.encode("shop", null, "ax").getBoolean("truncated"))
     }
 
-    @Test fun noConsentForUnknownCommandsOrCoordinateMismatch() = runBlocking {
-        var calls = 0
-        val call = requireNotNull(phoneComputerExecution("""{"action":"click","element":1}""", { true }) {
-            calls++
-            JSONObject()
-        })
-        call.run(click.replace("index\":1", "index\":2"))
-        call.run(click.replace("call click", "call type_text"))
-        call.run(click.replace(" --socket", " && foo --socket"))
-        call.run("echo " + click.replace("\n", " "))
-        assertEquals(0, calls)
+    @Test fun tileRegionMatchesIgnoresChangesOutsideTheTargetBox() {
+        val area = GuideVisualBox(0, 0, 1081, 2399)
+        val tilesA = MutableList(VISUAL_TILE_COLS * VISUAL_TILE_ROWS) { "t$it" }
+        val tilesB = tilesA.toMutableList()
+        // Mutate top row (streaming message area) only.
+        tilesB[0] = "changed-top"
+        tilesB[1] = "changed-top-2"
+        val pixelsA = PhonePixels(area, 540, 1199, "digest-a", emptyList(), tilesA)
+        val pixelsB = PhonePixels(area, 540, 1199, "digest-b", emptyList(), tilesB)
+        val bottomTarget = GuideVisualBox(100, 1950, 300, 2100)
+        val topTarget = GuideVisualBox(10, 10, 180, 80)
+        assertTrue(pixelsA.regionMatches(pixelsB, bottomTarget))
+        assertFalse(pixelsA.regionMatches(pixelsB, topTarget))
+
+        // Exact tile boundary check on non-divisible width using shared tileBounds().
+        val colBounds = tileBounds(area.width, VISUAL_TILE_COLS)
+        val boundaryTiles = tilesA.toMutableList()
+        boundaryTiles[2] = "mutated-col-2"
+        val pixelsC = PhonePixels(area, 540, 1199, "digest-c", emptyList(), boundaryTiles)
+        val leftOfCol2 = GuideVisualBox(colBounds[1], 0, colBounds[2], 100)
+        val touchesCol2 = GuideVisualBox(colBounds[2], 0, colBounds[2] + 1, 100)
+        assertTrue(pixelsA.regionMatches(pixelsC, leftOfCol2))
+        assertFalse(pixelsA.regionMatches(pixelsC, touchesCol2))
+
+        // Without tile digests, fallback compares full digest.
+        val noTilesA = PhonePixels(area, 540, 1199, "digest-a", emptyList())
+        val noTilesB = PhonePixels(area, 540, 1199, "digest-b", emptyList())
+        assertTrue(noTilesA.regionMatches(noTilesA, bottomTarget))
+        assertFalse(noTilesA.regionMatches(noTilesB, bottomTarget))
     }
+
+    @Test fun supportsUpstreamKeysHorizontalScrollLongPressDoubleClickAndDrag() =
+        runBlocking {
+            // Discovery lists new driver tools.
+            val discoveryCall =
+                requireNotNull(phoneComputerExecution("""{"action":"capture"}""", { true }) { JSONObject() })
+            val toolsCmd = "source snapshot\neval 'cua-driver mcp --socket $socket\n\n__hermes_rc=0'\nexit 0"
+            val toolsJson =
+                JSONObject(discoveryCall.execute(toolsCmd, null, """{"method":"tools/list"}""", 10).getString("output"))
+                    .getJSONObject("result")
+                    .getJSONArray("tools")
+            val toolNames = (0 until toolsJson.length()).map { toolsJson.getJSONObject(it).getString("name") }.toSet()
+            assertTrue("right_click" in toolNames)
+            assertTrue("double_click" in toolNames)
+            assertTrue("drag" in toolNames)
+
+            // Keys: home, recents, overview, enter, return, back, esc.
+            for (key in listOf("home", "recents", "overview", "enter", "return", "back", "escape", "esc")) {
+                var seenKey: String? = null
+                val call =
+                    requireNotNull(
+                        phoneComputerExecution("""{"action":"key","keys":"$key"}""", { true }) {
+                            seenKey = it.args.getString("key")
+                            JSONObject().put("ok", true)
+                        },
+                    )
+                call.run(script("press_key", """{"session":"hermes-0123456789ab","key":"$key"}"""))
+                assertEquals(key, seenKey)
+            }
+
+            // Scroll directions + amount bounds.
+            for (dir in listOf("up", "down", "left", "right")) {
+                var seenDir: String? = null
+                val call =
+                    requireNotNull(
+                        phoneComputerExecution("""{"action":"scroll","direction":"$dir","amount":3}""", { true }) {
+                            seenDir = it.args.getString("direction")
+                            JSONObject().put("ok", true)
+                        },
+                    )
+                call.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"$dir","amount":3}"""))
+                assertEquals(dir, seenDir)
+            }
+            var badAmountCalls = 0
+            val badScroll =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"scroll","direction":"left","amount":12}""", { true }) {
+                        badAmountCalls++
+                        JSONObject()
+                    },
+                )
+            badScroll.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"left","amount":12}"""))
+            assertEquals(0, badAmountCalls)
+
+            // When request specifies amount, omitting amount in driver payload must be rejected.
+            var omittedAmountCalls = 0
+            val reqWithAmount =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"scroll","direction":"down","amount":3}""", { true }) {
+                        omittedAmountCalls++
+                        JSONObject()
+                    },
+                )
+            reqWithAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down"}"""))
+            assertEquals(0, omittedAmountCalls)
+
+            // When request omits amount, only omitted or amount=1 is allowed in driver payload.
+            var defaultScrollCalls = 0
+            val reqWithoutAmount =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"scroll","direction":"down"}""", { true }) {
+                        defaultScrollCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            reqWithoutAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":2}"""))
+            assertEquals(0, defaultScrollCalls)
+            reqWithoutAmount.run(script("scroll", """{"session":"hermes-0123456789ab","direction":"down","amount":1}"""))
+            assertEquals(1, defaultScrollCalls)
+
+            // right_click & click(button="right") & double_click.
+            var rightClickCalls = 0
+            val rightClick =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"right_click","element":2}""", { true }) {
+                        rightClickCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            rightClick.run(script("right_click", """{"session":"hermes-0123456789ab","element_index":2}"""))
+            assertEquals(1, rightClickCalls)
+
+            var clickRightCalls = 0
+            val clickRight =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"click","element":2,"button":"right"}""", { true }) {
+                        clickRightCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            clickRight.run(script("click", """{"session":"hermes-0123456789ab","element_index":2,"button":"right"}"""))
+            assertEquals(1, clickRightCalls)
+
+            var doubleClickCalls = 0
+            val doubleClick =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"double_click","coordinate":[40,80]}""", { true }) {
+                        doubleClickCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            doubleClick.run(script("double_click", """{"session":"hermes-0123456789ab","x":40,"y":80}"""))
+            assertEquals(1, doubleClickCalls)
+
+            // drag by elements and by coordinates; mismatched coordinates rejected.
+            var dragElCalls = 0
+            val dragEl =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"drag","from_element":1,"to_element":3}""", { true }) {
+                        dragElCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            dragEl.run(script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":3}"""))
+            assertEquals(1, dragElCalls)
+            // Mixed element drag carrying an invalid/mismatched coordinate key must be rejected.
+            dragEl.run(script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":3,"from_x":"bad"}"""))
+            dragEl.run(script("drag", """{"session":"hermes-0123456789ab","from_element":1,"to_element":3,"from_x":10}"""))
+            assertEquals(1, dragElCalls)
+            // Malformed non-integer from_element alongside valid coords must also be rejected.
+            var mixedBadElCalls = 0
+            val dragCoordForElTest =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"drag","from_x":10,"from_y":20,"to_x":200,"to_y":300}""",
+                        { true },
+                    ) {
+                        mixedBadElCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            dragCoordForElTest.run(
+                script("drag", """{"session":"hermes-0123456789ab","from_element":"bad","from_x":10,"from_y":20,"to_x":200,"to_y":300}"""),
+            )
+            assertEquals(0, mixedBadElCalls)
+
+            var dragCoordCalls = 0
+            val dragCoord =
+                requireNotNull(
+                    phoneComputerExecution(
+                        """{"action":"drag","from_x":10,"from_y":20,"to_x":200,"to_y":300}""",
+                        { true },
+                    ) {
+                        dragCoordCalls++
+                        JSONObject().put("ok", true)
+                    },
+                )
+            dragCoord.run(script("drag", """{"session":"hermes-0123456789ab","from_x":10,"from_y":20,"to_x":201,"to_y":300}"""))
+            assertEquals(0, dragCoordCalls)
+            dragCoord.run(script("drag", """{"session":"hermes-0123456789ab","from_x":10,"from_y":20,"to_x":200,"to_y":300}"""))
+            assertEquals(1, dragCoordCalls)
+        }
+
+    @Test fun noConsentForUnknownCommandsOrCoordinateMismatch() =
+        runBlocking {
+            var calls = 0
+            val call =
+                requireNotNull(
+                    phoneComputerExecution("""{"action":"click","element":1}""", { true }) {
+                        calls++
+                        JSONObject()
+                    },
+                )
+            call.run(click.replace("index\":1", "index\":2"))
+            call.run(click.replace("call click", "call type_text"))
+            call.run(click.replace(" --socket", " && foo --socket"))
+            call.run("echo " + click.replace("\n", " "))
+            assertEquals(0, calls)
+        }
 }

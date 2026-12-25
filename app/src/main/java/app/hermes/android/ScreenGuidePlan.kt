@@ -1,46 +1,273 @@
 package app.hermes.android
 
-private val privateLabel =
+import java.text.Normalizer
+import java.util.Locale
+
+internal const val MAX_PROTECTED_PAGE_LABEL_LENGTH = 120
+
+/** NFKC-normalizes and strips invisible Unicode FORMAT characters (e.g. zero-width joiners) while preserving case. */
+internal fun String.normalizeGuideLabelPreserveCase(): String =
+    Normalizer
+        .normalize(this, Normalizer.Form.NFKC)
+        .filterNot { Character.getType(it) == Character.FORMAT.toInt() }
+
+/** NFKC-normalizes, strips Unicode FORMAT characters, and lowercases using [Locale.ROOT] for policy matching. */
+internal fun String.normalizeGuideLabel(): String = normalizeGuideLabelPreserveCase().lowercase(Locale.ROOT)
+
+private val knownSecretPrefix =
+    Regex("""(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})""")
+
+private val cardCandidateRegex = Regex("""(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)""")
+
+internal fun containsLuhnCardNumber(text: String): Boolean {
+    for (match in cardCandidateRegex.findAll(text)) {
+        val raw = match.value
+        val digits = raw.filter(Char::isDigit)
+        if (digits.length !in 13..19 || digits.all { it == digits[0] }) continue
+        // Skip unbroken 13-digit Unix millisecond timestamps (e.g. 1766671234567).
+        if (digits.length == 13 && raw.length == 13 && digits.startsWith('1')) continue
+        var sum = 0
+        var doubleIt = false
+        for (i in digits.length - 1 downTo 0) {
+            var d = digits[i] - '0'
+            if (doubleIt) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+            doubleIt = !doubleIt
+        }
+        if (sum % 10 == 0) return true
+    }
+    return false
+}
+
+private val sensitiveInputLabel =
     Regex(
-        """(?i)密碼|驗證碼|校驗碼|動態碼|支付碼|助記詞|私鑰|密鑰|簡訊碼|安全碼|一次性代碼|雙重認證|銀行卡|""" +
-            """密码|口令|验证码|校验码|动态码|支付码|助记词|私钥|密钥|短信码|安全码|一次性代码|双重认证|银行卡|信用卡|""" +
-            """password|passcode|secret|\bpin\b|\botp\b|api.?key|verification.?code|security.?code|""" +
-            """one.?time.?(?:code|pin|password)|\b[2m]fa\b|cvv\b|(?:\d[ -]?){11,}|[a-z0-9_-]{32,}""",
+        """(?i)密碼|驗證碼|校驗碼|動態碼|支付碼|交易密碼|助記詞|私鑰|密鑰|簡訊碼|安全碼|一次性代碼|雙重認證|銀行卡|銀行帳號|信用卡|""" +
+            """身份證|身分證|證件號|護照|""" +
+            """密码|口令|验证码|校验码|动态码|支付码|交易密码|助记词|私钥|密钥|短信码|安全码|一次性代码|双重认证|银行卡|银行账号|信用卡|""" +
+            """身份证|证件号|护照|""" +
+            """password|passcode|\bsecret\b|\bpin\b|\botp\b|\bapi.?key\b|\bprivate.?key\b|\bsecret.?key\b|""" +
+            """verification.?code|security.?code|one.?time.?(?:code|pin|password)|\b[2m]fa\b|\bcvv\b|\bcvc\b|""" +
+            """recovery.?phrase|seed.?phrase|card.?number|iban|passport|bank.?account|routing.?number|social.?security|\bssn\b""",
+    )
+
+private val sensitiveToggleLabel =
+    Regex(
+        """(?i)自动续费|自動續費|免密|生物识别|生物識別|指纹|指紋|人脸|人臉|面容|后台定位|後台定位|锁屏执行|鎖屏執行|""" +
+            """usb\s*调试|usb\s*調試|开发者选项|開發者選項|未知来源|未知來源|\bvpn\b|无障碍|無障礙|诊断|診斷|""" +
+            """auto.?renew|passwordless|biometric|fingerprint|face\s*id|usb\s*debugging|background\s+location|diagnostics?|""" +
+            """accessibility|developer\s+options|unknown\s+sources""",
     )
 
 private val handOver =
     Regex(
-        """(?i)發送|送出|傳送|發佈|發布|上傳|轉帳|轉賬|下單|買|購|訂閱|刪除|移除|註銷|登錄|登入|註冊|安裝|確認|授權|允許|""" +
-            """撥打|儲存|綁定|開通|紅包|配對|共享|接收|恢復|拒絕|啟用|跳過|""" +
-            """发送|发布|上传|分享|付款|支付|转账|下单|买|购|捐|订阅|删除|清空|移除|注销|登录|注册|同意|提交|安装|确认|""" +
-            """授权|允许|接受|批准|拨打|通话|保存|绑定|开通|充值|红包|配对|共享|接收|恢复|拒绝|启用|跳过|""" +
-            """send|post\b|publish|upload|share|pay|transfer|order|check.?out|buy|donate|subscribe|""" +
-            """delete|clear|remove|sign.?in|log.?in|agree|submit|install|confirm|authori[sz]e|allow|accept|approve|call\b|save\b""",
+        """(?i)付款|支付|轉帳|转账|轉賬|汇款|匯款|下單|下单|購買|购买|買單|买单|結帳|结账|结帐|儲值|充值|紅包|红包|""" +
+            """捐贈|捐赠|捐款|訂閱|订阅|刪除|删除|清空|移除|移出|註銷|注销|銷戶|销户|卸載|卸载|安裝|安装|格式化|重置|""" +
+            """恢復出廠|恢复出厂|關機|关机|重啟|重启|覆蓋|覆盖|綁定|绑定|解綁|解绑|提現|提现|""" +
+            """授權|授权|允許|允许|批准|配對|配对|撥打|拨打|通話|通话|開通|开通|發佈|發布|发布|同意|接受|""" +
+            """退出登录|退出登錄|退出登入|登出|登錄|登入|登录|註冊|注册|""" +
+            """\b(?:re|auto|pre)?pay\b|payment|transfer|send\s+money|withdraw|place\s+order|check.?out|\bbuy\b|purchase|donate|""" +
+            """subscribe|delete|erase|wipe|\bclear\b|remove|uninstall|\b(?:re)?install\b|deactivate|""" +
+            """\bformat\b|\breset\b|factory\s+reset|""" +
+            """shutdown|power\s*off|reboot|restart|\bbind\b|unbind|\bcall\b|\bpublish\b|\bpost\b|\bagree\b|\baccept\b|""" +
+            """sign.?in|sign.?up|sign[\s-]?out|log.?in|log[\s-]?out|overwrite|revoke|terminate|""" +
+            """authori[sz]e|\ballow\b|grant|approve|\bpair\b""",
     )
 
-internal fun privateGuideLabel(text: String): Boolean = privateLabel.containsMatchIn(text)
+internal fun isSensitiveInputLabel(text: String): Boolean {
+    val preserved = text.normalizeGuideLabelPreserveCase()
+    val normalized = preserved.lowercase(Locale.ROOT)
+    return sensitiveInputLabel.containsMatchIn(normalized) ||
+        knownSecretPrefix.containsMatchIn(preserved) ||
+        containsLuhnCardNumber(preserved)
+}
 
-private val protectedPage =
+internal fun isSensitiveToggleLabel(text: String): Boolean = sensitiveToggleLabel.containsMatchIn(text.normalizeGuideLabel())
+
+internal fun privateGuideLabel(text: String): Boolean = isSensitiveInputLabel(text)
+
+private val protectedPageLabel =
     Regex(
-        """(?i)支付密碼|確認支付|確認付款|收付款|付款碼|轉帳|轉賬|收款碼|立即支付|付款方式|帳戶餘額|身份證|身分證|""" +
-            """人臉驗證|實名認證|安全驗證|登入密碼|銀行帳號|""" +
-            """支付密码|确认支付|确认付款|收付款|付款码|转账|收款码|立即支付|付款方式|账户余额|身份证|人脸验证|证件号|""" +
-            """实名认证|信用卡|安全验证|登录密码|恢复短语|备份短语|恢复密钥|银行账号|""" +
-            """payment method|confirm payment|bank transfer|card number|security check|""" +
-            """recovery phrase|seed phrase|sign in with|authenticate|authenticator""",
+        """(?i)支付密碼|支付密码|交易密碼|交易密码|登入密碼|登录密码|登錄密碼|確認支付|确认支付|確認付款|确认付款|立即支付|""" +
+            """收付款|付款碼|付款码|收款碼|收款码|付款方式|支付方式|轉帳|转账|轉賬|汇款|匯款|""" +
+            """帳戶餘額|账户余额|銀行卡|银行卡|銀行帳號|银行账号|信用卡|身份證|身份证|身分證|證件號|证件号|护照|護照|""" +
+            """人臉驗證|人脸验证|人臉|人脸|面容|刷臉|刷脸|指紋|指纹|生物識別|生物识别|實名認證|实名认证|安全驗證|安全验证|""" +
+            """助記詞|助记词|恢復短語|恢复短语|備份短語|备份短语|恢復密鑰|恢复密钥|一次性代碼|一次性代码|""" +
+            """payment\s+method|confirm\s+payment|confirm\s+transfer|bank\s+transfer|card\s+number|""" +
+            """security\s+check|recovery\s+phrase|seed\s+phrase|reset\s+password|""" +
+            """enter\s+(?:your\s+)?(?:pin|otp|password|passcode)|two.?factor\s+authentication|\bcvv\b|\bcvc\b|""" +
+            """authenticator\s+code|passkey|biometric|face\s*id|private\s*key|secret\s*key|api\s*key|""" +
+            """checkout|billing|iban|passport""",
     )
 
-/** A code and its caption can be different siblings. Never send a partial sensitive page. */
-internal fun privateGuidePage(labels: Sequence<String>): Boolean {
+private val otpPromptLabel =
+    Regex(
+        """(?i)验证码|驗證碼|动态码|動態碼|校验码|校驗碼|短信码|簡訊碼|\b[2m]fa\b|双重认证|雙重認證|""" +
+            """one.?time|verification\s*code|enter\s*(?:the\s*)?\d+\s*[- ]?digit\s*code""",
+    )
+
+private val editablePasswordPromptLabel =
+    Regex(
+        """(?i)(?:请?输入|請?輸入|填写|填寫)[^\n。！？!?;；]{0,8}(?:密码|密碼|口令)|""" +
+            """(?:enter|type|input)\s+(?:your\s+)?(?:(?:current|new|old|account|app|master|bank|wi-?fi|login)\s+)?password""",
+    )
+
+private val standaloneEditablePasswordLabel =
+    Regex("""^(?:\*\s*)?(?:password|passcode|密码|密碼|口令)(?:\s*[*])?\s*(?:[:：]\s*\*?|\*[:：]?)?$""")
+
+private val destructiveDialogLabel =
+    Regex(
+        """(?i)(?:确认|确定|確認|確定)(?:要)?(?:永久)?""" +
+            """(?:删除|刪除|卸载|卸載|注销|註銷|销户|銷戶|解绑|解綁|重置|清空|清除|格式化|覆盖|覆蓋|退出登录|退出登錄|退出登入|登出|移出|移除)|""" +
+            """是否(?:要)?(?:永久)?""" +
+            """(?:删除|刪除|卸载|卸載|注销|註銷|销户|銷戶|解绑|解綁|清空|清除|重置|格式化|覆盖|覆蓋|退出登录|退出登錄|退出登入|登出|移出|移除)|""" +
+            """删除后|刪除後|无法恢复|無法恢復|不可恢复|不可恢復|永久删除|永久刪除|清空所有|清除全部|恢复出厂|恢復出廠|格式化|""" +
+            """confirm\s+(?:delet|remov|uninstall|reset|clear|wipe|eras|format|sign[\s-]?out|log[\s-]?out|deactivate|revoke|unbind)|""" +
+            """are\s+you\s+sure(?:[^\n.?!]{0,48}|[,.?!]\s*""" +
+            """(?:you\s+want\s+to\s+|permanently\s+|this\s+will\s+|all\s+data\s+will\s+be\s+)?)""" +
+            """\b(?:delet|remov|eras|wip|reset|uninstall|clear|format|sign[\s-]?out|log[\s-]?out|deactivate|revoke|unbind)|""" +
+            """cannot\s+be\s+undone|can['’]t\s+be\s+undone|irreversible|permanently\s+(?:delete|remove|erase|wipe)|""" +
+            """factory\s+reset|erase\s+all|wipe\s+all""",
+    )
+
+private val destructiveModalSentenceLabel =
+    Regex(
+        """(?i)(?:确认|确定|確認|確定)(?:要)?(?:永久)?""" +
+            """(?:删除|刪除|卸载|卸載|注销|註銷|销户|銷戶|解绑|解綁|重置|清空|清除|格式化|覆盖|覆蓋|退出登录|退出登錄|退出登入|登出|移出|移除)|""" +
+            """是否(?:要)?(?:永久)?""" +
+            """(?:删除|刪除|卸载|卸載|注销|註銷|销户|銷戶|解绑|解綁|清空|清除|重置|格式化|覆盖|覆蓋|退出登录|退出登錄|退出登入|登出|移出|移除)|""" +
+            """confirm\s+(?:delet|remov|uninstall|reset|clear|wipe|eras|format|sign[\s-]?out|log[\s-]?out|deactivate|revoke|unbind)|""" +
+            """are\s+you\s+sure(?:[^\n.?!]{0,48}|[,.?!]\s*""" +
+            """(?:you\s+want\s+to\s+|permanently\s+|this\s+will\s+|all\s+data\s+will\s+be\s+)?)""" +
+            """\b(?:delet|remov|eras|wip|reset|uninstall|clear|format|sign[\s-]?out|log[\s-]?out|deactivate|revoke|unbind)|""" +
+            """cannot\s+be\s+undone|can['’]t\s+be\s+undone|irreversible|permanently\s+(?:delete|remove|erase|wipe)|""" +
+            """factory\s+reset|erase\s+all|wipe\s+all|""" +
+            """删除后|刪除後|清空所有|清除全部|恢复出厂|恢復出廠|永久删除|永久刪除|格式化|无法恢复|無法恢復|不可恢复|不可恢復""",
+    )
+
+private val destructiveSplitLabel =
+    Regex(
+        """(?i)(?:确认|确定|確認|確定|是否)(?:要)?(?:永久)?(?:删除|刪除|卸载|卸載|注销|註銷|销户|銷戶|解绑|解綁|重置|清空|清除|格式化|覆盖|覆蓋|""" +
+            """退出登录|退出登錄|退出登入|登出|移出|移除)|""" +
+            """无法恢复|無法恢復|不可恢复|不可恢復|删除后|刪除後|清空所有|清除全部|恢复出厂|恢復出廠|永久删除|永久刪除|格式化|""" +
+            """confirmdelete|confirmremove|confirmreset|confirmuninstall|confirmclear|confirmwipe|confirmerase|""" +
+            """confirmformat|confirmdeactivate|confirmrevoke|confirmunbind|confirmsignout|confirmlogout|""" +
+            """permanentlydelete|permanentlyremove|permanentlyerase|permanentlywipe|irreversible|""" +
+            """eraseall|wipeall|factoryreset|cannotbeundone|can['’]?tbeundone""",
+    )
+
+private val trailingPunctuationRegex = Regex("""[!！.。?？,，、\s]+$""")
+
+private val genericAffirmativeButton =
+    Regex(
+        """^(?:确定|確定|确认|確認|确认并继续|確認並繼續|确定并继续|確定並繼續|确认执行|確認執行|确定执行|確定執行|""" +
+            """提交|继续|繼續|继续执行|繼續執行|是|是的|好|好的|ok|yes|confirm|submit|continue|proceed)$""",
+    )
+
+internal fun isDestructiveConfirmationDialog(labels: Sequence<String>): Boolean {
+    val shortFragments = mutableListOf<String>()
+    for (raw in labels) {
+        val norm = raw.normalizeGuideLabel().trim()
+        if (norm.isEmpty()) continue
+        if (norm.length <= MAX_PROTECTED_PAGE_LABEL_LENGTH && destructiveDialogLabel.containsMatchIn(norm)) {
+            return true
+        }
+        if (norm.length <= 240 && destructiveModalSentenceLabel.containsMatchIn(norm)) {
+            return true
+        }
+        if (norm.length <= 8) shortFragments.add(norm)
+    }
+    if (shortFragments.size >= 2) {
+        val joined = shortFragments.joinToString("").filterNot(Char::isWhitespace)
+        if (destructiveSplitLabel.containsMatchIn(joined)) return true
+    }
+    return false
+}
+
+internal fun isGenericAffirmativeButton(label: String): Boolean {
+    val cleaned =
+        label
+            .normalizeGuideLabel()
+            .trim()
+            .replace(trailingPunctuationRegex, "")
+    return genericAffirmativeButton.matches(cleaned)
+}
+
+private val otpDigitsLabel = Regex("""^\d(?:[\s-]?\d){3,7}$""")
+
+/**
+ * Recognizes genuinely protected payment, banking, identity-verification, biometric, seed-phrase,
+ * known secret prefixes, Luhn-valid card numbers, or active OTP/PIN entry screens.
+ * Secret prefixes and Luhn-valid card numbers are checked unconditionally regardless of text length;
+ * keyword/OTP/digit-box heuristics inspect labels up to 120 characters.
+ */
+internal fun isProtectedSensitivePage(
+    shortLabels: Sequence<String>,
+    hasVisibleEditable: Boolean = false,
+): Boolean {
     var digits = 0
-    for (label in labels) {
-        if (privateGuideLabel(label) || protectedPage.containsMatchIn(label)) return true
-        val value = label.trim()
+    var hasOtpPrompt = false
+    var hasOtpDigits = false
+    for (raw in shortLabels) {
+        val preserved = raw.normalizeGuideLabelPreserveCase().trim()
+        if (preserved.isEmpty()) {
+            digits = 0
+            continue
+        }
+        if (knownSecretPrefix.containsMatchIn(preserved) || containsLuhnCardNumber(preserved)) {
+            return true
+        }
+        val value = preserved.lowercase(Locale.ROOT)
+        if (value.length > MAX_PROTECTED_PAGE_LABEL_LENGTH) {
+            digits = 0
+            continue
+        }
+        if (protectedPageLabel.containsMatchIn(value)) {
+            return true
+        }
+        if (hasVisibleEditable &&
+            (editablePasswordPromptLabel.containsMatchIn(value) || standaloneEditablePasswordLabel.matches(value))
+        ) {
+            return true
+        }
+        if (otpPromptLabel.containsMatchIn(value)) hasOtpPrompt = true
+        if (otpDigitsLabel.matches(value)) hasOtpDigits = true
+        if (hasOtpPrompt && (hasOtpDigits || hasVisibleEditable)) return true
         digits = if (value.length == 1 && value.first().isDigit()) digits + 1 else 0
         if (digits >= 4) return true
     }
     return false
 }
 
-internal fun mayClickGuideLabel(text: String): Boolean =
-    text.isNotBlank() && !privateGuideLabel(text) && !handOver.containsMatchIn(text) && text.length <= 56
+internal fun privateGuidePage(labels: Sequence<String>): Boolean = isProtectedSensitivePage(labels)
+
+internal fun containsForbiddenGuideAction(text: String): Boolean {
+    val preserved = text.normalizeGuideLabelPreserveCase()
+    val normalized = preserved.lowercase(Locale.ROOT)
+    return sensitiveInputLabel.containsMatchIn(normalized) ||
+        knownSecretPrefix.containsMatchIn(preserved) ||
+        containsLuhnCardNumber(preserved) ||
+        handOver.containsMatchIn(normalized)
+}
+
+internal fun mayClickGuideLabel(text: String): Boolean {
+    val normalized = text.normalizeGuideLabel()
+    return normalized.isNotBlank() && !containsForbiddenGuideAction(text) && normalized.length <= 56
+}
+
+/**
+ * Projects a screen-space target [area] containing tap point ([px], [py]) into [viewport]-relative
+ * coordinates. Fails closed (`null`) if the center point or target box lies outside [viewport]
+ * (e.g., hidden behind a docked IME), instead of clamping to an unrelated viewport edge strip.
+ */
+internal fun visibleLocalTargetBox(
+    viewport: GuideVisualBox,
+    area: GuideVisualBox,
+    px: Int,
+    py: Int,
+): GuideVisualBox? {
+    if (!viewport.valid || !viewport.contains(px, py)) return null
+    return area.intersection(viewport).takeIf { it.valid }?.relativeTo(viewport)
+}

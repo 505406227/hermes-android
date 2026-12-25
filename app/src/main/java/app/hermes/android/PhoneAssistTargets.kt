@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.net.Uri
 import android.provider.Settings
 import java.text.Collator
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class PhoneAssistTarget(
     val component: ComponentName,
@@ -84,32 +86,123 @@ internal fun phoneAssistImePackage(context: Context): String? =
             ?.takeIf(String::isNotBlank)
     }.getOrNull()
 
-/**
- * System UI, Settings, framework dialogs, and Home/Launcher packages that may be included when
- * the user explicitly grants `allowSystemUiControl`.
- */
-internal fun phoneAssistSystemUiPackages(context: Context): Set<String> {
+private const val SETTINGS_PACKAGES_CACHE_TTL_MS = 5_000L
+
+private class SettingsPackagesCacheEntry(
+    val selfPackage: String,
+    val loadedAtMs: Long,
+    val packages: Set<String>,
+)
+
+private val settingsPackagesLock = Any()
+private val settingsCacheGeneration = AtomicLong(0L)
+
+@Volatile
+private var settingsPackagesCache: SettingsPackagesCacheEntry? = null
+
+internal fun invalidateSettingsPackagesCache() {
+    synchronized(settingsPackagesLock) {
+        settingsCacheGeneration.incrementAndGet()
+        settingsPackagesCache = null
+    }
+}
+
+internal fun phoneAssistSettingsPackages(context: Context): Set<String> {
+    val selfPkg = context.packageName.orEmpty()
+    val nowMs = System.nanoTime() / 1_000_000L
+    settingsPackagesCache?.let { cached ->
+        if (cached.selfPackage == selfPkg && nowMs - cached.loadedAtMs in 0L until SETTINGS_PACKAGES_CACHE_TTL_MS) {
+            return cached.packages
+        }
+    }
+    val gen = settingsCacheGeneration.get()
+    val resolved =
+        runCatching {
+            val manager = context.packageManager
+            val flags = PackageManager.ResolveInfoFlags.of(0)
+            val packageUri = Uri.parse("package:$selfPkg")
+            val intents =
+                listOf(
+                    Intent(Settings.ACTION_SETTINGS),
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri),
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri),
+                    Intent(Settings.ACTION_SECURITY_SETTINGS),
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, packageUri),
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, packageUri),
+                    Intent(Settings.ACTION_VPN_SETTINGS),
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                )
+            buildSet {
+                for (intent in intents) {
+                    runCatching {
+                        manager
+                            .resolveActivity(intent, flags)
+                            ?.activityInfo
+                            ?.packageName
+                            ?.takeIf(String::isNotBlank)
+                            ?.let(::add)
+                    }
+                    runCatching {
+                        manager.queryIntentActivities(intent, flags).forEach { info ->
+                            info.activityInfo.packageName
+                                ?.takeIf(String::isNotBlank)
+                                ?.let(::add)
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptySet())
+    if (resolved.isNotEmpty()) {
+        synchronized(settingsPackagesLock) {
+            if (settingsCacheGeneration.get() == gen) {
+                settingsPackagesCache = SettingsPackagesCacheEntry(selfPkg, System.nanoTime() / 1_000_000L, resolved)
+            }
+        }
+    }
+    return resolved
+}
+
+internal fun phoneAssistSettingsPackage(context: Context): String? =
+    runCatching {
+        context.packageManager
+            .resolveActivity(Intent(Settings.ACTION_SETTINGS), PackageManager.ResolveInfoFlags.of(0))
+            ?.activityInfo
+            ?.packageName
+            ?.takeIf(String::isNotBlank)
+    }.getOrNull() ?: phoneAssistSettingsPackages(context).firstOrNull()
+
+internal fun phoneAssistHomePackages(context: Context): Set<String> {
     val manager = context.packageManager
     val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
     val flags = PackageManager.ResolveInfoFlags.of(0)
+    val hardBlocked = phoneAssistHardSecurityPackages() + phoneAssistSettingsPackages(context)
     return buildSet {
-        add("android")
-        add("com.android.systemui")
-        add("com.android.settings")
-        manager
-            .resolveActivity(Intent(Settings.ACTION_SETTINGS), flags)
-            ?.activityInfo
-            ?.packageName
-            ?.let(::add)
         manager
             .resolveActivity(home, flags)
             ?.activityInfo
             ?.packageName
+            ?.takeIf { it.isNotBlank() && it !in hardBlocked }
             ?.let(::add)
         // A launcher can be installed without being the current default home.
-        manager.queryIntentActivities(home, flags).forEach { add(it.activityInfo.packageName) }
+        manager.queryIntentActivities(home, flags).forEach { info ->
+            val pkg = info.activityInfo.packageName
+            if (pkg.isNotBlank() && pkg !in hardBlocked) add(pkg)
+        }
     }
 }
+
+/**
+ * System UI, Settings, and framework dialog packages (excluding ordinary Home launchers so desktop
+ * navigation remains available without flipping `allowSystemUi`).
+ */
+internal fun phoneAssistSystemUiPackages(context: Context): Set<String> =
+    buildSet {
+        add("android")
+        add("com.android.systemui")
+        add("com.android.settings")
+        addAll(phoneAssistSettingsPackages(context))
+    }
 
 internal fun phoneAssistExcludedPackages(
     context: Context,
@@ -118,6 +211,7 @@ internal fun phoneAssistExcludedPackages(
 ): Set<String> =
     buildSet {
         addAll(phoneAssistHardSecurityPackages())
+        addAll(phoneAssistSettingsPackages(context))
         phoneAssistImePackage(context)?.let(::add)
         if (!allowSelfApp) add(context.packageName)
         if (!allowSystemUi) addAll(phoneAssistSystemUiPackages(context))
@@ -131,10 +225,11 @@ internal data class ScreenAccessPolicyDecision(
 
 /**
  * Pure screen-access evaluator enforcing:
- * 1. Hard-security OS floor ([phoneAssistHardSecurityPackages] + IME) — always blocked.
+ * 1. Hard-security OS floor ([phoneAssistHardSecurityPackages] + OEM settings + IME) — always blocked.
  * 2. Self-app (`context.packageName`) — requires [GuideGrant.allowSelfApp] AND blocks while
  *    [SelfAppControlGuard.isProtected] (grant editor / permission confirmation screens).
- * 3. System UI / Settings / Home launchers — requires [GuideGrant.allowSystemUi].
+ * 3. System UI / Settings — requires [GuideGrant.allowSystemUi] (ordinary Home launchers are not in
+ *    [phoneAssistSystemUiPackages] on device, so they follow standard app grants).
  * 4. Standard apps — governed by [GuideGrant.readAll] / [GuideGrant.apps] / [GuideGrant.controlAll] / [GuideGrant.controls].
  */
 internal fun evaluateScreenPackageAccess(
@@ -144,11 +239,17 @@ internal fun evaluateScreenPackageAccess(
     systemUiPackages: Set<String>,
     imePackage: String? = null,
     selfAppProtectedScreenActive: Boolean = SelfAppControlGuard.isProtected,
+    settingsPackage: String? = null,
+    settingsPackages: Set<String> = emptySet(),
 ): ScreenAccessPolicyDecision {
     if (pkg.isBlank()) {
         return ScreenAccessPolicyDecision(canRead = false, canControl = false, blockedReason = "blank_package")
     }
-    if (pkg in phoneAssistHardSecurityPackages() || (imePackage != null && pkg == imePackage)) {
+    if (pkg in phoneAssistHardSecurityPackages() ||
+        (imePackage != null && pkg == imePackage) ||
+        (settingsPackage != null && pkg == settingsPackage) ||
+        pkg in settingsPackages
+    ) {
         return ScreenAccessPolicyDecision(canRead = false, canControl = false, blockedReason = "hard_security_package")
     }
     val resolved = grant.resolveForDevice(selfPackage, systemUiPackages)
