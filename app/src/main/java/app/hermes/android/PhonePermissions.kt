@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -671,7 +670,8 @@ internal object PhonePermissions {
                 }.getOrNull()
             if (persistedGrant == null &&
                 choiceResult == PhonePromptDecision.ALLOW_SESSION &&
-                promptInfo?.reason == ConfirmationReason.NO_GRANT
+                promptInfo?.reason == ConfirmationReason.NO_GRANT &&
+                !effectiveSessionId.isNullOrBlank()
             ) {
                 for (op in approvedOperations) {
                     fallbackSessionAllowances[fallbackSessionKey(folder, effectiveSessionId, op)] = true
@@ -832,11 +832,7 @@ internal object PhonePermissions {
                 else -> return deniedLease(requestId, null, policyContext)
             }
         val canPersistSession =
-            approvedOps.isNotEmpty() &&
-                (
-                    !effectiveSessionId.isNullOrBlank() ||
-                        (policyContext != null && promptInfo?.reason == ConfirmationReason.NO_GRANT)
-                )
+            approvedOps.isNotEmpty() && !effectiveSessionId.isNullOrBlank()
         val choice =
             Choice(
                 folder = folder,
@@ -1002,11 +998,7 @@ internal object PhonePermissions {
                 if (it.length <= 8192) it else it.take(8192) + "\n…（仅显示开头）"
             } ?: "二进制文件"
         val canPersistSession =
-            approvedOps.isNotEmpty() &&
-                (
-                    !effectiveSessionId.isNullOrBlank() ||
-                        (policyContext != null && promptInfo?.reason == ConfirmationReason.NO_GRANT)
-                )
+            approvedOps.isNotEmpty() && !effectiveSessionId.isNullOrBlank()
         val choice =
             Choice(
                 folder = folder,
@@ -1115,8 +1107,9 @@ internal object PhonePermissions {
     ) {
         val context = LocalContext.current
         val records = remember(context) { PhoneBackupRecords(context) }
+        var deferredReviewKey by remember(owner) { mutableStateOf<String?>(null) }
         val review = remember(owner, records.revision) { records.pending(owner) }
-        if (review != null) {
+        if (review != null && deferredReviewKey != review.key) {
             SelfAppControlGuard.ProtectScreen()
             val issue = review.issue
             val title =
@@ -1125,11 +1118,17 @@ internal object PhonePermissions {
                     review.scratch -> "请核对可能残留的临时副本"
                     else -> "请核对手机上的原文件"
                 }
-            AlertDialog(
-                onDismissRequest = {},
-                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-                title = { Text(title) },
-                text = {
+            SettingsConfirmDialog(
+                title = title,
+                confirmLabel = "知道了",
+                cancelLabel = "稍后查看",
+                properties =
+                    DialogProperties(
+                        dismissOnBackPress = false,
+                        dismissOnClickOutside = false,
+                        securePolicy = SecureFlagPolicy.SecureOn,
+                    ),
+                body = {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                         if (issue != null) Text(issue.message)
                         if (review.backup) {
@@ -1140,7 +1139,8 @@ internal object PhonePermissions {
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = { records.dismiss(owner, review) }) { Text("知道了") } },
+                onConfirm = { records.dismiss(owner, review) },
+                onDismiss = { deferredReviewKey = review.key },
             )
             return
         }
@@ -1156,11 +1156,13 @@ internal object PhonePermissions {
                 }
                 choice.decision.complete(PhonePromptDecision.DENY)
             }
-            AlertDialog(
-                onDismissRequest = { choice.decision.complete(PhonePromptDecision.DENY) },
+            SettingsConfirmDialog(
+                title = choice.title,
+                confirmLabel = "允许一次",
+                cancelLabel = "拒绝",
+                confirmEnabled = now < choice.answerBy,
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-                title = { Text(choice.title) },
-                text = {
+                body = {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                         Text("${folder.profile} · $host", style = MaterialTheme.typography.labelLarge)
                         Text("文件夹「${folder.label}」", color = MaterialTheme.colorScheme.primary)
@@ -1187,34 +1189,30 @@ internal object PhonePermissions {
                         if (choice.detail.isNotBlank()) {
                             Text(choice.detail, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
                         }
-                    }
-                },
-                confirmButton = {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        TextButton(
-                            enabled = now < choice.answerBy,
-                            onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_ONCE) },
-                        ) { Text("允许一次") }
-                        if (choice.canPersistSession) {
-                            TextButton(
-                                enabled = now < choice.answerBy,
-                                onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_SESSION) },
-                            ) { Text("本会话允许") }
-                        }
-                        if (choice.canPersistPersistent) {
-                            TextButton(
-                                enabled = now < choice.answerBy,
-                                onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_PERSISTENT) },
-                            ) { Text("持续允许") }
+                        if (choice.canPersistSession || choice.canPersistPersistent) {
+                            FlowRow(
+                                modifier = Modifier.padding(top = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (choice.canPersistSession) {
+                                    TextButton(
+                                        enabled = now < choice.answerBy,
+                                        onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_SESSION) },
+                                    ) { Text("本会话允许") }
+                                }
+                                if (choice.canPersistPersistent) {
+                                    TextButton(
+                                        enabled = now < choice.answerBy,
+                                        onClick = { choice.decision.complete(PhonePromptDecision.ALLOW_PERSISTENT) },
+                                    ) { Text("持续允许") }
+                                }
+                            }
                         }
                     }
                 },
-                dismissButton = {
-                    TextButton(onClick = { choice.decision.complete(PhonePromptDecision.DENY) }) { Text("拒绝") }
-                },
+                onConfirm = { choice.decision.complete(PhonePromptDecision.ALLOW_ONCE) },
+                onDismiss = { choice.decision.complete(PhonePromptDecision.DENY) },
             )
         }
     }

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
 /** Only the device id and acknowledgement state survive process death. No alias, calendar, position or token is persisted. */
 internal class MobileRegistration internal constructor(
@@ -204,5 +205,141 @@ internal fun resolveActiveMobileGrantSubject(
         accountIdentity = storage.identity,
         deviceId = activeDeviceId,
         botProfile = cleanProfile,
+    )
+}
+
+internal fun getLocalScreenControlDeviceIdIfPresent(
+    prefs: SharedPreferences,
+    profile: String,
+): String? {
+    val cleanProfile = profile.trim().takeIf(String::isNotEmpty) ?: return null
+    return synchronized(prefs) {
+        prefs.getString("device:$cleanProfile", null)?.trim()?.takeIf(String::isNotEmpty)
+    }
+}
+
+internal fun getOrCreateLocalScreenControlDeviceId(
+    prefs: SharedPreferences,
+    profile: String,
+    idFactory: () -> String = { UUID.randomUUID().toString() },
+): String {
+    val cleanProfile = profile.trim()
+    require(cleanProfile.isNotEmpty()) { "profile must not be blank" }
+    return synchronized(prefs) {
+        val existing = prefs.getString("device:$cleanProfile", null)?.trim()?.takeIf(String::isNotEmpty)
+        if (existing != null) return@synchronized existing
+        val created = idFactory().trim()
+        require(created.isNotEmpty()) { "generated device id must not be blank" }
+        check(prefs.commitOrRestore(mapOf("device:$cleanProfile" to created)))
+        created
+    }
+}
+
+internal fun primaryScreenControlSubject(
+    serverOrigin: String,
+    accountIdentity: String,
+    profile: String,
+    activeV2DeviceId: String?,
+    localDeviceIdProvider: () -> String,
+): MobileGrantSubject {
+    val cleanOrigin = serverOrigin.trim().trimEnd('/')
+    val cleanProfile = profile.trim()
+    val deviceId =
+        activeV2DeviceId?.trim()?.takeIf(String::isNotEmpty)
+            ?: localDeviceIdProvider().trim()
+    return MobileGrantSubject(
+        serverOrigin = cleanOrigin,
+        accountIdentity = accountIdentity,
+        deviceId = deviceId,
+        botProfile = cleanProfile,
+    )
+}
+
+internal fun resolveScreenControlSubjectPair(
+    serverOrigin: String,
+    accountIdentity: String,
+    profile: String,
+    activeV2DeviceId: String?,
+    localDeviceId: String?,
+): List<MobileGrantSubject> {
+    val cleanOrigin = serverOrigin.trim().trimEnd('/')
+    val cleanProfile = profile.trim().takeIf(String::isNotEmpty) ?: return emptyList()
+    if (cleanOrigin.isEmpty() || accountIdentity.isBlank()) return emptyList()
+    return listOfNotNull(
+        activeV2DeviceId?.trim()?.takeIf(String::isNotEmpty),
+        localDeviceId?.trim()?.takeIf(String::isNotEmpty),
+    ).distinct().map { id ->
+        MobileGrantSubject(
+            serverOrigin = cleanOrigin,
+            accountIdentity = accountIdentity,
+            deviceId = id,
+            botProfile = cleanProfile,
+        )
+    }
+}
+
+internal fun resolveLocalScreenControlGrantSubject(
+    context: Context,
+    api: Api,
+    dashboardAccount: DashboardAccount?,
+    profile: String?,
+    createIfMissing: Boolean = true,
+): MobileGrantSubject? {
+    val storage = dashboardAccount?.storage ?: return null
+    val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val prefs = context.applicationContext.accountPreferences("screen_control_device", storage.identity)
+    val deviceId =
+        if (createIfMissing) {
+            runCatching { getOrCreateLocalScreenControlDeviceId(prefs, cleanProfile) }.getOrNull()
+        } else {
+            runCatching { getLocalScreenControlDeviceIdIfPresent(prefs, cleanProfile) }.getOrNull()
+        } ?: return null
+    return MobileGrantSubject(
+        serverOrigin = api.origin.toString().trimEnd('/'),
+        accountIdentity = storage.identity,
+        deviceId = deviceId,
+        botProfile = cleanProfile,
+    )
+}
+
+/**
+ * Resolves the active screen-control grant subject for `(server, account, bot)`:
+ * reuses V2 `activeDeviceId` when paired, otherwise falls back to a stable per-account local UUID
+ * so `允许操控手机` works in both local and remote modes with zero V2 pairing prerequisite.
+ */
+internal fun resolveScreenControlGrantSubject(
+    context: Context,
+    api: Api,
+    dashboardAccount: DashboardAccount?,
+    profile: String?,
+): MobileGrantSubject? {
+    resolveActiveMobileGrantSubject(context, api, dashboardAccount, profile)?.let { return it }
+    return resolveLocalScreenControlGrantSubject(context, api, dashboardAccount, profile, createIfMissing = true)
+}
+
+/**
+ * Returns every screen-control grant subject associated with `(server, account, bot)`:
+ * the active V2 paired subject (if any) and the local fallback subject (if already allocated).
+ * Used so turning `允许操控手机` OFF revokes both and sync never misses an earlier grant.
+ */
+internal fun resolveAllScreenControlGrantSubjects(
+    context: Context,
+    api: Api,
+    dashboardAccount: DashboardAccount?,
+    profile: String?,
+): List<MobileGrantSubject> {
+    val storage = dashboardAccount?.storage ?: return emptyList()
+    val cleanProfile = profile?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
+    val v2Id =
+        runCatching { MobileRegistration(context, storage, cleanProfile, previous = false).activeDeviceId }
+            .getOrNull()
+    val localPrefs = context.applicationContext.accountPreferences("screen_control_device", storage.identity)
+    val localId = runCatching { getLocalScreenControlDeviceIdIfPresent(localPrefs, cleanProfile) }.getOrNull()
+    return resolveScreenControlSubjectPair(
+        serverOrigin = api.origin.toString().trimEnd('/'),
+        accountIdentity = storage.identity,
+        profile = cleanProfile,
+        activeV2DeviceId = v2Id,
+        localDeviceId = localId,
     )
 }

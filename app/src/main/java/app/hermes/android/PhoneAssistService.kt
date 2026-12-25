@@ -71,6 +71,11 @@ internal object SelfAppControlGuard {
     }
 }
 
+internal fun shouldReplaceTaskForAutonomous(
+    existingAutonomous: Boolean,
+    unchanged: Boolean,
+): Boolean = !existingAutonomous || !unchanged
+
 internal fun PhoneAssistPolicy.taskDuration(grant: GuideGrant?): Long? =
     if (grant == null) effectiveDuration(MANUAL_ASSIST_DURATION_MS) else null
 
@@ -167,15 +172,31 @@ class PhoneAssistService : AccessibilityService() {
             nowWallMs: Long = System.currentTimeMillis(),
             activeTaskId: String? = null,
             activeSessionId: String? = null,
+        ) = syncAutonomousGuideGrant(
+            source = source,
+            store = store,
+            subjects = listOfNotNull(subject),
+            nowWallMs = nowWallMs,
+            activeTaskId = activeTaskId,
+            activeSessionId = activeSessionId,
+        )
+
+        internal fun syncAutonomousGuideGrant(
+            source: GuideSource?,
+            store: MobileGrantStore,
+            subjects: List<MobileGrantSubject>,
+            nowWallMs: Long = System.currentTimeMillis(),
+            activeTaskId: String? = null,
+            activeSessionId: String? = null,
         ) {
-            if (source == null || subject == null) {
+            if (source == null || subjects.isEmpty()) {
                 syncAutonomousGuideGrant(null, null)
                 return
             }
             val resolved =
                 activeAutonomousGuideGrant(
                     store = store,
-                    subject = subject,
+                    subjects = subjects,
                     nowWallMs = nowWallMs,
                     activeTaskId = activeTaskId,
                     activeSessionId = activeSessionId,
@@ -186,6 +207,42 @@ class PhoneAssistService : AccessibilityService() {
                 grantId = resolved?.first?.grantId,
                 expiresAtWallMs = resolved?.first?.expiresAtWallMs,
                 grantCreatedAtWallMs = resolved?.first?.createdAtWallMs,
+            )
+        }
+
+        internal fun clearStoppedAutonomousGrantFor(
+            accountIdentity: String,
+            profile: String,
+            grant: GuideGrant,
+            grantId: String? = null,
+            expiresAtWallMs: Long? = null,
+            grantCreatedAtWallMs: Long? = null,
+        ) {
+            val stopKey =
+                autonomousGuideStopKey(
+                    accountIdentity = accountIdentity,
+                    profile = profile,
+                    grant = grant,
+                    grantId = grantId,
+                    expiresAtWallMs = expiresAtWallMs,
+                    grantCreatedAtWallMs = grantCreatedAtWallMs,
+                )
+            stoppedAutonomousKeys.remove(stopKey)
+        }
+
+        internal fun clearStoppedAutonomousGrant(
+            source: GuideSource,
+            grant: MobileCapabilityGrant,
+            guideGrant: GuideGrant? = GuideGrant.fromMobileGrant(grant),
+        ) {
+            val resolved = guideGrant ?: return
+            clearStoppedAutonomousGrantFor(
+                accountIdentity = source.account.storage.identity,
+                profile = source.profile,
+                grant = resolved,
+                grantId = grant.grantId,
+                expiresAtWallMs = grant.expiresAtWallMs,
+                grantCreatedAtWallMs = grant.createdAtWallMs,
             )
         }
 
@@ -338,16 +395,18 @@ class PhoneAssistService : AccessibilityService() {
         }
         val existing = task
         if (existing != null) {
-            if (!existing.autonomous) return
             val unchanged =
-                existing.client?.source?.account === spec.source.account &&
+                existing.autonomous &&
+                    existing.client?.source?.account === spec.source.account &&
                     existing.client?.source?.profile == spec.source.profile &&
                     existing.client?.source?.authentication == spec.source.authentication &&
                     existing.client?.source?.access === spec.source.access &&
                     existing.grant == resolvedGrant &&
                     existing.expiresAtWallMs == spec.expiresAtWallMs &&
                     existing.autonomousStopKey == stopKey
-            if (unchanged) return
+            if (!shouldReplaceTaskForAutonomous(existing.autonomous, unchanged)) return
+            // Tear down any prior autonomous or conflicting manual GuideSetup session before
+            // begin() registers a fresh PhoneComputerAccess instance.
             finishSessionInternal(markAutonomousStopped = false)
         }
         val session = ScreenGuideSession(this, spec.source, resolvedGrant)

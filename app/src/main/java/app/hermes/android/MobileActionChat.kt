@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,6 +34,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -343,6 +344,7 @@ internal class MobileActionChat(
             }
         }
         val seconds = if (request.window.isIndefinite) 0L else secondsRemaining(request.window.expires)
+        val secureProps = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
         val host =
             account.api.origin
                 .toString()
@@ -360,7 +362,7 @@ internal class MobileActionChat(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "${request.plan.profile} · $host",
+                        "${request.plan.profile} · 手机能力接收中",
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -406,63 +408,62 @@ internal class MobileActionChat(
             }
         }
         if (help) {
-            AlertDialog(
-                title = { Text("为什么没有收到申请？") },
-                text = {
-                    val message =
-                        if (request.persistentRegistration) {
-                            "手机已按当前授权持续登记，无需等待 30 秒或重新新建私聊。" +
-                                "请先确认 Bot 已启用 mobile_device 工具集；若仍未看到工具，可在当前会话中请它查找手机工具或检查授权范围。"
-                        } else {
-                            "登记只允许这个 Bot 向手机申请。原私聊可能沿用旧工具列表，等待也不一定更新。" +
-                                "请先确认 Bot 已启用 mobile_device 工具集。如支持工具搜索，可以在此私聊中请它查找手机工具。\n\n" +
-                                "仍找不到时，先停止接收，再到设置重新授权并选「新私聊」。等待后请自行发送，不会自动重发或修改工具配置。" +
-                                "若之前的操作结果未知，请先核对手机。"
-                        }
-                    Text(message)
+            val message =
+                if (request.persistentRegistration) {
+                    "手机已按当前授权持续登记。" +
+                        "请确认 Bot 已启用手机工具集；若仍未看到工具，可在当前会话中请它查找手机工具或检查授权范围。"
+                } else {
+                    "登记只允许这个 Bot 向手机申请。原私聊可能沿用旧工具列表，可在此私聊中请它查找手机工具。\n\n" +
+                        "仍找不到时，先停止接收，再到设置重新授权并选「新私聊」。请自行发送，不会自动重发或修改工具配置。" +
+                        "若之前的操作结果未知，请先核对手机。"
+                }
+            SettingsConfirmDialog(
+                title = "为什么没有收到申请？",
+                confirmLabel = "返回私聊",
+                cancelLabel = "停止接收",
+                properties = secureProps,
+                body = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(message)
+                    }
                 },
-                onDismissRequest = { help = false },
-                confirmButton = { TextButton(onClick = { help = false }) { Text("返回私聊") } },
-                dismissButton = { TextButton(onClick = ::stopExplicitly) { Text("停止接收") } },
+                onConfirm = { help = false },
+                onDismiss = ::stopExplicitly,
             )
         }
         request.consent.Dialog(host, request.plan.profile)
         request.pendingAction?.let { fg ->
-            AlertDialog(
-                onDismissRequest = { fg.decision.complete(false) },
-                title = { Text("确认 ${request.plan.profile} 执行「${describeMobileOperation(fg.request.operation)}」？") },
-                text = {
+            SelfAppControlGuard.ProtectScreen()
+            SettingsConfirmDialog(
+                title = "确认 ${request.plan.profile} 执行「${describeMobileOperation(fg.request.operation)}」？",
+                confirmLabel = "仅允许本次",
+                cancelLabel = "拒绝",
+                properties = secureProps,
+                body = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text("$host · ${request.plan.profile}\n\n${fg.requireConfirmation.detail}")
                     }
                 },
-                confirmButton = {
-                    TextButton(onClick = { fg.decision.complete(true) }) { Text("仅允许本次") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { fg.decision.complete(false) }) { Text("拒绝") }
-                },
+                onConfirm = { fg.decision.complete(true) },
+                onDismiss = { fg.decision.complete(false) },
             )
         }
         request.pendingDelivery?.let { prompt ->
-            AlertDialog(
-                onDismissRequest = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
-                title = { Text("服务器尚未确认操作结果") },
-                text = {
+            SelfAppControlGuard.ProtectScreen()
+            SettingsConfirmDialog(
+                title = "服务器尚未确认操作结果",
+                confirmLabel = "发送原结果",
+                cancelLabel = "关闭",
+                properties = secureProps,
+                body = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text("$host · ${request.plan.profile} · ${prompt.capability.label}")
                         Text("手机操作已完成。再次发送原结果不会重做操作，关闭后只能核对回执。")
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) }) { Text("发送原结果") }
-                },
-                dismissButton = {
-                    Column {
                         TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CHECK) }) { Text("仅核对") }
-                        TextButton(onClick = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) }) { Text("关闭") }
                     }
                 },
+                onConfirm = { prompt.choice.complete(ResultDeliveryChoice.RESUBMIT) },
+                onDismiss = { prompt.choice.complete(ResultDeliveryChoice.CANCEL) },
             )
         }
     }

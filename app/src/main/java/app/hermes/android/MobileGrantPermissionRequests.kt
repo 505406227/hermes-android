@@ -49,6 +49,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 
 private const val GRANT_PERMISSION_PROMPT_HISTORY_PREFS = "mobile_grant_perm_prompt_history_v1"
 
@@ -90,6 +92,8 @@ internal sealed interface GrantPermissionActionKind {
     ) : GrantPermissionActionKind
 
     data object OpenLocationSettings : GrantPermissionActionKind
+
+    data object PickSharedFolder : GrantPermissionActionKind
 }
 
 @Immutable
@@ -124,6 +128,35 @@ internal data class MobileGrantOsPermissionSnapshot(
     val rationalePermissions: Set<String> = emptySet(),
     val requestedPermissions: Set<String> = emptySet(),
 )
+
+internal fun formatSafFolderLabel(raw: String): String {
+    val decoded =
+        runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }
+            .getOrDefault(raw)
+            .trim()
+    if (decoded.isEmpty()) return "授权文件夹"
+    val afterTree =
+        if (decoded.contains("/tree/")) {
+            decoded.substringAfterLast("/tree/").substringBefore("/document/")
+        } else {
+            decoded
+        }
+    if (afterTree.equals("primary:", ignoreCase = true) || afterTree.equals("primary", ignoreCase = true)) {
+        return "内部存储"
+    }
+    val afterColon = afterTree.substringAfterLast(':').trim('/', ' ')
+    val candidate =
+        when {
+            afterColon.isNotEmpty() -> afterColon.substringAfterLast('/')
+            afterTree.contains('/') -> afterTree.substringAfterLast('/')
+            else -> afterTree
+        }.trim()
+    return when {
+        candidate.isEmpty() -> "授权文件夹"
+        candidate.equals("primary", ignoreCase = true) -> "内部存储"
+        else -> candidate
+    }
+}
 
 internal fun contactFieldLabelZh(field: String): String =
     when (field.trim().lowercase()) {
@@ -699,7 +732,7 @@ private fun evaluateHealthPermissions(
                             state == RuntimePermissionState.PERMANENTLY_DENIED ->
                                 "仍有 ${missingRead.size} 项读取许可未授予，请在 Health Connect 权限管理页手动开启后返回。"
                             else ->
-                                "按需仅申请当前已勾选读取指标对应的 ${missingRead.size} 项 Health Connect 许可（不含 stand_minutes）。"
+                                "按需仅申请当前已勾选读取指标对应的 ${missingRead.size} 项 Health Connect 许可。"
                         },
                     actionLabel =
                         when {
@@ -938,8 +971,9 @@ private fun evaluateFilesPermissions(
                         title = "指定共享文件夹",
                         state = RuntimePermissionState.NOT_REQUESTED,
                         statusLabel = "尚未选择文件夹",
-                        detail = "请先在「管理本机配对与手机共享 → 共享文件夹」中添加一个或多个授权目录。",
-                        action = GrantPermissionActionKind.None,
+                        detail = "点击下方按钮直接选择要共享给此 Bot 的文件夹，选择后自动加入授权范围。",
+                        actionLabel = "选择共享文件夹",
+                        action = GrantPermissionActionKind.PickSharedFolder,
                         fallbackGuidance = "替代方式：也可在对话附件面板中按次主动发送单个文件。",
                     ),
                 )
@@ -1139,6 +1173,10 @@ internal fun rememberMobileGrantPermissionController(
     probeHealthConnect: Boolean,
     snapshotOverride: MobileGrantOsPermissionSnapshot? = null,
     onActionOverride: ((GrantPermissionItem) -> Unit)? = null,
+    folderOwner: String? = null,
+    folderProfile: String? = null,
+    folderSiteKey: String? = null,
+    onFolderPicked: ((String) -> Unit)? = null,
 ): MobileGrantPermissionController {
     val context = LocalContext.current
     val activity = LocalActivity.current ?: context.findGrantHostActivityOrNull()
@@ -1166,6 +1204,44 @@ internal fun rememberMobileGrantPermissionController(
                     else -> null
                 }
             refreshTick++
+        }
+
+    val folderPickerLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val account = DashboardSessions.get(context).account
+            val owner = folderOwner ?: account?.storage?.identity
+            val profile = folderProfile ?: account?.api?.nativeGateway?.currentProfile
+            val siteKey =
+                folderSiteKey ?: account
+                    ?.api
+                    ?.origin
+                    ?.toString()
+                    ?.removeSuffix("/")
+            val label = formatSafFolderLabel(uri.toString())
+            if (owner != null && profile != null && siteKey != null) {
+                runCatching {
+                    val manager = MultiFolderStorageManager(AndroidStorageGrantBackend(context))
+                    manager.grantFolder(
+                        owner = owner,
+                        profile = profile,
+                        treeUri = uri.toString(),
+                        label = label,
+                        writable = true,
+                        siteKey = siteKey,
+                    )
+                }.onSuccess { granted ->
+                    lastNotice = "已授权文件夹「${granted.label}」。"
+                    onFolderPicked?.invoke(granted.treeUri)
+                    refreshTick++
+                }.onFailure {
+                    lastNotice = "无法持久化该文件夹权限，请重新选择。"
+                }
+            } else {
+                lastNotice = "已选择文件夹「$label」。"
+                onFolderPicked?.invoke(uri.toString())
+                refreshTick++
+            }
         }
 
     val healthConnectLauncher =
@@ -1321,6 +1397,13 @@ internal fun rememberMobileGrantPermissionController(
                     }
                 }
                 GrantPermissionActionKind.OpenLocationSettings -> launchLocationSettings()
+                GrantPermissionActionKind.PickSharedFolder -> {
+                    try {
+                        folderPickerLauncher.launch(null)
+                    } catch (_: RuntimeException) {
+                        lastNotice = "无法打开系统文件夹选择器。"
+                    }
+                }
             }
         }
     }

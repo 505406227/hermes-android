@@ -103,11 +103,22 @@ internal fun GuideSetup(
     back: () -> Unit,
     openSettings: () -> Unit,
     loadTargets: suspend () -> List<PhoneAssistTarget>,
+    autonomousActive: Boolean = false,
     start: (PhoneAssistTarget?, GuideGrant) -> Unit,
 ) {
     SelfAppControlGuard.ProtectScreen()
-    if (PhoneAssistService.active?.guiding == true) {
-        ProfileSettingsLayout("操作手机", back) { GuideRunningRow() }
+    if (PhoneAssistService.active?.guiding == true || autonomousActive) {
+        ProfileSettingsLayout("操作手机", back) {
+            if (PhoneAssistService.active?.guiding == true) {
+                GuideRunningRow()
+            } else {
+                Text(
+                    "已在「手机能力与权限」开启「允许操控手机」。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         return
     }
     // The draft survives a trip to system settings, but is never reused for another launch.

@@ -160,13 +160,32 @@ internal fun activeAutonomousGuideGrant(
     nowWallMs: Long = System.currentTimeMillis(),
     activeTaskId: String? = null,
     activeSessionId: String? = null,
+): Pair<MobileCapabilityGrant, GuideGrant>? =
+    activeAutonomousGuideGrant(
+        store = store,
+        subjects = listOf(subject),
+        nowWallMs = nowWallMs,
+        activeTaskId = activeTaskId,
+        activeSessionId = activeSessionId,
+    )
+
+internal fun activeAutonomousGuideGrant(
+    store: MobileGrantStore,
+    subjects: List<MobileGrantSubject>,
+    nowWallMs: Long = System.currentTimeMillis(),
+    activeTaskId: String? = null,
+    activeSessionId: String? = null,
 ): Pair<MobileCapabilityGrant, GuideGrant>? {
-    val active =
-        store
-            .activeGrantsFor(subject, nowWallMs)
-            .filter { it.capability == MobileCapability.DEVICE_EXECUTION }
-    if (active.any { it.duration == MobileGrantDuration.DENY }) return null
-    for (grant in active) {
+    if (subjects.isEmpty()) return null
+    val distinctSubjects = subjects.distinctBy { it.storageKey() }
+    val allActive =
+        distinctSubjects.flatMap { subject ->
+            store
+                .activeGrantsFor(subject, nowWallMs)
+                .filter { it.capability == MobileCapability.DEVICE_EXECUTION }
+        }
+    if (allActive.any { it.duration == MobileGrantDuration.DENY }) return null
+    for (grant in allActive) {
         if (grant.duration == MobileGrantDuration.ONCE) continue
         if (grant.duration == MobileGrantDuration.DURING_TASK &&
             !grant.matchesTask(activeTaskId, activeSessionId)

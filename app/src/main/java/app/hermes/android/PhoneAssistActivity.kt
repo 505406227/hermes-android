@@ -52,6 +52,18 @@ class PhoneAssistActivity : ComponentActivity() {
                                 route = GuideRouteStatus.Checking
                                 if (!running) route = source.checkGuideRoute()
                             }
+                            val autonomousActive =
+                                remember(source, resumeVersion) {
+                                    val store = MobileGrantStore.forContext(this@PhoneAssistActivity)
+                                    val subjects =
+                                        resolveAllScreenControlGrantSubjects(
+                                            this@PhoneAssistActivity,
+                                            source.account.api,
+                                            source.account,
+                                            source.profile,
+                                        )
+                                    hasActivePhoneControlGrant(store, subjects)
+                                }
                             GuideSetup(
                                 bot = source.displayName,
                                 location = if (api.phone != null) "本机" else api.origin.host,
@@ -62,8 +74,9 @@ class PhoneAssistActivity : ComponentActivity() {
                                 back = ::finish,
                                 openSettings = { PhoneAssist.openSettings(this) },
                                 loadTargets = { withContext(Dispatchers.IO) { phoneAssistTargets(this@PhoneAssistActivity) } },
+                                autonomousActive = autonomousActive,
                             ) { target, goal ->
-                                if (route == GuideRouteStatus.Ready) openTarget(target, page, goal)
+                                if (!autonomousActive && route == GuideRouteStatus.Ready) openTarget(target, page, goal)
                             }
                         } else {
                             PhoneAssistPicker(
@@ -118,6 +131,13 @@ class PhoneAssistActivity : ComponentActivity() {
         val controller =
             page.guide?.let { source ->
                 grant ?: return
+                val store = MobileGrantStore.forContext(this)
+                val subjects = resolveAllScreenControlGrantSubjects(this, source.account.api, source.account, source.profile)
+                if (hasActivePhoneControlGrant(store, subjects)) {
+                    PhoneAssist.notice(this, "已在设置中开启「允许操控手机」")
+                    finish()
+                    return
+                }
                 if (service.guiding || !grant.valid) return
                 if (target != null && target.pkg !in grant.apps) return
                 if (!source.authorized()) {

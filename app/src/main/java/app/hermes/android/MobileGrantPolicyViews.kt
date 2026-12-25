@@ -10,22 +10,27 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -238,7 +243,6 @@ private val visibleCapabilitiesOrder =
         MobileCapability.CONTACTS,
         MobileCapability.HEALTH,
         MobileCapability.FILES,
-        MobileCapability.DEVICE_EXECUTION,
     )
 
 private fun defaultOperationsFor(capability: MobileCapability): List<MobileOperationType> =
@@ -310,12 +314,34 @@ internal fun MobileGrantPolicyOverview(
     val scheme = MaterialTheme.colorScheme
     var revision by remember(subject) { mutableIntStateOf(0) }
     var editingTarget by remember(subject) { mutableStateOf<Pair<MobileCapability, MobileCapabilityGrant?>?>(null) }
+    var pickedFolderRoots by remember(subject) { mutableStateOf<List<String>>(emptyList()) }
     var changeIssue by remember(subject) { mutableStateOf<String?>(null) }
     var liveCalendars by remember(subject) { mutableStateOf<List<MobileCalendarInfo>>(emptyList()) }
     var confirmRevokeAll by remember(subject) { mutableStateOf(false) }
     val allLedger by coordinator.ledgerFlow.collectAsState()
     val subjectLedger = remember(allLedger, subject) { allLedger.filter { it.subject.matches(subject) } }
     val activeRuns = remember(subjectLedger) { subjectLedger.filterNot { it.status.terminal } }
+    val effectiveFolderRoots =
+        remember(availableFolderRoots, pickedFolderRoots) {
+            (availableFolderRoots + pickedFolderRoots).distinct()
+        }
+    val allScreenSubjects =
+        remember(context, subject) {
+            val activeAccount = DashboardSessions.get(context).account
+            buildList {
+                add(subject)
+                if (activeAccount != null && activeAccount.storage.identity == subject.accountIdentity) {
+                    addAll(
+                        resolveAllScreenControlGrantSubjects(
+                            context = context,
+                            api = activeAccount.api,
+                            dashboardAccount = activeAccount,
+                            profile = subject.botProfile,
+                        ),
+                    )
+                }
+            }.distinctBy { it.storageKey() }
+        }
 
     LaunchedEffect(confirmRevokeAll) {
         if (confirmRevokeAll) {
@@ -372,6 +398,14 @@ internal fun MobileGrantPolicyOverview(
             probeHealthConnect = shouldProbeHealth,
             snapshotOverride = osPermissionSnapshotOverride,
             onActionOverride = onPermissionActionOverride,
+            folderOwner = subject.accountIdentity,
+            folderProfile = subject.botProfile,
+            folderSiteKey = subject.normalizedOrigin,
+            onFolderPicked = { pickedUri ->
+                pickedFolderRoots = (pickedFolderRoots + pickedUri).distinct()
+                revision++
+                onPolicyChanged()
+            },
         )
 
     LaunchedEffect(
@@ -465,10 +499,29 @@ internal fun MobileGrantPolicyOverview(
             SharingAvailability.UnverifiedVersion,
             ->
                 SettingsNoticeCard(
-                    text = "当前服务端未开启连接器 V2；手机文件与屏幕操控仍可独立使用。",
+                    text = "当前服务端未开启手机同步服务；手机文件与屏幕操控仍可独立使用。",
                     tone = HermesBadgeTone.Warning,
                 )
             else -> Unit
+        }
+
+        // Unified zero-extra-window inline switch for screen & UI control (synced across V2 + local subject).
+        SettingsSegmentedGroup {
+            InlinePhoneControlSwitchRow(
+                profile = subject.botProfile,
+                profileLabel = botDisplayName,
+                store = store,
+                coordinator = coordinator,
+                primarySubjectOverride = subject,
+                allSubjectsOverride = allScreenSubjects,
+                index = 0,
+                count = 1,
+                leadingIcon = app.hermes.android.designsystem.HermesIcon.Pointer,
+                onPolicyChanged = {
+                    revision++
+                    onPolicyChanged()
+                },
+            )
         }
 
         // Card 1: 已授权（N）
@@ -491,7 +544,7 @@ internal fun MobileGrantPolicyOverview(
                                     dataScope = primary.dataScope,
                                     allowBackground = primary.allowBackground,
                                     snapshot = permissionController.snapshot,
-                                    availableFolderRootsCount = availableFolderRoots.size,
+                                    availableFolderRootsCount = effectiveFolderRoots.size,
                                 ).firstOrNull { it.requiredForSelectedConfig && it.state != RuntimePermissionState.GRANTED }
                             } else {
                                 null
@@ -624,13 +677,17 @@ internal fun MobileGrantPolicyOverview(
     }
 
     editingTarget?.let { (capability, targetGrant) ->
+        if (capability == MobileCapability.DEVICE_EXECUTION) {
+            editingTarget = null
+            return@let
+        }
         val original = remember(subject, capability, targetGrant) { store.subjectGenerationFor(subject) }
         MobileGrantEditorDialog(
             subject = subject,
             capability = capability,
             existing = targetGrant,
             availableCalendars = availableCalendars,
-            availableFolderRoots = availableFolderRoots,
+            availableFolderRoots = effectiveFolderRoots,
             activeTaskId = activeTaskId,
             activeSessionId = activeSessionId,
             nowWallMs = nowWallMs(),
@@ -661,6 +718,11 @@ internal fun MobileGrantPolicyOverview(
             osPermissionSnapshot = permissionController.snapshot,
             onRequestPermissionAction = permissionController.dispatch,
             permissionNotice = permissionController.lastNotice,
+            onFolderPicked = { pickedUri ->
+                pickedFolderRoots = (pickedFolderRoots + pickedUri).distinct()
+                revision++
+                onPolicyChanged()
+            },
         )
     }
 }
@@ -754,8 +816,28 @@ internal fun MobileExecutionLedgerSection(
             }
         }
 
-    SettingsControlSection("执行记录（${entries.size}）") {
+    var visibleLimit by remember(filter) { mutableIntStateOf(50) }
+    val displayed =
+        remember(filtered, visibleLimit) {
+            val active = filtered.filter { !it.status.terminal }
+            val finished = filtered.filter { it.status.terminal }
+            val remainingFinished = (visibleLimit - active.size).coerceAtLeast(0)
+            active + finished.take(remainingFinished)
+        }
+    val hasMore = displayed.size < filtered.size
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SettingsSectionHeader(
+            if (hasMore) {
+                "执行记录（显示 ${displayed.size} / ${filtered.size}）"
+            } else {
+                "执行记录（${filtered.size}）"
+            },
+        )
         FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -767,54 +849,67 @@ internal fun MobileExecutionLedgerSection(
                 )
             }
         }
-        if (filtered.isEmpty()) {
+        if (displayed.isEmpty()) {
             Text(
                 "暂无匹配记录。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
         } else {
-            for (entry in filtered.take(50)) {
-                val mode = if (entry.autonomous) "自动执行" else "确认执行"
-                val timeText = formatLedgerTimestamp(entry.startedAtWallMs)
-                val detail =
-                    buildString {
-                        append("$timeText · $mode · ${formatLedgerStatusLabel(entry.status)}")
-                        if (entry.scopeSummary.isNotBlank()) append(" · ${entry.scopeSummary}")
-                        if (entry.summary.isNotBlank()) append("\n${entry.summary}")
-                        entry.error?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
-                    }
-                val opLabel = describeMobileOperation(entry.actionName)
-                ProfileSettingsRow(
-                    title = "${entry.capability.label} · $opLabel",
-                    value = detail,
-                    iconRes = capabilityIcon(entry.capability),
-                    destructive =
-                        entry.status == MobileExecutionStatus.CANCELLED_BY_REVOCATION ||
-                            entry.status == MobileExecutionStatus.FAILED,
-                    showChevron = false,
-                    trailing = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (!entry.status.terminal) {
-                                TextButton(
-                                    onClick = { onStopEntry(entry.entryId) },
-                                    modifier =
-                                        Modifier.semantics {
-                                            contentDescription = "停止 ${entry.capability.label} $opLabel"
-                                        },
-                                ) { Text("停止") }
-                            }
-                            if (entry.grantId != null || !entry.status.terminal) {
-                                TextButton(
-                                    onClick = { onRevokeEntryGrant(entry) },
-                                    modifier =
-                                        Modifier.semantics {
-                                            contentDescription = "撤权 ${entry.capability.label} $opLabel"
-                                        },
-                                ) { Text("撤权") }
-                            }
+            SettingsSegmentedGroup {
+                displayed.forEachIndexed { idx, entry ->
+                    val mode = if (entry.autonomous) "自动执行" else "确认执行"
+                    val timeText = formatLedgerTimestamp(entry.startedAtWallMs)
+                    val detail =
+                        buildString {
+                            append("$timeText · $mode · ${formatLedgerStatusLabel(entry.status)}")
+                            if (entry.scopeSummary.isNotBlank()) append(" · ${entry.scopeSummary}")
+                            if (entry.summary.isNotBlank()) append("\n${entry.summary}")
+                            entry.error?.takeIf { it.isNotBlank() }?.let { append("\n$it") }
                         }
-                    },
+                    val opLabel = describeMobileOperation(entry.actionName)
+                    ProfileSettingsRow(
+                        title = "${entry.capability.label} · $opLabel",
+                        value = detail,
+                        iconRes = capabilityIcon(entry.capability),
+                        index = idx,
+                        count = displayed.size,
+                        destructive =
+                            entry.status == MobileExecutionStatus.CANCELLED_BY_REVOCATION ||
+                                entry.status == MobileExecutionStatus.FAILED,
+                        showChevron = false,
+                        trailing = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!entry.status.terminal) {
+                                    TextButton(
+                                        onClick = { onStopEntry(entry.entryId) },
+                                        modifier =
+                                            Modifier.semantics {
+                                                contentDescription = "停止 ${entry.capability.label} $opLabel"
+                                            },
+                                    ) { Text("停止") }
+                                }
+                                if (entry.grantId != null || !entry.status.terminal) {
+                                    TextButton(
+                                        onClick = { onRevokeEntryGrant(entry) },
+                                        modifier =
+                                            Modifier.semantics {
+                                                contentDescription = "撤权 ${entry.capability.label} $opLabel"
+                                            },
+                                    ) { Text("撤权") }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            if (hasMore) {
+                HermesButton(
+                    text = "显示更多（剩余 ${filtered.size - displayed.size} 条）",
+                    onClick = { visibleLimit += 50 },
+                    style = HermesButtonStyle.Tonal,
+                    modifier = Modifier.fillMaxWidth().testTag("mobile-ledger-load-more"),
                 )
             }
         }
@@ -868,12 +963,13 @@ private fun GrantPolicyToggleRow(
                 checked = false,
                 onCheckedChange = null,
                 enabled = false,
+                colors = hermesSwitchColors(LocalPalette.current),
             )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun MobileGrantEditorDialog(
     subject: MobileGrantSubject,
@@ -893,12 +989,45 @@ internal fun MobileGrantEditorDialog(
     osPermissionSnapshot: MobileGrantOsPermissionSnapshot? = null,
     onRequestPermissionAction: ((GrantPermissionItem) -> Unit)? = null,
     permissionNotice: String? = null,
+    onFolderPicked: ((String) -> Unit)? = null,
 ) {
     // Anti-self-escalation guard: protect capability grant editor from automated self-app UI clicks.
     SelfAppControlGuard.ProtectScreen()
 
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
+    if (capability == MobileCapability.DEVICE_EXECUTION) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = scheme.surfaceContainer,
+            dragHandle = { HermesBottomSheetHandle() },
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                InlinePhoneControlSwitchRow(
+                    profile = subject.botProfile,
+                    primarySubjectOverride = subject,
+                    allSubjectsOverride = listOf(subject),
+                    onPolicyChanged = {},
+                )
+                HermesButton(
+                    text = "完成",
+                    onClick = onDismiss,
+                    style = HermesButtonStyle.Tonal,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        return
+    }
     val isUnavailableInBuild = capability.channel() == MobileCapabilityChannel.UNAVAILABLE_IN_CURRENT_BUILD
     val bgPolicy = remember(capability) { backgroundPolicyFor(capability) }
     val supportedOps = remember(capability) { defaultOperationsFor(capability) }
@@ -1007,6 +1136,11 @@ internal fun MobileGrantEditorDialog(
                 ?: setOf("water", "weight"),
         )
     }
+    var localPickedRoots by remember(existing, capability) { mutableStateOf<List<String>>(emptyList()) }
+    val allAvailableFolderRoots =
+        remember(availableFolderRoots, localPickedRoots) {
+            (availableFolderRoots + localPickedRoots).distinct()
+        }
     var fileTier by remember(seed, availableFolderRoots) {
         mutableStateOf(
             seed?.dataScope?.fileAccessTier
@@ -1035,21 +1169,6 @@ internal fun MobileGrantEditorDialog(
     }
     var screenAllowTextInput by remember(seed) {
         mutableStateOf(seed?.dataScope?.screenAllowTextInput ?: true)
-    }
-    var installedApps by remember(capability) { mutableStateOf<List<PhoneAssistTarget>>(emptyList()) }
-    LaunchedEffect(capability, screenReadAll, allowSelfAppControl, allowSystemUiControl) {
-        if (capability == MobileCapability.DEVICE_EXECUTION && !screenReadAll) {
-            installedApps =
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        phoneAssistTargets(
-                            context = context,
-                            allowSelfApp = allowSelfAppControl,
-                            allowSystemUi = allowSystemUiControl,
-                        )
-                    }.getOrDefault(emptyList())
-                }
-        }
     }
 
     fun resetAllowDefaults() {
@@ -1088,6 +1207,15 @@ internal fun MobileGrantEditorDialog(
                 probeHealthConnect = capability == MobileCapability.HEALTH && !isUnavailableInBuild,
                 snapshotOverride = osPermissionSnapshot,
                 onActionOverride = onRequestPermissionAction,
+                folderOwner = subject.accountIdentity,
+                folderProfile = subject.botProfile,
+                folderSiteKey = subject.normalizedOrigin,
+                onFolderPicked = { pickedUri ->
+                    localPickedRoots = (localPickedRoots + pickedUri).distinct()
+                    selectedFileRoots = selectedFileRoots + pickedUri
+                    fileTier = FileAccessTier.SPECIFIC_FOLDERS
+                    onFolderPicked?.invoke(pickedUri)
+                },
             )
         } else {
             null
@@ -1142,7 +1270,7 @@ internal fun MobileGrantEditorDialog(
                     dataScope = workingScope,
                     allowBackground = bgPolicy.supportsBackground && allowBackground,
                     snapshot = activePermissionSnapshot,
-                    availableFolderRootsCount = availableFolderRoots.size,
+                    availableFolderRootsCount = allAvailableFolderRoots.size,
                 )
             }
         }
@@ -1215,21 +1343,36 @@ internal fun MobileGrantEditorDialog(
         }
 
     val capAvailability = resolveCapabilityAvailability(capability, connectorAvailability)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = scheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(28.dp),
-        title = {
+        sheetState = sheetState,
+        containerColor = scheme.surfaceContainer,
+        dragHandle = { HermesBottomSheetHandle() },
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.92f)
+                    .navigationBarsPadding()
+                    .imePadding(),
+        ) {
             Text(
                 text = "配置「${capability.label}」授权",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
             )
-        },
-        text = {
             Column(
-                modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (isUnavailableInBuild) {
@@ -1241,12 +1384,12 @@ internal fun MobileGrantEditorDialog(
                     when (capAvailability) {
                         CapabilityAvailabilityState.READ_ONLY_V202 ->
                             SettingsNoticeCard(
-                                text = "当前服务器仅支持只读连接器，写入将在升级后生效。",
+                                text = "当前服务器仅支持只读手机同步，写入将在升级后生效。",
                                 tone = HermesBadgeTone.Warning,
                             )
                         CapabilityAvailabilityState.CONNECTOR_UNAVAILABLE ->
                             SettingsNoticeCard(
-                                text = "当前服务端未开启连接器 V2，此处规则将先保存在本机。",
+                                text = "当前服务端未开启手机同步服务，此处规则将先保存在本机。",
                                 tone = HermesBadgeTone.Warning,
                             )
                         else -> Unit
@@ -1586,14 +1729,14 @@ internal fun MobileGrantEditorDialog(
                                         )
                                     }
                                 }
-                                if (fileTier == FileAccessTier.SPECIFIC_FOLDERS && availableFolderRoots.isNotEmpty()) {
+                                if (fileTier == FileAccessTier.SPECIFIC_FOLDERS && allAvailableFolderRoots.isNotEmpty()) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        for (root in availableFolderRoots) {
+                                        for (root in allAvailableFolderRoots) {
                                             HermesFilterChip(
-                                                label = root.substringAfterLast('/').ifBlank { root },
+                                                label = formatSafFolderLabel(root),
                                                 selected = root in selectedFileRoots,
                                                 onClick = {
                                                     selectedFileRoots =
@@ -1613,73 +1756,7 @@ internal fun MobileGrantEditorDialog(
                                     onCheckedChange = { allowMultiFileWrite = it },
                                 )
                             }
-                            MobileCapability.DEVICE_EXECUTION -> {
-                                SettingsChoiceLine(
-                                    items = listOf(true, false),
-                                    current = screenReadAll,
-                                    title = { if (it) "全部应用" else "指定应用" },
-                                ) { screenReadAll = it }
-                                if (!screenReadAll) {
-                                    if (installedApps.isNotEmpty()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            for (app in installedApps.take(24)) {
-                                                val chosen = app.pkg in screenAllowedApps
-                                                HermesFilterChip(
-                                                    label = app.label,
-                                                    selected = chosen,
-                                                    onClick = {
-                                                        screenAllowedApps =
-                                                            if (chosen) {
-                                                                screenAllowedApps - app.pkg
-                                                            } else {
-                                                                screenAllowedApps + app.pkg
-                                                            }
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        Text(
-                                            "未发现可选应用，请切换为「全部应用」或开启下方本应用/系统范围。",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                Column(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(scheme.surfaceContainer)
-                                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                                ) {
-                                    ProfileSettingSwitch(
-                                        title = "允许操控本应用自身界面",
-                                        checked = allowSelfAppControl,
-                                        onCheckedChange = { allowSelfAppControl = it },
-                                        supporting = "授权管理页始终受保护，不可自动修改权限",
-                                    )
-                                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
-                                    ProfileSettingSwitch(
-                                        title = "允许查看与操作桌面及系统设置",
-                                        checked = allowSystemUiControl,
-                                        onCheckedChange = { allowSystemUiControl = it },
-                                        supporting = "系统权限弹窗与安装器始终受保护",
-                                    )
-                                    if (MobileOperationType.EXECUTE in selectedOps) {
-                                        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
-                                        ProfileSettingSwitch(
-                                            title = "允许输入文字",
-                                            checked = screenAllowTextInput,
-                                            onCheckedChange = { screenAllowTextInput = it },
-                                        )
-                                    }
-                                }
-                            }
+                            MobileCapability.DEVICE_EXECUTION -> Unit
                             MobileCapability.NOTIFICATIONS -> Unit
                         }
 
@@ -1728,10 +1805,9 @@ internal fun MobileGrantEditorDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.35f))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (existing != null) {
@@ -1759,6 +1835,6 @@ internal fun MobileGrantEditorDialog(
                     modifier = Modifier.weight(1.2f),
                 )
             }
-        },
-    )
+        }
+    }
 }

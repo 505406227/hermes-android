@@ -2,8 +2,6 @@ package app.hermes.android
 
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -11,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 
@@ -63,44 +63,46 @@ internal class MobileLocationConsent {
         host: String,
         profile: String,
     ) {
+        val secureProps = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
         selection?.let { (maximum, request) ->
+            SelfAppControlGuard.ProtectScreen()
             val seconds = secondsRemaining(request.deadline)
             val fine = maximum == PhoneLocationPrecision.PRECISE
-            AlertDialog(
-                onDismissRequest = { request.decision.complete(null) },
-                title = { Text("向 $profile 共享哪个范围？") },
-                text = {
+            SettingsConfirmDialog(
+                title = "向 $profile 共享哪个范围？",
+                confirmLabel = "仅城市",
+                cancelLabel = "拒绝",
+                confirmEnabled = seconds > 0L,
+                properties = secureProps,
+                body = {
                     Column {
                         Text("$host · 剩余 $seconds 秒")
                         Text("「仅城市」由系统按大致位置查询，只发送城市和时间。发送前还可以取消。")
                         if (!fine) Text("仅允许近似位置")
+                        if (fine) {
+                            TextButton(
+                                enabled = seconds > 0L,
+                                onClick = { request.decision.complete(PhoneLocationPrecision.PRECISE) },
+                            ) { Text("改为含经纬度") }
+                        }
                     }
                 },
-                confirmButton = {
-                    OutlinedButton(
-                        enabled = seconds > 0L,
-                        onClick = { request.decision.complete(PhoneLocationPrecision.APPROXIMATE) },
-                    ) { Text("仅城市") }
-                    if (fine) {
-                        TextButton(
-                            enabled = seconds > 0L,
-                            onClick = { request.decision.complete(PhoneLocationPrecision.PRECISE) },
-                        ) { Text("含经纬度") }
-                    }
-                },
-                dismissButton = { TextButton(onClick = { request.decision.complete(null) }) { Text("拒绝") } },
+                onConfirm = { request.decision.complete(PhoneLocationPrecision.APPROXIMATE) },
+                onDismiss = { request.decision.complete(null) },
             )
         }
         review?.let { (sample, request) ->
+            SelfAppControlGuard.ProtectScreen()
             val seconds = secondsRemaining(request.deadline)
-            AlertDialog(
-                onDismissRequest = { request.decision.complete(false) },
-                title = { Text("发送这个位置？") },
-                text = { Text("$host · $profile\n\n${sample.description}\n\n剩余 $seconds 秒") },
-                confirmButton = {
-                    TextButton(enabled = seconds > 0L, onClick = { request.decision.complete(true) }) { Text("仅发送这次") }
-                },
-                dismissButton = { TextButton(onClick = { request.decision.complete(false) }) { Text("拒绝") } },
+            SettingsConfirmDialog(
+                title = "发送这个位置？",
+                impact = "$host · $profile\n\n${sample.description}\n\n剩余 $seconds 秒",
+                confirmLabel = "仅发送这次",
+                cancelLabel = "拒绝",
+                confirmEnabled = seconds > 0L,
+                properties = secureProps,
+                onConfirm = { request.decision.complete(true) },
+                onDismiss = { request.decision.complete(false) },
             )
         }
     }
