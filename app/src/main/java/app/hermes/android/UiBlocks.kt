@@ -587,6 +587,9 @@ fun ApprovalCard(
     val semantic = LocalHermesSemanticColors.current
     val keyboard = LocalSoftwareKeyboardController.current
     val resolved = part.resolved
+    if (resolved == null) {
+        SelfAppControlGuard.ProtectScreen()
+    }
 
     // 已处理：原位缩成一条居中细分隔线文字（不弹 Toast）
     if (resolved != null) {

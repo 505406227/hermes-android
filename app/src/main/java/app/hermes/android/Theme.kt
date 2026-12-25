@@ -55,7 +55,7 @@ fun paletteFromScheme(
         ink2 = colorScheme.onSurfaceVariant,
         line = colorScheme.outlineVariant,
         field = colorScheme.surfaceContainerHigh,
-        chip = colorScheme.surfaceContainerLowest,
+        chip = if (isDark) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLowest,
         accent = colorScheme.primary,
         waitingInput = semantic.waiting,
         accentInk = colorScheme.onPrimary,

@@ -24,10 +24,10 @@ internal enum class ControlIssue(
     val reason: String,
     val canCheck: Boolean = false,
 ) {
-    Checking("核对中", "正在核对可用功能"),
-    Offline("离线", "连接中断，联网后再核对", true),
+    Checking("加载中", "正在加载可用功能"),
+    Offline("离线", "连接中断，联网后再重试", true),
     Restricted("联网受限", "请检查系统对此应用的联网设置", true),
-    Unknown("待核实", "暂时无法核实，请再次读取", true),
+    Unknown("暂未连上", "暂时无法连接，请重试", true),
     Denied("无权限", "当前账号没有此项权限"),
     Unsupported("不支持", "当前服务不支持此功能"),
     Model("模型不支持", "当前模型未提供此功能"),
