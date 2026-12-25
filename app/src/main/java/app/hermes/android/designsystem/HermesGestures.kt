@@ -4,8 +4,6 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -31,17 +29,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -330,92 +323,12 @@ fun Modifier.hermesVoiceHoldToTalk(
     }
 }
 
-/** Unread badge drag-to-mark-read configuration (`UnreadBadge.kt`). */
-@Immutable
-data class HermesUnreadDragConfig(
-    val commitThreshold: Dp = 52.dp,
-    val minTouchTarget: Dp = 48.dp,
-    val idleBadgeMinSize: Dp = 21.dp,
-    val dotSize: Dp = 12.dp,
-    val armedBadgeSize: Dp = 30.dp,
-    val armedCheckIconSize: Dp = 18.dp,
-    val originDimAlpha: Float = 0.20f,
-    val armedScale: Float = 1.14f,
-    val hapticOnArm: Boolean = true,
-)
-
-/**
- * Reusable drag-to-mark-read modifier for unread counter badges.
- *
- * Tracks 1:1 drag travel in any direction, triggers a single [HapticFeedbackType.LongPress]
- * when Euclidean distance crosses `52.dp`, snaps back to [Offset.Zero] on cancel or sub-threshold
- * release, and exposes a TalkBack custom action (`"标为已读"` / `"全部标为已读"`).
- */
-@Composable
-fun Modifier.hermesUnreadDragToRead(
-    unreadCount: Int,
-    config: HermesUnreadDragConfig = HermesUnreadDragConfig(),
-    markAll: Boolean = false,
-    onDragStateChanged: (offset: Offset, armed: Boolean) -> Unit,
-    onCommitRead: () -> Unit,
-): Modifier {
-    if (unreadCount <= 0) return this
-    val haptic = LocalHapticFeedback.current
-    val latestDragState by rememberUpdatedState(onDragStateChanged)
-    val latestCommit by rememberUpdatedState(onCommitRead)
-    val thresholdPx = with(LocalDensity.current) { config.commitThreshold.toPx() }
-    val actionLabel = if (markAll) "全部标为已读" else "标为已读"
-
-    return this
-        .semantics {
-            customActions =
-                listOf(
-                    CustomAccessibilityAction(actionLabel) {
-                        latestCommit()
-                        true
-                    },
-                )
-        }.pointerInput(unreadCount, thresholdPx, config.hapticOnArm) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                var armed = false
-
-                fun updatePosition(position: Offset) {
-                    val travel = position - down.position
-                    val nextArmed = travel.getDistance() >= thresholdPx
-                    if (nextArmed && !armed && config.hapticOnArm) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-                    armed = nextArmed
-                    latestDragState(travel, armed)
-                }
-
-                val start =
-                    awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
-                        ?: return@awaitEachGesture
-                try {
-                    updatePosition(start.position)
-                    val released =
-                        drag(start.id) { change ->
-                            change.consume()
-                            updatePosition(change.position)
-                        }
-                    if (released && armed) {
-                        latestCommit()
-                    }
-                } finally {
-                    latestDragState(Offset.Zero, false)
-                }
-            }
-        }
-}
-
 /**
  * Drag the logical end panel in the fixed viewport. The start panel belongs to
- * ModalNavigationDrawer. Tolerates a right-handed thumb's natural diagonal arc
- * (`abs(dx) > abs(dy) * 0.8f` toward drawer open direction) and supports opening
- * smoothly from the right half of the screen while never claiming a startward
- * drawer gesture or a long press that is still selecting text.
+ * ModalNavigationDrawer. Uses [PointerEventPass.Main] so horizontal children
+ * (code blocks, wide tables, tool output) always win scrolling first, guards the
+ * trailing Android 14 system-back edge (`24.dp`), and requires strict horizontal
+ * dominance (`abs(dx) > dy * 1.15f`).
  * Positive deltas always point towards logical end.
  */
 @Composable
@@ -433,10 +346,13 @@ internal fun Modifier.hermesEdgeSwipeDrawer(
     val finish by rememberUpdatedState(onFinish)
     return pointerInput(owner, opening, sign) {
         val flingThresholdPx = 220.dp.toPx()
+        val systemBackGuardPx = 24.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val fromEndPx = if (rtl) down.position.x else size.width - down.position.x
-            val inEndHalf = fromEndPx <= size.width * 0.55f
+            if (opening && (fromEndPx < systemBackGuardPx || fromEndPx > size.width * 0.55f)) {
+                return@awaitEachGesture
+            }
             val tracker = VelocityTracker()
             tracker.addPosition(down.uptimeMillis, down.position)
             val slop = viewConfiguration.touchSlop
@@ -444,38 +360,7 @@ internal fun Modifier.hermesEdgeSwipeDrawer(
             var released = false
             try {
                 while (true) {
-                    val event =
-                        if (!dragging && opening && inEndHalf) {
-                            val initial = awaitPointerEvent(PointerEventPass.Initial)
-                            val initialChange =
-                                if (initial.changes.size == 1) {
-                                    initial.changes.firstOrNull { it.id == down.id }
-                                } else {
-                                    null
-                                }
-                            if (initialChange != null && !initialChange.isConsumed && initialChange.pressed) {
-                                val dx = (initialChange.position.x - down.position.x) * sign
-                                val dy = abs(initialChange.position.y - down.position.y)
-                                val elapsed = initialChange.uptimeMillis - down.uptimeMillis
-                                val diagonalPreempt =
-                                    dx < 0f &&
-                                        abs(dx) > dy * 0.8f &&
-                                        dy >= slop * 0.85f &&
-                                        hypot(dx, dy) >= slop &&
-                                        elapsed < viewConfiguration.longPressTimeoutMillis
-                                if (diagonalPreempt) {
-                                    initialChange.consume()
-                                    tracker.addPosition(initialChange.uptimeMillis, initialChange.position)
-                                    dragging = true
-                                    begin()
-                                    dragBy(dx)
-                                    continue
-                                }
-                            }
-                            awaitPointerEvent(PointerEventPass.Main)
-                        } else {
-                            awaitPointerEvent(if (dragging) PointerEventPass.Initial else PointerEventPass.Main)
-                        }
+                    val event = awaitPointerEvent(if (dragging) PointerEventPass.Initial else PointerEventPass.Main)
                     if (event.changes.size != 1) break
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!dragging && change.isConsumed) break
@@ -494,8 +379,9 @@ internal fun Modifier.hermesEdgeSwipeDrawer(
                         if (elapsed >= viewConfiguration.longPressTimeoutMillis) break
                         val distance = hypot(dx, dy)
                         if (distance < slop) continue
-                        if (abs(dx) <= dy * 0.8f) break
+                        if (abs(dx) <= dy * 1.15f) break
                         if (opening && dx >= 0f) break
+                        if (!opening && dx <= 0f) break
                         dragging = true
                         change.consume()
                         tracker.addPosition(change.uptimeMillis, change.position)

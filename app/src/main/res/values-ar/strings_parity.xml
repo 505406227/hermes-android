@@ -106,9 +106,9 @@
 
     <!-- Contextual guidance and language -->
     <string name="parity_hint_dismiss">إغلاق التلميح</string>
-    <string name="parity_hint_unread">اسحب حتى تظهر علامة صح، ثم أفلت لتمييز العنصر كمقروء.</string>
-    <string name="parity_hint_all">اسحب حتى تظهر علامة صح، ثم أفلت لتمييز الكل كمقروء.</string>
-    <string name="parity_hint_activity">اسحب إلى اليسار لأكثر من النصف لفتح نشاط المحادثة.</string>
+    <string name="parity_hint_unread">اسحب النقطة حتى تنفصل ثم أفلت لتمييز العنصر كمقروء.</string>
+    <string name="parity_hint_all">اسحب النقطة حتى تنفصل ثم أفلت لتمييز الكل كمقروء.</string>
+    <string name="parity_hint_activity">اسحب قليلًا إلى اليسار لفتح نشاط المحادثة.</string>
     <string name="parity_language_title">لغة التطبيق</string>
     <string name="parity_language_system">لغة النظام الافتراضية</string>
     <string name="parity_language_system_desc">يتبع لغة نظام Android (حاليًا: %1$s)</string>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Hermes" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">#F9F9F6</item>
+        <item name="android:windowSplashScreenBackground">#F9F9F6</item>
+    </style>
+</resources>

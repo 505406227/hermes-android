@@ -106,9 +106,9 @@
 
     <!-- Contextual guidance and language -->
     <string name="parity_hint_dismiss">关闭提示</string>
-    <string name="parity_hint_unread">继续拖动，出现对勾后松手，标为已读。</string>
-    <string name="parity_hint_all">继续拖动，出现对勾后松手，全部标为已读。</string>
-    <string name="parity_hint_activity">向左滑过一半，打开会话活动。</string>
+    <string name="parity_hint_unread">拉断红点后松手，标为已读。</string>
+    <string name="parity_hint_all">拉断红点后松手，全部标为已读。</string>
+    <string name="parity_hint_activity">向左轻滑即可打开会话活动。</string>
     <string name="parity_language_title">应用语言</string>
     <string name="parity_language_system">跟随系统</string>
     <string name="parity_language_system_desc">与 Android 系统应用语言保持一致（当前：%1$s）</string>

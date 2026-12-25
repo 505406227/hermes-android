@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
@@ -61,6 +64,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hermes.android.designsystem.HermesDesign
 import app.hermes.android.designsystem.HermesIcon
 import app.hermes.android.designsystem.HermesIconGlyph
+import app.hermes.android.designsystem.HermesShimmerBox
+import app.hermes.android.designsystem.HermesShimmerChatBubbles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -714,6 +719,7 @@ internal fun PhoneStartupPreview(
     onHandoffChanged: (PhoneStartupHandoff?) -> Unit = {},
     authorized: (String) -> Boolean = { true },
     onEnterChat: (() -> Unit)? = null,
+    fillHeight: Boolean = false,
     active: () -> Boolean,
 ) {
     val context = LocalContext.current.applicationContext
@@ -782,11 +788,20 @@ internal fun PhoneStartupPreview(
 
         fun current() = started == revision && currentActive() && foreground && unlocked
         try {
-            val snapshot = withContext(Dispatchers.IO) { PhoneStartupCache(context, home, lock) }
+            val loaded =
+                withContext(Dispatchers.IO) {
+                    val snapshot = PhoneStartupCache(context, home, lock)
+                    val resolution = snapshot.resolution
+                    if (resolution is PhoneStartupResolution.Unavailable) {
+                        return@withContext Triple(snapshot, null, resolution.reason)
+                    }
+                    val page = snapshot.history()
+                    Triple(snapshot, page, null)
+                }
             if (!current()) return@LaunchedEffect
-            val resolution = snapshot.resolution
-            if (resolution is PhoneStartupResolution.Unavailable) {
-                clear(resolution.reason)
+            val (snapshot, page, reason) = loaded
+            if (reason != null) {
+                clear(reason)
                 return@LaunchedEffect
             }
             val bot = checkNotNull(snapshot.destination).bot
@@ -796,10 +811,7 @@ internal fun PhoneStartupPreview(
             }
             unavailable = null
             cache = snapshot
-            history = null
-            val page = withContext(Dispatchers.IO) { snapshot.history() }
-            if (!current() || cache !== snapshot) return@LaunchedEffect
-            if (currentAuthorized(bot) && snapshot.allowed()) history = page else clear(deniedReason())
+            history = page
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -814,51 +826,82 @@ internal fun PhoneStartupPreview(
     val revoked = target != null && !authorized(target.bot)
     if (preview == null || target == null || revoked) {
         if (revoked) LaunchedEffect(preview) { if (cache === preview) clear(deniedReason()) }
-        val reason = if (revoked) PhoneStartupUnavailableReason.UNAUTHORIZED else unavailable ?: return
+        val reason = if (revoked) PhoneStartupUnavailableReason.UNAUTHORIZED else unavailable
+        if (reason == PhoneStartupUnavailableReason.LOCKED) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().testTag("local-cached-locked").padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("设备已锁定", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "解锁后才会显示本机草稿和历史记录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (canSwitchRemote && onSwitchRemote != null) {
+                        TextButton(
+                            onClick = onSwitchRemote,
+                            modifier = Modifier.testTag("local-switch-remote"),
+                        ) {
+                            Text("切到远端")
+                        }
+                    }
+                }
+            }
+            return
+        }
         val tag =
             when (reason) {
-                PhoneStartupUnavailableReason.LOCKED -> "local-cached-locked"
                 PhoneStartupUnavailableReason.UNAUTHORIZED -> "local-cached-unavailable"
                 PhoneStartupUnavailableReason.NO_CACHE -> "local-cached-empty"
+                null -> "local-cached-loading"
             }
-        val headline =
-            when (reason) {
-                PhoneStartupUnavailableReason.LOCKED -> "设备已锁定"
-                PhoneStartupUnavailableReason.UNAUTHORIZED -> "正在核对访问权限"
-                PhoneStartupUnavailableReason.NO_CACHE -> "暂无可提前显示的缓存"
-            }
-        val detail =
-            when (reason) {
-                PhoneStartupUnavailableReason.LOCKED -> "解锁后才会显示本机草稿和历史记录。"
-                PhoneStartupUnavailableReason.UNAUTHORIZED -> "权限确认前不会显示原有草稿或历史记录。"
-                PhoneStartupUnavailableReason.NO_CACHE -> "本机服务就绪后将自动进入对话。"
-            }
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        Column(
+            modifier =
+                (if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                    .testTag(tag),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(
-                Modifier.fillMaxWidth().testTag(tag).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(headline, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (canSwitchRemote && onSwitchRemote != null) {
+                HermesShimmerBox(modifier = Modifier.size(34.dp), shape = CircleShape)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.42f).height(14.dp), shape = RoundedCornerShape(6.dp))
+                    HermesShimmerBox(modifier = Modifier.fillMaxWidth(0.28f).height(10.dp), shape = RoundedCornerShape(6.dp))
+                }
+            }
+            if (fillHeight) {
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    HermesShimmerChatBubbles(modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.weight(1f))
+                }
+            } else {
+                HermesShimmerChatBubbles(modifier = Modifier.fillMaxWidth())
+            }
+            HermesShimmerBox(
+                modifier = Modifier.fillMaxWidth().height(76.dp),
+                shape = RoundedCornerShape(HermesDesign.dimens.radii.composer),
+            )
+            if (canSwitchRemote && onSwitchRemote != null) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                     TextButton(
                         onClick = onSwitchRemote,
-                        modifier = Modifier.testTag("local-switch-remote"),
+                        modifier = Modifier.heightIn(min = HandTarget).testTag("local-switch-remote"),
                     ) {
                         Text("切到远端")
                     }
                 }
             }
-        }
-        if (reason != PhoneStartupUnavailableReason.LOCKED && unlocked && questions != null) {
-            FirstQuestion(questions)
+            if (reason != null && unlocked && questions != null) {
+                FirstQuestion(questions)
+            }
         }
         return
     }
@@ -954,7 +997,7 @@ internal fun PhoneStartupPreview(
     val composerShape = RoundedCornerShape(HermesDesign.dimens.radii.composer)
 
     Column(
-        Modifier.fillMaxWidth().testTag("local-cached"),
+        (if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).testTag("local-cached"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -994,7 +1037,9 @@ internal fun PhoneStartupPreview(
                 )
             }
         }
-        history?.let { page ->
+        val activeHistory = history
+        if (activeHistory != null) {
+            val page = activeHistory
             val list = remember(preview, page) { LazyListState(page.initialAnchorIndex, page.initialOffset) }
             val scrollConnection =
                 remember(preview, page, list) {
@@ -1025,9 +1070,7 @@ internal fun PhoneStartupPreview(
             ReadingDensity {
                 LazyColumn(
                     modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
+                        (if (fillHeight) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().heightIn(max = 260.dp))
                             .testTag("local-cached-history")
                             .nestedScroll(scrollConnection),
                     state = list,
@@ -1062,6 +1105,8 @@ internal fun PhoneStartupPreview(
                     }
                 }
             }
+        } else if (fillHeight) {
+            Spacer(Modifier.weight(1f))
         }
         if (preview.editable) {
             val messageScale = LocalHermesAppearance.current.readingSize.factor
@@ -1173,7 +1218,7 @@ internal fun PhoneStartupPreview(
                         tint = scheme.onSurfaceVariant,
                     )
                     Text(
-                        "当前会话暂不可编辑，本机就绪后核对状态。",
+                        "当前会话暂不可编辑，就绪后可继续查看。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         maxLines = 2,

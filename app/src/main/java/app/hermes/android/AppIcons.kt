@@ -47,6 +47,7 @@ internal enum class AppIconName(
     ChevronRight(HermesIcon.ChevronRight),
     Check(HermesIcon.Check),
     Star(HermesIcon.Star),
+    StarFill(HermesIcon.StarFill),
     StarOff(HermesIcon.Unstar),
     Add(HermesIcon.Plus),
     Help(HermesIcon.Help),

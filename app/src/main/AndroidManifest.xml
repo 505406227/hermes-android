@@ -112,7 +112,7 @@
         android:localeConfig="@xml/locales_config"
         android:networkSecurityConfig="@xml/local_network"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@style/Theme.Hermes"
         android:usesCleartextTraffic="false">
 
         <provider

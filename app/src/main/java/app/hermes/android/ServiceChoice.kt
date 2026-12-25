@@ -5,21 +5,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,12 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hermes.android.gateway.PhoneProtocol
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class LocalServiceTemplate(
     val label: String,
@@ -84,18 +92,18 @@ internal val localServiceTemplates: List<LocalServiceTemplate> =
             app.hermes.android.gateway.Provider.API_MODE_ANTHROPIC_MESSAGES,
         ),
         LocalServiceTemplate(
-            "Gemini (官方插件 / 兼容地址)",
+            "Google Gemini",
             "https://generativelanguage.googleapis.com/v1beta/openai",
             ProviderTier.T2_OFFICIAL_PLUGIN,
         ),
-        LocalServiceTemplate("Groq (models.dev)", "https://api.groq.com/openai/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
-        LocalServiceTemplate("Mistral (models.dev)", "https://api.mistral.ai/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
-        LocalServiceTemplate("Together AI (models.dev)", "https://api.together.xyz/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("Groq", "https://api.groq.com/openai/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("Mistral", "https://api.mistral.ai/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
+        LocalServiceTemplate("Together AI", "https://api.together.xyz/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
         LocalServiceTemplate("硅基流动 (国际)", "https://api.siliconflow.com/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
         LocalServiceTemplate("硅基流动 (内地)", "https://api.siliconflow.cn/v1", ProviderTier.T3_MODELS_DEV_CATALOG),
         LocalServiceTemplate("火山引擎 Ark (内地)", "https://ark.cn-beijing.volces.com/api/v3", ProviderTier.T3_MODELS_DEV_CATALOG),
-        LocalServiceTemplate("百度千帆 (自定义兼容)", "https://qianfan.baidubce.com/v2", ProviderTier.T4_CUSTOM_COMPATIBLE),
-        LocalServiceTemplate("自定义 OpenAI / Anthropic 兼容", "", ProviderTier.T4_CUSTOM_COMPATIBLE),
+        LocalServiceTemplate("百度千帆", "https://qianfan.baidubce.com/v2", ProviderTier.T4_CUSTOM_COMPATIBLE),
+        LocalServiceTemplate("自定义接口地址", "", ProviderTier.T4_CUSTOM_COMPATIBLE),
     )
 
 internal val serviceTemplates: List<Pair<String, String>> =
@@ -171,18 +179,21 @@ internal fun ServiceChoice(
             }
             if (services.isNotEmpty()) HorizontalDivider()
             localServiceTemplates.forEach { template ->
+                val hostLabel = remember(template.baseUrl) { template.baseUrl.toHttpUrlOrNull()?.host }
                 DropdownMenuItem(
                     leadingIcon = { AppIcon(if (services.isEmpty()) AppIconName.Cloud else AppIconName.Add) },
                     text = {
                         Column {
                             Text(template.label)
-                            Text(
-                                template.tier.badgeLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (!hostLabel.isNullOrBlank()) {
+                                Text(
+                                    hostLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     },
                     onClick = {
@@ -195,6 +206,7 @@ internal fun ServiceChoice(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LocalModelChoice(
     model: String,
@@ -203,32 +215,20 @@ internal fun LocalModelChoice(
     onChange: (String) -> Unit,
 ) {
     val focus = LocalFocusManager.current
-    var menu by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    var sheetOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val matching = remember(query, models) { models.filter { it.contains(query.trim(), ignoreCase = true) } }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         OutlinedTextField(
             value = model,
-            onValueChange = {
-                onChange(it)
-                query = it
-                // A catalog arriving after the user moved on must not move the start button.
-                menu = !loading && models.isNotEmpty() && it.trim() !in models
-            },
+            onValueChange = { onChange(it) },
             label = { Text("模型") },
             singleLine = true,
-            shape = MaterialTheme.shapes.large,
+            shape = RoundedCornerShape(14.dp),
             isError = model.isNotEmpty() && !PhoneProtocol.modelId.matches(model.trim()),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .testTag("local-model")
-                    .onFocusChanged { if (!it.hasFocus) menu = false },
-            keyboardActions =
-                KeyboardActions(onDone = {
-                    menu = false
-                    focus.clearFocus()
-                }),
+            modifier = Modifier.fillMaxWidth().testTag("local-model"),
+            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
             trailingIcon = {
                 if (loading && !rememberReducedMotion()) {
                     CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
@@ -237,47 +237,94 @@ internal fun LocalModelChoice(
                         AppIconName.ChevronDown,
                         "选择模型",
                         {
-                            val show = !menu || matching.isEmpty()
                             focus.clearFocus()
                             query = ""
-                            menu = show
+                            sheetOpen = true
                         },
                         modifier = Modifier.testTag("local-choices"),
-                        selected = menu && matching.isNotEmpty(),
+                        selected = sheetOpen,
                     )
                 }
             },
         )
-        if (menu && matching.isNotEmpty()) {
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 226.dp).testTag("local-model-list")) {
-                    items(matching, key = { it }) { name ->
-                        Row(
+    }
+    if (sheetOpen && models.isNotEmpty()) {
+        ModalBottomSheet(
+            onDismissRequest = { sheetOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = scheme.surfaceContainer,
+            contentColor = scheme.onSurface,
+            dragHandle = { HermesBottomSheetHandle() },
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "选择模型",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                if (models.size > 6) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("搜索模型名") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (matching.isEmpty()) {
+                    Text(
+                        text = "没有匹配的模型",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable {
-                                    focus.clearFocus()
-                                    onChange(name)
-                                    menu = false
-                                    query = ""
-                                }.padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                name,
-                                Modifier.weight(1f),
-                                color =
-                                    if (model == name) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                            )
-                            if (model == name) AppIcon(AppIconName.Check)
+                                .heightIn(max = 360.dp)
+                                .testTag("local-model-list"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(matching, key = { it }) { name ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = HandTarget)
+                                    .clickable {
+                                        focus.clearFocus()
+                                        onChange(name)
+                                        sheetOpen = false
+                                        query = ""
+                                    }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    name,
+                                    Modifier.weight(1f),
+                                    color = if (model == name) scheme.primary else scheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (model == name) AppIcon(AppIconName.Check, tint = scheme.primary)
+                            }
                         }
                     }
                 }
+                Spacer(Modifier.height(4.dp))
             }
         }
     }
