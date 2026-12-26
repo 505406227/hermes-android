@@ -144,6 +144,59 @@ internal fun ConversationTools(
 private val directActions =
     listOf(ConversationActionId.Search, ConversationActionId.Share, ConversationActionId.Reference, ConversationActionId.Branches)
 
+/** A visible read-only preview is never a mutation target, including a chat opened from the archive. */
+internal fun SessionState.matchesChatMenu(
+    current: SessionState,
+    revision: Long,
+): Boolean = this === current && accessRevision == revision && !directoryViewOnly && !directoryLegacy && hostedRoomKey == null
+
+/** One opening of the chat menu. A stable sidebar key can outlive its physical session. */
+internal class ChatMenuTarget(
+    item: SessionSidebarItem?,
+    retain: ((String, Set<String>) -> () -> Boolean)?,
+) {
+    val physical = item?.takeIf { it.selected }?.let(::resolveSidebarPhysicalSessionId)
+    private val retained =
+        physical?.let { (profile, id) ->
+            val keys = item?.deletionReviewKeys().orEmpty() + profileSessionKey(profile, id)
+            retain?.invoke(profile, keys)
+        }
+
+    fun accepts(current: SessionSidebarItem?): Boolean =
+        physical != null &&
+            current != null &&
+            current.selected &&
+            resolveSidebarPhysicalSessionId(current) == physical &&
+            retained?.invoke() != false
+
+    fun applyShelf(
+        action: ShelfAction,
+        row: SessionSidebarItem?,
+        shelf: SessionShelf?,
+        mutations: SidebarMutationCallbacks,
+    ): Boolean {
+        if (row == null || !accepts(row)) return false
+        val current = resolveSidebarRowActionPolicy(row, false, mutations, shelf)
+        val archived = row.cloudArchived || shelf == SessionShelf.Archived
+        val pinned = row.cloudPinned || shelf == SessionShelf.Pinned
+        when (action) {
+            ShelfAction.Pin, ShelfAction.Unpin -> {
+                val next = action == ShelfAction.Pin
+                if (!current.canPin || archived || pinned == next) return false
+                val change = mutations.onCloudPin ?: return false
+                change(row, next)
+            }
+            ShelfAction.Archive, ShelfAction.Restore -> {
+                val next = action == ShelfAction.Archive
+                if (!current.canArchive || archived == next) return false
+                val change = mutations.onCloudArchive ?: return false
+                change(row, next)
+            }
+        }
+        return true
+    }
+}
+
 @Composable
 internal fun ChatOverflowMenu(
     actions: List<ConversationAction>,
@@ -159,27 +212,42 @@ internal fun ChatOverflowMenu(
     onToggleSplit: (() -> Unit)? = null,
     tools: @Composable (List<ConversationAction>, () -> Unit) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf<ChatMenuTarget?>(null) }
+    val shown = opening
+    val expanded = shown != null
     val mode = rememberInterfaceMode()
     var showAll by remember(mode) { mutableStateOf(false) }
     var showLayout by rememberSaveable { mutableStateOf(false) }
     var showTools by remember { mutableStateOf(false) }
     var showBrowser by remember { mutableStateOf(false) }
-    var edit by remember { mutableStateOf<ChatEdit?>(null) }
-    var editingId by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var edit by remember { mutableStateOf<Pair<ChatMenuTarget, ChatEdit>?>(null) }
+    var shelfChanged by remember { mutableStateOf(false) }
+
+    fun currentShelf(row: SessionSidebarItem?): SessionShelf? =
+        row?.let { current -> organization.entries.firstOrNull { it.matches(current) }?.shelf }
+
     // Resolve against the same permission-filtered row as the list only while the menu is in use.
-    val row = if (expanded || edit != null) target() else null
-    val physical = row?.let(::resolveSidebarPhysicalSessionId)
-    val item = row?.takeIf { physical != null }
-    val shelf = item?.let { current -> organization.entries.firstOrNull { it.matches(current) }?.shelf }
+    val item = (shown ?: edit?.first)?.let { owner -> target()?.takeIf(owner::accepts) }
+    val shelf = currentShelf(item)
     val policy = resolveSidebarRowActionPolicy(item, false, mutations, shelf)
     val archived = item?.cloudArchived == true || shelf == SessionShelf.Archived
     val pinned = item?.cloudPinned == true || shelf == SessionShelf.Pinned
     val focused = directActions.mapNotNull { id -> actions.singleOrNull { it.id == id } }
 
+    fun consume(): Boolean {
+        if (shown == null || opening !== shown) return false
+        opening = null
+        return true
+    }
+
     fun request(next: ChatEdit) {
-        editingId = physical
-        edit = next
+        if (shown != null && consume()) edit = shown to next
+    }
+
+    fun organize(action: ShelfAction) {
+        if (shown == null || !consume()) return
+        val current = target()
+        if (!shown.applyShelf(action, current, currentShelf(current), mutations)) shelfChanged = true
     }
 
     Box {
@@ -189,13 +257,12 @@ internal fun ChatOverflowMenu(
             contentDescription = "更多会话操作",
             onClick = {
                 showAll = false
-                expanded = !expanded
+                opening = if (opening == null) ChatMenuTarget(target(), mutations.retainEdit) else null
             },
         )
-        ContextActionMenu(expanded, { expanded = false }) {
+        ContextActionMenu(expanded, { consume() }) {
             ContextActionItem("新对话", simpleIcon(AppIconName.NewChat)) {
-                expanded = false
-                onNewChat()
+                if (consume()) onNewChat()
             }
             for (action in focused) {
                 val label =
@@ -205,30 +272,28 @@ internal fun ChatOverflowMenu(
                         else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
-                    expanded = false
-                    action.onClick()
+                    if (consume()) action.onClick()
                 }
             }
             ContextActionItem("对话工具", simpleIcon(AppIconName.Tool)) {
-                expanded = false
-                showTools = true
+                if (consume()) showTools = true
             }
             // Keep active controls reachable even when the user prefers a short menu.
             if (splitOpen && onToggleSplit != null) {
                 ContextActionItem("关闭分屏", simpleIcon(AppIconName.SplitV)) {
-                    expanded = false
-                    onToggleSplit()
+                    if (consume()) onToggleSplit()
                 }
             }
             if (bubbleOpen && onBubble != null) {
                 ContextActionItem("关闭气泡", R.drawable.ic_session_bubble) {
-                    expanded = false
-                    onBubble()
+                    if (consume()) onBubble()
                 }
             }
             HorizontalDivider()
             if (mode == InterfaceMode.Simple && !showAll) {
-                ContextActionItem("展开全部操作", simpleIcon(AppIconName.ChevronDown)) { showAll = true }
+                ContextActionItem("展开全部操作", simpleIcon(AppIconName.ChevronDown)) {
+                    if (shown != null && opening === shown) showAll = true
+                }
                 return@ContextActionMenu
             }
             for (action in focused) {
@@ -239,37 +304,34 @@ internal fun ChatOverflowMenu(
                         else -> continue
                     }
                 ContextActionItem(label, action.iconRes) {
-                    expanded = false
-                    action.onClick()
+                    if (consume()) action.onClick()
                 }
             }
             if (!splitOpen && onToggleSplit != null) {
                 ContextActionItem("分屏查看", simpleIcon(AppIconName.SplitV)) {
-                    expanded = false
-                    onToggleSplit()
+                    if (consume()) onToggleSplit()
                 }
             }
             if (!bubbleOpen && onBubble != null) {
                 ContextActionItem("悬浮气泡", R.drawable.ic_session_bubble) {
-                    expanded = false
-                    onBubble()
+                    if (consume()) onBubble()
                 }
             }
             if (mode == InterfaceMode.Advanced && !showAll) {
-                ContextActionItem("整理与更多操作", simpleIcon(AppIconName.ChevronDown)) { showAll = true }
+                ContextActionItem("整理与更多操作", simpleIcon(AppIconName.ChevronDown)) {
+                    if (shown != null && opening === shown) showAll = true
+                }
                 return@ContextActionMenu
             }
             if (policy.canRename) {
                 ContextActionItem("重命名", R.drawable.ic_edit) {
-                    expanded = false
                     request(ChatEdit.Rename)
                 }
             }
             val restriction = policy.shelfIssue?.let { " · ${it.label}" }.orEmpty()
             if (item != null && !archived && (policy.canPin || policy.shelfIssue != null)) {
                 ContextActionItem((if (pinned) "取消置顶" else "置顶会话") + restriction, R.drawable.ic_pin, enabled = policy.canPin) {
-                    expanded = false
-                    mutations.onCloudPin?.invoke(item, !pinned)
+                    organize(if (pinned) ShelfAction.Unpin else ShelfAction.Pin)
                 }
             }
             if (item != null && (policy.canArchive || policy.shelfIssue != null)) {
@@ -278,32 +340,24 @@ internal fun ChatOverflowMenu(
                     R.drawable.ic_archive,
                     enabled = policy.canArchive,
                 ) {
-                    expanded = false
-                    mutations.onCloudArchive?.invoke(item, !archived)
+                    organize(if (archived) ShelfAction.Restore else ShelfAction.Archive)
                 }
             }
             ContextActionItem("浏览器", R.drawable.ic_browser) {
-                expanded = false
-                showBrowser = true
+                if (consume()) showBrowser = true
             }
             ContextActionItem("最近对话和栏目", simpleIcon(AppIconName.Comment)) {
-                expanded = false
-                onRecents()
+                if (consume()) onRecents()
             }
             ContextActionItem("功能目录", simpleIcon(AppIconName.Menu)) {
-                expanded = false
-                onDirectory()
+                if (consume()) onDirectory()
             }
             ContextActionItem("菜单布局 · ${mode.label}", HermesIcon.Mode.drawableRes) {
-                if (expanded) {
-                    expanded = false
-                    showLayout = true
-                }
+                if (consume()) showLayout = true
             }
             if (policy.canDelete) {
                 HorizontalDivider()
                 ContextActionItem("删除会话", R.drawable.ic_delete, destructive = true) {
-                    expanded = false
                     request(ChatEdit.Delete)
                 }
             }
@@ -312,8 +366,21 @@ internal fun ChatOverflowMenu(
     if (showLayout) InterfacePresetDialog { showLayout = false }
     if (showBrowser) BrowserDialog { showBrowser = false }
     if (showTools) tools(actions.filterNot { it.id in directActions }) { showTools = false }
-    val operation = edit ?: return
-    SessionEditDialog(operation, item, editingId, mutations, policy) { edit = null }
+    if (shelfChanged) SessionChangedDialog { shelfChanged = false }
+    val (owner, operation) = edit ?: return
+    SessionEditDialog(
+        operation,
+        item,
+        owner.physical,
+        mutations,
+        policy,
+        recheck = { review ->
+            val current = target()
+            current?.takeIf {
+                owner.accepts(it) && review.allows(it, resolveSidebarRowActionPolicy(it, false, mutations, currentShelf(it)))
+            }
+        },
+    ) { edit = null }
 }
 
 /** A stable sidebar key can move to another physical tip after compression. */
@@ -349,6 +416,17 @@ internal class SessionEditReview(
 }
 
 @Composable
+private fun SessionChangedDialog(dismiss: () -> Unit) {
+    HermesConfirmDialog(
+        title = "会话状态已变化",
+        impact = "请核对会话列表，再重新选择操作。",
+        confirmLabel = "知道了",
+        onConfirm = dismiss,
+        onDismiss = dismiss,
+    )
+}
+
+@Composable
 internal fun SessionEditDialog(
     operation: ChatEdit,
     item: SessionSidebarItem?,
@@ -359,6 +437,7 @@ internal fun SessionEditDialog(
     onSaved: () -> Unit = {},
     deleteTitle: String = "删除会话？",
     deleteLabel: String = "删除",
+    recheck: ((SessionEditReview) -> SessionSidebarItem?)? = null,
     dismiss: () -> Unit,
 ) {
     val deleting = operation == ChatEdit.Delete
@@ -368,13 +447,7 @@ internal fun SessionEditDialog(
     if (item == null || !current) {
         // Once withdrawn, a confirmation cannot reappear when access or an old row returns.
         SideEffect { expired = true }
-        HermesConfirmDialog(
-            title = "会话状态已变化",
-            impact = "请核对会话列表，再重新选择操作。",
-            confirmLabel = "知道了",
-            onConfirm = { dismiss() },
-            onDismiss = { dismiss() },
-        )
+        SessionChangedDialog(dismiss)
         return
     }
     val scope = rememberCoroutineScope()
@@ -398,12 +471,18 @@ internal fun SessionEditDialog(
         dismiss()
     }
 
-    fun submit() {
-        if (!current || !canSubmit()) return
-        if (!review.allows(item, policy)) {
+    fun canWrite(): Boolean {
+        val latest = if (recheck == null) item else recheck(review)
+        if (!current || latest == null || !review.allows(item, policy)) {
             expired = true
-            return
+            return false
         }
+        // Let the refreshed title and overwrite warning render before accepting another tap.
+        return deleting || latest.title == item.title
+    }
+
+    fun submit() {
+        if (!canSubmit() || !canWrite()) return
         val requested = title.trim()
         busy = true
         error = null
@@ -411,10 +490,7 @@ internal fun SessionEditDialog(
         scope.launch {
             val result =
                 try {
-                    if (!current || !review.allows(item, policy)) {
-                        expired = true
-                        return@launch
-                    }
+                    if (!canWrite()) return@launch
                     if (deleting) {
                         mutations.onDelete?.invoke(item)
                     } else {

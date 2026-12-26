@@ -10964,11 +10964,17 @@ internal fun Root(
                                                     taskAccess.resolve(item.source.location, sameTurn = true) !== session
                                             }
 
+                                    val menuRevision = session.accessRevision
+
                                     fun currentChatItem(): SessionSidebarItem? =
-                                        if (currentRoom != null ||
+                                        if (!state.logged ||
+                                            state.authGeneration != uiAuth ||
+                                            !session.matchesChatMenu(state.current, menuRevision) ||
+                                            !profiles.directoryVerified ||
+                                            isSessionDenied(session) ||
+                                            !canListSessions(session.botProfile) ||
+                                            currentRoom != null ||
                                             !showSessionHistory ||
-                                            session.directoryViewOnly ||
-                                            session.directoryLegacy ||
                                             session.botProfile !in verifiedRoutes
                                         ) {
                                             null

@@ -10,6 +10,7 @@ import org.commonmark.node.BlockQuote
 import org.commonmark.node.BulletList
 import org.commonmark.node.Code
 import org.commonmark.node.Emphasis
+import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.HardLineBreak
 import org.commonmark.node.Heading
 import org.commonmark.node.HtmlBlock
@@ -17,6 +18,7 @@ import org.commonmark.node.HtmlInline
 import org.commonmark.node.Image
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
+import org.commonmark.node.LinkReferenceDefinition
 import org.commonmark.node.ListBlock
 import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
@@ -117,8 +119,10 @@ internal data class AssistantRichBlock(
             plainSource -> listOf(AssistantRun(source.substring(start, visible)))
             // Only parse the currently revealed part of this paragraph. This also handles still-open
             // delimiters, entity references and link labels whose destinations have not arrived.
-            else -> visibleProseRuns(source.substring(lineStart, visible))
+            else -> revealProse(source.substring(lineStart, visible), isContinuation(source))
         }
+
+    fun isContinuation(source: String): Boolean = lineStart > 0 && source[lineStart - 1] != '\n' && source[lineStart - 1] != '\r'
 
     fun shift(offset: Int): AssistantRichBlock =
         if (offset == 0) {
@@ -133,18 +137,31 @@ internal data class AssistantRichBlock(
         }
 }
 
+// A closing display and the rest of its line share a Markdown paragraph. Give a partial
+// tail the same inline context so a literal "- ", "# " or indentation cannot open a block.
+internal fun revealProse(
+    fragment: String,
+    continuation: Boolean,
+    cache: IncrementalProseRuns? = null,
+): List<AssistantRun> {
+    val input = if (continuation) "x$fragment" else fragment
+    val runs = cache?.runsFor(input) ?: visibleProseRuns(input)
+    if (!continuation || runs.isEmpty()) return runs
+    val head = runs.first()
+    return if (head.text.length == 1) runs.drop(1) else listOf(head.copy(text = head.text.drop(1))) + runs.drop(1)
+}
+
 /** The full block already owns its previews and images. A partial paragraph only needs its inline runs. */
 internal fun visibleProseRuns(fragment: String): List<AssistantRun> {
     if (fragment.isBlank()) return emptyList()
     val masked = maskInlineMathForMarkdown(fragment)
-    val parseInput = masked?.text ?: fragment
-    val tree = (if (masked != null) assistantInlineSpanParser else assistantMarkdownParser).parse(parseInput)
+    val tree = masked?.document ?: assistantMarkdownParser.parse(fragment)
     val only = tree.firstChild
     if ((only is Paragraph || only is Heading) && only.next == null && only.sourceSpans.isNotEmpty()) {
         val cursor = masked?.let(::MaskedMathCursor)
         return inlineRuns(only, mathCursor = cursor)
     }
-    return assistantRichBlocks(fragment, if (masked == null) tree else assistantMarkdownParser.parse(fragment)).flatMap { it.runs }
+    return assistantRichBlocks(fragment, if (masked == null) tree else null).flatMap { it.runs }
 }
 
 /**
@@ -197,7 +214,7 @@ internal class IncrementalProseRuns {
                 val tailMasked = maskInlineMathForMarkdown(tail)
                 val tailTree =
                     if (tailMasked != null) {
-                        assistantInlineSpanParser.parse(tailMasked.text)
+                        tailMasked.document
                     } else {
                         parseTailForCheckpoints(tail)
                     }
@@ -210,7 +227,7 @@ internal class IncrementalProseRuns {
                     lastFragment = fragment
                     lastRuns = merged
                     canFastAppend =
-                        tailMasked == null &&
+                        tailMasked?.hasDisplay != true &&
                         only is Paragraph &&
                         merged.lastOrNull()?.style == PlainInlineStyle &&
                         isSafeTailChar(fragment.last())
@@ -231,22 +248,20 @@ internal class IncrementalProseRuns {
         fullParses++
         totalParsedChars += fragment.length
         val masked = maskInlineMathForMarkdown(fragment)
-        val parseInput = masked?.text ?: fragment
         val useInlineSpans =
             masked != null || (fragment.length >= INLINE_CHECKPOINT_MIN_LENGTH && isEligibleForInlineSeal(fragment))
-        val tree = (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(parseInput)
+        val tree = masked?.document ?: (if (useInlineSpans) assistantInlineSpanParser else assistantMarkdownParser).parse(fragment)
         val only = tree.firstChild
         val runs =
             if ((only is Paragraph || only is Heading) && only.next == null && only.sourceSpans.isNotEmpty()) {
-                val rawRuns = inlineRuns(only)
-                if (masked != null) unmaskInlineMathRuns(rawRuns, masked) else rawRuns
+                inlineRuns(only, mathCursor = masked?.let(::MaskedMathCursor))
             } else {
-                assistantRichBlocks(fragment, if (masked == null) tree else assistantMarkdownParser.parse(fragment)).flatMap { it.runs }
+                assistantRichBlocks(fragment, if (masked == null) tree else null).flatMap { it.runs }
             }
         lastFragment = fragment
         lastRuns = runs
         canFastAppend =
-            masked == null &&
+            masked?.hasDisplay != true &&
             (only is Paragraph || only is Heading) &&
             only.next == null &&
             only.sourceSpans.isNotEmpty() &&
@@ -308,6 +323,7 @@ internal fun canParseWithSealedPrefix(
     for (i in sealedEnd until fragment.length) {
         val c = fragment[i]
         if (c == '\r' || c == '|' || c == '<') return false
+        if (c == '\n' && startsWithLatexBlockDelimiter(fragment, i + 1, fragment.length)) return false
         if (c == ']' && i + 1 < fragment.length && fragment[i + 1] == ':') return false
         if (c == '`' && i + 2 < fragment.length && fragment[i + 1] == '`' && fragment[i + 2] == '`') return false
         if (c == '~' && i + 2 < fragment.length && fragment[i + 1] == '~' && fragment[i + 2] == '~') return false
@@ -424,7 +440,9 @@ private fun isInlineSealSeparator(c: Char): Boolean =
     c == ' ' || c == '\n' || c == '。' || c == '，' || c == '；' || c == '！' || c == '？' || c == '、'
 
 private fun isSafeStartOfTail(c: Char): Boolean =
-    (c in 'A'..'Z') || (c in 'a'..'z') || (c.code >= 0x80 && !c.isWhitespace() && c != '\uFFFD' && !c.isLowSurrogate())
+    (c in 'A'..'Z') ||
+        (c in 'a'..'z') ||
+        (c.code >= 0x80 && c !in '\uE000'..'\uF8FF' && !c.isWhitespace() && c != '\uFFFD' && !c.isLowSurrogate())
 
 internal fun isSafeTailChar(c: Char): Boolean =
     (c in 'A'..'Z') ||
@@ -432,7 +450,7 @@ internal fun isSafeTailChar(c: Char): Boolean =
         (c in '0'..'9') ||
         c == ',' ||
         c == '?' ||
-        (c.code >= 0x80 && !c.isWhitespace() && c != '\uFFFD' && !c.isHighSurrogate())
+        (c.code >= 0x80 && c !in '\uE000'..'\uF8FF' && !c.isWhitespace() && c != '\uFFFD' && !c.isHighSurrogate())
 
 /**
  * True when appending `source[start until end]` onto a safe tail character cannot change
@@ -649,11 +667,32 @@ internal fun classifyAssistantImage(
     }
 }
 
-private const val MATH_MASK_START = '\uE000'
-private const val MATH_MASK_BODY = '\uE001'
-private const val MATH_MASK_END = '\uE002'
-private const val ESCAPED_DOLLAR_A = '\uE003'
-private const val ESCAPED_DOLLAR_B = '\uE004'
+// CommonMark may decode a numeric reference into the same character as a private marker.
+// Select three characters absent from both representations, without changing user text.
+private val maskEntity = Regex("&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));")
+
+private fun mathMaskBase(source: String): Char? {
+    val first = 0xE000
+    if ("&#" !in source && source.none { it.code in first..first + 2 }) return first.toChar()
+    val used = java.util.BitSet()
+
+    fun record(code: Int) {
+        if (code in first..0xF8FF || code in 0x3400..0x4DBF) used.set(code)
+    }
+    for (c in source) record(c.code)
+    for (match in maskEntity.findAll(source)) {
+        val hex = match.groups[1]?.value
+        record(hex?.toInt(16) ?: match.groupValues[2].toInt())
+    }
+    // Even a document enumerating every private-use glyph can contain math. If needed,
+    // use three absent, non-syntax BMP letters instead. Never overwrite actual user text.
+    for (range in listOf(first..0xF8FD, 0x3400..0x4DBD)) {
+        for (offset in range) {
+            if (!used[offset] && !used[offset + 1] && !used[offset + 2]) return offset.toChar()
+        }
+    }
+    return null
+}
 
 internal data class MaskedMathSpan(
     val start: Int,
@@ -664,14 +703,33 @@ internal data class MaskedMathSpan(
 internal class MaskedInlineMath(
     val text: String,
     val spans: List<MaskedMathSpan>,
-    val hasEscapedDollar: Boolean = false,
-)
+    val hasDisplay: Boolean,
+    val source: String,
+    val marker: Char,
+) {
+    val document by lazy(LazyThreadSafetyMode.NONE) { assistantInlineSpanParser.parse(text) }
+}
 
 internal class MaskedMathCursor(
     private val masked: MaskedInlineMath,
 ) {
-    private val byOffset = masked.spans.associateBy { it.start }
     private var index = 0
+
+    fun htmlLiteral(node: HtmlInline): String {
+        val spans = node.sourceSpans
+        if (spans.size < 2) return node.literal
+        val first = spans.first().inputIndex
+        val end = spans.last().let { it.inputIndex + it.length }
+        // A source span excludes indentation after a soft break. Preserve that indentation
+        // without inserting container syntax such as the > of a block quote.
+        for (part in 1 until spans.size) {
+            val previous = spans[part - 1]
+            for (p in previous.inputIndex + previous.length until spans[part].inputIndex) {
+                if (!masked.source[p].isWhitespace()) return node.literal
+            }
+        }
+        return masked.source.substring(first, end)
+    }
 
     fun advancePast(offset: Int) {
         while (index < masked.spans.size && masked.spans[index].end <= offset) {
@@ -683,31 +741,24 @@ internal class MaskedMathCursor(
         text: String,
         textOffset: Int = -1,
     ): String {
-        if (MATH_MASK_START !in text && ESCAPED_DOLLAR_A !in text) return text
+        if (masked.spans.isEmpty() || masked.marker !in text) return text
+        if (textOffset >= 0) advancePast(textOffset)
         val out = StringBuilder(text.length)
         var i = 0
         while (i < text.length) {
-            if (text[i] == ESCAPED_DOLLAR_A && i + 1 < text.length && text[i + 1] == ESCAPED_DOLLAR_B) {
-                out.append("\\$")
-                i += 2
-                continue
-            }
-            if (text[i] == MATH_MASK_START) {
+            if (text[i] == masked.marker) {
                 var end = i + 1
-                while (end < text.length && text[end] == MATH_MASK_BODY) end++
-                if (end < text.length && text[end] == MATH_MASK_END) {
+                while (end < text.length && text[end] == masked.marker + 1) end++
+                val complete = end < text.length && text[end] == masked.marker + 2
+                if (complete || end == i + 1) {
+                    // A one-character line inside a display uses a single marker.
+                    if (!complete) end = i
                     val mLen = end - i + 1
-                    val exact = if (textOffset >= 0) byOffset[textOffset + i] else null
-                    val replacement =
-                        if (exact != null && exact.raw.length == mLen) {
-                            while (index < masked.spans.size && masked.spans[index].start < exact.end) index++
-                            exact.raw
-                        } else {
-                            while (index < masked.spans.size && masked.spans[index].raw.length != mLen) index++
-                            val candidate = masked.spans.getOrNull(index)
-                            if (candidate != null) index++
-                            candidate?.raw
-                        }
+                    // Input offsets before a marker may shrink when entities are decoded.
+                    // Walk the original spans in document order rather than indexing decoded text.
+                    while (index < masked.spans.size && masked.spans[index].raw.length != mLen) index++
+                    val replacement = masked.spans.getOrNull(index)?.raw
+                    if (replacement != null) index++
                     if (replacement != null) {
                         out.append(replacement)
                     } else {
@@ -730,7 +781,7 @@ internal fun unmaskInlineMathRuns(
 ): List<AssistantRun> {
     val cursor = MaskedMathCursor(masked)
     return runs.map { run ->
-        if (!run.style.code && (MATH_MASK_START in run.text || ESCAPED_DOLLAR_A in run.text)) {
+        if (!run.style.code && masked.marker in run.text) {
             run.copy(text = cursor.unmask(run.text))
         } else {
             run
@@ -738,437 +789,597 @@ internal fun unmaskInlineMathRuns(
     }
 }
 
-private fun scanBalancedEnd(
+/**
+ * Ask CommonMark which characters belong to literal or structural syntax before we mask any math.
+ * The source spans use UTF-16 offsets. A second parse of same-length placeholders can therefore
+ * use the original offsets even across entities, non-BMP letters and nested containers.
+ */
+private class MarkdownMathRegions(
     source: String,
-    openIndex: Int,
-    openChar: Char,
-    closeChar: Char,
-): Int {
-    var depth = 0
-    var i = openIndex
-    val n = source.length
-    while (i < n) {
-        val c = source[i]
-        if (c == '\n') return -1
-        if (c == '\\' && i + 1 < n) {
-            i += 2
-            continue
-        }
-        if (c == openChar) {
-            depth++
-        } else if (c == closeChar) {
-            depth--
-            if (depth == 0) return i
-        }
-        i++
-    }
-    return -1
-}
+    blocks: Node?,
+    inlineTree: Node? = null,
+) {
+    private val marks = ByteArray(source.length)
 
-private fun scanLinkDestinationEnd(
-    source: String,
-    openParen: Int,
-): Int {
-    var i = openParen + 1
-    val n = source.length
-    var parenDepth = 1
-    var inAngles = false
-    var quoteChar = '\u0000'
-    while (i < n) {
-        val c = source[i]
-        if (c == '\n') return -1
-        if (c == '\\' && i + 1 < n) {
-            i += 2
-            continue
-        }
-        when {
-            quoteChar != '\u0000' -> if (c == quoteChar) quoteChar = '\u0000'
-            inAngles -> if (c == '>') inAngles = false
-            c == '<' -> inAngles = true
-            c == '"' || c == '\'' -> quoteChar = c
-            c == '(' -> parenDepth++
-            c == ')' -> {
-                parenDepth--
-                if (parenDepth == 0) return i
+    private val containerLimits = mutableMapOf<Int, Int>()
+    private var barrier = -1
+
+    // Reuse the original tree if no confirmed pair needs masking.
+    val original =
+        inlineTree
+            ?: if ("$$" in source || "\\[" in source || "\\begin{" in source || source.any { it == '<' || it == '`' || it == ']' }) {
+                assistantInlineSpanParser.parse(source)
+            } else {
+                blocks ?: assistantMarkdownParser.parse(source)
+            }
+
+    init {
+        val pending = ArrayDeque<Node>()
+        // Two TeX opening quotation marks in separate expressions otherwise form one
+        // Markdown Code node, hiding both end delimiters and any real code in between.
+        val quotes = if (inlineTree == null) neutralizeTexQuotes(source) else source
+        pending.addLast(if (quotes === source) original else assistantInlineSpanParser.parse(quotes))
+        while (pending.isNotEmpty()) {
+            val node = pending.removeLast()
+            val spans = node.sourceSpans
+            if (spans.isNotEmpty()) {
+                val first = spans.first().inputIndex
+                val end = spans.last().let { it.inputIndex + it.length }
+                when (node) {
+                    is Heading, is ThematicBreak, is TableBlock, is BlockQuote, is OrderedList -> marks[first] = BLOCK
+                    is BulletList -> if (!signedMathContinuations(node, source)) marks[first] = BLOCK
+                    is HtmlInline, is Code -> {
+                        // A complete formula may contain <T> or TeX quotes. A delimiter inside
+                        // real Markdown syntax can never start or end such a formula.
+                        val soft = node is HtmlInline || source.startsWith("``", first)
+                        marks.fill(if (soft) CONTAINED else LITERAL, first, end)
+                        continue
+                    }
+                    is FencedCodeBlock, is IndentedCodeBlock, is HtmlBlock,
+                    is Image, is LinkReferenceDefinition,
+                    -> {
+                        marks.fill(LITERAL, first, end)
+                        continue
+                    }
+                    is Link -> {
+                        // An autolink, shortcut or collapsed reference reuses its visible label as
+                        // the destination or lookup key. Only explicit links have a separate label.
+                        val labelEnd =
+                            node.lastChild
+                                ?.sourceSpans
+                                ?.lastOrNull()
+                                ?.let { it.inputIndex + it.length }
+                        if (source[first] != '[' ||
+                            labelEnd == null ||
+                            labelEnd + 1 >= end ||
+                            source.startsWith("][]", labelEnd)
+                        ) {
+                            val reference = source[first] == '[' && labelEnd != null
+                            marks.fill(if (reference) CONTAINED else LITERAL, first, end)
+                            continue
+                        }
+                        // In TeX f[x](t) is a subexpression, not an actionable URL.
+                        val kind = if (safeAssistantUrl(node.destination) == null) CONTAINED else LITERAL
+                        marks[first] = kind
+                        marks.fill(kind, labelEnd, end)
+                    }
+                    is Paragraph -> {
+                        val parentEnd =
+                            node.parent
+                                ?.sourceSpans
+                                ?.lastOrNull()
+                                ?.let { it.inputIndex + it.length }
+                        for (span in spans) {
+                            // A paragraph inside a quote or list starts *after* its container prefix.
+                            if (span.length == 0) continue
+                            marks[span.inputIndex] = PARAGRAPH
+                            if (parentEnd != null &&
+                                startsWithLatexBlockDelimiter(source, span.inputIndex, span.inputIndex + span.length)
+                            ) {
+                                containerLimits[span.inputIndex] = parentEnd
+                            }
+                        }
+                    }
+                }
+            }
+            var child = node.lastChild
+            while (child != null) {
+                pending.addLast(child)
+                child = child.previous
             }
         }
-        i++
     }
-    return -1
-}
 
-private fun isLinkReferenceDefinitionLine(
-    source: String,
-    start: Int,
-    lineEnd: Int,
-): Boolean {
-    var j = start
-    var spaces = 0
-    while (j < lineEnd && source[j] == ' ' && spaces < 3) {
-        j++
-        spaces++
-    }
-    if (j >= lineEnd || source[j] != '[') return false
-    var k = j + 1
-    while (k < lineEnd && source[k] != ']') {
-        if (source[k] == '\\' && k + 1 < lineEnd) {
-            k += 2
-            continue
+    fun containerEnd(start: Int): Int = containerLimits[start] ?: marks.size
+
+    fun protectedAt(offset: Int): Boolean = marks[offset] == LITERAL || marks[offset] == CONTAINED
+
+    // Calls are in source order. Never scan an unmatched suffix once per opening token.
+    fun canEnclose(
+        start: Int,
+        close: Int,
+        end: Int,
+    ): Boolean {
+        if (protectedAt(start) || protectedAt(close) || protectedAt(end - 1)) return false
+        if (barrier <= start) {
+            barrier = start + 1
+            while (barrier < marks.size && marks[barrier] != LITERAL && marks[barrier] != BLOCK) barrier++
         }
-        if (source[k] == '\n') return false
-        k++
+        return end <= barrier
     }
-    return k > j + 1 && k + 1 < lineEnd && source[k] == ']' && source[k + 1] == ':'
-}
 
-private fun scanAngleTagOrAutolinkEnd(
-    source: String,
-    openAngle: Int,
-): Int {
-    val n = source.length
-    if (openAngle + 2 >= n) return -1
-    val next = source[openAngle + 1]
-    val isHtmlStart = next.isLetter() || next == '/' || next == '!' || next == '?'
-    if (!isHtmlStart) return -1
-    val close = source.indexOf('>', openAngle + 1)
-    if (close < 0) return -1
-    val newline = source.indexOf('\n', openAngle + 1)
-    if (newline in 0 until close) return -1
-    if (source.indexOf('<', openAngle + 1) in 0 until close) return -1
-    val inner = source.substring(openAngle + 1, close)
-    // Autolink (scheme: or email@) has no whitespace; HTML tag starts with /[A-Za-z], !, or ?.
-    if (next == '/' || next == '!' || next == '?') return close
-    val isAutolink = inner.none { it.isWhitespace() } && (':' in inner || '@' in inner)
-    val isTag = next.isLetter() && (inner.length == 1 || inner[1].isWhitespace() || inner[1] == '/' || inner[1].isLetterOrDigit())
-    return if (isAutolink || isTag) close else -1
-}
-
-private fun skipQuotePrefix(
-    source: String,
-    start: Int,
-    lineEnd: Int,
-): Int {
-    var pos = start
-    while (pos < lineEnd) {
-        var j = pos
-        var spaces = 0
-        while (j < lineEnd && source[j] == ' ' && spaces < 3) {
-            j++
-            spaces++
-        }
-        if (j < lineEnd && source[j] == '>') {
-            j++
-            if (j < lineEnd && source[j] == ' ') j++
-            pos = j
-        } else {
-            break
-        }
-    }
-    return pos
-}
-
-private fun unclosedDisplayMathCloserOnLine(trimmed: String): String? {
-    val opener =
-        when {
-            trimmed.startsWith("$$") -> "$$"
-            trimmed.startsWith("\\[") -> "\\]"
-            else -> matchingStandaloneEnvName(trimmed)?.let { "\\end{$it}" }
-        } ?: return null
-    val closeIdx =
-        when (opener) {
-            "$$" -> trimmed.indexOf("$$", 2)
-            "\\]" -> trimmed.indexOf("\\]", 2)
-            else -> trimmed.indexOf(opener)
-        }
-    return if (closeIdx < 0) opener else null
-}
-
-/**
- * Replaces single-line inline math spans (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`), escaped
- * `\$`, and multi-line display-math interiors outside fenced/indented code, inline code, link
- * reference definitions, images, autolinks, HTML tags, and link destinations with exact same-length
- * private-use placeholders so CommonMark never strips backslashes or splits `_`, `*`, or `+`.
- */
-internal fun maskInlineMathForMarkdown(source: String): MaskedInlineMath? {
-    if ('$' !in source && "\\(" !in source && "\\[" !in source && "\\begin{" !in source) return null
-    if (MATH_MASK_START in source ||
-        MATH_MASK_BODY in source ||
-        MATH_MASK_END in source ||
-        ESCAPED_DOLLAR_A in source ||
-        ESCAPED_DOLLAR_B in source
-    ) {
-        return null
-    }
-    val n = source.length
-    val buf = StringBuilder(n)
-    val spans = mutableListOf<MaskedMathSpan>()
-    var hasEscapedDollar = false
-    var hasDisplayMask = false
-    var displayCloser: String? = null
-    var i = 0
-    var atLineStart = true
-    var prevLineBlank = true
-    var inIndentedCode = false
-    var fenceChar = '\u0000'
-    var fenceLen = 0
-
-    fun emitMask(
+    fun confirmed(
         start: Int,
         end: Int,
     ) {
-        val len = end - start
-        spans += MaskedMathSpan(start, end, source.substring(start, end))
-        buf.append(MATH_MASK_START)
-        repeat((len - 2).coerceAtLeast(0)) { buf.append(MATH_MASK_BODY) }
-        if (len >= 2) buf.append(MATH_MASK_END)
+        marks.fill(MATH, start, end)
     }
 
-    fun emitDisplayBody(
-        from: Int,
-        to: Int,
-        isOpener: Boolean = false,
-    ) {
-        for (p in from until to) {
-            val ch = source[p]
-            if (ch == '\r' || ch == '\n') {
-                buf.append(ch)
-            } else {
-                buf.append(if (isOpener && p == from) MATH_MASK_START else MATH_MASK_BODY)
+    fun beginDisplay(start: Int) {
+        marks[start] = DISPLAY
+    }
+
+    fun beginsDisplay(start: Int): Boolean = marks[start] == DISPLAY
+
+    fun reject(span: MaskedMathSpan) {
+        marks.fill(LITERAL, span.start, span.end)
+    }
+
+    fun containsLiteral(
+        start: Int,
+        end: Int,
+    ): Boolean {
+        for (i in start until end) if (protectedAt(i)) return true
+        return false
+    }
+
+    fun paragraphStart(
+        start: Int,
+        end: Int,
+    ): Int {
+        for (i in start until end) if (marks[i] == PARAGRAPH) return i
+        return -1
+    }
+
+    private companion object {
+        const val LITERAL: Byte = 1
+        const val PARAGRAPH: Byte = 2
+        const val CONTAINED: Byte = 3
+        const val MATH: Byte = 4
+        const val BLOCK: Byte = 5
+        const val DISPLAY: Byte = 6
+    }
+}
+
+// CommonMark parses "+ y" and "- x^2" as lists before math spans are known. Only allow
+// that ambiguity if *every* sibling begins with a signed operand, not prose or an empty row.
+private fun signedMathContinuations(
+    list: BulletList,
+    source: String,
+): Boolean {
+    var item = list.firstChild ?: return false
+    while (true) {
+        val line = item.sourceSpans.firstOrNull() ?: return false
+        val end = line.inputIndex + line.length
+        var marker = line.inputIndex
+        while (marker < end && source[marker].isWhitespace()) marker++
+        if (marker >= end || source[marker] !in "+-") return false
+        if (!isMathOperand(source, marker + 1, end)) return false
+        item = item.next ?: return true
+    }
+}
+
+private val mathFunctions = setOf("sin", "cos", "tan", "log", "exp", "lim", "max", "min", "det", "abs", "mod", "sqrt")
+
+private fun isMathOperand(
+    source: String,
+    start: Int,
+    end: Int,
+): Boolean {
+    var sawValue = false
+    var i = start
+    while (i < end) {
+        val cp = source.codePointAt(i)
+        when {
+            Character.isLetter(cp) -> {
+                // Count mathematical letters, not UTF-16 units. Short products such as
+                // BC and 𝑥𝑦 are common. Prefer preserving list text on ambiguous words.
+                val word = i
+                var letters = 0
+                while (i < end && Character.isLetter(source.codePointAt(i))) {
+                    val letter = source.codePointAt(i)
+                    if (Character.isIdeographic(letter)) return false
+                    i += Character.charCount(letter)
+                    letters++
+                }
+                if (letters > 2 && source.substring(word, i) !in mathFunctions) return false
+                if (letters == 2 && word > start && source[word - 1].isDigit() && source.substring(word, i) in ordinalSuffixes) return false
+                sawValue = true
+                continue
+            }
+            Character.isDigit(cp) -> sawValue = true
+            source[i] == '\\' -> return i + 1 < end && source[i + 1].isLetter() && !source.startsWith("\\begin{", i)
+            source[i] == '*' && source.getOrNull(i + 1) == '*' -> return false
+            !Character.isWhitespace(
+                cp,
+            ) &&
+                source[i] !in "+-*/^_=(){}[]:,." &&
+                Character.getType(cp) != Character.MATH_SYMBOL.toInt() -> return false
+        }
+        i += Character.charCount(cp)
+    }
+    return sawValue
+}
+
+private val ordinalSuffixes = setOf("st", "nd", "rd", "th")
+
+private val texQuotePair = Regex("(?<!`)``(?=[^`\\r\\n]*'')")
+
+private fun neutralizeTexQuotes(source: String): String {
+    if ("``" !in source || "''" !in source) return source
+    var output: CharArray? = null
+    var scanned = 0
+    var braces = 0
+    var dollar = false
+    var display = false
+    var bracket = false
+    var paren = false
+    var blank = true
+    for (match in texQuotePair.findAll(source)) {
+        val start = match.range.first
+        while (scanned < start) {
+            val ch = source[scanned++]
+            if (ch == '\n' || ch == '\r') {
+                if (ch == '\r' && source.getOrNull(scanned) == '\n') scanned++
+                if (blank) {
+                    braces = 0
+                    display = false
+                    bracket = false
+                    paren = false
+                }
+                dollar = false
+                blank = true
+                continue
+            }
+            if (ch.isWhitespace()) continue
+            blank = false
+            when (ch) {
+                '{' -> braces++
+                '}' -> if (braces > 0) braces--
+                '$' ->
+                    if (source[scanned] == '$') {
+                        display = !display
+                        scanned++
+                    } else if (dollar || !source[scanned].isWhitespace()) {
+                        dollar = !dollar
+                    }
+                '\\' -> {
+                    when (source[scanned]) {
+                        '[' -> bracket = true
+                        ']' -> bracket = false
+                        '(' -> paren = true
+                        ')' -> paren = false
+                    }
+                    if (source[scanned] !in lineBreaksForMath) scanned++
+                }
             }
         }
+        if (braces == 0 && !dollar && !display && !bracket && !paren) continue
+        val chars = output ?: source.toCharArray().also { output = it }
+        chars.fill('q', start, start + 2)
+    }
+    return output?.concatToString() ?: source
+}
+
+private fun displayCloser(text: String): String? =
+    when {
+        text.startsWith("$$") -> "$$"
+        text.startsWith("\\[") -> "\\]"
+        else -> matchingStandaloneEnvName(text)?.let { "\\end{$it}" }
     }
 
-    while (i < n) {
-        if (atLineStart) {
-            val lineEnd = source.indexOf('\n', i).let { if (it < 0) n else it + 1 }
-            val lineContentEnd = if (lineEnd > i && source[lineEnd - 1] == '\n') lineEnd - 1 else lineEnd
-            val contentStart = if (fenceChar == '\u0000') skipQuotePrefix(source, i, lineContentEnd) else i
-            if (fenceChar == '\u0000') {
-                var blank = true
-                for (p in contentStart until lineContentEnd) {
-                    if (source[p] != ' ' && source[p] != '\t' && source[p] != '\r') {
-                        blank = false
+private fun overlapsInlineMath(
+    source: String,
+    regions: MarkdownMathRegions,
+    close: Int,
+    end: Int,
+    closer: String,
+): Boolean {
+    val first = source.lastIndexOfAny(lineBreaksForMath, close - 1) + 1
+    var i = first
+    val environment = if (closer.startsWith("\\end{")) "\\begin" + closer.removePrefix("\\end") else null
+    var bracket = false
+    var paren = false
+    var dollar = false
+    while (i < close) {
+        if (regions.protectedAt(i)) {
+            i++
+            continue
+        }
+        when (source[i]) {
+            '\\' -> {
+                if (environment != null && source.startsWith(environment, i)) return true
+                when (source[i + 1]) {
+                    '[' -> bracket = true
+                    ']' -> bracket = false
+                    '(' -> paren = true
+                    ')' -> paren = false
+                }
+                i += 2
+            }
+            '$' -> {
+                if (source[i + 1] == '$') {
+                    i += 2
+                } else {
+                    if (dollar || !source[i + 1].isWhitespace()) dollar = !dollar
+                    i++
+                }
+            }
+            else -> i++
+        }
+    }
+    if (bracket || paren || dollar) return true
+    if (closer != "$$" || end >= source.length) return false
+    val spaced = source[end].isWhitespace()
+    // An attached closing pair can be followed by a separate inline expression.
+    if (spaced && close > first && !source[close - 1].isWhitespace() && !regions.protectedAt(close - 1)) return false
+    i = end
+    while (i < source.lastIndex && source[i] != '\r' && source[i] != '\n') {
+        if (source.startsWith("$$", i) && i > end && !regions.protectedAt(i)) {
+            if (!spaced) return true
+            if (source.substring(end, i).isBlank()) return false
+            // In "$$ then $$y$$" the attached y starts its own pair. In
+            // "foo $$ y $$" and "$$ a $$ then", both spaced delimiters belong together.
+            var rest = i + 2
+            if (rest < source.length && !source[rest].isWhitespace()) {
+                while (rest < source.lastIndex && source[rest] !in lineBreaksForMath) {
+                    if (source.startsWith("$$", rest) && !regions.protectedAt(rest)) return false
+                    rest++
+                }
+            }
+            return true
+        }
+        i += if (source[i] == '\\' && source[i + 1] !in lineBreaksForMath) 2 else 1
+    }
+    return false
+}
+
+private fun mayHaveMultilineHtmlTag(source: String): Boolean {
+    var index = source.indexOf('<')
+    if (index < 0 || source.indexOfAny(lineBreaksForMath, index) < 0) return false
+    while (index in 0 until source.lastIndex) {
+        val next = source[index + 1]
+        if (next in "!?/" || next in 'a'..'z' || next in 'A'..'Z') {
+            val comment = source.startsWith("<!--", index)
+            var quote: Char? = null
+            var multiline = false
+            index++
+            while (index < source.length) {
+                val ch = source[index]
+                when {
+                    ch == '\n' || ch == '\r' -> multiline = true
+                    comment -> {
+                        if (source.startsWith("-->", index)) {
+                            if (multiline) return true
+                            break
+                        }
+                    }
+                    quote != null -> if (ch == quote) quote = null
+                    ch == '"' || ch == '\'' -> quote = ch
+                    ch == '<' -> {
+                        index--
+                        break
+                    }
+                    ch == '>' -> {
+                        if (multiline) return true
                         break
                     }
                 }
-                if (blank) {
-                    displayCloser = null
-                    buf.append(source, i, lineEnd)
-                    i = lineEnd
-                    atLineStart = true
-                    prevLineBlank = true
-                    continue
-                }
-            }
-            val activeDisplay = displayCloser
-            if (activeDisplay != null) {
-                val closePos = source.indexOf(activeDisplay, contentStart)
-                if (closePos in contentStart until lineContentEnd) {
-                    val closeEnd = closePos + activeDisplay.length
-                    buf.append(source, i, contentStart)
-                    emitDisplayBody(contentStart, closeEnd)
-                    displayCloser = null
-                    prevLineBlank = false
-                    i = closeEnd
-                    atLineStart = false
-                    continue
-                } else {
-                    buf.append(source, i, contentStart)
-                    emitDisplayBody(contentStart, lineEnd)
-                    prevLineBlank = false
-                    i = lineEnd
-                    atLineStart = true
-                    continue
-                }
-            }
-            var j = contentStart
-            var spaces = 0
-            while (j < lineContentEnd && source[j] == ' ' && spaces < 3) {
-                j++
-                spaces++
-            }
-            if (j < lineContentEnd && (source[j] == '`' || source[j] == '~')) {
-                val ch = source[j]
-                var k = j
-                while (k < lineContentEnd && source[k] == ch) k++
-                val runLen = k - j
-                if (runLen >= 3) {
-                    if (fenceChar == '\u0000') {
-                        fenceChar = ch
-                        fenceLen = runLen
-                    } else if (ch == fenceChar && runLen >= fenceLen) {
-                        val rest = source.substring(k, lineContentEnd)
-                        if (rest.isBlank()) {
-                            fenceChar = '\u0000'
-                            fenceLen = 0
-                        }
-                    }
-                    buf.append(source, i, lineEnd)
-                    i = lineEnd
-                    atLineStart = true
-                    prevLineBlank = false
-                    inIndentedCode = false
-                    continue
-                }
-            }
-            if (fenceChar != '\u0000') {
-                buf.append(source, i, lineEnd)
-                i = lineEnd
-                atLineStart = true
-                prevLineBlank = false
-                continue
-            }
-            var indentCols = 0
-            var colPos = contentStart
-            while (colPos < lineContentEnd) {
-                when (source[colPos]) {
-                    ' ' -> {
-                        indentCols++
-                        colPos++
-                    }
-                    '\t' -> {
-                        indentCols += 4 - (indentCols % 4)
-                        colPos++
-                    }
-                    else -> break
-                }
-            }
-            if (indentCols >= 4 && (prevLineBlank || inIndentedCode)) {
-                inIndentedCode = true
-                prevLineBlank = false
-                buf.append(source, i, lineEnd)
-                i = lineEnd
-                atLineStart = true
-                continue
-            }
-            inIndentedCode = false
-            prevLineBlank = false
-            if (isLinkReferenceDefinitionLine(source, contentStart, lineContentEnd)) {
-                buf.append(source, i, lineEnd)
-                i = lineEnd
-                atLineStart = true
-                continue
-            }
-            val trimmedContent = source.substring(colPos, lineContentEnd).trimEnd('\r', ' ', '\t')
-            val openedDisplay = unclosedDisplayMathCloserOnLine(trimmedContent)
-            if (openedDisplay != null) {
-                displayCloser = openedDisplay
-                hasDisplayMask = true
-                buf.append(source, i, colPos)
-                emitDisplayBody(colPos, lineEnd, isOpener = true)
-                i = lineEnd
-                atLineStart = true
-                continue
+                index++
             }
         }
-        val c = source[i]
-        if (c == '\n') {
-            buf.append(c)
-            i++
-            atLineStart = true
-            continue
-        }
-        atLineStart = false
-        if (c == '`') {
-            var k = i
-            while (k < n && source[k] == '`') k++
-            val tickLen = k - i
-            var search = k
-            var foundEnd = -1
-            while (search < n) {
-                val nextTick = source.indexOf('`', search)
-                if (nextTick < 0) break
-                var endTick = nextTick
-                while (endTick < n && source[endTick] == '`') endTick++
-                if (endTick - nextTick == tickLen) {
-                    foundEnd = endTick
-                    break
-                }
-                search = endTick
-            }
-            if (foundEnd > 0) {
-                buf.append(source, i, foundEnd)
-                i = foundEnd
-                continue
-            }
-            buf.append(source, i, k)
-            i = k
-            continue
-        }
-        if (c == '<') {
-            val angleEnd = scanAngleTagOrAutolinkEnd(source, i)
-            if (angleEnd > i) {
-                buf.append(source, i, angleEnd + 1)
-                i = angleEnd + 1
-                continue
-            }
-        }
-        if (c == '!' && i + 1 < n && source[i + 1] == '[') {
-            val altEnd = scanBalancedEnd(source, i + 1, '[', ']')
-            if (altEnd > i + 1 && altEnd + 1 < n) {
-                val next = source[altEnd + 1]
-                val fullEnd =
-                    when (next) {
-                        '(' -> scanLinkDestinationEnd(source, altEnd + 1)
-                        '[' -> scanBalancedEnd(source, altEnd + 1, '[', ']')
-                        else -> -1
-                    }
-                if (fullEnd > altEnd + 1) {
-                    buf.append(source, i, fullEnd + 1)
-                    i = fullEnd + 1
-                    continue
-                }
-            }
-        }
-        if (c == ']' && i + 1 < n && source[i + 1] == '(') {
-            val destEnd = scanLinkDestinationEnd(source, i + 1)
-            if (destEnd > i + 1) {
-                buf.append(source, i, destEnd + 1)
-                i = destEnd + 1
-                continue
-            }
-        }
-        if (c == '\\' && i + 1 < n && source[i + 1] == '$') {
-            hasEscapedDollar = true
-            buf.append(ESCAPED_DOLLAR_A)
-            buf.append(ESCAPED_DOLLAR_B)
-            i += 2
-            continue
-        }
-        if (c == '\\' && i + 1 < n && (source[i + 1] == '(' || source[i + 1] == '[')) {
-            val closer = if (source[i + 1] == '(') "\\)" else "\\]"
-            val close = findClosingDelimiterMath(source, i + 2, closer)
-            if (close > i + 2 && source.substring(i + 2, close).isNotBlank()) {
-                emitMask(i, close + 2)
-                i = close + 2
-                continue
-            }
-        }
-        if (c == '$') {
-            if (i + 1 < n && source[i + 1] == '$') {
-                val close = findClosingDelimiterMath(source, i + 2, "$$")
-                if (close > i + 2 && source.substring(i + 2, close).isNotBlank()) {
-                    emitMask(i, close + 2)
-                    i = close + 2
-                    continue
-                }
-                buf.append("$$")
-                i += 2
-                continue
-            }
-            val close = findClosingInlineDollar(source, i)
-            if (close > i + 1 && isLikelyMathNotCurrency(source.substring(i + 1, close))) {
-                emitMask(i, close + 1)
-                i = close + 1
-                continue
-            }
-        }
-        buf.append(c)
-        i++
+        index = source.indexOf('<', index + 1)
     }
-    if (spans.isEmpty() && !hasEscapedDollar && !hasDisplayMask) return null
-    return MaskedInlineMath(buf.toString(), spans, hasEscapedDollar)
+    return false
 }
+
+private fun needsMathScan(source: String): Boolean = '$' in source || "\\(" in source || "\\[" in source || "\\begin{" in source
+
+/**
+ * Replace only confirmed pairs, keeping UTF-16 offsets and original line endings. An
+ * unfinished display has no authority over Markdown blocks below its own paragraph.
+ */
+internal fun maskInlineMathForMarkdown(source: String): MaskedInlineMath? = maskInlineMathForMarkdown(source, null)
+
+private fun maskInlineMathForMarkdown(
+    source: String,
+    knownRegions: MarkdownMathRegions?,
+): MaskedInlineMath? {
+    fun htmlContext(): MaskedInlineMath? =
+        if (mayHaveMultilineHtmlTag(source)) {
+            // Multiline HTML needs source spans even if no formulas are present.
+            MaskedInlineMath(source, emptyList(), false, source, '\uE000')
+        } else {
+            null
+        }
+
+    if (knownRegions == null && !needsMathScan(source)) return htmlContext()
+    val marker = mathMaskBase(source) ?: return htmlContext()
+    val regions = knownRegions ?: MarkdownMathRegions(source, null)
+    val spans = mutableListOf<MaskedMathSpan>()
+    val delimiters = LatexDelimiters(source)
+    var hasDisplay = false
+    var displayEnd = -1
+    var containerWidth = 0
+    var quoteDepth = 0
+    var blank = -1
+    val overlapChecks = mutableMapOf<String, Pair<Int, Boolean>>()
+    var buffer: CharArray? = null
+
+    fun mask(
+        from: Int,
+        to: Int,
+    ) {
+        if (from >= to) return
+        spans += MaskedMathSpan(from, to, source.substring(from, to))
+        regions.confirmed(from, to)
+        val output = buffer ?: source.toCharArray().also { buffer = it }
+        output[from] = marker
+        if (to - from >= 2) {
+            output.fill(marker + 1, from + 1, to - 1)
+            output[to - 1] = marker + 2
+        }
+    }
+
+    fun closedDisplayEnd(
+        start: Int,
+        newline: Int,
+    ): Int {
+        var content = start
+        while (content < newline && (source[content] == ' ' || source[content] == '\t')) content++
+        val text = source.substring(content, newline).trimEnd()
+        val closer = displayCloser(text) ?: return -1
+        val openerLength = if (closer.startsWith("\\end{")) text.indexOf('}') + 1 else 2
+        val close = delimiters.next(content + openerLength, closer)
+        if (close < 0) return -1
+        val end = close + closer.length
+        if (end > regions.containerEnd(start) || !regions.canEnclose(start, close, end)) return -1
+        if (close < newline) return if (end == content + text.length) end else -1
+        if (blank < start) blank = blankLineForMath.find(source, start)?.range?.first ?: source.length
+        if (close >= blank) return -1
+        // A later inline pair owns its whole range, even after a list or quote prefix.
+        // Many unmatched openers can query the same closing position.
+        val previous = overlapChecks[closer]
+        val overlaps =
+            if (previous?.first == close) {
+                previous.second
+            } else {
+                overlapsInlineMath(source, regions, close, end, closer).also {
+                    overlapChecks[closer] = close to it
+                }
+            }
+        if (overlaps) return -1
+        return end
+    }
+
+    var lineStart = 0
+    while (lineStart < source.length) {
+        val newline = source.indexOfAny(lineBreaksForMath, lineStart).let { if (it < 0) source.length else it }
+        var i = lineStart
+        lineStart = if (source.startsWith("\r\n", newline)) newline + 2 else newline + 1
+        if (i < displayEnd) {
+            val first = i
+            var quotes = 0
+            // Each quote line can have its own indentation. Count the quote markers
+            // first, then skip only the remaining list/indent prefix.
+            // CommonMark already resolved list indentation and the up-to-three-space
+            // quote prefix. A greater-than operator on a lazy continuation is literal.
+            val prefixEnd =
+                if (quoteDepth == 0) first else regions.paragraphStart(first, newline).let { if (it < 0) newline else it }
+            while (quotes < quoteDepth && i < prefixEnd) {
+                while (i < prefixEnd && (source[i] == ' ' || source[i] == '\t')) i++
+                if (i >= prefixEnd || source[i] != '>') break
+                i++
+                quotes++
+                if (i < newline && (source[i] == ' ' || source[i] == '\t')) i++
+            }
+            while (i < newline && i - first < containerWidth && (source[i] == ' ' || source[i] == '\t')) i++
+            val end = minOf(displayEnd, newline)
+            mask(i, end)
+            i = end
+        } else {
+            val start = regions.paragraphStart(i, newline)
+            if (start >= 0) {
+                displayEnd = closedDisplayEnd(start, newline)
+                if (displayEnd > start) {
+                    hasDisplay = true
+                    containerWidth = start - i
+                    quoteDepth = source.substring(i, start).count { it == '>' }
+                    mask(start, minOf(displayEnd, newline))
+                    regions.beginDisplay(start)
+                    continue
+                }
+            }
+        }
+
+        while (i < newline) {
+            if (regions.protectedAt(i)) {
+                i++
+                continue
+            }
+            val c = source[i]
+            val next = source.getOrNull(i + 1)
+            if (c == '\\') {
+                val pairs = latexEscapePairs(source, i)
+                if (pairs > 0) {
+                    val end = i + pairs * 2
+                    if (hasLatexPunctuation(source, end) && !regions.protectedAt(end)) mask(i, end)
+                    i = end
+                    continue
+                }
+                if (next == '$' && !regions.protectedAt(i + 1)) {
+                    mask(i, i + 2)
+                    i += 2
+                    continue
+                }
+            }
+            val pair =
+                when {
+                    c == '\\' && next == '(' -> "\\)"
+                    c == '\\' && next == '[' -> "\\]"
+                    c == '$' && next == '$' -> "$$"
+                    else -> null
+                }
+            if (pair != null) {
+                val close = delimiters.onLine(i + 2, pair)
+                if (close > i + 2 &&
+                    regions.canEnclose(i, close, close + 2) &&
+                    source.substring(i + 2, close).isNotBlank()
+                ) {
+                    mask(i, close + 2)
+                    i = close + 2
+                } else {
+                    i += 2
+                }
+                continue
+            }
+            if (c == '$') {
+                val close = findClosingInlineDollar(source, i)
+                if (close > i + 1 &&
+                    close < newline &&
+                    regions.canEnclose(i, close, close + 1) &&
+                    isLikelyMathNotCurrency(source.substring(i + 1, close))
+                ) {
+                    mask(i, close + 1)
+                    i = close + 1
+                    continue
+                }
+            }
+            i++
+        }
+    }
+    val output = buffer ?: return htmlContext()
+    val candidate = MaskedInlineMath(output.concatToString(), spans, hasDisplay, source, marker)
+    if (']' !in source && '<' !in source && '`' !in source) return candidate
+    // Hiding spaces in a malformed URL could turn it into a working Markdown link or
+    // reference. Keep new literal regions exactly as written. Reuse the checked parse.
+    val rendered = MarkdownMathRegions(candidate.text, null, candidate.document)
+    var rejected = false
+    for (span in spans) {
+        if (rendered.protectedAt(span.start) || rendered.protectedAt(span.end - 1)) {
+            span.raw.toCharArray(output, span.start)
+            regions.reject(span)
+            rejected = true
+        }
+    }
+    if (!rejected) return candidate
+    val retained = spans.filterNot { regions.protectedAt(it.start) }
+    if (retained.isEmpty()) return htmlContext()
+    return MaskedInlineMath(output.concatToString(), retained, retained.any { regions.beginsDisplay(it.start) }, source, marker)
+}
+
+private val blankLineForMath = Regex("(?:\\r\\n|\\r(?!\\n)|\\n)[ \\t>]*(?:\\r|\\n)")
+private val lineBreaksForMath = charArrayOf('\r', '\n')
 
 private fun startsWithLatexBlockDelimiter(
     source: String,
@@ -1176,27 +1387,9 @@ private fun startsWithLatexBlockDelimiter(
     end: Int,
 ): Boolean {
     var i = start
-    while (i < end && source[i].isWhitespace()) i++
+    while (i < end && (source[i] == ' ' || source[i] == '\t')) i++
     if (i + 1 >= end) return false
-    val first = source[i]
-    val second = source[i + 1]
-    if ((first == '$' && second == '$') || (first == '\\' && second == '[')) return true
-    if (first == '\\' && source.regionMatches(i, "\\begin{", 0, 7)) {
-        val nameEnd = source.indexOf('}', i + 7)
-        if (nameEnd in (i + 8) until end) {
-            val env = source.substring(i + 7, nameEnd).trim()
-            return env in STANDALONE_MATH_ENVIRONMENTS
-        }
-    }
-    return false
-}
-
-private fun matchingStandaloneEnvName(trimmed: String): String? {
-    if (!trimmed.startsWith("\\begin{")) return null
-    val nameEnd = trimmed.indexOf('}', 7)
-    if (nameEnd <= 7) return null
-    val env = trimmed.substring(7, nameEnd).trim()
-    return env.takeIf { it in STANDALONE_MATH_ENVIRONMENTS }
+    return source.startsWith("$$", i) || source.startsWith("\\[", i) || (i + 7 <= end && source.startsWith("\\begin{", i))
 }
 
 private data class ParagraphLineSpan(
@@ -1214,7 +1407,10 @@ private data class DisplayMathSegment(
     val text: String,
 )
 
-private fun splitLinesWithDisplayMath(lines: List<ParagraphLineSpan>): List<DisplayMathSegment>? {
+private fun splitLinesWithDisplayMath(
+    lines: List<ParagraphLineSpan>,
+    regions: MarkdownMathRegions?,
+): List<DisplayMathSegment>? {
     if (lines.isEmpty()) return null
     val segments = mutableListOf<DisplayMathSegment>()
     var proseStartIdx = -1
@@ -1226,7 +1422,13 @@ private fun splitLinesWithDisplayMath(lines: List<ParagraphLineSpan>): List<Disp
             val first = lines[proseStartIdx]
             val last = lines[untilIdx - 1]
             val joined = lines.subList(proseStartIdx, untilIdx).joinToString("\n") { it.text }
-            segments += DisplayMathSegment(isMath = false, first.start, last.end, first.lineStart, joined)
+            val tail = segments.lastOrNull()
+            if (tail != null && !tail.isMath) {
+                // Words on the closing line and subsequent soft-wrapped lines share one paragraph.
+                segments[segments.lastIndex] = tail.copy(end = last.end, text = tail.text + "\n" + joined)
+            } else {
+                segments += DisplayMathSegment(isMath = false, first.start, last.end, first.lineStart, joined)
+            }
         }
         proseStartIdx = -1
     }
@@ -1234,25 +1436,16 @@ private fun splitLinesWithDisplayMath(lines: List<ParagraphLineSpan>): List<Disp
     while (i < lines.size) {
         val line = lines[i]
         val trimmed = line.text.trim()
-        val opener: String? =
-            when {
-                trimmed.startsWith("$$") -> "$$"
-                trimmed.startsWith("\\[") -> "\\]"
-                else -> matchingStandaloneEnvName(trimmed)?.let { "\\end{$it}" }
-            }
-        val firstClose =
-            when {
-                opener == "$$" -> trimmed.indexOf("$$", 2)
-                opener == "\\]" -> trimmed.indexOf("\\]", 2)
-                opener != null -> trimmed.indexOf(opener)
-                else -> -1
-            }
+        val opener = displayCloser(trimmed)
+        val firstClose = if (opener == null) -1 else latexCloseOffset(trimmed, 2, opener)
         val validDisplayOpener =
-            opener != null && (firstClose < 0 || firstClose == trimmed.length - opener.length)
+            opener != null &&
+                (firstClose < 0 || firstClose == trimmed.length - opener.length) &&
+                regions?.containsLiteral(line.start, line.end) != true
         if (validDisplayOpener) {
             val singleLineClosed = firstClose >= 0
             val startIdx = i
-            var endIdx = i
+            var endIdx = if (singleLineClosed) i else lines.lastIndex
             var trailingStart = -1
             var trailingEnd = -1
             var closeTextEnd = -1
@@ -1260,25 +1453,28 @@ private fun splitLinesWithDisplayMath(lines: List<ParagraphLineSpan>): List<Disp
                 var j = i + 1
                 while (j < lines.size) {
                     val candidateText = lines[j].text
-                    val closePos = candidateText.indexOf(opener)
+                    val closePos = latexCloseOffset(candidateText, 0, opener)
+                    val limit = if (closePos < 0) lines[j].end else lines[j].start + closePos + opener.length
+                    // A closer belonging to another (possibly inline) pair must not
+                    // split that token and expose part of its placeholder.
+                    if ((closePos >= 0 && regions != null && !regions.beginsDisplay(line.start)) ||
+                        regions?.beginsDisplay(lines[j].start) == true ||
+                        regions?.containsLiteral(lines[j].start, limit) == true
+                    ) {
+                        endIdx = j - 1
+                        break
+                    }
                     if (closePos >= 0) {
                         val afterClose = closePos + opener.length
-                        val beforeClose = candidateText.substring(0, closePos)
-                        val afterText = candidateText.substring(afterClose)
-                        if (beforeClose.isBlank() || afterText.isBlank()) {
-                            endIdx = j
-                            if (afterText.isNotBlank()) {
-                                closeTextEnd = afterClose
-                                trailingStart = lines[j].start + afterClose
-                                trailingEnd = lines[j].end
-                            }
-                            break
+                        endIdx = j
+                        if (candidateText.substring(afterClose).isNotBlank()) {
+                            closeTextEnd = afterClose
+                            trailingStart = lines[j].start + afterClose
+                            trailingEnd = lines[j].end
                         }
+                        break
                     }
                     j++
-                }
-                if (endIdx == i) {
-                    endIdx = lines.lastIndex
                 }
             }
             flushProse(startIdx)
@@ -1300,7 +1496,8 @@ private fun splitLinesWithDisplayMath(lines: List<ParagraphLineSpan>): List<Disp
                         isMath = false,
                         start = trailingStart,
                         end = trailingEnd,
-                        lineStart = last.lineStart,
+                        // A partial reveal must not parse the closing delimiter a second time.
+                        lineStart = trailingStart,
                         text = last.text.substring(closeTextEnd),
                     )
             }
@@ -1325,35 +1522,20 @@ private fun mayContainExternalPreviewUrl(runs: List<AssistantRun>): Boolean {
 
 internal fun assistantRichBlocks(
     source: String,
-    document: Node = assistantMarkdownParser.parse(source),
+    document: Node? = null,
 ): List<AssistantRichBlock> {
     if (source.isBlank()) return emptyList()
-    val masked = maskInlineMathForMarkdown(source)
-    val effectiveDoc = if (masked != null) assistantInlineSpanParser.parse(masked.text) else document
-    val mathCursor = masked?.let(::MaskedMathCursor)
-    var lazySpanDoc: Node? = if (masked != null) effectiveDoc else null
-    val blocks = mutableListOf<AssistantRichBlock>()
-
-    fun findParagraphWithInlineSpans(targetStart: Int): Node? {
-        val doc =
-            lazySpanDoc ?: assistantInlineSpanParser.parse(source).also {
-                lazySpanDoc = it
-            }
-        val stack = ArrayDeque<Node>()
-        stack.addLast(doc)
-        while (stack.isNotEmpty()) {
-            val current = stack.removeLast()
-            if (current is Paragraph && current.sourceSpans.firstOrNull()?.inputIndex == targetStart) {
-                return current
-            }
-            var ch = current.lastChild
-            while (ch != null) {
-                stack.addLast(ch)
-                ch = ch.previous
-            }
+    val regions = if (needsMathScan(source)) MarkdownMathRegions(source, document) else null
+    val masked = maskInlineMathForMarkdown(source, regions)
+    val effectiveDoc =
+        when {
+            masked != null && masked.spans.isNotEmpty() -> masked.document
+            regions != null -> regions.original
+            masked != null -> masked.document
+            else -> document ?: assistantMarkdownParser.parse(source)
         }
-        return null
-    }
+    val mathCursor = masked?.let(::MaskedMathCursor)
+    val blocks = mutableListOf<AssistantRichBlock>()
 
     fun buildLeafBlock(
         lineStart: Int,
@@ -1431,7 +1613,7 @@ internal fun assistantRichBlocks(
                         text = source.substring(spanStart, spanEnd).trimEnd('\r'),
                     )
                 }
-            val split = splitLinesWithDisplayMath(rawLines)
+            val split = splitLinesWithDisplayMath(rawLines, regions)
             if (split != null && split.any { it.isMath }) {
                 if (split.size == 1) {
                     val onlyMath = split.single()
@@ -1455,12 +1637,10 @@ internal fun assistantRichBlocks(
                         return
                     }
                 } else {
-                    val spanNode =
-                        if (node.firstChild?.sourceSpans.isNullOrEmpty()) {
-                            findParagraphWithInlineSpans(start) ?: node
-                        } else {
-                            node
-                        }
+                    // Consume paragraph nodes in order. A long answer can alternate between
+                    // prose and displays hundreds of times inside a single Markdown paragraph.
+                    val pending = ArrayDeque<Pair<Node, AssistantInlineStyle>>()
+                    node.firstChild?.let { pending.addLast(it to PlainInlineStyle) }
                     for (segment in split) {
                         if (segment.isMath) {
                             val parsedMath = parseStandaloneLatexBlock(segment.text)
@@ -1488,7 +1668,7 @@ internal fun assistantRichBlocks(
                             val segImages = mutableListOf<AssistantMarkdownImage>()
                             val segRuns =
                                 inlineRunsInRange(
-                                    spanNode,
+                                    pending,
                                     rangeStart = segment.start,
                                     rangeEnd = segment.end,
                                     images = segImages,
@@ -1526,7 +1706,8 @@ internal fun assistantRichBlocks(
         val mathBlock =
             if (node is Paragraph &&
                 extractedImages.isEmpty() &&
-                startsWithLatexBlockDelimiter(source, start, end)
+                startsWithLatexBlockDelimiter(source, start, end) &&
+                regions?.containsLiteral(start, end) != true
             ) {
                 parseStandaloneLatexBlock(source.substring(start, end))
             } else {
@@ -1762,15 +1943,13 @@ internal fun inlineRuns(
 }
 
 private fun inlineRunsInRange(
-    root: Node,
+    pending: ArrayDeque<Pair<Node, AssistantInlineStyle>>,
     rangeStart: Int,
     rangeEnd: Int,
     images: MutableList<AssistantMarkdownImage>? = null,
     mathCursor: MaskedMathCursor? = null,
 ): List<AssistantRun> {
     val out = mutableListOf<AssistantRun>()
-    val pending = ArrayDeque<Pair<Node, AssistantInlineStyle>>()
-    root.firstChild?.let { pending.addLast(it to PlainInlineStyle) }
     collectInlineRuns(pending, out, images, mathCursor, rangeStart, rangeEnd)
     return out
 }
@@ -1783,14 +1962,36 @@ private fun collectInlineRuns(
     rangeStart: Int = -1,
     rangeEnd: Int = Int.MAX_VALUE,
 ) {
+    var deferredBreak: AssistantInlineStyle? = null
     while (pending.isNotEmpty()) {
-        val (node, inherited) = pending.removeLast()
+        val entry = pending.removeLast()
+        val (node, inherited) = entry
+        if (rangeStart >= 0 && (node.sourceSpans.firstOrNull()?.inputIndex ?: -1) >= rangeEnd) {
+            pending.addLast(entry)
+            break
+        }
         node.next?.let { pending.addLast(it to inherited) }
         if (node is TaskListItemMarker) {
             continue
         }
-        val spanStart = node.sourceSpans.firstOrNull()?.inputIndex ?: -1
-        val inRange = rangeStart < 0 || (spanStart in rangeStart until rangeEnd)
+        // CommonMark gives soft/hard breaks no inline span. Keep only breaks between
+        // visible nodes in this segment, never the one separating prose from a display.
+        if (rangeStart >= 0 && (node is SoftLineBreak || node is HardLineBreak)) {
+            if (out.isNotEmpty()) deferredBreak = inherited
+            continue
+        }
+        val span = node.sourceSpans.firstOrNull()
+        val spanStart = span?.inputIndex ?: -1
+        // CommonMark coalesces the closing math delimiter and the next plain words into a
+        // single Text. Drop only the same-length masked prefix, keeping decoded entities intact.
+        val clipped =
+            if (node is Text && span != null && spanStart < rangeStart && rangeStart < spanStart + span.length) {
+                rangeStart - spanStart
+            } else {
+                0
+            }
+        val literalStart = spanStart + clipped
+        val inRange = rangeStart < 0 || (literalStart in rangeStart until rangeEnd)
         if (node is Image && images != null && inRange) {
             images += classifyAssistantImage(extractNodePlainText(node), node.destination.orEmpty())
         }
@@ -1807,7 +2008,7 @@ private fun collectInlineRuns(
             when (node) {
                 is Text -> node.literal
                 is Code -> node.literal
-                is HtmlInline -> node.literal
+                is HtmlInline -> mathCursor?.htmlLiteral(node) ?: node.literal
                 is HardLineBreak, is SoftLineBreak -> "\n"
                 else -> null
             }
@@ -1816,19 +2017,18 @@ private fun collectInlineRuns(
             continue
         }
         if (!inRange) continue
-        val literal =
-            if (node is Text && mathCursor != null) {
-                if (spanStart >= 0) mathCursor.advancePast(spanStart)
-                mathCursor.unmask(rawLiteral, spanStart)
-            } else {
-                rawLiteral
-            }
-        if (node is Text && !style.code && !style.strikethrough && "~~" in literal) {
-            for (split in splitFallbackStrikethrough(literal, style)) {
-                appendCoalescedRun(out, split.text, split.style)
+        deferredBreak?.let { appendCoalescedRun(out, "\n", it) }
+        deferredBreak = null
+        val visible = if (clipped == 0) rawLiteral else rawLiteral.drop(clipped)
+        if (node is Text && literalStart >= 0) mathCursor?.advancePast(literalStart)
+        if (node is Text && !style.code && !style.strikethrough && "~~" in visible) {
+            // Apply Markdown decoration before restoring math. Tildes inside a formula are data.
+            for (split in splitFallbackStrikethrough(visible, style)) {
+                appendCoalescedRun(out, mathCursor?.unmask(split.text) ?: split.text, split.style)
             }
         } else {
-            appendCoalescedRun(out, literal, style)
+            val text = if (node is Text && mathCursor != null) mathCursor.unmask(visible, literalStart) else visible
+            appendCoalescedRun(out, text, style)
         }
     }
 }

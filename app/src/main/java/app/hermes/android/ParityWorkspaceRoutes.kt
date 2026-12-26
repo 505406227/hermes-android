@@ -1490,6 +1490,7 @@ internal fun ParityRoutinesInboxSplitPane(
 internal fun ParityRouteHost(
     route: ParityRoute,
     routeFocus: RouteFocus?,
+    isCurrentPage: () -> Boolean,
     capabilitySnapshot: ProfileCapabilitySnapshot,
     reloadCapabilities: () -> Unit,
     api: Api,
@@ -1736,7 +1737,7 @@ internal fun ParityRouteHost(
                             profile = activeProfile,
                             client = capabilityClient,
                             initial = routeFocus.value,
-                            isCurrentTarget = { installOwner != null && taskAccess.retains(installOwner) },
+                            isCurrentTarget = { isCurrentPage() && installOwner != null && taskAccess.retains(installOwner) },
                             onInstalled = reloadCapabilities,
                             onDismiss = onDismiss,
                         )
@@ -1755,6 +1756,7 @@ internal fun ParityRouteHost(
                             initialSkill = (routeFocus as? RouteFocus.Skill)?.id,
                             initialMcp = mcp?.name?.removePrefix("mcp:"),
                             startOnMcp = mcp != null || routeFocus == RouteFocus.Mcp,
+                            isCurrentPage = isCurrentPage,
                         )
                     else ->
                         PluginCenterScreen(

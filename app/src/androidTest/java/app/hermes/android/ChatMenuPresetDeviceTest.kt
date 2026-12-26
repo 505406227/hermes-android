@@ -15,11 +15,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +29,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hermes.android.designsystem.HermesTheme
@@ -46,6 +49,7 @@ class ChatMenuPresetDeviceTest {
     private val prefs = targetContext.getSharedPreferences(file, Context.MODE_PRIVATE)
     private val organization = SessionOrganization(prefs)
     private val events = mutableListOf<String>()
+    private val session = SessionState("chat")
     private var split by mutableStateOf(false)
     private var bubble by mutableStateOf(false)
     private var row by mutableStateOf(
@@ -116,6 +120,7 @@ class ChatMenuPresetDeviceTest {
     private fun mount(
         tallRows: Boolean = false,
         showExternalOptions: Boolean = true,
+        callbacks: SidebarMutationCallbacks = mutations,
     ) {
         ui.setContent {
             CompositionLocalProvider(LocalInterfacePreferences provides prefs) {
@@ -123,9 +128,9 @@ class ChatMenuPresetDeviceTest {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         ChatOverflowMenu(
                             actions = actions,
-                            target = { row },
+                            target = { row.takeIf { session.matchesChatMenu(session, 0L) } },
                             organization = organization,
-                            mutations = mutations,
+                            mutations = callbacks,
                             onNewChat = { events += "new" },
                             onDirectory = { events += "directory" },
                             onRecents = { events += "recents" },
@@ -371,6 +376,137 @@ class ChatMenuPresetDeviceTest {
         ui.onNodeWithText("分屏查看").assertDoesNotExist()
         tap("新对话")
         ui.runOnIdle { assertEquals(listOf("split", "bubble", "bubble", "split", "new"), events) }
+    }
+
+    @Test
+    fun changingTheTipBeforeTheFrameBlocksPinAndAPairOfFreshTapsOnlyWritesOnce() {
+        mountOrganizer()
+        val old = clickAction("置顶会话")
+        ui.runOnIdle {
+            row = row.copy(sessionIds = setOf(profileSessionKey("alpha", "demo-2")))
+            assertTrue(old())
+        }
+        acknowledgeChange()
+        open()
+        val current = clickAction("置顶会话")
+        ui.runOnIdle {
+            row = row.copy(lastActiveAt = 42L)
+            assertTrue(current())
+            assertTrue(current())
+            assertEquals(listOf("pin:demo-2:true:42"), events)
+        }
+    }
+
+    @Test
+    fun revocationAndRegrantBeforeTheNextFrameCannotTransferAnArchiveTap() {
+        mountOrganizer()
+        val old = clickAction("归档会话")
+        ui.runOnIdle {
+            grant++
+            assertTrue(old())
+        }
+        acknowledgeChange()
+        open()
+        tap("归档会话")
+        ui.runOnIdle { assertEquals(listOf("archive:demo-1:true"), events) }
+    }
+
+    @Test
+    fun anArchivedPreviewRejectsAnOldWriteAndKeepsOnlyReadActions() {
+        mountOrganizer()
+        val old = clickAction("归档会话")
+        ui.runOnIdle {
+            row = row.copy(cloudArchived = true)
+            session.directoryViewOnly = true
+            assertTrue(old())
+        }
+        acknowledgeChange()
+        open()
+        for (label in listOf("置顶会话", "归档会话", "恢复会话", "重命名", "删除会话")) {
+            ui.onNodeWithText(label).assertDoesNotExist()
+        }
+        tap("查找聊天记录")
+        ui.runOnIdle { assertEquals(listOf("Search"), events) }
+    }
+
+    @Test
+    fun anUnseenRenameConflictKeepsTheDraftUntilAnotherExplicitSave() {
+        mountOrganizer()
+        tap("重命名")
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextReplacement("本机新标题")
+        val save = clickAction("保存", scroll = false)
+        ui.runOnIdle {
+            row = row.copy(title = "刚刚同步的标题")
+            assertTrue(save())
+        }
+        ui.onNodeWithText("当前标题已更新为「刚刚同步的标题」。保存会覆盖这个标题。").assertExists()
+        assertEquals("本机新标题", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+        ui.onNodeWithText("保存").performClick()
+        ui.runOnIdle { assertEquals(listOf("rename:本机新标题"), events) }
+    }
+
+    @Test
+    fun attachedDeleteConfirmationRechecksTheLiveScopeBeforeRecomposition() {
+        mountOrganizer()
+        tap("删除会话")
+        val confirm = clickAction("删除", scroll = false)
+        ui.runOnIdle {
+            row = row.copy(sessionIds = row.sessionIds + profileSessionKey("alpha", "new-alias"))
+            assertTrue(confirm())
+        }
+        acknowledgeChange()
+        open()
+        tap("删除会话")
+        ui.onNodeWithText("删除").performClick()
+        ui.runOnIdle { assertEquals(listOf("delete:session:alpha:demo-1"), events) }
+    }
+
+    private var grant = 1L
+
+    private fun mountOrganizer() {
+        mount(
+            callbacks =
+                mutations.copy(
+                    onRename = { _, title ->
+                        events += "rename:$title"
+                        Result.success(Unit)
+                    },
+                    onCloudPin = { item, value ->
+                        val id = requireNotNull(resolveSidebarPhysicalSessionId(item)).second
+                        val at = item.lastActiveAt
+                        events += "pin:$id:$value:$at"
+                    },
+                    onCloudArchive = { item, value ->
+                        val id = requireNotNull(resolveSidebarPhysicalSessionId(item)).second
+                        events += "archive:$id:$value"
+                    },
+                    retainEdit = { _, _ ->
+                        val original = grant
+                        val current = { original == grant }
+                        current
+                    },
+                ),
+        )
+        choose(InterfaceMode.Full)
+        open()
+    }
+
+    private fun clickAction(
+        label: String,
+        scroll: Boolean = true,
+    ): () -> Boolean {
+        val button = ui.onNodeWithText(label)
+        if (scroll) button.performScrollTo()
+        button.assertIsDisplayed()
+        return checkNotNull(button.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    }
+
+    private fun acknowledgeChange() {
+        ui.onNodeWithText("会话状态已变化").assertIsDisplayed()
+        ui.onNodeWithText("知道了").performClick()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
     }
 
     @Test
